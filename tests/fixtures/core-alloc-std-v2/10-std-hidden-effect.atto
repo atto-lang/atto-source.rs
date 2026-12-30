@@ -1,0 +1,8 @@
+import namespace byte_region from alloc.byte_region;
+import namespace byte_ops from std.byte_ops;
+
+pub fnc main(): int throws Error {
+  val left = byte_region.ByteRegion.allocate_zeroed(3);
+  val right = byte_region.ByteRegion.allocate_zeroed(3);
+  return if true then 1 elif byte_ops.bytes_equal(left, right) then 2 else 3 fi;
+}

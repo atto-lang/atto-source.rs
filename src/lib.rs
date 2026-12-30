@@ -109,6 +109,7 @@ pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;
 mod raw_pointer_slot;
+mod constructor_delegation_rank;
 mod struct_value_guest;
 mod bounded_set_guest;
 mod bounded_sequence_guest;
@@ -1290,6 +1291,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let member = if word(1) == Some("pub") { 2 } else { 1 };
     // Keyed products share a header with scalar structs. Select the
     // grammar before lowering, never retry a rejected attached member.
+    let generic_header = word(1) == Some("struct")
+        && matches!(original_tokens.get(3).map(|t| &t.tok), Some(lexer::Tok::Lt));
     let scalar_header = word(1) == Some("struct") && word(3) == Some("as");
     let mut product = false;
     let mut attached = false;
@@ -1299,12 +1302,13 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
                 (lexer::Tok::LBrace, Some(name)) if Some(name) == word(2)
                     || (name == "struct" && i >= 2 && word(i - 2) == Some("infer")) => product = true,
                 (lexer::Tok::LParen, Some("mtd" | "constructor")) => product = true,
+                (lexer::Tok::Ident(w), Some("end")) if w == "with" => attached = true,
                 (lexer::Tok::Ident(w), Some("mtd" | "constructor")) if w == "on" => attached = true,
                 _ => {}
             }
         }
     }
-    if word(0) == Some("define") && ((scalar_header && (attached || !product))
+    if word(0) == Some("define") && (generic_header || (scalar_header && (attached || !product))
         || (matches!(word(member), Some("constructor" | "mtd")) && word(member + 1) == Some("on"))) {
         return emit_struct();
     }

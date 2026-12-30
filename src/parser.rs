@@ -5,6 +5,8 @@
 //! subset are recognised and rejected with `E_UNSUPPORTED` rather than being
 //! mis-parsed or silently approximated.
 
+pub(crate) mod attached_options;
+use attached_options::SlotDefaults;
 mod sequence;
 mod virtual_scalar;
 mod callable_alias;
@@ -485,6 +487,9 @@ pub struct Parser {
     state_binder: Option<String>,
     inspect_machines: bool,
     machine_inspections: Vec<ActorMachineInspection>,
+    struct_target: bool,
+    scalar_vars: Vec<(String, Type, bool)>,
+    scalar_owners: std::collections::BTreeSet<String>,
     struct_value_bindings: Option<Vec<Pos>>,
     // Compiler-private closed named scalar stages, lifted after source declarations.
     named_stage_allowed: bool,
@@ -540,7 +545,48 @@ struct CallableHeader {
 
 pub(crate) const STRUCT_SHAPE_PREFIX: &str = "\0struct_shape:";
 pub(crate) const STRUCT_MAKE_PREFIX: &str = "\0struct_make:";
+/// Parse-only nominal struct target; never lowered as an identity-bearing class.
+#[derive(Clone, Debug)]
+pub struct StructWithTarget {
+    pub name: String,
+    pub pos: Pos,
+    pub fields: Vec<(String, Type)>,
+    pub constructors: Vec<(bool, Constructor)>,
+    pub(crate) delegations: Vec<Option<Vec<Expr>>>,
+    // Preserve holes so named calls can skip a default before a required formal.
+    pub(crate) ctor_defaults: Vec<SlotDefaults>,
+    pub(crate) method_defaults: Vec<SlotDefaults>,
+    pub methods: Vec<Method>,
+    pub mutable_methods: Vec<usize>,
+}
+
+/// All candidates already match the explicitly supplied types. Only a fully
+/// supplied signature outranks another. Never break ties by declaration order.
+pub(crate) fn attached_overload<T>(
+    candidates: impl IntoIterator<Item = (T, bool)>, pos: Pos, kind: &str,
+) -> R<Option<T>> {
+    let mut exact = None;
+    let mut omitted = None;
+    let mut tied = false;
+    for (candidate, complete) in candidates {
+        if complete {
+            if exact.replace(candidate).is_some() {
+                // Duplicates are rejected at declaration time. A supplied
+                // None can match distinct fully supplied Option signatures.
+                return Err(Diagnostic::new(pos, "E_AMBIGUOUS", format!("ambiguous {kind} overload")));
+            }
+        } else if omitted.replace(candidate).is_some() {
+            tied = true;
+        }
+    }
+    if exact.is_none() && tied {
+        return Err(Diagnostic::new(pos, "E_AMBIGUOUS", format!("ambiguous {kind} overload")));
+    }
+    Ok(exact.or(omitted))
+}
+
 // A label is private syntax metadata, never a source-callable function.
+const STRUCT_HOLE: &str = "\0attached_hole";
 const STRUCT_LABEL: &str = "\0attached_arg:";
 pub(crate) fn supplied_value(arg: &Expr) -> &Expr {
     match &arg.kind {
@@ -589,16 +635,89 @@ pub(crate) fn supplied_slots<'a>(
     Ok(slots)
 }
 
-/// Parse-only nominal struct target; never lowered as an identity-bearing class.
-#[derive(Clone, Debug)]
-pub struct StructWithTarget {
-    pub name: String,
-    pub pos: Pos,
-    pub fields: Vec<(String, Type)>,
-    pub(crate) constructor_defaults: Vec<std::collections::BTreeMap<usize, Expr>>,
-    pub constructors: Vec<(bool, Constructor)>,
-    pub methods: Vec<Method>,
-    pub mutable_methods: Vec<usize>,
+// Validate labels and duplicates before removing holes. Retain the original
+// argument count as a lower bound on candidate width, including trailing holes.
+// A local or formal named omit or _ remains an ordinary argument.
+pub(crate) fn attached_arguments<'a, 'p>(
+    args: &'a [Expr], family: impl Iterator<Item = &'p [Param]>, pos: Pos,
+    bound: impl Fn(&str) -> bool,
+) -> R<(Vec<usize>, Vec<&'a Expr>)> {
+    let slots = supplied_slots(args, family, pos)?;
+    let mut supplied = Vec::new();
+    let mut values = Vec::new();
+    for (slot, arg) in slots.into_iter().zip(args) {
+        let value = supplied_value(arg);
+        let value = match &value.kind {
+            ExprKind::Call(marker, inner) if marker == STRUCT_HOLE => {
+                let [var @ Expr { kind: ExprKind::Var(name), .. }] = inner.as_slice() else {
+                    return Err(Diagnostic::new(arg.pos, "E_SYNTAX", "invalid omission marker"));
+                };
+                if !bound(name) {
+                    if matches!(&arg.kind, ExprKind::Call(m, _) if m.starts_with(STRUCT_LABEL)) {
+                        return Err(Diagnostic::new(arg.pos, "E_ARGUMENT_LABEL", "named omission payload"));
+                    }
+                    continue;
+                }
+                var
+            }
+            _ => value,
+        };
+        supplied.push(slot);
+        values.push(value);
+    }
+    Ok((supplied, values))
+}
+
+pub(crate) fn omitted_slots(slots: &[usize], count: usize, defaults: &SlotDefaults) -> Option<Vec<usize>> {
+    if count > MAX_PARAMS || defaults.values.keys().any(|&slot| slot >= count) { return None; }
+    let mut supplied = [false; MAX_PARAMS];
+    for &slot in slots {
+        if slot >= count || supplied[slot] { return None; }
+        supplied[slot] = true;
+    }
+    let mut missing = Vec::new();
+    for (slot, present) in supplied[..count].iter().enumerate() {
+        if !present {
+            defaults.values.get(&slot)?;
+            missing.push(slot);
+        }
+    }
+    Some(missing)
+}
+
+impl StructWithTarget {
+    /// The experimental attached-value guest profile admits only literal or
+    /// immutable scalar parameter arguments. No nominal flattening, self reads,
+    /// computed expressions or effects are admitted on a delegation edge.
+    pub(crate) fn delegation_plan(&self) -> R<Option<(Vec<Option<usize>>, Vec<u8>)>> {
+        use crate::constructor_delegation_rank::{certify, validate, MAX_CONSTRUCTORS};
+        let invalid = || Diagnostic::new(self.pos, "E_STRUCT_INIT", "invalid or cyclic scalar constructor delegation");
+        if self.delegations.len() != self.constructors.len() { return Err(invalid()); }
+        if self.delegations.iter().all(Option::is_none) { return Ok(None); }
+        if self.constructors.len() > MAX_CONSTRUCTORS {
+            return Err(Diagnostic::new(self.pos, "E_SOURCE_LIMIT", "scalar delegation constructor family exceeds rank certificate limit"));
+        }
+        if self.fields.iter().any(|(_, ty)| !matches!(ty, Type::Int | Type::Bool))
+            || self.constructors.iter().any(|(_, c)| c.params.iter().any(|p| p.mutable || !matches!(p.ty, Type::Int | Type::Bool))) {
+            return Err(invalid());
+        }
+        let mut edges = Vec::with_capacity(self.constructors.len());
+        for (i, args) in self.delegations.iter().enumerate() {
+            let ctor = &self.constructors[i].1;
+            let Some(args) = args else {
+                let physical = self.ctor_defaults[i].physical(&ctor.params, ctor.pos)?;
+                Parser::prove_struct_constructor(&self.fields, &physical, &ctor.body, ctor.pos)?;
+                edges.push(None);
+                continue;
+            };
+            if !ctor.body.is_empty() { return Err(invalid()); }
+            let (target, _) = self.delegation_edge(i, args)?;
+            edges.push(Some(target));
+        }
+        let ranks = certify(&edges).map_err(|_| invalid())?;
+        validate(&edges, &ranks).map_err(|_| invalid())?;
+        Ok(Some((edges, ranks)))
+    }
 }
 
 /// Members collected from a class or actor body.
@@ -721,6 +840,7 @@ impl Parser {
             state_binder: None,
             inspect_machines: false,
             machine_inspections: Vec::new(),
+            struct_target: false, scalar_vars: Vec::new(), scalar_owners: Default::default(),
             struct_value_bindings: None,
             named_stage_allowed: false,
             named_stage_helpers: Vec::new(),
@@ -900,6 +1020,31 @@ impl Parser {
         }
     }
 
+    fn scalar_parameter(&mut self) -> R<String> {
+        let (name, pos) = self.ident("a scalar type parameter")?;
+        if matches!(name.as_str(), "int" | "bool" | "boolean" | "void" | "Option" | "Result" | "string" | "String" | "float" | "f64")
+            || UNSUPPORTED_TYPES.contains(&name.as_str())
+            || self.scalar_vars.iter().any(|v| v.0 == name) || self.scalar_owners.contains(&name) {
+            return Err(Diagnostic::new(pos, "E_TYPE", "invalid scalar type parameter"));
+        }
+        Ok(name)
+    }
+
+    fn specialized_owner(&mut self, name: String) -> R<String> {
+        if !self.scalar_owners.contains(&name) { return Ok(name); }
+        self.expect(Tok::Lt, "explicit scalar argument")?;
+        let arg = match self.word_at(0) {
+            Some("int") => "int",
+            Some("bool") => "bool",
+            Some(n) if self.scalar_vars.iter().any(|v| v.0 == n && v.1 == Type::Int) => "int",
+            Some(n) if self.scalar_vars.iter().any(|v| v.0 == n && v.1 == Type::Bool) => "bool",
+            _ => return Err(self.expected("int or bool")),
+        };
+        self.advance();
+        self.expect(Tok::Gt, "'>' after scalar argument")?;
+        Ok(format!("{name}<{arg}>"))
+    }
+
     fn parse_type(&mut self) -> R<Type> {
         self.parse_type_until(false)
     }
@@ -935,8 +1080,20 @@ impl Parser {
             _ => return Err(self.expected("a type")),
         };
         self.advance();
-        reject_intrinsic_type_name(&name, pos)?;
+        // A locally declared scalar Box<T> has a value layout and no ownership operations.
+        if name != "Box" || !self.scalar_owners.contains(&name) {
+            reject_intrinsic_type_name(&name, pos)?;
+        }
         let ty = match name.as_str() {
+            n if self.scalar_vars.iter().any(|v| v.0 == n) => {
+                let v = self.scalar_vars.iter_mut().find(|v| v.0 == n).unwrap();
+                v.2 = true;
+                v.1
+            }
+            n if self.scalar_owners.contains(n) => {
+                let owner = self.specialized_owner(name.clone())?;
+                Type::Named(self.type_name(owner, pos))
+            }
             "int" => Type::Int,
             "Channel" if *self.peek() == Tok::Lt => {
                 let (_width, next) = crate::channel_width::parse(&self.toks, self.i - 1)?;
@@ -1198,8 +1355,10 @@ impl Parser {
     // Capture explicit writable referent authority for this bounded profile.
     // Other parser entrypoints and ordinary AST semantics remain unchanged.
     pub(crate) fn parse_struct_value_program(&mut self) -> R<(Program, Vec<Pos>)> {
+        self.struct_target = true;
         self.struct_value_bindings = Some(Vec::new());
         let result = self.parse_program();
+        self.struct_target = false;
         let bindings = self.struct_value_bindings.take().unwrap_or_default();
         Ok((result?, bindings))
     }
@@ -1208,6 +1367,7 @@ impl Parser {
         Self::check_named_stage_profile(&self.toks)?;
         crate::lexer::reject_unsafe_guest_tokens(&self.toks)?;
         Self::check_named_stage_profile(&self.toks)?;
+        self.lower_closed_receiver()?;
         let mut prog = Program::default();
         let mut globals = std::collections::BTreeSet::new();
         let mut decls = 0usize;
@@ -1653,41 +1813,69 @@ impl Parser {
             if !self.is_word("define") && !(self.is_word("type") && self.word_at(3) == Some("struct")) {
                 break;
             }
-            if decls.len() >= 16 {
-                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many attached nominal owners"));
+            let start = self.i;
+            let generic = self.is_word("define") && *self.peek_at(3) == Tok::Lt;
+            let count = if generic { 2 } else { 1 };
+            if decls.len() + count > 16 {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many specialized owners"));
             }
-            let decl = self.parse_struct_with_target_impl(true)?;
-            if !owners.insert(decl.name.clone()) {
-                return Err(Diagnostic::new(decl.pos, "E_DUPLICATE", "duplicate attached nominal owner"));
+            if let Some(name) = self.word_at(2).filter(|_| self.is_word("define")).map(str::to_owned) {
+                if self.scalar_owners.contains(&name) || (generic && owners.contains(&name)) {
+                    return Err(Diagnostic::new(self.pos(), "E_DUPLICATE", "duplicate nominal owner"));
+                }
+                if generic { self.scalar_owners.insert(name); }
             }
-            decls.push(decl);
+            for variant in 0..count {
+                self.i = start;
+                let decl = self.parse_struct_with_target_impl(true, generic.then_some(variant == 1))?;
+                if !owners.insert(decl.name.clone()) {
+                    return Err(Diagnostic::new(decl.pos, "E_DUPLICATE", "duplicate attached nominal owner"));
+                }
+                if self.scalar_owners.contains(&decl.name) {
+                    return Err(Diagnostic::new(decl.pos, "E_DUPLICATE", "duplicate nominal owner"));
+                }
+                decls.push(decl);
+            }
         }
         let resume = self.i;
         for (owner, pos, start, end) in pending {
             let target = decls.iter_mut().find(|d| d.name == owner)
                 .ok_or_else(|| Diagnostic::new(pos, "E_TYPE", "unknown attached struct owner"))?;
             self.i = start;
+            self.struct_target = true;
             self.parse_struct_attachment_member(target, true, true)?;
+            self.struct_target = false;
             if self.i != end { return Err(self.expected("end of attached member")); }
         }
         self.i = resume;
         if decls.is_empty() { return Err(self.expected("a struct declaration")); }
+        for decl in &decls { decl.delegation_plan()?; }
         Ok(decls)
     }
 
     pub fn parse_struct_with_target(&mut self) -> R<StructWithTarget> {
-        self.parse_struct_with_target_impl(false)
+        self.parse_struct_with_target_impl(false, None)
     }
 
-    fn parse_struct_with_target_impl(&mut self, allow_nominal: bool) -> R<StructWithTarget> {
+    fn parse_struct_with_target_impl(&mut self, allow_nominal: bool, variant: Option<bool>) -> R<StructWithTarget> {
+        self.struct_target = true;
         let direct = self.eat_word("define");
         if direct { self.expect_word("struct")?; } else { self.expect_word("type")?; }
         let (name, pos) = self.ident("a struct name")?;
-        reject_intrinsic_type_name(&name, pos)?;
+        if name != "Box" || variant.is_none() {
+            reject_intrinsic_type_name(&name, pos)?;
+        }
         if UNSUPPORTED_TYPES.contains(&name.as_str()) ||
             matches!(name.as_str(), "int" | "bool" | "boolean" | "float" | "f64" | "string" | "String" | "void") {
             return Err(Diagnostic::new(pos, "E_RESERVED_TYPE", "struct name is an intrinsic type"));
         }
+        let name = if let Some(boolean) = variant {
+            self.expect(Tok::Lt, "'<' after generic owner")?;
+            let param = self.scalar_parameter()?;
+            self.expect(Tok::Gt, "'>' after owner parameter")?;
+            self.scalar_vars.push((param, if boolean { Type::Bool } else { Type::Int }, false));
+            format!("{name}<{}>", if boolean { "bool" } else { "int" })
+        } else { name };
         if !direct {
             self.expect(Tok::Assign, "'=' after struct name")?;
             self.expect_word("struct")?;
@@ -1696,7 +1884,6 @@ impl Parser {
         if !keyword_body { self.expect(Tok::LBrace, "'{' after struct")?; }
         let mut fields: Vec<(String, Type)> = Vec::new();
         while !(if keyword_body { self.eat_word("end") } else { self.eat(&Tok::RBrace) }) {
-
             if fields.len() >= MAX_MEMBERS {
                 return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many struct fields"));
             }
@@ -1711,12 +1898,17 @@ impl Parser {
             self.expect(Tok::Semi, "';' after struct field")?;
             fields.push((field, ty));
         }
-        if !allow_nominal && !self.is_word("with") { return Err(self.expected("with")); }
         let mut out = StructWithTarget {
-            name, pos, fields, constructor_defaults: Vec::new(), constructors: Vec::new(), methods: Vec::new(), mutable_methods: Vec::new(),
+            name, pos, fields, ctor_defaults: Vec::new(), method_defaults: Vec::new(),
+            constructors: Vec::new(), delegations: Vec::new(), methods: Vec::new(), mutable_methods: Vec::new(),
         };
+        // A fieldless nominal owner still has a direct A::make{} shape.
+        if !self.is_word("with") && !allow_nominal {
+            return Err(self.expected("with"));
+        }
         while self.eat_word("with") {
-            if self.eat(&Tok::LBrace) {
+            if *self.peek() == Tok::LBrace {
+                self.advance();
                 if *self.peek() == Tok::RBrace {
                     return Err(self.expected("a constructor or method inside with"));
                 }
@@ -1728,6 +1920,9 @@ impl Parser {
             }
         }
         self.eat(&Tok::Semi);
+        self.scalar_vars.clear();
+        self.struct_target = false;
+        if !allow_nominal { out.delegation_plan()?; }
         Ok(out)
     }
 
@@ -1843,44 +2038,101 @@ impl Parser {
         Ok(())
     }
 
-    // Only attached constructors admit these bounded scalar literal defaults.
-    fn struct_formals(&mut self) -> R<(Vec<Param>, std::collections::BTreeMap<usize, Expr>)> {
+    fn parse_formals(&mut self, allow_omittable: bool, attached: bool) -> R<(Vec<Param>, SlotDefaults)> {
+        let mut defaults = SlotDefaults::default();
         let mut params: Vec<Param> = Vec::new();
-        let mut defaults = std::collections::BTreeMap::new();
         if *self.peek() != Tok::RParen {
             loop {
                 if params.len() >= MAX_PARAMS {
-                    return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many parameters"));
+                    return Err(Diagnostic::new(
+                        self.pos(),
+                        "E_SOURCE_LIMIT",
+                        format!("more than {MAX_PARAMS} parameters"),
+                    ));
                 }
-                let p = if matches!(self.word_at(0), Some("int" | "bool"))
-                    && matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Question {
-                    let ty = self.parse_type()?;
-                    let (name, pos) = self.ident("a parameter name")?;
-                    self.expect(Tok::Question, "omission marker")?;
-                    let at = self.pos();
-                    for (offset, token) in [Tok::Question, Tok::Question, Tok::Assign].into_iter().enumerate() {
-                        if self.pos().line != at.line || self.pos().col != at.col + offset as u32 {
-                            return Err(self.expected("contiguous '??='"));
-                        }
-                        self.expect(token, "'??=' before literal default")?;
-                    }
-                    let value = self.parse_expr()?;
-                    match (&value.kind, ty) {
-                        (ExprKind::Bool(_), Type::Bool) | (ExprKind::Int(Some(_)), Type::Int) => {}
-                        _ => return Err(Diagnostic::new(value.pos, "E_DEFAULT_LITERAL", "expected matching scalar literal")),
-                    }
-                    defaults.insert(params.len(), value);
-                    Param { name, pos, ty, mutable: false, omittable: false, none_default: None, omission_default: None }
-                } else { self.parse_param(false)? };
-                if params.iter().any(|prior| prior.name == p.name) {
-                    return Err(Diagnostic::new(p.pos, "E_DUPLICATE", "duplicate parameter"));
+                let p = self.parse_struct_param(allow_omittable, attached, params.len(), &mut defaults)?;
+                if params.iter().any(|q| q.name == p.name) {
+                    return Err(Diagnostic::new(
+                        p.pos,
+                        "E_DUPLICATE",
+                        format!("duplicate parameter name '{}'", p.name),
+                    ));
                 }
                 params.push(p);
-                if !self.eat(&Tok::Comma) { break; }
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
             }
         }
         self.expect(Tok::RParen, "')'")?;
         Ok((params, defaults))
+    }
+
+    fn parse_struct_param(&mut self, allow_omittable: bool, attached: bool, slot: usize, defaults: &mut SlotDefaults) -> R<Param> {
+        let pos = self.pos();
+        if self.is_word("structural") {
+            return Err(unsupported(pos, "structural parameters"));
+        }
+        let exclusive = self.eat_word("mut");
+        let name_first = matches!(self.peek(), Tok::Ident(_))
+            && (*self.peek_at(1) == Tok::Colon
+                || (*self.peek_at(1) == Tok::Question && *self.peek_at(2) == Tok::Colon));
+        let (name, pos, ty, mutable, omittable, option) = if name_first {
+            let (name, pos) = self.ident("a parameter name")?;
+            let omittable = self.eat(&Tok::Question);
+            self.expect(Tok::Colon, "':' after parameter name")?;
+            let (ty, option) = self.attached_type(attached)?;
+            let mutable = self.eat_word("mut");
+            (name, pos, ty, mutable, omittable, option)
+        } else {
+            let (ty, option) = self.attached_type(attached)?;
+            let mutable = self.eat_word("mut");
+            let (name, pos) = self.ident("a parameter name")?;
+            // A contiguous ?= or ?? starts a supplied-None clause.
+            // The independent omission marker in x? ??= is a separate token.
+            let clause = option && matches!(self.peek_at(1), Tok::Assign | Tok::Question)
+                && self.toks.get(self.i + 1).is_some_and(|t|
+                    t.pos.line == self.pos().line && t.pos.col == self.pos().col + 1);
+            let omittable = !clause && self.eat(&Tok::Question);
+            (name, pos, ty, mutable, omittable, option)
+        };
+        if exclusive && mutable {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate mut formal"));
+        }
+        if option {
+            if mutable || exclusive {
+                return Err(unsupported(pos, "mutable Option argument"));
+            }
+            self.option_policy(ty, omittable, slot, defaults)?;
+            return self.finish_param(name, ty, false, false, false, pos);
+        }
+        if attached && omittable {
+            if mutable || exclusive || !matches!(ty, Type::Int | Type::Bool) {
+                return Err(Diagnostic::new(pos, "E_OMITTABLE_DEFAULT", "default requires immutable scalar parameter"));
+            }
+            let start = self.pos();
+            for (offset, token) in [Tok::Question, Tok::Question, Tok::Assign].into_iter().enumerate() {
+                if self.pos().line != start.line || self.pos().col != start.col + offset as u32 {
+                    return Err(self.expected("contiguous '??='"));
+                }
+                self.expect(token, "'??=' before literal default")?;
+            }
+            let at = self.pos();
+            let negative = self.eat(&Tok::Minus);
+            let kind = match (ty, self.peek()) {
+                // Lexer reserves None for the magnitude of i64::MIN.
+                (Type::Int, Tok::Int(n)) if negative => ExprKind::Unary(UnOp::Neg,
+                    Box::new(Expr { kind: ExprKind::Int(*n), pos: self.pos() })),
+                (Type::Int, Tok::Int(Some(n))) if *n <= i64::MAX as u64 => ExprKind::Int(Some(*n)),
+                (Type::Bool, Tok::Ident(v)) if !negative && (v == "true" || v == "false") => ExprKind::Bool(v == "true"),
+                _ => return Err(Diagnostic::new(at, "E_TYPE", "expected a matching scalar literal default")),
+            };
+            self.advance();
+            defaults.values.insert(slot, Expr { kind, pos: at });
+            // The value guest materializes omitted slots before the scalar ABI.
+            return self.finish_param(name, ty, false, false, false, pos);
+        }
+        self.finish_param(name, ty, mutable || exclusive, omittable, allow_omittable, pos)
     }
 
     fn parse_struct_attachment_member(&mut self, out: &mut StructWithTarget, allow_nominal: bool, external: bool) -> R<()> {
@@ -1903,41 +2155,106 @@ impl Parser {
                 return Err(Diagnostic::new(pos, "E_SYNTAX", "constructor cannot have a mutable receiver modifier"));
             }
             self.expect(Tok::LParen, "'(' after constructor")?;
-            let (params, defaults) = if allow_nominal { self.struct_formals()? } else { (self.parse_params(false)?, Default::default()) };
+            let (params, defaults) = self.parse_formals(false, allow_nominal)?;
             if !(scalar_params(&params) || allow_nominal && params.iter().all(|p| matches!(p.ty, Type::Int | Type::Bool | Type::Named(_)))) {
                 return Err(unsupported(pos, "unsupported attached constructor parameters"));
             }
-            if out.constructors.iter().any(|(_, ctor)| same_params(&ctor.params, &params)) {
+            if out.constructors.iter().zip(&out.ctor_defaults).any(|((_, ctor), d)|
+                same_params(&ctor.params, &params) && d.same_shape(&defaults)) {
                 return Err(Diagnostic::new(pos, "E_DUPLICATE", "duplicate struct constructor signature"));
             }
-            let body = self.parse_block()?;
-            if !allow_nominal || (scalar_params(&params) && out.fields.iter().all(|(_, t)| matches!(t, Type::Int | Type::Bool))) {
-                Self::prove_struct_constructor(&out.fields, &params, &body, pos)?;
+            let delegated = *self.peek() == Tok::LBrace && self.word_at(1) == Some("constructor");
+            let (mut body, delegate) = if delegated {
+                if !allow_nominal { return Err(unsupported(pos, "delegation outside attached value guest profile")); }
+                self.expect(Tok::LBrace, "'{'")?;
+                self.expect_word("constructor")?;
+                let args = self.parse_args()?;
+                self.expect(Tok::Semi, "';' after delegation")?;
+                self.expect(Tok::RBrace, "'}' immediately after delegation")?;
+                (Vec::new(), Some(args))
+            } else { (self.parse_block()?, None) };
+            defaults.rewrite(&params, &mut body)?;
+            if delegate.is_none() && (!allow_nominal || (scalar_params(&params) && out.fields.iter().all(|(_, t)| matches!(t, Type::Int | Type::Bool)))) {
+                Self::prove_struct_constructor(&out.fields, &defaults.physical(&params, pos)?, &body, pos)?;
             }
-            out.constructor_defaults.push(defaults);
+            out.ctor_defaults.push(defaults);
             out.constructors.push((public, Constructor { pos, params, body }));
+            out.delegations.push(delegate);
         } else if self.eat_word("mtd") {
             if external {
                 self.expect_word("on")?;
                 self.expect_word(&out.name)?;
             }
-            let CallableHeader { name, pos, params, ret, infer, return_first, colon_type, arrow_type } =
-                self.parse_named_callable_header("a method name", false)?;
-            if !(return_first || colon_type || arrow_type) || infer {
-                return Err(Diagnostic::new(pos, "E_SYNTAX",
-                    "attached method requires a bullet, left-arrow, postfix arrow or colon return type"));
+            let prefixed = if matches!(self.peek_at(1), Tok::SignatureBullet | Tok::LeftArrow) {
+                // The bounded profile accepts scalar return types only.
+                // Consume the scalar token before the contextual <- marker,
+                // without letting the generic-type suffix parser see '<'.
+                let ty = match self.word_at(0) {
+                    Some("int") => Type::Int,
+                    Some("bool" | "boolean") => Type::Bool,
+                    Some("void") => Type::Void,
+                    _ => return Err(unsupported(self.pos(), "non-scalar attached method return type")),
+                };
+                self.advance();
+                self.advance();
+                Some(ty)
+            } else { None };
+            let (name, pos) = self.ident("a method name")?;
+            let scope = self.scalar_vars.len();
+            if allow_nominal && prefixed.is_none() && self.eat(&Tok::Lt) {
+                loop {
+                    let var = self.scalar_parameter()?;
+                    self.scalar_vars.push((var, Type::Int, false));
+                    if self.scalar_vars.len() - scope > 2 {
+                        return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "at most two method type parameters"));
+                    }
+                    if !self.eat(&Tok::Comma) { break; }
+                }
+                self.expect(Tok::Gt, "'>' after method parameters")?;
             }
-            if !scalar_params(&params) || !matches!(ret, Type::Int | Type::Bool | Type::Void) {
-                return Err(unsupported(pos, "non-scalar attached method signature"));
+            // Replay only the signature and body. Concrete variants pass through
+            // the same declaration collision, type, default and layout checks.
+            let start = self.i;
+            let variants = 1usize << (self.scalar_vars.len() - scope);
+            if out.methods.len() + out.constructors.len() + variants > MAX_MEMBERS {
+                return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many specialized members"));
             }
-            if out.methods.iter().any(|m| m.name == name && same_params(&m.params, &params)) {
-                return Err(Diagnostic::new(pos, "E_DUPLICATE", "duplicate attached method signature"));
+            for bits in 0..variants {
+                self.i = start;
+                for (i, v) in self.scalar_vars[scope..].iter_mut().enumerate() {
+                    v.1 = if bits & (1 << i) == 0 { Type::Int } else { Type::Bool };
+                    v.2 = false;
+                }
+                self.expect(Tok::LParen, "'(' after method name")?;
+                let (params, defaults) = self.parse_formals(false, allow_nominal)?;
+                if self.scalar_vars[scope..].iter().any(|v| !v.2) {
+                    return Err(Diagnostic::new(pos, "E_TYPE", "uninferable type parameter"));
+                }
+                let ret = if let Some(ty) = prefixed {
+                    if matches!(self.peek(), Tok::Colon | Tok::Arrow) {
+                        return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate return type"));
+                    }
+                    ty
+                } else {
+                    if !(self.eat(&Tok::Colon) || self.eat(&Tok::Arrow)) {
+                        return Err(self.expected("':' or '->' before attached method return type"));
+                    }
+                    self.parse_type()?
+                };
+                if !scalar_params(&params) || !matches!(ret, Type::Int | Type::Bool | Type::Void) {
+                    return Err(unsupported(pos, "non-scalar attached method signature"));
+                }
+                if out.methods.iter().zip(&out.method_defaults).any(|(m,d)|
+                    m.name == name && same_params(&m.params, &params) && d.same_shape(&defaults)) {
+                    return Err(Diagnostic::new(pos, "E_DUPLICATE", "duplicate attached method signature"));
+                }
+                let mut body = self.parse_block()?;
+                defaults.rewrite(&params, &mut body)?;
+                if mutable_receiver { out.mutable_methods.push(out.methods.len()); }
+                out.method_defaults.push(defaults);
+                out.methods.push(Method { name: name.clone(), pos, public, is_static: false, override_member: false, params, ret, body });
             }
-            let body = self.parse_block()?;
-            if mutable_receiver {
-                out.mutable_methods.push(out.methods.len());
-            }
-            out.methods.push(Method { name, pos, public, is_static: false, override_member: false, params, ret, body });
+            self.scalar_vars.truncate(scope);
         } else {
             return Err(self.expected("an attached constructor or mtd"));
         }
@@ -5225,6 +5542,7 @@ impl Parser {
             (name, Some(self.parse_type()?))
         } else if matches!(self.peek(), Tok::Ident(_))
             && (matches!(self.peek_at(1), Tok::Ident(_))
+                || (self.word_at(0).is_some_and(|w| self.scalar_owners.contains(w)) && *self.peek_at(1) == Tok::Lt)
                 || (matches!(self.word_at(0), Some("Option" | "Result" | "ActorRef" | "Array" | "Future"))
                     && *self.peek_at(1) == Tok::Lt))
         {
@@ -7609,11 +7927,17 @@ impl Parser {
     // A lambda's outer expression stops before its `as <T>` result clause.
     // Nested expressions still parse normally, so parentheses keep their scope.
     fn parse_expr_with_result_boundary(&mut self, result_boundary: bool) -> R<Expr> {
+        self.parse_bounded_expr(result_boundary, false)
+    }
+
+    // Only the outer argument of an unparenthesized virtual call stops
+    // before |>. Nested expressions still own their internal pipelines.
+    fn parse_bounded_expr(&mut self, result_boundary: bool, stop_pipe: bool) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
         self.cond = 0;
         let r = (|| -> R<Expr> {
-            let mut expr = self.parse_ternary()?;
+            let mut expr = self.parse_ternary_until_pipe(stop_pipe)?;
             let mut links = 0u32;
             loop {
                 let pos = self.pos();
@@ -7774,8 +8098,7 @@ impl Parser {
         Ok(hidden)
     }
 
-    fn parse_ternary(&mut self) -> R<Expr> {
-        let mut c = self.parse_logical_or()?;
+    fn parse_forward_pipeline(&mut self, mut c: Expr) -> R<(Expr, u32)> {
         // Functional pipeline: value |> f |> g(extra) lowers to g(f(value), extra).
         // Only ordinary named functions are admitted: no computed callees,
         // receiver calls or actor piping. This preserves argument evaluation
@@ -7827,6 +8150,19 @@ impl Parser {
             c = Expr { kind: ExprKind::Call(name, args), pos };
         }
         self.height -= links;
+        Ok((c, links))
+    }
+
+    fn parse_ternary(&mut self) -> R<Expr> {
+        self.parse_ternary_until_pipe(false)
+    }
+
+    fn parse_ternary_until_pipe(&mut self, stop_pipe: bool) -> R<Expr> {
+        let base = self.parse_logical_or()?;
+        if stop_pipe && *self.peek() == Tok::PipeGt {
+            return Ok(base);
+        }
+        let (mut c, links) = self.parse_forward_pipeline(base)?;
         // Right-associative application: f <| g <| x == f(g(x)).
         // Lower only ordinary named calls; reject computed, receiver, actor
         // and dynamic callees rather than generating an unverified ABI.
@@ -8527,7 +8863,53 @@ impl Parser {
     }
 
     /// Call arguments after `(` up to and including `)`.
+    fn struct_args(&mut self) -> R<Vec<Expr>> {
+        self.expect(Tok::LParen, "'('")?;
+        let mut args = Vec::new();
+        if *self.peek() != Tok::RParen {
+            loop {
+                let label = if self.struct_target && matches!(self.peek(), Tok::Ident(_))
+                    && matches!(self.peek_at(1), Tok::Colon | Tok::Assign) {
+                    let (label, pos) = self.ident("an argument label")?;
+                    self.advance();
+                    Some((label, pos))
+                } else { None };
+                if label.is_none() && matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+                    return Err(unsupported(self.pos(), "named arguments"));
+                }
+                if *self.peek() == Tok::Dot {
+                    return Err(unsupported(self.pos(), "spread arguments"));
+                }
+                let arg_pos = self.pos();
+                let exclusive = self.eat_word("mut");
+                // Only a bare positional token can be a hole. Preserve its
+                // identifier until the caller's lexical scope is available.
+                let hole = self.struct_target && !exclusive
+                    && matches!(self.word_at(0), Some("omit" | "_"))
+                    && matches!(self.peek_at(1), Tok::Comma | Tok::RParen);
+                let arg = self.parse_expr()?;
+                let arg = if hole {
+                    Expr { kind: ExprKind::Call(STRUCT_HOLE.into(), vec![arg]), pos: arg_pos }
+                } else if exclusive {
+                    Expr { kind: ExprKind::Call("$mut_arg".to_string(), vec![arg]), pos: arg_pos }
+                } else { arg };
+                args.push(if let Some((label, pos)) = label {
+                    Expr { kind: ExprKind::Call(format!("{STRUCT_LABEL}{label}"), vec![arg]), pos }
+                } else { arg });
+                if args.len() > MAX_PARAMS {
+                    return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many call arguments"));
+                }
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(Tok::RParen, "')' to close the call")?;
+        Ok(args)
+    }
+
     fn parse_args(&mut self) -> R<Vec<Expr>> {
+        if self.struct_target { return self.struct_args(); }
         self.expect(Tok::LParen, "'('")?;
         let mut args = Vec::new();
         if *self.peek() != Tok::RParen {
@@ -9431,38 +9813,30 @@ impl Parser {
                     ExprKind::SelfRef
                 }
                 name if self.state_method && Self::is_state_intrinsic(name) => self.parse_state_critical_read()?,
-                _ if self.struct_value_bindings.is_some() && *self.peek_at(1) == Tok::ColonColon
-                    && self.word_at(2) == Some("make") => {
+                _ if self.struct_value_bindings.is_some() &&
+                    ((*self.peek_at(1) == Tok::ColonColon && self.word_at(2) == Some("make"))
+                    || (self.scalar_owners.contains(&s) && *self.peek_at(1) == Tok::Lt
+                        && *self.peek_at(4) == Tok::ColonColon && self.word_at(5) == Some("make"))) => {
                     let (owner, _) = self.ident("a struct owner")?;
+                    let owner = self.specialized_owner(owner)?;
                     self.advance();
                     self.advance();
-                    let shape = self.eat(&Tok::LBrace);
-                    let close = if shape { Tok::RBrace } else {
-                        self.expect(Tok::LParen, "'(' or '{' after ::make")?;
-                        Tok::RParen
-                    };
-                    let mut args = Vec::new();
-                    if *self.peek() != close {
-                        loop {
-                            if args.len() >= MAX_PARAMS {
-                                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many construction arguments"));
+                    if self.eat(&Tok::LBrace) {
+                        let mut fields = Vec::new();
+                        if *self.peek() != Tok::RBrace {
+                            loop {
+                                if fields.len() >= MAX_PARAMS {
+                                    return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many positional fields"));
+                                }
+                                fields.push(self.parse_expr()?);
+                                if !self.eat(&Tok::Comma) { break; }
                             }
-                            let label = if !shape && matches!(self.peek(), Tok::Ident(_))
-                                && matches!(self.peek_at(1), Tok::Colon | Tok::Assign) {
-                                let pair = self.ident("an argument label")?;
-                                self.advance();
-                                Some(pair)
-                            } else { None };
-                            let value = self.parse_expr()?;
-                            args.push(if let Some((name, pos)) = label {
-                                Expr { kind: ExprKind::Call(format!("{STRUCT_LABEL}{name}"), vec![value]), pos }
-                            } else { value });
-                            if !self.eat(&Tok::Comma) { break; }
                         }
+                        self.expect(Tok::RBrace, "'}' after positional fields")?;
+                        ExprKind::Call(format!("{STRUCT_SHAPE_PREFIX}{owner}"), fields)
+                    } else {
+                        ExprKind::Call(format!("{STRUCT_MAKE_PREFIX}{owner}"), self.struct_args()?)
                     }
-                    self.expect(close, "closing construction delimiter")?;
-                    let tag = if shape { STRUCT_SHAPE_PREFIX } else { STRUCT_MAKE_PREFIX };
-                    ExprKind::Call(format!("{tag}{owner}"), args)
                 }
                 "new" => {
                     self.advance();
@@ -9878,3 +10252,5 @@ mod inherited_class_headers {
         }
     }
 }
+
+mod closed_receiver;

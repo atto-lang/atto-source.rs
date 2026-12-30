@@ -53,6 +53,8 @@ struct Unit {
 
 const UNITS: &[Unit] = &[
     Unit { layer: Layer::Core, name: "identity", os: OsFilter::Any, source: include_str!("../stdlib/core/identity.atto") },
+    Unit { layer: Layer::Core, name: "size_math", os: OsFilter::Any, source: include_str!("../stdlib/core/size_math.atto") },
+    Unit { layer: Layer::Core, name: "byte_bounds", os: OsFilter::Any, source: include_str!("../stdlib/core/byte_bounds.atto") },
     Unit { layer: Layer::Core, name: "num", os: OsFilter::Any, source: include_str!("../stdlib/core/num.atto") },
     Unit { layer: Layer::Core, name: "cmp", os: OsFilter::Any, source: include_str!("../stdlib/core/cmp.atto") },
     Unit { layer: Layer::Core, name: "option", os: OsFilter::Any, source: include_str!("../stdlib/core/option.atto") },
@@ -513,6 +515,10 @@ fn visit(
         return Err(err(imp.pos, "E_IMPORT", format!(
             "module binding '{}' must match library unit '{}'", imp.binding, unit.name)));
     }
+    let file_root = layer == Layer::Core && matches!(unit.name, "size_math" | "byte_bounds");
+    if file_root && !imp.v2 {
+        return Err(err(imp.pos, "E_IMPORT_KIND", "file-root library requires namespace import"));
+    }
     if done.iter().any(|(l, n, _)| *l == layer && *n == unit.name) {
         return Ok(());
     }
@@ -529,7 +535,13 @@ fn visit(
     }
     stack.pop();
     let spans: Vec<_> = deps.iter().map(|d| (d.start, d.end)).collect();
-    done.push((layer, unit.name, blank(unit.source, &spans)));
+    let text = blank(unit.source, &spans);
+    // Canonical file-root exports have a namespace view only. The module
+    // container is internal to the existing linker, never a source export.
+    let text = if file_root {
+        format!("define module {} as\n{}\nend\n", unit.name, text)
+    } else { text };
+    done.push((layer, unit.name, text));
     Ok(())
 }
 

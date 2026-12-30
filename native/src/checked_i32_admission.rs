@@ -181,8 +181,11 @@ pub(crate) fn admit(module: &GuardedI32Module) -> Result<(), String> {
         env.insert(name.clone(), r);
     }
     let mut pending = Some(env);
+    let mut invert = module.guard().is_some_and(|g| g.invert_first);
     for (predicate, result) in module.guard().into_iter().flat_map(|g| &g.arms) {
         let (yes, no) = condition(predicate, pending)?;
+        let (yes, no) = if invert { (no, yes) } else { (yes, no) };
+        invert = false;
         if let Some(e) = yes {
             range(result, &e)?;
         }

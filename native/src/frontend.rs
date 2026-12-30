@@ -71,6 +71,7 @@ pub(crate) enum Condition {
 #[derive(Clone, Debug)]
 pub(crate) struct Guard {
     pub arms: Vec<(Condition, Expr)>,
+    pub invert_first: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
@@ -989,10 +990,10 @@ impl Parser {
                 });
             }
         }
-        let expression = if self.guarded && (self.word("do") || self.word("if")) {
+        let expression = if self.guarded && (self.word("do") || self.word("if") || self.word("ifnot") || self.word("unless")) {
             self.guarded_chain(false)?
         } else if self.guarded && self.peek() == Some(Kind::Return)
-            && self.tokens.get(self.cursor + 1).is_some_and(|t| t.text == "if")
+            && self.tokens.get(self.cursor + 1).is_some_and(|t| matches!(t.text.as_str(), "if" | "ifnot" | "unless"))
         {
             self.expect(Kind::Return)?;
             let value = self.guarded_chain(true)?;
@@ -1210,7 +1211,8 @@ impl Parser {
         if prefix {
             self.require_word("do")?;
         }
-        self.require_word("if")?;
+        let invert_first = self.word("unless") || self.word("ifnot");
+        if invert_first { self.expect(Kind::Identifier)?; } else { self.require_word("if")?; }
         let mut arms = Vec::new();
         loop {
             if arms.len() == 17 {
@@ -1233,7 +1235,7 @@ impl Parser {
         } else if self.word("else") {
             let end = self.pos() + "else".len();
             self.require_word("else")?;
-            if self.word("do") && !self.source[end..self.pos()].contains(['\n', '\r']) {
+            if !prefix && self.word("do") && !self.source[end..self.pos()].contains(['\n', '\r']) {
                 self.require_word("do")?;
             }
             let result = self.terminal_return()?;
@@ -1243,7 +1245,7 @@ impl Parser {
             self.require_word("fi")?;
             self.terminal_return()?
         };
-        self.guard = Some(Guard { arms });
+        self.guard = Some(Guard { arms, invert_first });
         Ok(fallback)
     }
 

@@ -1,0 +1,6 @@
+import namespace byte_region from alloc.byte_region;
+
+pub fnc main(): int throws Error {
+  const bytes = byte_region.ByteRegion.allocate_zeroed(2);
+  return if true then 1 else bytes.read_byte(2) fi;
+}

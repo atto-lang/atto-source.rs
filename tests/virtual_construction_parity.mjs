@@ -8,10 +8,17 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const suites = [
+  ['named-overloads-v1','6c4fb9f00e52b7322347efbadab8e489c51938b5957e0065bffa341a137def38',26,20],
+  ['option-overloads-v1','90b92b44b17f5f00af1b1f35134c09004c5c25fb9ccf62ef2dac68cf90e0809e',17,7],
+  ['generic-overloads-v1','c9f64440298c42154bc3e0ed5a88e01b589abfa898658b167f32b1c9b7e74ac9',7,6],
   ['empty-shapes-v1','1b50aa41d42b6918147d11c55dd2ccb123725a8e02cd733dfaaa1ac581c81d35',8,9],
   ['owner-attachments-v1','0fa040f4dd8ef00b28292557a0313c773bcf7b66d77e1eb2546f4987ff64ebb9',9,6],
 ];
 const diagnostics = {
+  'inconsistent labels':'E_ARGUMENT_LABEL', 'unknown label':'E_ARGUMENT_LABEL',
+  'positional after named':'E_SYNTAX', 'duplicate argument':'E_DUPLICATE',
+  'uninferable type parameter':'E_TYPE', 'binding nominal identity':'E_TYPE',
+  'overlapping generic signature':'E_DUPLICATE',
   'missing argument':'E_ARITY', 'field count':'E_ARITY', 'field owner':'E_TYPE',
   'argument type':'E_TYPE', 'duplicate constructor':'E_DUPLICATE',
   'missing initialization':'E_STRUCT_INIT', 'duplicate initialization':'E_STRUCT_INIT',

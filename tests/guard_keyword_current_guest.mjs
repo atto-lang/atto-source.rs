@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync,existsSync,mkdtempSync,rmSync} from 'node:fs'
 import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-const api=new WebAssembly.Instance(new WebAssembly.Module(readFileSync('target/wasm32-unknown-unknown/release/atto_compiler.wasm')),{}).exports;
+const api=new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.env.ATTO_RUST_WASM_COMPILER || 'target/wasm32-unknown-unknown/release/atto_compiler.wasm')),{}).exports;
 const tmp=mkdtempSync(join(tmpdir(),'rust-guard-'));
 const good=[
   'pub fnc main():int{guard true else return 1; end return 42;}',
@@ -24,7 +24,7 @@ try {
     assert.ok(bytes.length<api.input_capacity());
     new Uint8Array(api.memory.buffer,api.input_ptr(),bytes.length).set(bytes);
     const rc=api.compile(bytes.length);
-    const n=spawnSync('target/release/attoc',[path,'-o',out],{encoding:'utf8',timeout:30000});
+    const n=spawnSync(process.env.ATTO_RUST_NATIVE_CLI || 'target/release/attoc',[path,'-o',out],{encoding:'utf8',timeout:30000});
     if(i<good.length){
       assert.equal(n.status,0,n.stderr);assert.equal(rc,0);
       const guest=readFileSync(out);

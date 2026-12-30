@@ -1,10 +1,10 @@
 name: Actual bounded FP64 Array guest
 on:
   pull_request:
-    paths: ['tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
+    paths: ['tests/fp64-index-llvm.py','tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
   push:
     branches: [main]
-    paths: ['tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
+    paths: ['tests/fp64-index-llvm.py','tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -80,7 +80,7 @@ jobs:
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse 'HEAD^{tree}')" = "$3"
           }
-          checkout_exact llvm dc8d40d921f0ca46dc8323e73298f209345d7b3f d5ec1d502ce870b666fdbe3239ba280ff32d6f53
+          checkout_exact llvm 6dbc1efe66d7da098d0d8fad962387051d65367b 847d1d57b95ebf336d1bc36fdb8a99caed3f6f61
           checkout_exact js 93e7b7915bbbe2d60c81bfb8897ceb7858de42e1 c9df2d42a708bc5f278ac66f88dfc6ffc2d140bb
           checkout_exact java 9a617587e7ff1a369642ca3f8139c1b347e7ea59 791dc13bb9175f52662de0862cf8bd90c11f0f38
           ATTO_JS="$RUNNER_TEMP/js/src/bounded-fp64.mjs" node tests/fp64-runtime-index.mjs
@@ -92,6 +92,7 @@ jobs:
           done
           "$JAVA_HOME_21_X64/bin/java" -cp "$RUNNER_TEMP/classes" FP64Guest "$RUNNER_TEMP/batch" 142 16
           (cd "$RUNNER_TEMP/llvm" && cargo build --locked --bin atto-llvm)
+          python3 tests/fp64-index-llvm.py "$RUNNER_TEMP/llvm/target/debug/atto-llvm" "$RUNNER_TEMP/batch"
           for suite in tests/bounded-fp64-array.mjs tests/bounded-fp64-tensor.mjs tests/fp64-network.mjs; do
             ATTO_LLVM="$RUNNER_TEMP/llvm/target/debug/atto-llvm" node "$suite"
             ATTO_JS="$RUNNER_TEMP/js/src/bounded-fp64.mjs" node "$suite"

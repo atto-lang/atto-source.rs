@@ -115,8 +115,9 @@ impl Parser {
                 grouped
             };
         let parens=!marker&&!bang&&!grouped_operand&&self.eat(&Tok::LParen);
+        let invoke=matches!(op.as_str(),"do"|"call");
         let mut args=Vec::new();
-        if *self.peek()==end&&!parens{
+        if (*self.peek()==end || invoke && *self.peek()==Tok::PipeGt) && !parens{
             if !bang{return Err(err(pos))}
         }else{
             if !parens&&(bang&&!marker||self.pos().line!=pos.line||
@@ -127,15 +128,19 @@ impl Parser {
                 if (matches!(op.as_str(),"partial"|"curry")&&self.eat(&Tok::Dollar)) ||
                     (op=="partial"&&self.eat(&Tok::ColonColon)){
                     args.push(Expr{kind:ExprKind::Var(HOLE.into()),pos:at});
-                }else{args.push(self.parse_expr()?);}
+                }else{args.push(self.parse_bounded_expr(false,invoke && !parens)?);}
                 if !self.eat(&Tok::Comma){break}
             }
             if parens{self.expect(Tok::RParen,"')'")?;}
-            if *self.peek()!=end{return Err(err(self.pos()))}
         }
-        let kind=if matches!(op.as_str(),"do"|"call"){ExprKind::Call(name.into(),args)}
+        let kind=if invoke{ExprKind::Call(name.into(),args)}
         else{op.insert_str(0,PREFIX);ExprKind::MethodCall(Box::new(Expr{kind:ExprKind::Var(name.into()),pos}),op,args)};
-        Ok(Some(Expr{kind,pos}))
+        let mut value=Expr{kind,pos};
+        if invoke && *self.peek()==Tok::PipeGt {
+            value=self.parse_forward_pipeline(value)?.0;
+        }
+        if *self.peek()!=end{return Err(err(self.pos()))}
+        Ok(Some(value))
     }
 }
 

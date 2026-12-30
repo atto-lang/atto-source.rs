@@ -125,6 +125,10 @@ int main(int argc,char **argv) {
     }
     for body in [
         "return if x < 0 then 7 elif x eq 0 then 8 elif x > 10 then 9 else 42 fi;",
+        "return unless x >= 0 then 7 elif x eq 0 then 8 elif x > 10 then 9 else 42 fi;",
+        "ifnot x >= 0 do return 7; elif x eq 0 do return 8; elif x > 10 do return 9; else do return 42; fi",
+        "do unless x >= 0 then return 7; elif x eq 0 then return 8; elif x > 10 then return 9; else return 42; fi",
+        "return ifnot x >= 0 then 7 elif x eq 0 then 8 elif x > 10 then 9 elif x + 1 > 0 then 42 else 0 fi;",
         "if x < 0 do return 7; elif x eq 0 do return 8; elif x > 10 do return 9; else do return 42; fi",
         "do if x < 0 then return 7; elif x eq 0 then return 8; elif x > 10 then return 9; fi return 42;",
         "return if x < 0 then 7 elif x eq 0 then 8 elif x > 10 then 9 elif x + 1 > 0 then 42 else 0 fi;",
@@ -162,6 +166,8 @@ int main(int argc,char **argv) {
 fn reject_invalid_chain_before_emission() {
     for body in [
         "return if x eq 0 then 1 fi;",
+        "do if x eq 0 then return 1; else do return 2; fi",
+        "return unless x then 7 else 8 fi;",
         "return if 3 then 4 elif 4 then 5 else 8 fi;",
         "return if x eq x then 1 elif x > 1 then main(x) else 0 fi;",
         "return if x eq x then 1 elif missing > 0 then 2 else 3 fi;",
