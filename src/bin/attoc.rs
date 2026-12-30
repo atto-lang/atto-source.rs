@@ -775,7 +775,12 @@ fn main() -> ExitCode {
         Ok(bytes) => {
             if check_only { return ExitCode::SUCCESS; }
             if let Some(output) = output {
-                if let Err(error) = attoc_publish::publish_artifact(&output, &bytes) {
+                let published = if javascript {
+                    attoc_publish::publish_js(&output, &bytes)
+                } else {
+                    attoc_publish::publish_artifact(&output, &bytes)
+                };
+                if let Err(error) = published {
                     eprintln!("{output}: E_ARTIFACT_PUBLICATION: {error}");
                     return ExitCode::from(2);
                 }

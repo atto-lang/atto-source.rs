@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object src/actor_slab_heap.rs)" = '1363ebd8c1c010c688eef826b094ba8f8fca3dba'
+          test "$(git hash-object src/actor_slab_heap.rs)" = 'e42e4fc6c741d9e9253e2ff44a5770a96b068235'
           test "$(git hash-object formal/SlabLogicalChargeV1.smt2)" = 'ae12123d9f8d8fc22e0e58e8598fcd3639576767'
           rustc --version
           for opt in 0 3; do
@@ -43,7 +43,7 @@ jobs:
       - name: Execute coherent temporal heap snapshot regression
         run: |
           set -euo pipefail
-          test "$(git hash-object src/actor_slab_temporal_heap.rs)" = '3ed166bd52ee1ceb138a9b83417c594e02207223'
+          test "$(git hash-object src/actor_slab_temporal_heap.rs)" = '50e2ec83bf21cccbe2729090ee9eb7b79c7de806'
           test "$(git hash-object verification/actor-slab-temporal-standalone.rs)" = 'f8ecc05b78631b4ba798af65351dc0e102bd6edf'
           rustc --edition=2021 --test -C opt-level=3 -C overflow-checks=yes verification/actor-slab-temporal-standalone.rs -o "$RUNNER_TEMP/temporal-pressure"
           "$RUNNER_TEMP/temporal-pressure" memory_snapshot --nocapture

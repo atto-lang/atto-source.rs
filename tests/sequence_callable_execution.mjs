@@ -65,7 +65,7 @@ try{
     ['return seq! (1,2) + missing;','E_UNBOUND'],
     ['const f=sub::arity::ref;return 42;','E_VIRTUAL_REFERENCE'],
   ])await check(pre+body+'}',want);
-  for(const [name,size] of [['scalar',16],['lexical',24]]){
+  for(const [name,size] of [['scalar',16],['lexical',24],['ownership',28]]){
     const path=new URL(`./contracts/callable-${name}-captures-v1.json`,import.meta.url);
     const vectors=JSON.parse(await readFile(path,'utf8'));
     assert.equal(vectors.version,1);

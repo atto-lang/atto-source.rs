@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/actor_slab_heap.rs)" = 52016eeee32929b3c405bbf36e4bdd855596d1c6
+          test "$(git hash-object src/actor_slab_heap.rs)" = e42e4fc6c741d9e9253e2ff44a5770a96b068235
           rustc --version
           rustc --edition=2021 --test -D warnings src/actor_slab_heap.rs -o "$RUNNER_TEMP/slab-test"
           "$RUNNER_TEMP/slab-test" --exact tests::compressed32_reference_width_boundary_parity | tee "$RUNNER_TEMP/codec.log"

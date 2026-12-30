@@ -107,7 +107,7 @@ fn vt(t: Type) -> Option<u8> {
         Type::Void => None,
         Type::Float => Some(F64),
         Type::Str => Some(I64),
-        Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr => Some(I32),
+        Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr => Some(I32),
         Type::GeneratorInt | Type::FutureInt => Some(I64),
         Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) | Type::GenericResult(_) => unreachable!("types are resolved or rejected by the checker"),
     }
@@ -627,11 +627,13 @@ impl Emit<'_> {
                 uleb(&mut self.code, *slot as u64);
             }
             TStmt::CollectionStore { array, offset, value } => {
-                // The checked collection planner supplies an in-bounds byte
-                // offset, and the value is always a scalar i64 in this slice.
+                // Checked collection admission supplies a proven 8-byte
+                // cell offset. The length header stays i64; elements use
+                // their actual verified scalar type (never reinterpret f64).
+                assert!(matches!(value.ty, Type::Int | Type::Float));
                 self.expr(array);
                 self.expr(value);
-                field_op(&mut self.code, Type::Int, *offset, true);
+                field_op(&mut self.code, value.ty, *offset, true);
             }
             TStmt::FieldSet { obj, offset, ty, value } => {
                 self.expr(obj);
@@ -1200,8 +1202,9 @@ impl Emit<'_> {
                 field_op(&mut self.code, Type::Int, 8, false); // i64 Ok/Some payload
             },
             TExpr::CollectionLoad { array, offset } => {
+                assert!(matches!(v.ty, Type::Int | Type::Float));
                 self.expr(array);
-                field_op(&mut self.code, Type::Int, *offset, false);
+                field_op(&mut self.code, v.ty, *offset, false);
             }
             TExpr::FieldGet { obj, offset } => {
                 self.expr(obj);

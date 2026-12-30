@@ -81,17 +81,27 @@ try {
       raise Error("outer");
     }`);
   const recoverBytes=await readFile(join(dir,'recover.wasm'));
-  const recoveryProof=checkReachable(recoverBytes, WebAssembly.Module.imports(recover).length);
-  assert(recoveryProof.functions>0 && recoveryProof.locals>0);
+  // Each raise builds one immutable 16-byte Error record, so stores are
+  // reachable here. The exact byte count below proves nothing else allocates.
+  assert.throws(()=>checkReachable(recoverBytes, WebAssembly.Module.imports(recover).length), /opcode 0x37/);
   const r = instantiate(recover), mem = r.instance.exports.memory;
   assert(mem instanceof WebAssembly.Memory);
-  assert.equal(mem.buffer.byteLength, 65536, 'expected one static-data page');
-  assert.throws(()=>mem.grow(1), RangeError);
+  const heapBytes=mem.buffer.byteLength;
   const before = Buffer.from(new Uint8Array(mem.buffer));
+  const RECORD=16, RAISES=2;
+  const records=[];
   for(let j=0;j<128;j++) {
+    const prior=Buffer.from(new Uint8Array(mem.buffer));
     r.run(42n,'11\n11\n11\n31\n42\n');
-    assert.deepEqual(Buffer.from(new Uint8Array(mem.buffer)), before);
+    const now=Buffer.from(new Uint8Array(mem.buffer));
+    for(let at=0;at<now.length;at+=RECORD)
+      if(!now.subarray(at,at+RECORD).equals(prior.subarray(at,at+RECORD))) records.push(at);
+    assert.equal(records.length,(j+1)*RAISES,'one Error record per raise and no other write');
   }
+  assert.equal(mem.buffer.byteLength, heapBytes, 'recovery must not grow memory');
+  // Consecutive records: no cleanup or capture storage between them.
+  records.forEach((at,k)=>assert.equal(at,records[0]+k*RECORD));
+  assert.deepEqual(Buffer.from(new Uint8Array(mem.buffer)).subarray(0,records[0]), before.subarray(0,records[0]));
   // Positive allocation control compiled through the same CLI.
   const control = await build('heap-control', `
     define class Counter as
@@ -110,6 +120,6 @@ try {
   const initial=Buffer.from(new Uint8Array(hm.buffer));
   h.run(42n,'');
   assert.notDeepEqual(Buffer.from(new Uint8Array(hm.buffer)),initial,'allocation control must modify guest memory');
-  console.log('CLEANUP_WASM_REACHABLE_PROOF '+JSON.stringify({scalarProof,recoveryProof,scannerNegativeControls:10,validWasmNegativeControls:5}));
+  console.log('CLEANUP_WASM_REACHABLE_PROOF '+JSON.stringify({scalarProof,recoveryRecords:records.length,scannerNegativeControls:10,validWasmNegativeControls:5}));
   console.log('CLEANUP_WASM_ENVELOPE_PASS scalar_calls=128 recovery_calls=128 allocation_control=1');
 } finally { await rm(dir,{recursive:true,force:true}); }

@@ -1,0 +1,12 @@
+define durable actor Counter as
+    state { let int count: 0; }
+    suspends receive(ActorMail<int> mail): void {
+        let value = self.handle_state(critical-write |s| -> {
+            s.count = s.count + mail.value;
+            return s.count;
+        });
+        checkpoint! self;
+        self.send(value);
+        return;
+    }
+end

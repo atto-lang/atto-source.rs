@@ -303,7 +303,6 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
     out.extend_from_slice(&tokens[main..c.i]);
     let mut locals = BTreeSet::new();
     let mut owners = BTreeMap::new();
-    let mut mutable = BTreeSet::new();
     let mut calls = 0;
     let mut values = BTreeSet::new();
     let mut aliases = BTreeSet::new();
@@ -316,12 +315,11 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
             c.eat(Tok::Bang)?;
             let owner = c.id()?;
             owners.remove(owner)?;
-            mutable.remove(owner);
             c.eat(Tok::Semi)?;
             out.extend_from_slice(&tokens[start..c.i]);
             continue;
         }
-        if (calls == 0 || plan.inputs.len() == 1) && c.peek().is_some_and(|id| mutable.contains(id)) {
+        if (calls == 0 || plan.inputs.len() == 1) && c.peek().is_some_and(|id| owners.contains_key(id)) {
             let owner = c.id()?;
             c.eat(Tok::Dot)?;
             c.keyword(classes.get(owners.get(owner)?)?)?;
@@ -339,7 +337,8 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
         }
         let rebind = c.peek() == Some("let");
         c.i += 1;
-        let annotated = if !rebind && c.keyword("mut").is_some() {
+        let explicit_mut = c.keyword("mut").is_some();
+        let annotated = if c.peek().is_some_and(|id| classes.contains_key(id)) {
             Some(c.id()?)
         } else {
             None
@@ -358,21 +357,11 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
             c.eat(Tok::RParen)?;
             c.eat(Tok::Semi)?;
             owners.insert(local, ty);
-            if rebind || annotated.is_some() {
-                mutable.insert(local);
-            }
-            if annotated.is_some() {
-                // Internal mutable-owner spelling. No rebinding is admitted.
-                out.push(Token {
-                    tok: Tok::Ident("let".into()),
-                    pos: tokens[start].pos,
-                });
-                out.extend_from_slice(&tokens[start + 3..c.i]);
-            } else {
-                out.extend_from_slice(&tokens[start..c.i]);
-            }
+            // Preserve original binding and mutability tokens. Only the
+            // normal checker can grant write or rebind permission.
+            out.extend_from_slice(&tokens[start..c.i]);
         } else {
-            if rebind || annotated.is_some() {
+            if rebind || explicit_mut || annotated.is_some() {
                 return None;
             }
             if plan.field.is_none() && c.peek().is_some_and(|id| aliases.contains(id)) {

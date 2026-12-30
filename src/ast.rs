@@ -35,6 +35,7 @@ pub enum Type {
     /// First executable ADT profiles; their payloads use the checked module heap.
     /// Other generic instantiations reject without emitting an artifact.
     OptionInt,
+    OptionStr,
     ResultIntStr,
     /// Interned source-level Result<Ok,Err> instantiation in Program::generic_results.
     /// The normal checker preserves both type arguments and enforces nominal
@@ -65,6 +66,7 @@ impl Type {
             Type::Float => "float",
             Type::Str => "string",
             Type::OptionInt => "Option<int>",
+            Type::OptionStr => "Option<string>",
             Type::ResultIntStr => "Result<int,string>",
             Type::GenericResult(_) => "Result<T,E>",
             Type::ResultIntInt => "Result<int,int>",
@@ -353,6 +355,7 @@ pub struct Func {
 #[derive(Clone, Debug)]
 pub enum DefaultLiteral {
     Int(i64),
+    Str(String),
     None,
 }
 
@@ -370,6 +373,9 @@ pub struct Param {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindKind {
+    /// Explicit writable referent on a direct owner initializer.
+    ValMutOwner,
+    LetMutOwner,
     /// `val`
     Val,
     /// `const`: initializer must be a compile-time constant

@@ -51,7 +51,7 @@ pub enum Expr {
     Multiply(Box<Expr>, Box<Expr>),
     Negate(Box<Expr>),
 }
-// Internal guarded-i32 profile: one forward terminal branch, no public AST
+// Internal guarded-i32 profile: bounded forward terminal branches, no public AST
 // change or implicit conversion into the ordinary scalar compiler.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Compare {
@@ -70,8 +70,7 @@ pub(crate) enum Condition {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Guard {
-    pub condition: Condition,
-    pub yes: Expr,
+    pub arms: Vec<(Condition, Expr)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
@@ -990,23 +989,15 @@ impl Parser {
                 });
             }
         }
-        let expression = if self.guarded && self.word("do") {
-            self.require_word("do")?;
-            self.require_word("if")?;
-            let condition = self.condition_or()?;
-            self.require_word("then")?;
-            let yes = self.terminal_return()?;
-            let no = if self.word("else") {
-                self.require_word("else")?;
-                let no = self.terminal_return()?;
-                self.require_word("fi")?;
-                no
-            } else {
-                self.require_word("fi")?;
-                self.terminal_return()?
-            };
-            self.guard = Some(Guard { condition, yes });
-            no
+        let expression = if self.guarded && (self.word("do") || self.word("if")) {
+            self.guarded_chain(false)?
+        } else if self.guarded && self.peek() == Some(Kind::Return)
+            && self.tokens.get(self.cursor + 1).is_some_and(|t| t.text == "if")
+        {
+            self.expect(Kind::Return)?;
+            let value = self.guarded_chain(true)?;
+            self.expect(Kind::Semicolon)?;
+            value
         } else {
             self.terminal_return()?
         };
@@ -1212,6 +1203,50 @@ impl Parser {
         self.expect(Kind::Identifier)?;
         Ok(())
     }
+    // Only terminal values use the return edge. No continuation or local
+    // initializer can be skipped by lowering a value this way.
+    fn guarded_chain(&mut self, value: bool) -> Result<Expr, ParseError> {
+        let prefix = !value && self.word("do");
+        if prefix {
+            self.require_word("do")?;
+        }
+        self.require_word("if")?;
+        let mut arms = Vec::new();
+        loop {
+            if arms.len() == 17 {
+                return Err(self.ssa_error("guarded_i32_profile", "at most 16 elif arms"));
+            }
+            let condition = self.condition_or()?;
+            self.require_word(if prefix || value { "then" } else { "do" })?;
+            let yes = if value { self.expression()? } else { self.terminal_return()? };
+            arms.push((condition, yes));
+            if !self.word("elif") {
+                break;
+            }
+            self.require_word("elif")?;
+        }
+        let fallback = if value {
+            self.require_word("else")?;
+            let result = self.expression()?;
+            self.require_word("fi")?;
+            result
+        } else if self.word("else") {
+            let end = self.pos() + "else".len();
+            self.require_word("else")?;
+            if self.word("do") && !self.source[end..self.pos()].contains(['\n', '\r']) {
+                self.require_word("do")?;
+            }
+            let result = self.terminal_return()?;
+            self.require_word("fi")?;
+            result
+        } else {
+            self.require_word("fi")?;
+            self.terminal_return()?
+        };
+        self.guard = Some(Guard { arms });
+        Ok(fallback)
+    }
+
     fn terminal_return(&mut self) -> Result<Expr, ParseError> {
         self.expect(Kind::Return)?;
         let value = self.expression()?;
@@ -1524,3 +1559,7 @@ mod tests {
         assert_eq!(parsed.functions[0].expression, Expr::Integer(42));
     }
 }
+
+pub mod actor_receive;
+pub mod actor_application;
+pub mod checkpoint;

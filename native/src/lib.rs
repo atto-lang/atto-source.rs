@@ -3,9 +3,11 @@ pub mod cfg;
 mod checked_i32_admission;
 mod checked_i64_admission;
 pub mod codegen;
+pub mod durable_inbox;
 pub mod effects;
 pub mod flow;
 pub mod frontend;
+pub mod lifecycle;
 pub mod mir;
 pub mod profile;
 pub mod receive_admission_v1;
@@ -110,8 +112,12 @@ pub fn compile_checked_i64_elide_wrappers(source: &str) -> Result<(Vec<u8>, usiz
     Ok((codegen::emit_object_checked_i64(&module)?, count))
 }
 
-/// Compile the admitted scalar subset using the default managed-reference layout.
+/// Compile a scalar module or a closed one-message actor application.
+/// Actor objects link with runtime/one_message.rs.
 pub fn compile(source: &str) -> Result<Vec<u8>, String> {
+    if let Some(application) = frontend::actor_application::parse(source)? {
+        return application.object();
+    }
     compile_with_ref_layout(source, ref_layout::ManagedRefLayout::default())
 }
 

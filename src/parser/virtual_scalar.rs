@@ -244,8 +244,20 @@ fn snapshot(
     if let Ok(actual) = literal_type(value) {
         return if actual == expected { Ok(value.clone()) } else { Err(err(value.pos)) };
     }
-    if !safe_argument(value, arities, copies, 0) { return Err(err(value.pos)); }
-    let actual = operand_type(value, signatures, copies)?;
+    // An explicit transfer is a whole operand of a plan, never an
+    // arbitrary subtree. Keep the ownership node on the generated binding:
+    // the ordinary checker must see the move even for an unused plan.
+    // Reuse reads the scalar snapshot, never the original owner.
+    let actual = match &value.kind {
+        ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::Take, false, source) => {
+            let name = var(source)?;
+            copies.get(name).copied().ok_or_else(||err(source.pos))?
+        }
+        _ => {
+            if !safe_argument(value, arities, copies, 0) { return Err(err(value.pos)); }
+            operand_type(value, signatures, copies)?
+        }
+    };
     if actual != expected { return Err(err(value.pos)); }
     let name = format!("$atto_capture_{}", steps.len());
     steps.push(Stmt::Bind {

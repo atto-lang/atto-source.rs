@@ -111,6 +111,7 @@ pub mod parser;
 mod raw_pointer_slot;
 mod struct_value_guest;
 mod bounded_set_guest;
+mod bounded_sequence_guest;
 /// Immutable profile-aware canonical names visible without explicit imports.
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
@@ -1254,6 +1255,34 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // through identity-bearing class or structural shape lowering. Locate
     // top-level declaration headers using lexer tokens, not source text.
     let mut depth = 0usize;
+    let emit_struct = || {
+        let program = struct_value_guest::lower(original_tokens.clone())?;
+        let typed = check::check(&program)?;
+        actor_stack_bound::verify(&typed)?;
+        if typed.heap || typed.strings || !typed.actors.is_empty() {
+            return Err(Diagnostic::new(original_tokens[0].pos, "E_UNSUPPORTED",
+                "scalar struct lowering must not allocate a class, heap, string or actor"));
+        }
+        if javascript {
+            return js_scalar::emit(&typed).map(String::into_bytes);
+        }
+        if output != WasmOutput::Plain { return Err(output.unsupported()); }
+        let bytes = wasm::emit(&typed);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(original_tokens[0].pos, "E_OUTPUT_LIMIT",
+                "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    };
+    let word = |i: usize| match original_tokens.get(i).map(|t| &t.tok) {
+        Some(lexer::Tok::Ident(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let member = if word(1) == Some("pub") { 2 } else { 1 };
+    if word(0) == Some("define") && ((word(1) == Some("struct") && word(3) == Some("as"))
+        || (matches!(word(member), Some("constructor" | "mtd")) && word(member + 1) == Some("on"))) {
+        return emit_struct();
+    }
     let mut pending_struct = None;
     for (i, token) in original_tokens.iter().enumerate() {
         if depth == 0 && (matches!(original_tokens.get(i..i.saturating_add(5)),
@@ -1277,30 +1306,21 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     if let Some(start) = pending_struct.take() {
-                        if matches!(original_tokens.get(i+1).map(|t| &t.tok),
+                        if start == 0 || matches!(original_tokens.get(i+1).map(|t| &t.tok),
                             Some(lexer::Tok::Ident(w)) if w == "with") {
                             if start != 0 || !matches!(tokens.first().map(|t| &t.tok),
                                 Some(lexer::Tok::Ident(w)) if w == "type" || w == "define") {
                                 return Err(Diagnostic::new(original_tokens[start].pos, "E_UNSUPPORTED",
                                     "attached struct execution requires leading file-local declarations"));
                             }
-                            let program = struct_value_guest::lower(original_tokens.clone())?;
-                            let typed = check::check(&program)?;
-                            actor_stack_bound::verify(&typed)?;
-                            if typed.heap || typed.strings || !typed.actors.is_empty() {
-                                return Err(Diagnostic::new(original_tokens[start].pos, "E_UNSUPPORTED",
-                                    "scalar struct lowering must not allocate a class, heap, string or actor"));
-                            }
-                            if javascript {
-                                return js_scalar::emit(&typed).map(String::into_bytes);
-                            }
-                            if output != WasmOutput::Plain { return Err(output.unsupported()); }
-                            let bytes = wasm::emit(&typed);
-                            if bytes.len() > wasm::MAX_OUTPUT {
-                                return Err(Diagnostic::new(original_tokens[start].pos, "E_OUTPUT_LIMIT",
-                                    "generated module exceeds 1 MiB"));
-                            }
-                            return Ok(bytes);
+                            // The bounded Array layout grammar declares fields as
+                            // name: type. Leave those to its full checked parser
+                            // below, including the normal nominal preflight.
+                            let layout = start == 0 && word(0) == Some("define")
+                                && matches!(original_tokens.get(5).map(|t| &t.tok), Some(lexer::Tok::Colon))
+                                && original_tokens.windows(2).any(|w| matches!((&w[0].tok, &w[1].tok),
+                                    (lexer::Tok::Ident(name), lexer::Tok::Lt) if name == "Array"));
+                            if !layout { return emit_struct(); }
                         }
                     }
                 }
@@ -1633,12 +1653,17 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
-    if visibility.exports.is_empty() {
-        bounded_set_guest::lower(&mut program);
-        bounded_set_guest::lower_map(&mut program);
-    }
+    let queries = if visibility.exports.is_empty() {
+        bounded_sequence_guest::lower(&mut program);
+        bounded_set_guest::lower_queries(&mut program)
+    } else { None };
     if let Some(contract) = policy { contract.verify(&program)?; }
-    let typed = if let Some(expected)=&direct_expected {
+    let typed = if queries.is_some() {
+        let empty = crate::project_body_origin::Bodies::default();
+        let mut no_origin = None;
+        let (bodies, origin) = return_origin.unwrap_or((&empty, &mut no_origin));
+        check::check_with_return_origin_impl(&program, bodies, origin, direct_expected.as_deref(), queries)?
+    } else if let Some(expected)=&direct_expected {
         check::check_with_direct_declarations(&program,expected)?
     } else if let Some((bodies, origin)) = return_origin {
         check::check_with_return_origin(&program, bodies, origin)?

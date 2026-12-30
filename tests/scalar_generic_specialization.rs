@@ -88,3 +88,29 @@ fn inferred_slots_reject_conflicting_and_incomplete_witnesses() {
         assert_eq!(error.code,code,"{src}: {error}");
     }
 }
+
+#[test]
+fn scalar_defaults_and_named_calls_preserve_slot_identity() {
+    let source = "fnc first<A=int,B=A,C=B>(A x,B y,C z) -> A { return x; } pub fnc main(): int { return first<C=bool,A=int>(42,1,true); }";
+    let guest = compile(source).unwrap();
+    for args in ["int,int,bool", "int,C=bool", "B=int,A=int,C=bool", "C=bool", "A=_,C=_"] {
+        let equivalent = source.replace("C=bool,A=int", args);
+        assert_eq!(compile(&equivalent).unwrap(), guest, "{args}");
+    }
+    for args in ["A=int,int,bool", "int,A=int", "a=int", "C=bool,C=bool", "D=int", "A=bool", "B=bool,C=bool", "A=List<_>"] {
+        assert!(compile(&source.replace("C=bool,A=int", args)).is_err(), "{args}");
+    }
+    for declarations in ["A=A,B=int,C=bool", "A=B,B=int,C=bool", "A=Unknown,B=int,C=bool"] {
+        assert!(compile(&source.replace("A=int,B=A,C=B", declarations)).is_err(), "{declarations}");
+    }
+}
+
+#[test]
+fn default_is_distinct_from_explicit_inference_hole() {
+    let source = "fnc fixed<T=int>(): int { return 42; } pub fnc main(): int { return fixed(); }";
+    assert!(compile(source).is_ok());
+    assert_eq!(compile(&source.replace("fixed()", "fixed<T=_>()")).unwrap_err().code, "E_INFER");
+    let named = "fnc identity<T>(T value) -> T :: return value end pub fnc main(): int { return identity<T=_>(value: 42); }";
+    assert!(compile(named).is_ok());
+    assert!(compile(&named.replace("value:", "other:")).is_err());
+}

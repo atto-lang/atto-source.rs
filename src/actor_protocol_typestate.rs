@@ -634,10 +634,13 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
             }
             returned = true;
         }
-        if returned && word(t, i, "spawn") &&
+        // The recognized immutable binding below consumes its entire spawn.
+        // Reaching this token directly means no owner was recorded, even
+        // when every previous session has already completed.
+        if word(t, i, "spawn") &&
             matches!(at(t, i+1), Some(Tok::Ident(actor)) if index.actors.contains_key(actor)) {
             return Err(err(t, i, "E_PROTOCOL_CFG_UNSUPPORTED",
-                "protocol actor created after return in unreachable source"));
+                "protocol actor requires a standalone immutable awaited spawn binding"));
         }
         // val (reply[: ReplyType], next_handle) = await pending?;
         // Optional nominal ascription is checked against the transition
@@ -749,6 +752,11 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                 }
                 let constructor_end = group_end(t, i+6)?;
                 let arguments = check_payload(t, i+6, constructor_end, &ever_named)?;
+                if i == 0 || !(matches!(at(t, i-1), Some(Tok::LBrace | Tok::Semi | Tok::ColonColon))
+                    || word(t, i-1, "begin")) || at(t, constructor_end+1) != Some(&Tok::Semi) {
+                    return Err(err(t, i, "E_PROTOCOL_CFG_UNSUPPORTED",
+                        "protocol spawn must be a complete binding statement"));
+                }
                 let protocol = &index.protocols[contract];
                 let initial = protocol.scoped_state(&protocol.initial)?;
                 ever_named.insert(handle.clone());

@@ -38,7 +38,7 @@ jobs:
           test "$(git hash-object 'formal/bounded-queue-deferred-receipt-v1.md')" = 62983a2d1a0dcc72d8b46f3af8199b08e74fcff2
           test "$(git hash-object 'formal/CheckedAtomicCasRetryRank.smt2')" = f9e89e68e880e733286223dc9cef0bdce5be5107
           test "$(git hash-object 'formal/replay_checked_atomic_cas_rank.py')" = f5bc1017747f8e45f56643ff34c500ceba98143d
-          test "$(git hash-object 'docs/checked-atomic-cas-rank.md')" = 29067947a6571aa7d1f280fb93c7c5e768557e14
+          test "$(git hash-object 'docs/checked-atomic-cas-rank.md')" = 9c9effa7dfb8e73a7cf31084fb849a96c75a3f95
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
       - name: Verify bounded queue reference and four mutation counterexamples
         run: |

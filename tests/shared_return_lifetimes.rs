@@ -3,7 +3,7 @@ use atto_compiler::{compile, compile_with_loan_binding_census, loan_binding_cens
 const CLASS: &str = "define class Item as pub let int value = 21; end";
 const VIEW: &str = "fnc view<lt! a>(Borrow<Item, lt=a> x): Borrow<Item, lt=a> { return x; }";
 fn program(decl: &str, body: &str) -> String {
-    format!("{CLASS} {decl} pub fnc main(): int {{ let one = new Item(); {body} }}")
+    format!("{CLASS} {decl} pub fnc main(): int {{ let mut one = new Item(); {body} }}")
 }
 
 #[test]
@@ -22,7 +22,7 @@ fn valid_uncalled_identity_is_checked_then_erased() {
 fn equivalent_binders_and_elision_emit_the_same_checked_loan() {
     let body = "return view(one).value + one.value;";
     let reference = compile(&format!(
-        "{CLASS} pub fnc main(): int {{ let one = new Item(); val alias = borrow! one; return alias.value + one.value; }}"
+        "{CLASS} pub fnc main(): int {{ let mut one = new Item(); val alias = borrow! one; return alias.value + one.value; }}"
     ))
     .unwrap();
     for decl in [
@@ -43,7 +43,7 @@ fn equivalent_binders_and_elision_emit_the_same_checked_loan() {
 
 #[test]
 fn generic_and_concrete_returns_follow_the_declared_owner() {
-    let body = "let two = new Item(); two.value = 42; return select_input(one, two).value;";
+    let body = "let mut two = new Item(); two.value = 42; return select_input(one, two).value;";
     for (binders, ty) in [("lt! a, lt! b", "Item"), ("T, lt! a, lt! b", "T")] {
         let decl = format!("fnc select_input<{binders}>(Borrow<{ty}, lt=a> x, Borrow<{ty}, lt=b> y): Borrow<{ty}, lt=b> {{ return y; }}");
         let (_, loans) = compile_with_loan_binding_census(&program(&decl, body)).unwrap();

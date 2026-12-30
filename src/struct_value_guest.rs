@@ -186,7 +186,6 @@ fn layout_for(owner: usize, decls: &[StructWithTarget], names: &[(String, Pos)],
         } else {
             let child = nominal_owner(*ty, names, decls, d.pos)?;
             let leaves = layout_for(child, decls, names, visiting, cache)?;
-            if leaves.is_empty() { return Err(denied(d.pos, "empty nested nominal value is outside this profile")); }
             for (name, leaf) in leaves {
                 plan.push((format!("{field}.{name}"), leaf));
             }
@@ -251,19 +250,24 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                 if matches!(p.ty, Type::Int | Type::Bool) { flat_params.push(p.clone()); }
                 else {
                     let child = nominal_owner(p.ty, names, source, p.pos)?;
-                    if plans[child].is_empty() { return Err(denied(p.pos, "empty nested parameter")); }
                     for (leaf, ty) in &plans[child] {
                         flat_params.push(Param { omittable: false, none_default: None, omission_default: None, name: format!("{}.{leaf}", p.name), ty: *ty, mutable: false, pos: p.pos });
                     }
                 }
                 if flat_params.len() > MAX_PARAMS { return Err(denied(p.pos, "nested constructor scalar parameter budget exceeded")); }
             }
+            // A fieldless product has no scalar leaves. Check whole-field
+            // assignment before flattening so its initialization cannot vanish.
+            let mut assigned = BTreeSet::new();
             let mut body = Vec::new();
             for stmt in &ctor.body {
                 let Stmt::FieldAssign { target, field, value, pos } = stmt else {
                     return Err(denied(ctor.pos, "nested constructor requires straight-line whole-field initialization"));
                 };
                 if !matches!(&target.kind, ExprKind::SelfRef) { return Err(denied(*pos, "nested constructor must initialize whole fields")); }
+                if !assigned.insert(field) {
+                    return Err(Diagnostic::new(*pos, "E_STRUCT_INIT", "duplicate whole-field initialization"));
+                }
                 let (_, ty) = original.fields.iter().find(|(n, _)| n == field)
                     .ok_or_else(|| Diagnostic::new(*pos, "E_STRUCT_INIT", "unknown struct field"))?;
                 if matches!(ty, Type::Int | Type::Bool) {
@@ -280,6 +284,9 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                             value: variable(&format!("{param}.{leaf}"), value.pos), pos: *pos });
                     }
                 }
+            }
+            if assigned.len() != original.fields.len() {
+                return Err(Diagnostic::new(ctor.pos, "E_STRUCT_INIT", "missing whole-field initialization"));
             }
             Parser::prove_struct_constructor(&d.fields, &flat_params, &body, ctor.pos)?;
             ctor.params = flat_params;
@@ -377,6 +384,19 @@ impl MainLower<'_> {
             ExprKind::Int(n) => ExprKind::Int(*n),
             ExprKind::Bool(b) => ExprKind::Bool(*b),
             ExprKind::Var(n) if self.scalars.contains_key(n) => ExprKind::Var(n.clone()),
+            ExprKind::Member(_, _) => {
+                let (root, field) = projection(e)
+                    .ok_or_else(|| denied(pos, "invalid scalar projection"))?;
+                let ExprKind::Var(local) = &root.kind else {
+                    return Err(denied(pos, "field read requires a named local struct"));
+                };
+                let value = self.values.get(local).ok_or_else(||
+                    Diagnostic::new(pos, "E_TYPE", "unknown struct receiver"))?;
+                let slot = self.decls[value.owner].fields.iter().position(|(n, _)| n == &field)
+                    .and_then(|i| value.fields.get(i))
+                    .ok_or_else(|| Diagnostic::new(pos, "E_TYPE", "unknown scalar field"))?;
+                ExprKind::Var(slot.clone())
+            }
             ExprKind::Unary(op, a) => ExprKind::Unary(*op, Box::new(self.expr(a)?)),
             ExprKind::Binary(op, a, b) => ExprKind::Binary(*op, Box::new(self.expr(a)?),
                 Box::new(self.expr(b)?)),
@@ -415,8 +435,19 @@ impl MainLower<'_> {
         let writable = self.writable_bindings.contains(&pos);
         // Select by original nominal identities before expanding any scalar slots.
         let original = &self.source_decls[owner];
+        let mut slots = crate::parser::supplied_slots(args,
+            original.constructors.iter().map(|(_, c)| c.params.as_slice()), pos)?;
         let mut actual = Vec::new();
         for arg in args {
+            let arg = crate::parser::supplied_value(arg);
+            if let ExprKind::Call(callee, items) = &arg.kind {
+                if let Some(n) = callee.strip_prefix(crate::parser::STRUCT_SHAPE_PREFIX) {
+                    let child = self.source_decls.iter().position(|d| d.name == n)
+                        .ok_or_else(|| Diagnostic::new(arg.pos, "E_TYPE", "unknown shape argument owner"))?;
+                    actual.push((Some(child), None, self.shape_leaves(child, items, arg.pos)?));
+                    continue;
+                }
+            }
             if let ExprKind::Var(n) = &arg.kind {
                 if let Some(v) = self.values.get(n) {
                     actual.push((Some(v.owner), None, v.fields.iter().map(|f| variable(f, arg.pos)).collect::<Vec<_>>()));
@@ -428,23 +459,46 @@ impl MainLower<'_> {
             actual.push((None, Some(ty), vec![e]));
         }
         let mut candidates = Vec::new();
+        let mut same_arity = false;
         for (i, (_, c)) in original.constructors.iter().enumerate() {
-            if c.params.len() != actual.len() { continue; }
+            let defaults = &original.constructor_defaults[i];
+            if slots.iter().any(|&slot| slot >= c.params.len()) { continue; }
+            let missing: Vec<_> = (0..c.params.len()).filter(|slot| !slots.contains(slot)).collect();
+            if missing.iter().any(|slot| !defaults.contains_key(slot)) { continue; }
+            same_arity = true;
             let mut compatible = true;
-            for (p, (owner, ty, _)) in c.params.iter().zip(&actual) {
+            for (&slot, (owner, ty, _)) in slots.iter().zip(&actual) {
+                let p = &c.params[slot];
                 compatible &= match p.ty {
                     Type::Named(_) => *owner == Some(nominal_owner(p.ty, self.type_names, self.source_decls, p.pos)?),
                     _ => owner.is_none() && *ty == Some(p.ty),
                 };
             }
-            if compatible { candidates.push(i); }
+            if compatible { candidates.push((i, missing)); }
         }
-        let [selected] = candidates.as_slice() else {
-            let same_arity = original.constructors.iter().any(|(_, c)| c.params.len() == args.len());
-            return Err(Diagnostic::new(pos, if same_arity { "E_TYPE" } else { "E_ARITY" }, "no unique matching nominal constructor signature"));
-        };
-        let ctor = &decl.constructors[*selected].1;
-        let lowered: Vec<_> = actual.into_iter().flat_map(|(_, _, leaves)| leaves).collect();
+        if candidates.iter().any(|(_, missing)| missing.is_empty()) {
+            candidates.retain(|(_, missing)| missing.is_empty());
+        }
+        if candidates.len() > 1 {
+            return Err(Diagnostic::new(pos,"E_AMBIGUOUS","ambiguous overload"));
+        }
+        let (selected, missing) = candidates.pop().ok_or_else(||
+            Diagnostic::new(pos, if same_arity { "E_TYPE" } else { "E_ARITY" },
+                if same_arity { "constructor argument type mismatch" } else { "missing argument or invalid constructor arity" }))?;
+        for slot in missing {
+            slots.push(slot);
+            actual.push((None, None, vec![original.constructor_defaults[selected][&slot].clone()]));
+        }
+        let ctor = &decl.constructors[selected].1;
+        // Resolve original nominal slots before flattening, then preserve the
+        // lexical order of whole products and their internal scalar leaves.
+        let mut widths = vec![0; slots.len()];
+        for (&slot, (_, _, leaves)) in slots.iter().zip(&actual) { widths[slot] = leaves.len(); }
+        let mut lowered = Vec::new();
+        for (slot, (_, _, leaves)) in slots.into_iter().zip(actual) {
+            let offset = widths[..slot].iter().sum::<usize>();
+            lowered.extend((offset..).zip(leaves));
+        }
         if lowered.len() != ctor.params.len() { return Err(denied(pos, "invalid flattened constructor argument plan")); }
         charge_expansion(&mut self.expansion_nodes, body_cost(&ctor.body)
             .saturating_add(4 * (decl.fields.len() + lowered.len())), pos)?;
@@ -458,7 +512,8 @@ impl MainLower<'_> {
         // Every argument is evaluated exactly once, in source order, before
         // any constructor field initializer. Ordinary typed checker checks
         // all conversions and the checked arithmetic/trap semantics.
-        for (i, (param, arg)) in ctor.params.iter().zip(lowered).enumerate() {
+        for (i, arg) in lowered {
+            let param = &ctor.params[i];
             let local = internal("arg", id, i);
             let at = arg.pos;
             out.push(binding(local.clone(), param.ty, arg, at));
@@ -514,8 +569,66 @@ impl MainLower<'_> {
         Ok(())
     }
 
-    fn validate_value_binding(&self, owner: usize, ty: Option<Type>, kind: BindKind, pos: Pos) -> R<()> {
-        if kind == BindKind::Const {
+    fn shape_leaves(&self, owner: usize, args: &[Expr], pos: Pos) -> R<Vec<Expr>> {
+        let decl = &self.source_decls[owner];
+        if args.len() != decl.fields.len() {
+            return Err(Diagnostic::new(pos, "E_ARITY", "positional field count mismatch"));
+        }
+        let mut leaves = Vec::with_capacity(self.decls[owner].fields.len());
+        for ((_, ty), arg) in decl.fields.iter().zip(args) {
+            if matches!(ty, Type::Named(_)) {
+                let child = nominal_owner(*ty, self.type_names, self.source_decls, arg.pos)?;
+                let mismatch = || Diagnostic::new(arg.pos, "E_TYPE", "positional field requires exact nominal owner");
+                match &arg.kind {
+                    ExprKind::Var(local) => {
+                        let value = self.values.get(local).filter(|v| v.owner == child).ok_or_else(mismatch)?;
+                        leaves.extend(value.fields.iter().map(|slot| variable(slot, arg.pos)));
+                    }
+                    ExprKind::Call(callee, fields) if callee.strip_prefix(crate::parser::STRUCT_SHAPE_PREFIX)
+                        == Some(self.source_decls[child].name.as_str()) => {
+                        leaves.extend(self.shape_leaves(child, fields, arg.pos)?);
+                    }
+                    _ => return Err(mismatch()),
+                }
+                continue;
+            }
+            let expr = self.expr(arg)?;
+            if self.scalar_type(&expr)? != *ty {
+                return Err(Diagnostic::new(arg.pos, "E_TYPE", "positional field type mismatch"));
+            }
+            leaves.push(expr);
+        }
+        if leaves.len() != self.decls[owner].fields.len() {
+            return Err(denied(pos, "inconsistent positional layout"));
+        }
+        Ok(leaves)
+    }
+
+    fn shape(&mut self, owner: usize, name: &str, args: &[Expr], pos: Pos, out: &mut Vec<Stmt>) -> R<()> {
+        let leaves = self.shape_leaves(owner, args, pos)?;
+        charge_expansion(&mut self.expansion_nodes, 4 * leaves.len(), pos)?;
+        let writable = self.writable_bindings.contains(&pos);
+        let mut fields = Vec::new();
+        for (i, (expr, (_, ty))) in leaves.into_iter().zip(&self.decls[owner].fields).enumerate() {
+            let slot = internal("shape", self.next, i);
+            let at = expr.pos;
+            out.push(field_binding(slot.clone(), *ty, expr, at, writable));
+            fields.push(slot);
+        }
+        self.next += 1;
+        self.values.insert(name.to_owned(), LocalValue { owner, fields, writable });
+        Ok(())
+    }
+
+    fn register_fields(&mut self, name: &str) {
+        let value = &self.values[name];
+        for (slot, (_, ty)) in value.fields.iter().zip(&self.decls[value.owner].fields) {
+            self.scalars.insert(slot.clone(), *ty);
+        }
+    }
+
+    fn validate_value_binding(&self, owner: usize, ty: Option<Type>, kind: BindKind, pos: Pos, explicit: bool) -> R<()> {
+        if kind == BindKind::Const && !explicit {
             return Err(denied(pos, "runtime struct value is not a compile-time const"));
         }
         if let Some(t) = ty {
@@ -603,10 +716,17 @@ impl MainLower<'_> {
                     if self.decls.iter().any(|decl| &decl.name == name) || !self.names.insert(name.clone()) {
                         return Err(Diagnostic::new(*pos, "E_DUPLICATE", "duplicate local or nominal owner shadow"));
                     }
-                    if let ExprKind::Call(owner, args) = &init.kind {
-                        if let Some(owner) = self.decls.iter().position(|decl| &decl.name == owner) {
-                            self.validate_value_binding(owner, *ty, *kind, *pos)?;
-                            self.construct(owner, name, args, *pos, &mut out)?;
+                    if let ExprKind::Call(callee, args) = &init.kind {
+                        let shape = callee.strip_prefix(crate::parser::STRUCT_SHAPE_PREFIX);
+                        let explicit = shape.or_else(|| callee.strip_prefix(crate::parser::STRUCT_MAKE_PREFIX));
+                        if let Some(owner) = self.decls.iter().position(|decl| decl.name == explicit.unwrap_or(callee)) {
+                            self.validate_value_binding(owner, *ty, *kind, *pos, explicit.is_some())?;
+                            if shape.is_some() {
+                                self.shape(owner, name, args, *pos, &mut out)?;
+                            } else {
+                                self.construct(owner, name, args, *pos, &mut out)?;
+                            }
+                            self.register_fields(name);
                             continue;
                         }
                     }
@@ -619,8 +739,9 @@ impl MainLower<'_> {
                         _ => None,
                     };
                     if let Some(source) = copy_source {
-                        self.validate_value_binding(self.values[source].owner, *ty, *kind, *pos)?;
+                        self.validate_value_binding(self.values[source].owner, *ty, *kind, *pos, true)?;
                         self.copy_value(name, source, *pos, &mut out)?;
+                        self.register_fields(name);
                         continue;
                     }
                     if ty.is_some_and(|t| !matches!(t, Type::Int | Type::Bool)) {
@@ -673,7 +794,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
     let mut proofs = BTreeSet::new();
     for (owner, decl) in decls.iter().enumerate() {
         if decl.methods.len().saturating_add(lowered.len()) > 64 || decl.fields.len() > MAX_PARAMS
-            || decl.constructors.is_empty() || decl.constructors.iter().any(|(_, c)| c.params.iter().any(|p| p.mutable)) {
+            || decl.constructors.iter().any(|(_, c)| c.params.iter().any(|p| p.mutable)) {
             return Err(denied(decl.pos, "scalar struct guest declaration exceeds bounded profile or has mutable constructor parameters"));
         }
         for (method_index, m) in decl.methods.iter().enumerate() {

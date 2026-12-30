@@ -1,9 +1,9 @@
-//! Same-directory publication for linked guest Wasm. Trusted output parent;
+//! Same-directory publication for guest Wasm and generated JavaScript. Trusted output parent;
 //! not a hostile-directory sandbox or a multi-output transaction. Adapted from
 //! the existing native CLI publication helper (legacy PR #65).
 use std::{fs, io::{Read, Write}, path::Path};
 
-fn canonical_destination(path: &str) -> Result<std::path::PathBuf, String> {
+fn canonical_destination(path: &str, javascript: bool) -> Result<std::path::PathBuf, String> {
     let destination = Path::new(path);
     let parent = destination
         .parent()
@@ -21,6 +21,8 @@ fn canonical_destination(path: &str) -> Result<std::path::PathBuf, String> {
             Err("refusing symlinked compiler output".into())
         }
         Ok(metadata) if !metadata.is_file() => Err("compiler output must be a regular file".into()),
+        // Never guess whether an existing JS file belongs to the compiler.
+        Ok(_) if javascript => Err("refusing to replace existing JavaScript output".into()),
         Ok(_) => {
             // Only replace a previous version-1 Wasm artifact, never source,
             // a lockfile, a diagnostic receipt or another arbitrary file.
@@ -44,7 +46,18 @@ pub(super) fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     if !bytes.starts_with(b"\0asm\x01\0\0\0") {
         return Err("invalid generated Wasm header".into());
     }
-    let destination = canonical_destination(path)?;
+    publish(path, bytes, false)
+}
+
+pub(super) fn publish_js(path: &str, bytes: &[u8]) -> Result<(), String> {
+    if !bytes.starts_with(b"export function instantiate(atto={}){\n") {
+        return Err("invalid generated JavaScript header".into());
+    }
+    publish(path, bytes, true)
+}
+
+fn publish(path: &str, bytes: &[u8], javascript: bool) -> Result<(), String> {
+    let destination = canonical_destination(path, javascript)?;
     let parent = destination.parent().ok_or("output requires a parent")?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -70,10 +83,16 @@ pub(super) fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
             drop(file);
             // Recheck for a clear diagnostic. rename() replaces the final
             // directory entry without following its symlink in any case.
-            if canonical_destination(path)? != destination {
+            if canonical_destination(path, javascript)? != destination {
                 return Err("output parent changed during publication".into());
             }
-            fs::rename(&temporary, &destination).map_err(|e| e.to_string())
+            if javascript {
+                // Atomically install only if the output is still absent.
+                fs::hard_link(&temporary, &destination).map_err(|e| e.to_string())?;
+                fs::remove_file(&temporary).map_err(|e| e.to_string())
+            } else {
+                fs::rename(&temporary, &destination).map_err(|e| e.to_string())
+            }
         })();
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
