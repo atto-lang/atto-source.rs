@@ -397,6 +397,7 @@ struct TypeFirstField {
 /// Keep result inference and body-style markers explicit instead of an
 /// eight-tuple that can be destructured in the wrong order.
 struct CallableHeader {
+    mutable_self: bool,
     name: String,
     pos: Pos,
     params: Vec<Param>,
@@ -1533,7 +1534,7 @@ impl Parser {
             }
             out.constructors.push((public, Constructor { pos, params, body }));
         } else if self.eat_word("mtd") {
-            let CallableHeader { name, pos, params, ret, infer, return_first, colon_type, arrow_type } =
+            let CallableHeader { name, pos, params, ret, infer, return_first, colon_type, arrow_type, .. } =
                 self.parse_named_callable_header("a method name", false)?;
             if !(return_first || colon_type || arrow_type) || infer {
                 return Err(Diagnostic::new(pos, "E_SYNTAX",
@@ -1549,7 +1550,7 @@ impl Parser {
             if mutable_receiver {
                 out.mutable_methods.push(out.methods.len());
             }
-            out.methods.push(Method { name, pos, public, is_static: false, override_member: false, params, ret, body });
+            out.methods.push(Method { mutable_self: false, name, pos, public, is_static: false, override_member: false, params, ret, body });
         } else {
             return Err(self.expected("an attached constructor or mtd"));
         }
@@ -1612,7 +1613,7 @@ impl Parser {
                 return Err(Diagnostic::new(mpos, "E_DUPLICATE",
                     format!("duplicate member '{method_name}' with arity {} in '{name}'", params.len())));
             }
-            methods.push(Method { name: method_name, pos: mpos, public: true,
+            methods.push(Method { mutable_self: false, name: method_name, pos: mpos, public: true,
                 is_static: false, override_member: false, params, ret, body });
         }
         Ok(ContractDecl { name, pos, public, interface, methods })
@@ -2354,6 +2355,7 @@ impl Parser {
             return Err(unsupported(self.pos(), "generic named callables"));
         }
         self.expect(Tok::LParen, "'('")?;
+        let mut mutable_self = false;
         // A leading *standalone* self is the preexisting implicit readonly
         // instance receiver, never an additional caller-visible value slot.
         // Keep the value formal `self peer` separate: the second identifier
@@ -2372,8 +2374,14 @@ impl Parser {
         } else if what == "a method name" && self.is_word("mut")
             && self.word_at(1) == Some("self")
         {
-            // The current Method AST has no checked receiver-mutation proof.
-            return Err(unsupported(self.pos(), "mutable inline self receiver needs ownership proof"));
+            if !allow_inline_self {
+                return Err(unsupported(self.pos(), "mutable receiver outside an instance method"));
+            }
+            self.advance();
+            self.advance();
+            self.expect(Tok::RParen, "')' after mut self")?;
+            self.expect(Tok::LParen, "method arguments after (mut self)")?;
+            mutable_self = true;
         }
         let params = self.parse_params(what == "a function name")?;
         if what == "a method name" && *self.peek() == Tok::LParen {
@@ -2391,6 +2399,7 @@ impl Parser {
             self.parse_return_spec(&params)?
         };
         Ok(CallableHeader {
+            mutable_self,
             name, pos, params, ret, infer, arrow_type, colon_type, return_first: return_first || angle_type,
         })
     }
@@ -2398,7 +2407,7 @@ impl Parser {
     /// Method head after `mtd`/`fnc`/legacy `method`/`static fnc` keywords.
     fn parse_method(&mut self, public: bool, is_static: bool, override_member: bool) -> R<Method> {
         let CallableHeader {
-            name, pos, params, ret, infer, arrow_type, colon_type, return_first,
+            name, pos, params, ret, infer, arrow_type, colon_type, return_first, mutable_self,
         } = self.parse_named_callable_header("a method name", !is_static)?;
         // For an explicit inferred result, the comma/end body still has a
         // checked tail return, never a silently discarded terminal expression.
@@ -2406,6 +2415,7 @@ impl Parser {
             if infer { Type::Int } else { ret })?;
         let ret = if infer { self.infer_callable_return(&body, &params)? } else { ret };
         Ok(Method {
+            mutable_self,
             name,
             pos,
             public,
@@ -2699,7 +2709,7 @@ impl Parser {
             false
         };
         let CallableHeader {
-            name, pos, params, ret, infer, arrow_type, colon_type, return_first,
+            name, pos, params, ret, infer, arrow_type, colon_type, return_first, ..
         } = self.parse_named_callable_header("a function name", false)?;
         // Record literal scalar or explicit infer name-first clauses, never
         // aliases, typeof or prefix forms. Inference is not a missing clause.
