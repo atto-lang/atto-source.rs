@@ -38,3 +38,18 @@ for mode in true false; do
             dev.oreslang.runtime.ScheduledRelay "$work/librelay.so" "$size" "$mode"
     done
 done
+
+# Set ATTOC to a compiler built from this branch for the compiled guest checks.
+if [[ -n ${ATTOC:-} ]]; then
+    "$ATTOC" "$here/../fixtures/actor-mail/relay.atto" -o "$work/relay.wasm"
+    rustc --edition=2021 -O "$here/host.rs" -o "$work/host"
+    "${compile[@]}" -cp "$cp" "$here/WasmRelay.java"
+    for mode in true false; do
+        for stop in -1 0 1 2; do
+            timeout 60 java --enable-preview -cp "$cp" dev.oreslang.runtime.WasmRelay \
+                "$work/host" "$here/guest.mjs" "$work/relay.wasm" "$mode" "$stop"
+        done
+    done
+else
+    echo "SKIP compiled Wasm relay (ATTOC unset)" >&2
+fi

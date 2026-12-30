@@ -80,6 +80,7 @@ for(let id=0;id<3;id++){
   retire(actors[id]);
   actors[id]=null;
   if (id===2) invoke('finish',id,0,0);
+  if (process.argv[3]==='--scheduled') invoke('retired',id,0,0);
   assert.equal(request('forward',id,0,N),-1n);
   assert.equal(request('byte',id,0,0),-1n);
 }

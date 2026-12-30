@@ -61,11 +61,29 @@ impl Delivery {
         }
     }
 }
+// The external driver holds admission until the Wasm instance has retired.
+fn barrier(event: &str, reply: &str, id: usize) -> bool {
+    println!("{event} {id}");
+    std::io::stdout().flush().unwrap();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    if event == "ready" && line == format!("stop {id}\n") {
+        return false;
+    }
+    assert_eq!(line, format!("{reply} {id}\n"));
+    true
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
+    let guest = args.next().unwrap();
+    let wasm = args.next().unwrap();
+    let scheduled = args.next().as_deref() == Some("--scheduled");
+    let mut admitted = None;
     let mut child = Command::new("node")
-        .arg(args.next().unwrap())
-        .arg(args.next().unwrap())
+        .arg(guest)
+        .arg(wasm)
+        .args(scheduled.then_some("--scheduled"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -89,7 +107,15 @@ fn main() {
         let seq = words.next().unwrap().parse::<i64>().unwrap();
         let arg = words.next().unwrap().parse::<i64>().unwrap();
         assert!(words.next().is_none());
+        let mut stopped = false;
         let result = (|| -> Option<i64> {
+            if scheduled && op == "retired" && admitted == Some(id) && seq == 0 && arg == 0
+                && active.is_none() && (next == id + 1 || (id == 2 && complete))
+            {
+                assert!(barrier("done", "release", id));
+                admitted = None;
+                return Some(0);
+            }
             if complete || seq != 0 || id >= 3 {
                 return None;
             }
@@ -119,6 +145,14 @@ fn main() {
                 return Some(1);
             }
             if op == "accept" && length > 0 && id == next && active.is_none() && boxes[id].queued_bytes() == length {
+                if scheduled {
+                    if admitted.is_some() { return None; }
+                    if !barrier("ready", "run", id) {
+                        stopped = true;
+                        return None;
+                    }
+                    admitted = Some(id);
+                }
                 let arena = arenas[id].as_mut()?;
                 let key = boxes[id].accept(arena).ok()??;
                 let delivery = Delivery {
@@ -161,6 +195,20 @@ fn main() {
                 _ => None,
             }
         })();
+        if stopped {
+            // The driver cancelled the suspended receive before acceptance.
+            // Shut down this incarnation with the payload still in escrow.
+            assert_eq!(FREES.load(SeqCst), 0);
+            boxes[id].close();
+            assert!(matches!(boxes[id].accept(arenas[id].as_mut().unwrap()),
+                Err(actor_arena::transfer::Error::Closed)));
+            assert!(boxes.iter().all(|m| m.queued_bytes() == 0 && m.queued_messages() == 0));
+            assert_eq!(FREES.load(SeqCst), 1);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            println!("stopped {id}");
+            return;
+        }
         writeln!(pipe, "{}", result.unwrap_or(-1)).unwrap();
         pipe.flush().unwrap();
     }
@@ -173,7 +221,7 @@ fn main() {
         println!("denied before payload allocation");
         return;
     }
-    assert!(complete && transformed && active.is_none());
+    assert!(complete && transformed && active.is_none() && admitted.is_none());
     let traffic = ALLOCATED.load(SeqCst) - start - length;
     assert!(traffic < 1024 * 1024);
     assert_eq!(FREES.load(SeqCst), 1);
