@@ -158,7 +158,15 @@ fn simple(ir: &Ir) -> bool {
     matches!(ir, Ir::Const(_) | Ir::Local(_))
 }
 
+pub(crate) fn reject_unlowered_policy(prog: &Program) -> R<()> {
+    if let Some(policy) = prog.objects.iter().find_map(|o| o.policy) {
+        return Err(unsupported(policy.pos, "supervisor policy execution"));
+    }
+    Ok(())
+}
+
 pub fn check(prog: &Program, prelude: &Program) -> R<Module> {
+    reject_unlowered_policy(prog)?;
     let mut c = Checker {
         prog,
         prelude,
@@ -1335,6 +1343,7 @@ impl Checker<'_> {
     fn expr(&mut self, e: &Expr, want: Option<&Ty>) -> R<(Ir, Ty)> {
         let pos = e.pos;
         match &e.kind {
+            Ex::ChildRestart(_) => Err(unsupported(pos, "child restart policy execution")),
             Ex::Int(Some(v)) => Ok((Ir::Const(*v as i64), Ty::Int)),
             Ex::Duration(ms) => Ok((Ir::Const(i64::try_from(*ms).map_err(|_| err(pos, "E_INTEGER_RANGE", "duration literal out of range"))?), Ty::Duration)),
             Ex::Int(None) => Err(err(pos, "E_INTEGER_RANGE", "integer literal does not fit in a signed 64-bit int")),

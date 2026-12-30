@@ -23,6 +23,7 @@ pub enum Tok {
     Str(String),
     /// A value-only pipe template. Never a quoted import path or metadata literal.
     PipeStr(String),
+    SupervisorSymbol(String),
     LParen,
     RParen,
     LBrace,
@@ -590,6 +591,16 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
                     "E_UNSUPPORTED",
                     "template strings are not supported by the browser compiler yet",
                 ))
+            }
+            ('#', Some(next)) if next.is_ascii_alphabetic()
+                && matches!(out.as_slice(), [.., Token { tok: Tok::Ident(key), .. },
+                    Token { tok: Tok::Colon, .. }] if key == "strategy" || key == "restart") => {
+                bump!();
+                let start = i;
+                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                    bump!();
+                }
+                (Tok::SupervisorSymbol(chars[start..i].iter().collect()), 0)
             }
             ('#', _) => {
                 return Err(Diagnostic::new(

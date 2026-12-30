@@ -184,7 +184,7 @@ impl Parser {
         };
         let (name, pos) = self.ident("a type name")?;
         self.expect_word("as")?;
-        let mut o = Object { kind, name, pos, fields: Vec::new(), receive: None, methods: Vec::new() };
+        let mut o = Object { kind, name, pos, fields: Vec::new(), policy: None, receive: None, methods: Vec::new() };
         loop {
             if self.eat_word("end") {
                 break;
@@ -194,6 +194,16 @@ impl Parser {
             }
             if o.fields.len() + o.methods.len() >= 256 {
                 return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many members"));
+            }
+            if self.is_word("policy") && (kind == ObjKind::Supervisor || *self.peek_at(1) == Tok::LBrace) {
+                if kind != ObjKind::Supervisor {
+                    return Err(self.expected("a supervisor declaration for policy{ ... }"));
+                }
+                if o.policy.is_some() {
+                    return Err(Diagnostic::new(self.pos(), "E_DUPLICATE", "duplicate supervisor policy"));
+                }
+                o.policy = Some(self.parse_policy()?);
+                continue;
             }
             if self.is_word("state") && *self.peek_at(1) == Tok::LBrace {
                 self.advance();
@@ -217,9 +227,68 @@ impl Parser {
                 o.fields.push(self.parse_field()?);
                 continue;
             }
-            o.methods.push(self.parse_func(true)?);
+            let async_hook = kind == ObjKind::Supervisor && self.is_word("async")
+                && self.word_at(1) == Some("on_start");
+            if async_hook {
+                self.advance();
+            }
+            let mut method = self.parse_func(true)?;
+            method.suspends |= async_hook;
+            o.methods.push(method);
         }
         Ok(o)
+    }
+
+    fn parse_policy(&mut self) -> R<SupervisorPolicy> {
+        let pos = self.advance().pos;
+        self.expect(Tok::LBrace, "policy{ ... }")?;
+        let (mut strategy, mut max_restarts, mut within_ms) = (None, None, None);
+        while *self.peek() != Tok::RBrace {
+            let (key, at) = self.ident("a policy field")?;
+            self.expect(Tok::Colon, "':'")?;
+            match key.as_str() {
+                "strategy" if strategy.is_none() => {
+                    let Tok::SupervisorSymbol(value) = self.peek() else {
+                        return Err(self.expected("a #strategy symbol"));
+                    };
+                    strategy = Some(match value.as_str() {
+                        "one_for_one" => RestartStrategy::OneForOne,
+                        "one_for_all" => RestartStrategy::OneForAll,
+                        "rest_for_one" => RestartStrategy::RestForOne,
+                        _ => return Err(self.expected("#one_for_one, #one_for_all or #rest_for_one")),
+                    });
+                    self.advance();
+                }
+                "max_restarts" if max_restarts.is_none() => {
+                    max_restarts = Some(self.policy_integer(0)?);
+                }
+                "within_ms" if within_ms.is_none() => {
+                    within_ms = Some(self.policy_integer(1)?);
+                }
+                "strategy" | "max_restarts" | "within_ms" => {
+                    return Err(Diagnostic::new(at, "E_DUPLICATE", format!("duplicate policy field '{key}'")));
+                }
+                _ => return Err(Diagnostic::new(at, "E_SYNTAX", format!("unknown policy field '{key}'"))),
+            }
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBrace, "'}'")?;
+        let (Some(strategy), Some(max_restarts), Some(within_ms)) = (strategy, max_restarts, within_ms) else {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "policy requires strategy, max_restarts and within_ms"));
+        };
+        Ok(SupervisorPolicy { pos, strategy, max_restarts, within_ms })
+    }
+
+    fn policy_integer(&mut self, min: u64) -> R<u64> {
+        match *self.peek() {
+            Tok::Int(Some(value)) if value >= min => {
+                self.advance();
+                Ok(value)
+            }
+            _ => Err(self.expected(&format!("an integer literal >= {min}"))),
+        }
     }
 
     fn parse_field(&mut self) -> R<Field> {
@@ -1033,7 +1102,18 @@ impl Parser {
                 } else {
                     None
                 };
-                args.push(Arg { name, value: self.parse_expr()? });
+                let value = if let (Some("restart"), Tok::SupervisorSymbol(symbol)) = (name.as_deref(), self.peek()) {
+                    let mode = match symbol.as_str() {
+                        "permanent" => ChildRestart::Permanent,
+                        "transient" => ChildRestart::Transient,
+                        "temporary" => ChildRestart::Temporary,
+                        _ => return Err(self.expected("#permanent, #transient or #temporary")),
+                    };
+                    Expr { kind: Ex::ChildRestart(mode), pos: self.advance().pos }
+                } else {
+                    self.parse_expr()?
+                };
+                args.push(Arg { name, value });
                 if args.len() > 32 {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many call arguments"));
                 }
