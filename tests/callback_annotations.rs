@@ -791,3 +791,165 @@ fn indirect_recursion_and_alias_escape_in_dynamic_body_are_rejected() {
     );
     reject(&src, "E_CALLBACK_PROFILE");
 }
+
+fn relay(outer: &str, inner: &str, body: &str) -> String {
+    format!("fnc relay({outer} Fnc<int,int> action, int value): int {{return apply(action::ref,value);}}
+    fnc apply({inner} Fnc<int,int> callback, int x): int {{ {body} }}
+    fnc twice(int n): int {{return n * 2;}}
+    pub fnc main(): int {{return relay(twice,21);}}")
+}
+
+#[test]
+fn forwarding_preserves_guest_and_invocation_identity() {
+    let s = relay("@once @noescape", "@once", "return callback(x);");
+    assert_eq!(
+        compile(&s).unwrap(),
+        compile(&single("@once", "return callback(x);")).unwrap()
+    );
+    run(&s, 42);
+    let chain = format!(
+        "fnc route(@optional Fnc<int,int> handle, int arg): int {{return relay(handle,arg);}} {}",
+        s.replace(
+            "return relay(twice,21);",
+            "val offset = 1; val adjust = |n| -> n + offset; return route(adjust::ref,41);"
+        )
+    );
+    run(&chain, 42);
+    reject(
+        &chain.replace("@once @noescape", "@many"),
+        "E_CALLBACK_ANNOTATION",
+    );
+    reject(
+        &s.replace("return callback(x);", "return callback(callback(x));"),
+        "E_CALLBACK_MAX",
+    );
+    reject(
+        &s.replace("return callback(x);", "return x;"),
+        "E_CALLBACK_MIN",
+    );
+}
+
+#[test]
+fn forwarding_checks_declared_intervals_in_the_correct_direction() {
+    let cases = [
+        ("@never", 0, 0),
+        ("@optional", 0, 1),
+        ("@once", 1, 1),
+        ("@many", 0, 99),
+        ("@some", 1, 99),
+        ("@exactly(2)", 2, 2),
+        ("@between(1,2)", 1, 2),
+    ];
+    for (outer, l, h) in cases {
+        for (inner, a, b) in cases {
+            let body = match a {
+                0 => "return x;",
+                1 => "return callback(x);",
+                _ => "return callback(callback(x));",
+            };
+            let src = relay(outer, inner, body);
+            if l <= a && b <= h {
+                compile(&src).unwrap_or_else(|e| panic!("{src} {e}"));
+            } else {
+                reject(&src, "E_CALLBACK_ANNOTATION");
+            }
+        }
+    }
+}
+
+#[test]
+fn forwarding_rejects_cycles_substitution_and_escape() {
+    let src = relay("@once", "@once", "return callback(x);");
+    for bad in [
+        src.replace("return callback(x);", "return relay(callback,x);"),
+        src.replace("apply(action::ref,value)", "relay(action,value)"),
+        src.replace("apply(action::ref,value)", "apply(twice,value)"),
+        src.replace("apply(action::ref,value)", "apply(action,value+1)"),
+        src.replace("return apply", "val seen = action(value); return apply"),
+        src.replace(
+            "return relay(twice,21);",
+            "val escaped = relay::ref; return relay(twice,21);",
+        ),
+        src.replace("int value", "int action"),
+        src.replace("fnc relay", "pub fnc relay"),
+        src.replace(
+            "return relay(twice,21);",
+            "val relay = 1; return relay(twice,21);",
+        ),
+        src.replace("action::ref", "action::arity"),
+    ] {
+        assert!(compile(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn forwarding_preserves_order_and_joint_outcomes_by_slot() {
+    let order="fnc relay(@once Fnc<int,int> first, @once @after(first) Fnc<int,int> second, int value): int {return pipeline(first,second::ref,value);}
+    fnc pipeline(@once @before(b) Fnc<int,int> a, @once Fnc<int,int> b, int x): int {return b(a(x));}
+    fnc plus(int n): int {return n+1;}
+    fnc twice(int n): int {return n*2;}
+    pub fnc main(): int {return relay(plus,twice,20);}";
+    run(order, 42);
+    reject(&order.replace("@before(b)", ""), "E_CALLBACK_ORDER");
+    reject(&order.replace("b(a(x))", "a(b(x))"), "E_CALLBACK_ORDER");
+    assert!(
+        compile(&order.replace("pipeline(first,second::ref", "pipeline(first,first::ref")).is_err()
+    );
+    reject(
+        &order.replace("plus,twice,20", "plus,plus::ref,20"),
+        "E_CALLBACK_PROFILE",
+    );
+    let group = order
+        .replace("@once @after(first)", "@optional")
+        .replace("@once @before(b)", "@optional")
+        .replace("@once", "@optional")
+        .replace("fnc relay", "@exactly_one_of(first,second) fnc relay")
+        .replace("fnc pipeline", "@exactly_one_of(b,a) fnc pipeline")
+        .replace("return b(a(x));", "if x < 1 {return a(x);} return b(x);");
+    run(&group, 40);
+    reject(
+        &group.replace("@exactly_one_of(b,a)", ""),
+        "E_CALLBACK_PROFILE",
+    );
+    reject(
+        &group.replace("return b(x);", "return b(a(x));"),
+        "E_CALLBACK_GROUP",
+    );
+}
+
+#[test]
+fn forwarded_loop_uses_original_bound_and_return_paths() {
+    let s=relay("@once","@once","val f = callback::ref; for (let i = 0; i < x; i++) { if i < 1 {return f(i);} } return callback(1);");
+    run(&s, 0);
+    run(&s.replace("twice,21", "twice,0"), 2);
+    reject(
+        &s.replace("return f(i);", "val y = f(i);"),
+        "E_CALLBACK_MAX",
+    );
+    reject(
+        &s.replace("return callback(1);", "return 1;"),
+        "E_CALLBACK_MIN",
+    );
+}
+
+#[test]
+fn forwarding_depth_and_disconnected_implementations_fail_closed() {
+    let mut src = relay("@once", "@once", "return callback(x);");
+    let mut previous = "relay".to_owned();
+    for n in 3..=9 {
+        let name = format!("wrapper_{n}");
+        src = src.replace(
+            &format!("return {previous}(twice,21);"),
+            &format!("return {name}(twice,21);"),
+        );
+        src=format!("fnc {name}(@once Fnc<int,int> action, int value): int {{return {previous}(action,value);}} {src}");
+        previous = name;
+        if n == 8 {
+            run(&src, 42);
+        }
+    }
+    reject(&src, "E_CALLBACK_PROFILE");
+    let disconnected = relay("@once", "@once", "return callback(x);")
+        .replace("apply(action::ref,value)", "action(value)");
+    reject(&disconnected, "E_CALLBACK_PROFILE");
+}
