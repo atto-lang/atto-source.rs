@@ -1,0 +1,61 @@
+; z3 verification/callbacks/forward.smt2
+; Expected: unsat unsat unsat unsat sat sat sat.
+; Model a synchronous, identity-preserving tail call. Each role has one
+; shared trace. Starts count even on a trap, minimums only on normal return.
+; Abstract contract composition, not a proof of parsing or lowering.
+(set-logic QF_LIA)
+(declare-const omin Int)
+(declare-const omax Int)
+(declare-const imin Int)
+(declare-const imax Int)
+(declare-const starts Int)
+(declare-const successes Int)
+(declare-const normal Bool)
+(assert (and (<= 0 omin omax) (<= 0 imin imax)
+             (<= 0 successes starts imax) (=> normal (<= imin successes))))
+(define-fun refines () Bool (and (<= omin imin) (<= imax omax)))
+(push)
+(assert refines)
+(assert (or (> starts omax) (and normal (< successes omin))))
+(check-sat)
+(pop)
+; The same rule composes through an intermediate helper.
+(declare-const mmin Int)
+(declare-const mmax Int)
+(push)
+(assert (and (<= omin mmin imin) (<= imax mmax omax) (not refines)))
+(check-sat)
+(pop)
+; A required order edge must be advertised on the same two parameter slots.
+(declare-const requireEdge Bool)
+(declare-const supplyEdge Bool)
+(declare-const earlierSuccesses Int)
+(assert (>= earlierSuccesses 0))
+(assert (=> (and supplyEdge (> starts 0)) (> earlierSuccesses 0)))
+(push)
+(assert (=> requireEdge supplyEdge))
+(assert (and requireEdge (> starts 0) (= earlierSuccesses 0)))
+(check-sat)
+(pop)
+; Reordering names in the declaration of a two-member outcome group
+; preserves its sum when the actual role mapping stays fixed.
+(declare-const other Int)
+(assert (>= other 0))
+(push)
+(assert (and normal (= (+ successes other) 1) (distinct (+ other successes) 1)))
+(check-sat)
+(pop)
+; Mutants: drop the lower check, drop the upper check on a failed exit,
+; then drop order preservation. Each must have a witness.
+(push)
+(assert (and normal (= omin 1) (= omax 1) (= successes 0) (<= imax omax)))
+(check-sat)
+(pop)
+(push)
+(assert (and (not normal) (= omax 1) (= starts 2) (= successes 1) (<= omin imin)))
+(check-sat)
+(pop)
+(push)
+(assert (and requireEdge (not supplyEdge) (> starts 0) (= earlierSuccesses 0)))
+(check-sat)
+(pop)
