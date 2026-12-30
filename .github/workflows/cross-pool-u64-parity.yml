@@ -1,0 +1,32 @@
+name: Rust cross-pool u64 parity
+on:
+  pull_request:
+    paths: ['verification/cross_pool_u64_parity.rs','.github/workflows/cross-pool-u64-parity.yml','src/multi_pool_reservation_ledger_v1.rs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head cross-pool corpus
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters src/multi_pool_reservation_ledger_v1.rs)" = daba2476d41e4848806ed8cbd4138e05161856d2
+          test "$(git hash-object --no-filters verification/cross_pool_u64_parity.rs)" = e6d154463b996fb21092a25a52027ba7bc0f31b7
+          rustc --version
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C overflow-checks=yes -C opt-level="$opt" verification/cross_pool_u64_parity.rs -o "$RUNNER_TEMP/parity"
+            "$RUNNER_TEMP/parity" | tee "$RUNNER_TEMP/parity-$opt.log"
+            grep -Fx 'RUST_CROSS_POOL_PASS cases=64000 accepted=10136 denied=53864 zero_admissions=3584' "$RUNNER_TEMP/parity-$opt.log"
+          done
+          git diff --exit-code HEAD --

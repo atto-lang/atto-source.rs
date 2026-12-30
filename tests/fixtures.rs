@@ -22,25 +22,52 @@ fn corpus(kind: &str) -> Vec<(String, String)> {
 fn positive_fixtures_compile_to_valid_looking_modules() {
     let c = corpus("pass");
     assert!(c.len() >= 25);
-    for (name, src) in c.iter().chain(corpus("panic").iter()) {
-        let bytes = atto_compiler::compile(src).unwrap_or_else(|d| panic!("{name}: {d}"));
-        assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0", "{name}");
-        assert_eq!(atto_compiler::compile(src).unwrap(), bytes, "{name}: deterministic");
+    let p = corpus("panic");
+    let mut failures = Vec::new();
+    for (name, src) in c.iter().chain(p.iter()) {
+        match atto_compiler::compile(src) {
+            Err(d) => failures.push(format!("{name}: {d}")),
+            Ok(bytes) => {
+                if !bytes.starts_with(b"\0asm\x01\0\0\0") {
+                    failures.push(format!("{name}: invalid Wasm header"));
+                }
+                match atto_compiler::compile(src) {
+                    Ok(second) if second == bytes => {}
+                    Ok(_) => failures.push(format!("{name}: nondeterministic output")),
+                    Err(d) => failures.push(format!("{name}: repeated compilation failed: {d}")),
+                }
+            }
+        }
     }
+    assert!(failures.is_empty(), "{} failures across {} positive/panic fixtures:\n{}", failures.len(), c.len() + p.len(), failures.join("\n"));
 }
 
 #[test]
 fn negative_fixtures_fail_closed_with_expected_code() {
     let c = corpus("fail");
     assert!(c.len() >= 25);
+    let total = c.len();
+    let mut failures = Vec::new();
     for (name, src) in c {
-        let want = header(&src, "expect-error").unwrap_or_else(|| panic!("{name}: no expect-error"));
-        let d = atto_compiler::compile(&src).expect_err(&name);
-        assert_eq!(d.code, want, "{name}: {d}");
-        if let Some(line) = header(&src, "expect-line") {
-            assert_eq!(d.pos.line.to_string(), line, "{name}");
+        let Some(want) = header(&src, "expect-error") else {
+            failures.push(format!("{name}: no expect-error"));
+            continue;
+        };
+        match atto_compiler::compile(&src) {
+            Ok(_) => failures.push(format!("{name}: accepted invalid source; expected {want}")),
+            Err(d) => {
+                if d.code != want {
+                    failures.push(format!("{name}: expected {want}, got {}: {d}", d.code));
+                }
+                if let Some(line) = header(&src, "expect-line") {
+                    if d.pos.line.to_string() != line {
+                        failures.push(format!("{name}: expected line {line}, got {}", d.pos.line));
+                    }
+                }
+            }
         }
     }
+    assert!(failures.is_empty(), "{} failures across {total} negative fixtures:\n{}", failures.len(), failures.join("\n"));
 }
 
 #[test]

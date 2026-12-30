@@ -1,0 +1,21 @@
+name: Default prelude unwind guest
+on:
+  pull_request:
+    paths: ['src/**','tests/default-prelude-unwind-guest.mjs','.github/workflows/default-prelude-unwind.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='%H %T'
+          cargo build --locked --bin attoc
+          node tests/default-prelude-unwind-guest.mjs

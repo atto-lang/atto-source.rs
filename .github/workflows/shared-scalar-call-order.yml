@@ -1,0 +1,35 @@
+name: Shared scalar call order wasm guests
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'frontend/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'fixtures/incremental-scalar-call-order-v1.json'
+      - 'tests/shared_scalar_call_order_guest.mjs'
+      - '.github/workflows/shared-scalar-call-order.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head real compiler and guest execution
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object fixtures/incremental-scalar-call-order-v1.json)" = "db5f2bdce2878ea7b1376b62cbb2b6ef930da61b"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          node --version
+          cargo build --locked --bin attoc
+          node tests/shared_scalar_call_order_guest.mjs wasm target/debug/attoc

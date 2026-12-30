@@ -1,0 +1,2 @@
+pub suspends fnc ready(): int { return 42; }
+pub fnc main(): int { return ready(); }

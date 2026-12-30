@@ -1,0 +1,35 @@
+name: Bounded scalar Array guest recovery
+on:
+  pull_request:
+    paths: ['src/**','tests/**','.github/workflows/bounded-scalar-array-recovery.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Qualify exact source with actual guest recovery
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 test --locked --test bounded_scalar_array_static --test bounded_scalar_array_dynamic --test bounded_scalar_array_recovery --test list_pattern_guest
+          cargo +1.85.1 build --locked --bin attoc
+          node tests/bounded-scalar-array-static.mjs
+          node tests/bounded-scalar-array-dynamic.mjs
+          node tests/bounded-scalar-array-recovery.mjs
+          node tests/sequence-index-capability-census.mjs
+          node tests/shared-sequence-write-recovery.mjs
+      - name: Verify unchanged source
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

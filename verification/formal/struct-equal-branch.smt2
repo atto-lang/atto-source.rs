@@ -1,0 +1,42 @@
+; Equal-state join used by the bounded constructor checker.
+; Each branch summary is assumed exact; no compiler refinement claim.
+(set-logic QF_BV)
+(declare-const entry (_ BitVec 64))
+(declare-const left (_ BitVec 64))
+(declare-const right (_ BitVec 64))
+(declare-const writes (_ BitVec 64))
+(define-fun subset ((a (_ BitVec 64)) (b (_ BitVec 64))) Bool (= (bvand a b) a))
+(define-fun zero () (_ BitVec 64) #x0000000000000000)
+(assert (and (subset entry left) (subset entry right)))
+; Equal-state admission preserves both definite and possible initialization.
+(push)
+(assert (= left right))
+(assert (or (distinct left (bvand left right)) (distinct left (bvor left right))))
+(check-sat)
+(pop)
+; A fresh write after an equal join cannot overwrite either predecessor.
+(push)
+(assert (= left right))
+(assert (= (bvand writes left) zero))
+(assert (distinct (bvand writes right) zero))
+(check-sat)
+(pop)
+; Missing else branch is the unchanged entry state.
+(push)
+(assert (= right entry))
+(assert (= left right))
+(assert (distinct left entry))
+(check-sat)
+(pop)
+; Dropping the equality check permits an invalid read on the other branch.
+(push)
+(assert (distinct left right))
+(assert (not (subset left right)))
+(check-sat)
+(pop)
+; Dropping equality also permits a duplicate write on the other branch.
+(push)
+(assert (= (bvand writes left) zero))
+(assert (distinct (bvand writes right) zero))
+(check-sat)
+(pop)

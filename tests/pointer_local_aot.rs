@@ -1,0 +1,181 @@
+//! Real native Rust compiler regressions for the bounded nonallocating local
+//! Pointer<int> profile. Wasm32 compiler and guest execution are tested by
+//! tests/conformance.mjs over the same pass fixture files.
+const RT: &str = r#"
+pub fnc main(): int {
+  let value: int = 42;
+  val Pointer<int> ptr = rt ref value;
+  val answer = rt deref ptr;
+  rt unref ptr;
+  return answer;
+}
+"#;
+const MIXED: &str = r#"
+pub fnc main(): int {
+  let value: int = 42;
+  val Pointer<int> ptr = rt ref value;
+  val answer = deref! ptr;
+  unref! ptr;
+  return answer;
+}
+"#;
+
+fn compile_ok(src: &str) -> Vec<u8> {
+    let bytes = atto_compiler::compile(src).unwrap_or_else(|e| panic!("{e}: {src}"));
+    assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
+    assert_eq!(bytes, atto_compiler::compile(src).unwrap());
+    bytes
+}
+fn reject(src: &str) {
+    let d = atto_compiler::compile(src).expect_err("unsafe Pointer<int> source emitted a guest");
+    assert!(d.code.starts_with("E_POINTER_"), "{d}");
+}
+#[test]
+fn both_exact_user_programs_compile_to_deterministic_equivalent_guest_wasm() {
+    let a = compile_ok(RT);
+    let b = compile_ok(MIXED);
+    assert_eq!(a, b, "aliases must produce byte-identical compiled guest modules");
+    let scalar = r#"pub fnc main(): int { let value: int = 42; val answer = value; return answer; }"#;
+    assert_eq!(a, compile_ok(scalar), "proven local pointer must lower to normal checked scalar ABI");
+}
+#[test]
+fn all_canonical_and_legacy_prefix_pairs_have_same_guest_effect() {
+    for reference in ["rt ref value", "ref! value", "ref!value"] {
+        for read in ["rt deref ptr", "deref! ptr", "deref!ptr"] {
+            for release in ["rt unref ptr", "unref! ptr", "unref!ptr"] {
+                let s = format!(r#"pub fnc main(): int {{
+                    let value: int = 42;
+                    val Pointer<int> ptr = {reference};
+                    val answer = {read};
+                    {release};
+                    return answer;
+                }}"#);
+                assert_eq!(compile_ok(&s), compile_ok(RT), "{reference}/{read}/{release}");
+            }
+        }
+    }
+}
+#[test]
+fn canonical_prl_001_and_prl_002_unmodified_source_compile_as_real_guests() {
+    // Source bytes are Git-blob-identical to atto-platform-conformance #30.
+    // These files have NO compiler-side rewritten comments or ownership ops.
+    const PRL_001: &str = include_str!("pointer_local_spec_exact/PRL-001.atto");
+    const PRL_002: &str = include_str!("pointer_local_spec_exact/PRL-002.atto");
+    let guest_a = compile_ok(PRL_001);
+    let guest_b = compile_ok(PRL_002);
+    assert_eq!(guest_a, guest_b, "rt and bang spellings have equivalent guest code");
+    assert_eq!(guest_a, compile_ok(RT));
+    assert_eq!(guest_b, compile_ok(MIXED));
+}
+
+#[test]
+fn malformed_spellings_and_pointer_lifecycle_fail_before_guest_generation() {
+    for body in [
+        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; return answer;",
+        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; rt unref ptr; rt unref ptr; return answer;",
+        "val Pointer<int> ptr = rt ref value; val answer = rt deref ptr; rt unref ptr; return ptr;",
+        "val Pointer<int> ptr = rt ref value; val answer = deref !ptr; rt unref ptr; return answer;",
+        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; unref !ptr; return answer;",
+        "val Pointer<int> ptr = rt ref (40 + 2); val answer = deref! ptr; rt unref ptr; return answer;",
+        "val Pointer<int> ptr = rt ref value; val Pointer<int> duplicate = ptr; val answer = deref! ptr; rt unref ptr; return answer;",
+        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; ptr.close(); rt unref ptr; return answer;",
+        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; ptr.write_at(0, 99); rt unref ptr; return answer;",
+        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; value = 43; rt unref ptr; return answer;",
+        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; rt unref ptr; value = 43; return answer;",
+        "val Pointer<bool> ptr = rt ref value; val answer = deref! ptr; rt unref ptr; return answer;",
+    ] {
+        let src = format!("pub fnc main(): int {{ let value: int = 42; {body} }}");
+        reject(&src);
+    }
+}
+#[test]
+fn uninitialized_locals_cross_domain_and_early_exits_fail_closed() {
+    for src in [
+        "pub fnc main(): int { let value: int; val Pointer<int> ptr = rt ref value; val answer = deref! ptr; rt unref ptr; return answer; }",
+        "pub fnc main(): int { let value: int = 42; val Pointer<int> ptr = rt ref value; val answer = deref! ptr; return answer; rt unref ptr; }",
+        "pub fnc main(): int { let value: int = 42; val Pointer<int> ptr = rt ref value; val answer = deref! ptr; do if true then rt unref ptr; fi return answer; }",
+        "pub fnc main(): int { let value: int = 42; val Pointer<int> ptr = rt ref value; val answer = deref! ptr; stdio.println(answer); rt unref ptr; return answer; }",
+        "pub fnc main(): int { let value: int = 42; val Pointer<int> ptr = rt ref value; val answer = deref! ptr; rt unref ptr; return answer; } pub fnc other(): int { return 7; }",
+    ] { reject(src); }
+}
+
+#[test]
+fn after_release_scalar_print_uses_identical_normal_scalar_guest() {
+    let scalar = "pub fnc main(): int { let value: int = 42; val answer = value; stdio.println(answer); return answer; }";
+    let expected = compile_ok(scalar);
+    for reference in ["rt ref value", "ref! value", "ref!value"] {
+        for read in ["rt deref ptr", "deref! ptr", "deref!ptr"] {
+            for release in ["rt unref ptr", "unref! ptr", "unref!ptr"] {
+                let source = format!("pub fnc main(): int {{ let value: int = 42; val Pointer<int> ptr = {reference}; val answer = {read}; {release}; stdio.println(answer); return answer; }}");
+                assert_eq!(compile_ok(&source), expected, "{reference}/{read}/{release}");
+            }
+        }
+    }
+}
+
+#[test]
+fn scalar_print_does_not_expand_handle_authority_or_effect_profile() {
+    let prefix = "pub fnc main(): int { let value: int = 42; val Pointer<int> ptr = ref! value;";
+    for tail in [
+        "stdio.println(ptr); val answer = deref! ptr; unref! ptr; return answer;",
+        "val answer = deref! ptr; stdio.println(answer); unref! ptr; return answer;",
+        "val answer = deref! ptr; stdio.println(answer); return answer;",
+        "val answer = deref! ptr; unref! ptr; stdio.println(ptr); return answer;",
+        "val answer = deref! ptr; unref! ptr; stdio.println(value); return answer;",
+        "val answer = deref! ptr; unref! ptr; stdio.println(unknown); return answer;",
+        "val answer = deref! ptr; unref! ptr; stdio.println(answer + ptr); return answer;",
+        "val answer = deref! ptr; unref! ptr; stdio.println(answer, ptr); return answer;",
+        "val answer = deref! ptr; unref! ptr; stdio.print(answer); return answer;",
+        "val answer = deref! ptr; unref! ptr; stdio.println(answer(1)); return answer;",
+        "val answer = deref! ptr; unref! ptr; stdio.println(answer); unref! ptr; return answer;",
+        "val answer = deref! ptr; unref! ptr; stdio.println(answer); return ptr;",
+        "val answer = deref! ptr; unref! ptr; stdio.println(answer); val stale = deref! ptr; return answer;",
+    ] {
+        reject(&format!("{prefix} {tail} }}"));
+    }
+    assert_eq!(compile_ok(RT), compile_ok(MIXED), "failed source must not affect subsequent compilation");
+}
+
+#[test]
+fn after_release_arithmetic_uses_the_real_scalar_parser_and_emitter() {
+    let tail = "stdio.println(answer + 1); stdio.println((answer - 2) * 2); return answer * 2 - 42;";
+    let pointer = format!("pub fnc main(): int {{ let value: int = 42; val Pointer<int> ptr = ref! value; val answer = deref! ptr; unref! ptr; {tail} }}");
+    let scalar = format!("pub fnc main(): int {{ let value: int = 42; val answer = value; {tail} }}");
+    assert_eq!(compile_ok(&pointer), compile_ok(&scalar));
+}
+
+#[test]
+fn copied_scalar_tail_rejects_non_arithmetic_and_excessive_complexity() {
+    let prefix = "pub fnc main(): int { let value: int = 42; val Pointer<int> ptr = ref! value; val answer = deref! ptr; unref! ptr;";
+    for tail in [
+        "return answer + ptr;",
+        "return answer + value;",
+        "return answer +;",
+        "return *answer;",
+        "return answer(1);",
+        "return answer + (2;",
+        "return 42;",
+        "return answer + 2);",
+        "stdio.println(answer = 2); return answer;",
+    ] {
+        reject(&format!("{prefix} {tail} }}"));
+    }
+    let nine_prints = "stdio.println(answer); ".repeat(9);
+    reject(&format!("{prefix} {nine_prints} return answer; }}"));
+    let deep = format!("{}answer{}", "(".repeat(17), ")".repeat(17));
+    reject(&format!("{prefix} return {deep}; }}"));
+    let long = format!("answer{}", " + 1".repeat(70));
+    reject(&format!("{prefix} return {long}; }}"));
+}
+
+#[test]
+fn erased_handle_identifier_obeys_the_canonical_reserved_name_gate() {
+    // Exercise the local lowering directly so an earlier frontend gate cannot
+    // hide a missing name check in the pass that erases the handle.
+    for name in ["if", "while", "self", "true", "null", "to", "empty"] {
+        let source = format!("pub fnc main(): int {{ let value: int = 42; val Pointer<int> {name} = rt ref value; val answer = rt deref {name}; rt unref {name}; return answer; }}");
+        let tokens = atto_compiler::lexer::lex(&source).unwrap();
+        let diagnostic = atto_compiler::pointer_local::lower(tokens).expect_err("reserved handle name passed lowering");
+        assert_eq!(diagnostic.code, "E_POINTER_PROFILE", "{name}: {diagnostic}");
+    }
+}

@@ -1,0 +1,24 @@
+name: Scoped telemetry loss host checks
+on:
+  pull_request:
+    paths:
+      - 'runtime/scoped-telemetry.mjs'
+      - 'runtime/telemetry-loss.mjs'
+      - 'tests/scoped-telemetry-loss.test.mjs'
+      - '.github/workflows/scoped-telemetry-loss.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - run: node tests/scoped-telemetry-loss.test.mjs

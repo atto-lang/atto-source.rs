@@ -1,0 +1,32 @@
+name: Bounded scalar Array dynamic cells
+on:
+  pull_request:
+    paths: ['src/**','tests/bounded_scalar_array_dynamic.rs','tests/bounded-scalar-array-dynamic.mjs','.github/workflows/bounded-scalar-array-dynamic.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Test actual compiler and guests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 test --locked --test bounded_scalar_array_static --test bounded_scalar_array_dynamic --test list_pattern_guest
+          cargo +1.85.1 build --locked --bin attoc
+          node tests/bounded-scalar-array-static.mjs
+          node tests/bounded-scalar-array-dynamic.mjs
+          node tests/sequence-index-capability-census.mjs
+      - name: Verify unchanged source
+        if: ${{ always() }}
+        run: |
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

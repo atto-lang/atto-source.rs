@@ -1,0 +1,32 @@
+name: Restored browser checked ESM ABI
+on:
+  pull_request:
+    paths: ['src/lib.rs','tests/restored-browser-esm-abi.mjs','.github/workflows/restored-browser-esm-abi.yml']
+permissions:
+  contents: read
+jobs:
+  abi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build and execute actual candidate browser ABI (not distribution promotion)
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain 1.85.1
+          cargo +1.85.1 rustc --locked --release --lib --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864
+          artifact=target/wasm32-unknown-unknown/release/atto_compiler.wasm
+          node tests/restored-browser-esm-abi.mjs "$artifact"
+          ATTO_COMPILER_WASM="$artifact" node --test tests/browser/checked-scalar-esm.test.mjs
+          sha256sum "$artifact"
+          wc -c "$artifact"
+          git diff --exit-code

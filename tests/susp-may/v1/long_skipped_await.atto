@@ -1,0 +1,1 @@
+pub suspends fnc main(): int { if false { return await 41; } return 42; }

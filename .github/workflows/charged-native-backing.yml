@@ -1,0 +1,25 @@
+name: Charged native backing refinement
+on:
+  pull_request:
+    paths: ['src/charged_native_backing_v1.rs','src/physical_reservation_ledger_v1.rs','tests/charged_native_backing_v1.rs','.github/workflows/charged-native-backing.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  histories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git rev-parse HEAD HEAD^{tree}
+          for opt in 0 2; do
+            rustc --edition=2021 --test -C opt-level="$opt" tests/charged_native_backing_v1.rs -o "$RUNNER_TEMP/backing"
+            "$RUNNER_TEMP/backing" --nocapture
+          done
+          git diff --exit-code

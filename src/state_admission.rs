@@ -139,6 +139,26 @@ impl<const N: usize> Gate<N> {
         Ok(())
     }
 
+    /// Validate access at a scheduler-authenticated synchronous boundary.
+    /// A lifetime pin is NOT permission to access retired storage. The
+    /// caller must keep the gate exclusively borrowed through the actual
+    /// access, authenticate the current continuation, and enforce field
+    /// type and mutability separately from this loan-mode check.
+    pub fn authorize_access(&self, ticket: Ticket, current_continuation: u64,
+                            requested: Mode) -> Result<(), Error> {
+        if self.retired { return Err(Error::Retired); }
+        if ticket.continuation != current_continuation {
+            return Err(Error::StaleTicket);
+        }
+        let idx = self.find(ticket)?;
+        let entry = self.slots[idx].unwrap();
+        if entry.phase != Phase::Running { return Err(Error::NotGranted); }
+        if requested == Mode::Write && entry.ticket.mode != Mode::Write {
+            return Err(Error::ReadToWriteUpgrade);
+        }
+        Ok(())
+    }
+
     /// Queue cancellation and granted-but-not-yet-running cancellation
     /// revoke authority. A running physical turn MUST finish itself.
     pub fn cancel(&mut self, ticket: Ticket) -> Result<(), Error> {
@@ -347,4 +367,245 @@ mod tests {
         }
         assert_eq!(g.snapshot().running, 0);
     }
+
+    #[test]
+    fn access_authority_requires_running_ticket_and_exact_mode() {
+        let mut g = Gate::<4>::with_identity(1, 7, 42);
+        let r = ticket(g.request(10, Mode::Read).unwrap());
+        let w = ticket(g.request(20, Mode::Write).unwrap());
+        assert_eq!(g.authorize_access(r, 10, Mode::Read), Err(Error::NotGranted));
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Err(Error::NotGranted));
+        g.start(r).unwrap();
+        assert_eq!(g.authorize_access(r, 10, Mode::Read), Ok(()));
+        assert_eq!(g.authorize_access(r, 10, Mode::Write), Err(Error::ReadToWriteUpgrade));
+        assert_eq!(g.authorize_access(r, 11, Mode::Read), Err(Error::StaleTicket));
+        for forged in [
+            Ticket { container: 2, ..r },
+            Ticket { actor_incarnation: 8, ..r },
+            Ticket { epoch: 43, ..r },
+            Ticket { invocation: 99, ..r },
+            Ticket { continuation: 11, ..r },
+            Ticket { mode: Mode::Write, ..r },
+        ] {
+            assert_eq!(g.authorize_access(forged, forged.continuation, Mode::Read),
+                       Err(Error::StaleTicket));
+        }
+        g.finish(r).unwrap();
+        assert_eq!(g.authorize_access(r, 10, Mode::Read), Err(Error::StaleTicket));
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Err(Error::NotGranted));
+        g.start(w).unwrap();
+        assert_eq!(g.authorize_access(w, 20, Mode::Read), Ok(()));
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Ok(()));
+        g.finish(w).unwrap();
+        let next = ticket(g.request(20, Mode::Write).unwrap());
+        g.start(next).unwrap();
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Err(Error::StaleTicket));
+        assert_eq!(g.authorize_access(next, 20, Mode::Write), Ok(()));
+    }
+
+    #[test]
+    fn stop_revokes_access_but_not_running_lifetime_pin() {
+        let mut g = Gate::<4>::with_identity(1, 7, 42);
+        let w = ticket(g.request(20, Mode::Write).unwrap());
+        g.start(w).unwrap();
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Ok(()));
+        g.begin_retire();
+        assert_eq!(g.authorize_access(w, 20, Mode::Read), Err(Error::Retired));
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Err(Error::Retired));
+        assert_eq!(g.cancel(w), Err(Error::RunningNeedsCompletion));
+        assert!(!g.quiescent());
+        g.finish(w).unwrap();
+        assert!(g.quiescent());
+    }
+
+    #[test]
+    fn final_invocation_remains_valid_without_wraparound_or_replay() {
+        let mut g = Gate::<2>::with_identity(1, 7, 42);
+        g.next = u64::MAX - 1;
+        let final_ticket = ticket(g.request(20, Mode::Write).unwrap());
+        assert_eq!(final_ticket.invocation, u64::MAX);
+        assert_eq!(g.request(21, Mode::Read), Err(Error::Exhausted));
+        g.start(final_ticket).unwrap();
+        assert_eq!(g.authorize_access(final_ticket, 20, Mode::Write), Ok(()));
+        g.finish(final_ticket).unwrap();
+        assert_eq!(g.request(20, Mode::Write), Err(Error::Exhausted));
+        assert_eq!(g.authorize_access(final_ticket, 20, Mode::Write), Err(Error::StaleTicket));
+    }
+
+    // Independent list-based oracle against the actual Gate implementation.
+    // Exhaust every trace of length <= 5 over two continuations. No guest ABI,
+    // scheduler authenticity, unbounded fairness, or memory-model claim.
+    #[test]
+    fn bounded_gate_differential_all_short_traces() {
+        #[derive(Clone, Copy, Debug)]
+        enum Action { Request(usize, Mode), Start(usize), Cancel(usize),
+            Finish(usize), Read(usize), Write(usize), Retire }
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum ModelPhase { Waiting, Ready, Executing }
+        #[derive(Clone, Copy, Debug)]
+        struct ModelEntry { t: Ticket, phase: ModelPhase }
+        #[derive(Clone, Debug, Default)]
+        struct Model {
+            retired: bool,
+            issued: u64,
+            entries: Vec<ModelEntry>,
+            last: [Option<Ticket>; 2],
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        enum Outcome { Ticket(Admission), Unit, Denied(Error), Missing }
+        impl Model {
+            fn active(&self) -> Vec<Mode> {
+                self.entries.iter().filter(|e| e.phase != ModelPhase::Waiting)
+                    .map(|e| e.t.mode).collect()
+            }
+            fn promote(&mut self) {
+                if self.retired { return; }
+                loop {
+                    let Some(i) = self.entries.iter()
+                        .position(|e| e.phase == ModelPhase::Waiting) else { break };
+                    let active = self.active();
+                    let mode = self.entries[i].t.mode;
+                    if active.contains(&Mode::Write) ||
+                        (mode == Mode::Write && !active.is_empty()) { break; }
+                    self.entries[i].phase = ModelPhase::Ready;
+                    if mode == Mode::Write { break; }
+                }
+            }
+            fn snapshot(&self) -> Snapshot {
+                let active = self.active();
+                Snapshot {
+                    queued: self.entries.iter().filter(|e| e.phase == ModelPhase::Waiting).count(),
+                    granted: self.entries.iter().filter(|e| e.phase == ModelPhase::Ready).count(),
+                    running: self.entries.iter().filter(|e| e.phase == ModelPhase::Executing).count(),
+                    readers: active.iter().filter(|m| **m == Mode::Read).count(),
+                    writers: active.iter().filter(|m| **m == Mode::Write).count(),
+                    retired: self.retired,
+                }
+            }
+            fn step(&mut self, a: Action) -> Outcome {
+                if let Action::Retire = a {
+                    self.retired = true;
+                    self.entries.retain(|e| e.phase == ModelPhase::Executing);
+                    return Outcome::Unit;
+                }
+                if let Action::Request(owner, mode) = a {
+                    if self.retired { return Outcome::Denied(Error::Retired); }
+                    let continuation = owner as u64 + 1;
+                    if let Some(e) = self.entries.iter().find(|e| e.t.continuation == continuation) {
+                        return Outcome::Denied(if e.t.mode == Mode::Read && mode == Mode::Write {
+                            Error::ReadToWriteUpgrade
+                        } else { Error::AlreadyActive });
+                    }
+                    if self.entries.len() == 2 { return Outcome::Denied(Error::Full); }
+                    self.issued += 1;
+                    let t = Ticket { container: 3, actor_incarnation: 7, epoch: 9,
+                        invocation: self.issued, continuation, mode };
+                    self.last[owner] = Some(t);
+                    let active = self.active();
+                    let ready = !self.entries.iter().any(|e| e.phase == ModelPhase::Waiting)
+                        && !active.contains(&Mode::Write)
+                        && (mode == Mode::Read || active.is_empty());
+                    self.entries.push(ModelEntry { t, phase: if ready {
+                        ModelPhase::Ready
+                    } else { ModelPhase::Waiting } });
+                    return Outcome::Ticket(if ready { Admission::Granted(t) }
+                        else { Admission::Queued(t) });
+                }
+                let owner = match a {
+                    Action::Start(i) | Action::Cancel(i) | Action::Finish(i)
+                        | Action::Read(i) | Action::Write(i) => i,
+                    _ => unreachable!(),
+                };
+                let Some(t) = self.last[owner] else { return Outcome::Missing };
+                if self.retired && matches!(a, Action::Start(_) | Action::Read(_) | Action::Write(_)) {
+                    return Outcome::Denied(Error::Retired);
+                }
+                let Some(i) = self.entries.iter().position(|e| e.t == t)
+                    else { return Outcome::Denied(Error::StaleTicket) };
+                let phase = self.entries[i].phase;
+                match a {
+                    Action::Start(_) => {
+                        if phase != ModelPhase::Ready { return Outcome::Denied(Error::NotGranted); }
+                        self.entries[i].phase = ModelPhase::Executing;
+                    }
+                    Action::Cancel(_) => {
+                        if phase == ModelPhase::Executing {
+                            return Outcome::Denied(Error::RunningNeedsCompletion);
+                        }
+                        self.entries.remove(i);
+                        self.promote();
+                    }
+                    Action::Finish(_) => {
+                        if phase != ModelPhase::Executing { return Outcome::Denied(Error::NotGranted); }
+                        self.entries.remove(i);
+                        self.promote();
+                    }
+                    Action::Read(_) | Action::Write(_) => {
+                        if phase != ModelPhase::Executing { return Outcome::Denied(Error::NotGranted); }
+                        if matches!(a, Action::Write(_)) && t.mode != Mode::Write {
+                            return Outcome::Denied(Error::ReadToWriteUpgrade);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                Outcome::Unit
+            }
+        }
+        fn unit(r: Result<(), Error>) -> Outcome {
+            match r { Ok(()) => Outcome::Unit, Err(e) => Outcome::Denied(e) }
+        }
+        fn real_step(g: &mut Gate<2>, last: &mut [Option<Ticket>; 2], a: Action) -> Outcome {
+            match a {
+                Action::Retire => { g.begin_retire(); Outcome::Unit }
+                Action::Request(i, mode) => match g.request(i as u64 + 1, mode) {
+                    Ok(admission) => { last[i] = Some(ticket(admission)); Outcome::Ticket(admission) }
+                    Err(e) => Outcome::Denied(e),
+                },
+                Action::Start(i) | Action::Cancel(i) | Action::Finish(i)
+                    | Action::Read(i) | Action::Write(i) => {
+                    let Some(t) = last[i] else { return Outcome::Missing };
+                    unit(match a {
+                        Action::Start(_) => g.start(t),
+                        Action::Cancel(_) => g.cancel(t),
+                        Action::Finish(_) => g.finish(t),
+                        Action::Read(_) => g.authorize_access(t, i as u64 + 1, Mode::Read),
+                        Action::Write(_) => g.authorize_access(t, i as u64 + 1, Mode::Write),
+                        _ => unreachable!(),
+                    })
+                }
+            }
+        }
+        let mut actions = vec![Action::Retire];
+        for i in 0..2 {
+            actions.extend([Action::Request(i, Mode::Read), Action::Request(i, Mode::Write),
+                Action::Start(i), Action::Cancel(i), Action::Finish(i),
+                Action::Read(i), Action::Write(i)]);
+        }
+        fn visit(g: Gate<2>, last: [Option<Ticket>; 2], m: Model,
+                 actions: &[Action], depth: usize, checks: &mut usize) {
+            if depth == 0 { return; }
+            for &a in actions {
+                let mut actual = Gate { container: g.container,
+                    actor_incarnation: g.actor_incarnation, epoch: g.epoch,
+                    next: g.next, retired: g.retired, slots: g.slots };
+                let mut actual_last = last;
+                let mut expected = m.clone();
+                let r = real_step(&mut actual, &mut actual_last, a);
+                let want = expected.step(a);
+                assert_eq!(r, want, "{a:?} in {m:?}");
+                assert_eq!(actual_last, expected.last);
+                assert_eq!(actual.snapshot(), expected.snapshot(), "{a:?} in {m:?}");
+                assert_eq!(actual.quiescent(), expected.retired && expected.entries.is_empty());
+                assert_eq!(actual.next, expected.issued);
+                *checks += 1;
+                visit(actual, actual_last, expected, actions, depth - 1, checks);
+            }
+        }
+        let mut checks = 0;
+        visit(Gate::<2>::with_identity(3, 7, 9), [None; 2],
+            Model::default(), &actions, 5, &mut checks);
+        assert_eq!(checks, 813615);
+        println!("STATE_ADMISSION_DIFFERENTIAL transitions={checks}");
+    }
+
 }

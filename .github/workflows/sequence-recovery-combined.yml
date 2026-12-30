@@ -1,0 +1,43 @@
+name: Bounded sequence and recovery combined gate
+on:
+  pull_request:
+    paths: ['src/**','tests/**','formal/BoundedTupleIndex.smt2','.github/workflows/sequence-recovery-combined.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and exercise both compiler lanes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export GIT_TERMINAL_PROMPT=0
+          fixtures="$(mktemp -d)"
+          trap 'rm -rf "$fixtures"' EXIT
+          git init -q "$fixtures"
+          git -C "$fixtures" -c credential.helper= -c http.extraHeader= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 0dcef1def652f976e6b6f910987c828fd1912c73
+          git -C "$fixtures" checkout --detach FETCH_HEAD
+          test "$(git -C "$fixtures" rev-parse HEAD)" = 0dcef1def652f976e6b6f910987c828fd1912c73
+          test "$(git -C "$fixtures" rev-parse 'HEAD^{tree}')" = 76fe55a8306b46aac5ab0cbf71301dacee560cec
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 test --locked --lib
+          cargo +1.85.1 test --locked --test bounded_scalar_array_static --test bounded_scalar_array_dynamic --test bounded_scalar_array_recovery --test list_pattern_guest
+          cargo +1.85.1 build --locked --bin attoc
+          node tests/bounded-sequence-guest.mjs target/debug/attoc "$fixtures/fixtures/sequence-index-guest-v1"
+          node tests/bounded-sequence-runtime-input.mjs target/debug/attoc "$fixtures/fixtures/sequence-index-guest-v1"
+          node tests/bounded-scalar-array-static.mjs
+          node tests/bounded-scalar-array-dynamic.mjs
+          node tests/bounded-scalar-array-recovery.mjs
+          node tests/shared-sequence-write-recovery.mjs
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

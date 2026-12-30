@@ -1,0 +1,25 @@
+name: Inline receive mtd guest parity (bounded Wasm)
+on:
+  pull_request:
+    paths: ['src/**', 'tests/inline-receive-mtd-guest.test.mjs', 'tests/actor_implements_mtd_runtime.rs', '.github/workflows/inline-receive-mtd-guest.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build exact compiler and run actual Wasm mailbox drain
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          cargo test --locked --offline --test actor_implements_mtd_runtime
+          cargo build --locked --offline --bin attoc
+          ATTOC="$PWD/target/debug/attoc" node --test tests/inline-receive-mtd-guest.test.mjs

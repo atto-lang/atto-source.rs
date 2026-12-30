@@ -163,3 +163,7 @@ annotated `fnc(int)->bool` lambda returning an integer produces
 `E_TYPE`, while referring to an outer variable produces `E_CAPTURE`.
 A correctly typed annotation still cannot execute or escape without the
 indirect-table ABI.
+
+### Bounded factory-result scalar replacement (current-main forward-port of #146)
+
+A standalone two-function program may return a pure expression-bodied `fnc(int)->int` from a factory with one to sixteen immutable int parameters, and bind one to eight unannotated val results in main. The factory arguments are closed scalar expressions; the terminal result uses only direct callback invocation and scalar arithmetic. The compiler validates the complete restricted source shape, including reserved identities, duplicate parameters, exact callable metadata, effects and capture names; it then type-checks the complete lifted callback and every argument with the production checker. It never introduces a callable object, guest memory or indirect dispatch. Unsupported forms follow the unchanged compiler path and are not made executable by this optimization. The historical #146 heap-backed wider profile and #134's separate owned-environment work are NOT integrated by this forward-port. Semantics are scoped to a fresh guest invocation, not host-visible memory exports or repeated invocation exhaustion of the historical heap implementation. No physical stack, general returned-callable ABI or actor transport claim.

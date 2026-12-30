@@ -1,5 +1,5 @@
 //! Source-level scalar callable type grammar and canonical signature identity.
-//! Static direct targets execute; escaping values and indirect dispatch fail closed.
+//! Runtime callable values and Wasm indirect dispatch must continue to reject.
 use atto_compiler::{
     ast::Type,
     check::{self, callable_ir::CallableSignature},
@@ -69,7 +69,7 @@ fn callable_value_source_signatures_fail_closed_before_guest_emission() {
     assert!(d.pos.line >= 1 && d.pos.col >= 1);
     let source = format!("pub fnc factory(): fnc(int)->int {{ return 0; }} {MAIN}");
     assert_eq!(err(&source).code, "E_UNSUPPORTED");
-    let source = "pub fnc main(): int { val callback: fnc(int)->int = |n| -> n * 2; val escaped = callback; return 0; }";
+    let source = "pub fnc main(): int { val callback: fnc(int)->int = |n| -> n * 2; return 0; }";
     assert_eq!(err(source).code, "E_UNSUPPORTED");
 }
 
@@ -149,13 +149,108 @@ fn annotated_lambda_binding_checks_arity_before_wasm_gate() {
     assert_eq!(err(src).code, "E_ARITY");
 }
 #[test]
-fn valid_annotated_lambda_binding_direct_calls_are_executable() {
-    let src = "pub fnc main(): int { val callback: fnc(int)->bool = |n| -> n < 4; if callback(2) then return 42; fi return 0; }";
-    let wasm = atto_compiler::compile(src).expect("closed typed callable uses direct Wasm call");
-    assert!(wasm.starts_with(b"\0asm"));
+fn valid_annotated_lambda_binding_is_type_checked_but_not_yet_executable() {
+    let src = "pub fnc main(): int { val callback: fnc(int)->bool = |n| -> n < 4; return 0; }";
+    let d = err(src);
+    assert_eq!(d.code, "E_UNSUPPORTED");
+    assert!(d.message.contains("indirect dispatch"), "{d}");
 }
+
 #[test]
-fn typed_callable_cannot_escape_to_runtime_alias() {
-    let src = "pub fnc main(): int { val callback: fnc(int)->int = |n| -> n * 2; val escape = callback; return 0; }";
+fn closed_local_invocation_intrinsics_share_direct_wasm_bytes() {
+    // Use current-main canonical callable type syntax; typed lambda aliases
+    // and type-first parameter syntax are tracked in the older stacked PRs.
+    for (sig, lambda, args, tuple) in [
+        ("fnc(int,int)->int", "|a,b| : int -> a+b", "20,22", "(20,22)"),
+        ("fnc(int,bool)->int", "|a,b| : int -> a+2", "40,true", "(40,true)"),
+        ("fnc(int)->int", "|a| : int -> a+2", "40", "(40,)"),
+        ("fnc()->int", "|| : int -> 42", "", "()"),
+    ] {
+        for binding in ["val", "const"] {
+            let prefix = format!("pub fnc main():int {{ {binding} f: {sig} = {lambda}; return ");
+            let ordinary = format!("{prefix}f({args}); }}");
+            let expected = atto_compiler::compile(&ordinary)
+                .unwrap_or_else(|e| panic!("{ordinary}: {e}"));
+            for expr in [format!("f.call({args})"), format!("f.apply({tuple})")] {
+                let src = format!("{prefix}{expr}; }}");
+                assert_eq!(expected, atto_compiler::compile(&src)
+                    .unwrap_or_else(|e| panic!("{src}: {e}")), "{src}");
+            }
+        }
+    }
+}
+
+#[test]
+fn intrinsic_uses_existing_checked_capture_snapshot_for_call_only() {
+    let prefix = "pub fnc main():int { val x = 2; val f = |n| : int -> n+x; return ";
+    let direct = atto_compiler::compile(&format!("{prefix}f(40); }}")).unwrap();
+    assert_eq!(direct, atto_compiler::compile(&format!("{prefix}f.call(40); }}")).unwrap());
+    assert_eq!(err(&format!("{prefix}f.apply((40,)); }}")).code, "E_UNSUPPORTED");
+}
+
+#[test]
+fn intrinsic_denials_do_not_materialize_callable_or_tuple_values() {
+    let prefix = "pub fnc main():int { val f: fnc(int,int)->int = |a,b| : int -> a+b; return ";
+    for (expr, code) in [
+        ("f.call(20)", "E_ARITY"),
+        ("f.call(0,20,22)", "E_ARITY"),
+        ("f.call(20,true)", "E_TYPE"),
+        ("f.apply((20,))", "E_ARITY"),
+        ("f.apply((20,22,0))", "E_ARITY"),
+        ("f.apply((20,true))", "E_TYPE"),
+        ("f.apply(20,22)", "E_ARITY"),
+        ("f.apply((20))", "E_UNSUPPORTED"),
+        ("f.apply([20,22])", "E_UNSUPPORTED"),
+        ("f.apply((20+0,22))", "E_UNSUPPORTED"),
+        ("f.apply(tuple(20,22))", "E_UNSUPPORTED"),
+        ("f.bind(20)", "E_UNSUPPORTED"),
+    ] {
+        let src = format!("{prefix}{expr}; }}");
+        assert_eq!(err(&src).code, code, "{src}");
+    }
+    // Same spelling as an ordinary user function must not expand its result.
+    let src = "fnc tuple(int a,int b): int { return a+b; } pub fnc main():int { val f: fnc(int)->int = |n| : int -> n; return f.apply(tuple(20,22)); }";
     assert_eq!(err(src).code, "E_UNSUPPORTED");
+}
+
+#[test]
+fn nominal_call_method_remains_ordinary_dispatch() {
+    // Use the already executable receiver-first nominal method grammar.
+    // The local callable and nominal member share the same call spelling.
+    let src = "define class Calculator as int bias: 1; end pub mtd (self: Calculator) call(int n) -> int :: self.bias+n end pub fnc main():int { val c = new Calculator(); val f: fnc(int)->int = |n| : int -> n; val v = f.call(41); return c.call(v); }";
+    atto_compiler::compile(src).unwrap_or_else(|err| panic!("{src}: {err}"));
+}
+
+#[test]
+fn immediate_record_apply_binds_retained_formals_not_source_position() {
+    for binding in ["val", "const"] {
+        let prefix = format!("pub fnc main():int {{ {binding} f: fnc(int,int)->int = |x,y| : int -> x*10+y; return ");
+        let expected = atto_compiler::compile(&format!("{prefix}f(4,2); }}")).unwrap();
+        for call in ["f.apply({x:4,y:2})", "f.apply({y:2,x:4})", "f.apply({y=2,x:4,})", "f.apply({y:=2,x:=4})", "f.apply({y:=2,x=4,})"] {
+            let source = format!("{prefix}{call}; }}");
+            assert_eq!(atto_compiler::compile(&source).unwrap_or_else(|e| panic!("{source}: {e}")), expected, "{source}");
+        }
+    }
+    let source = "pub fnc main():int { val f: fnc()->int = || : int -> 42; return f.apply({}); }";
+    assert!(atto_compiler::compile(source).is_ok());
+}
+
+#[test]
+fn immediate_record_apply_rejects_bad_shape_and_unproved_evaluation() {
+    let prefix = "pub fnc main():int { val f: fnc(int,int)->int = |x,y| : int -> x*10+y; return ";
+    for (call, code) in [
+        ("f.apply({x:4})", "E_ARITY"),
+        ("f.apply({x:4,z:2})", "E_NAMED_ARG"),
+        ("f.apply({x:4,x:2})", "E_DUPLICATE"),
+        ("f.apply({x:=4,x:=2})", "E_DUPLICATE"),
+        ("f.apply({x : =4,y:=2})", "E_SYNTAX"),
+        ("f.apply({x:/*gap*/=4,y:=2})", "E_SYNTAX"),
+        ("f.apply({x:4,y:true})", "E_TYPE"),
+        ("f.apply({y:1+1,x:4})", "E_UNSUPPORTED"),
+    ] {
+        let source = format!("{prefix}{call}; }}");
+        assert_eq!(err(&source).code, code, "{source}");
+    }
+    let source = "pub fnc main():int { val f: fnc(int)->int = |_| : int -> 42; return f.apply({x:4}); }";
+    assert!(atto_compiler::compile(source).is_err());
 }

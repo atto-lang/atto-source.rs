@@ -1,11 +1,11 @@
-// SYNTAX PREVIEW — the pinned playground Wasm compiler cannot execute every form below.
+// LANGUAGE PREVIEW — compiles and runs in this browser playground.
+// Runs on the pinned Rust/Wasm compiler; Java/LLVM parity is not claimed.
 // Five equivalent function bodies each return 5. C-like braces keep semicolons.
 // Erlang-style end bodies use commas to sequence statements and return the last expression.
 // The optional :: disambiguates the start of an end body; it is not a return operator.
 // A comma in a callable body is NOT the boolean-condition comma or an argument-list separator.
 // The same body styles are intended for routine and inline / out-of-line methods.
-// Out-of-line immutable class mtd uses checked dispatch in newer Rust/Wasm sources;
-// the pinned public compiler must still be verified before release.
+// Out-of-line immutable class mtd uses checked static dispatch.
 
 // 1. C-like: colon return annotation.
 fnc colon_braces() : int {
@@ -52,11 +52,11 @@ routine routine_delimited() -> int ::
   x + 2
 end
 
-// Inline class methods may use 'method', 'fnc', or the bare method name.
+// Inline class methods may use 'mtd', 'fnc', or the bare method name.
 define class Calculator as
   final int seed: 3;
 
-  method inline_colon() : int {
+  mtd inline_colon() : int {
     return self.seed + 2;
   }
 
@@ -113,8 +113,9 @@ end
 // Note: the mutable example requires a mutable class field; this Calculator
 // only declares a final seed. Actor state remains sealed and requires
 // critical-read / critical-write callbacks even inside Erlang-style bodies.
-// Inline 'fnc name' and 'method name' format to bare 'name(...)' in classes;
-// static fnc retains its prefix. Formatter integration remains a separate gate.
+// Inline 'mtd name' and 'fnc name' are explicit method spellings;
+// bare 'name(...)' is also valid. Static methods still use 'static fnc'.
+// Formatter integration remains a separate gate.
 
 pub fnc main(): int {
   // The public browser binary may lag this source-level compiled-guest preview.

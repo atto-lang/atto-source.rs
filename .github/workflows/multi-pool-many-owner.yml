@@ -1,0 +1,35 @@
+name: Rust multi-pool many-owner parity
+on:
+  pull_request:
+    paths: ['src/multi_pool_reservation_ledger_v1.rs','verification/multi-pool-many-owner.rs','.github/workflows/multi-pool-many-owner.yml']
+  push:
+    branches: [main]
+    paths: ['src/multi_pool_reservation_ledger_v1.rs','verification/multi-pool-many-owner.rs','.github/workflows/multi-pool-many-owner.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and run checked debug and optimized cases
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for f in src/multi_pool_reservation_ledger_v1.rs 'verification/multi-pool-many-owner.rs'; do
+            test "$(git hash-object --no-filters "$f")" = "$(git rev-parse "HEAD:$f")"
+          done
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" -C overflow-checks=yes 'verification/multi-pool-many-owner.rs' -o "$RUNNER_TEMP/many-$opt"
+            timeout 60 "$RUNNER_TEMP/many-$opt" | tee "$RUNNER_TEMP/many-$opt.log"
+            grep -Fx 'RUST_MANY_OWNER_PASS cases=64 attempts=960 grants=148 denials=812 stale=148 foreign=148 max=1' "$RUNNER_TEMP/many-$opt.log"
+          done
+          git diff --exit-code HEAD --

@@ -1,0 +1,56 @@
+name: Actual emitted Wasm task exhaustion regression
+on:
+  pull_request:
+    paths: ['src/**', 'tests/task_abi_v1.rs', 'Cargo.toml', 'Cargo.lock', '.github/workflows/actual-task-reuse-exhaustion.yml']
+  push:
+    branches: [main]
+    paths: ['src/**', 'tests/task_abi_v1.rs', 'Cargo.toml', 'Cargo.lock', '.github/workflows/actual-task-reuse-exhaustion.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify actual compiler emitted Wasm and mutation
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/task-target"
+          test_name=exhausted_task_frame_generation_does_not_consume_free_list_head
+          timeout 600s cargo test --locked --test task_abi_v1 "$test_name" -- --exact --nocapture | tee "$RUNNER_TEMP/task-positive"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/task-positive"
+          # Isolated mutation: restore the formerly premature free-list unlink.
+          scratch=$(mktemp -d "$RUNNER_TEMP/task-mutant.XXXXXX")
+          git archive HEAD | tar -x -C "$scratch"
+          python3 - "$scratch/src/wasm/task_runtime.rs" <<'PY'
+          import sys
+          from pathlib import Path
+          p=Path(sys.argv[1]); s=p.read_text()
+          line='    e.get(1); e.load_i32(32); e.global_set(free);'
+          old='    // Do not unlink a closed frame before all reuse admission checks pass.\n    // Generation exhaustion remains a terminal admission failure.\n'+line
+          anchor='    e.get(1); e.load_i32(12); e.set(2);\n    e.get(2); e.i32c(-1); e.op(0x46);'
+          assert s.count(old)==1 and s.count(anchor)==1
+          p.write_text(s.replace(old,'').replace(anchor,line+'\n'+anchor))
+          PY
+          set +e
+          (cd "$scratch"; timeout 600s cargo test --locked --test task_abi_v1 "$test_name" -- --exact --nocapture) > "$RUNNER_TEMP/task-negative" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/task-negative"
+          test "$rc" = 101
+          grep -F "test $test_name ... FAILED" "$RUNNER_TEMP/task-negative"
+          grep -F 'generation reuse regression:' "$RUNNER_TEMP/task-negative"
+          grep -F 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$RUNNER_TEMP/task-negative"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo ACTUAL_TASK_REUSE_EXHAUSTION_MUTANT_DETECTED
