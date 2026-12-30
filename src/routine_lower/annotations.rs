@@ -806,10 +806,193 @@ fn alias_prefix(
     Ok((i, aliases))
 }
 
+// Private, synchronous tail forwarding has no work after the delegated
+// call, so starts and successful returns are identical by parameter slot.
+// Check each boundary before removing any declarations.
+struct TemplateInfo<'a> {
+    f: &'a Func,
+    start: usize,
+    policy: Policy,
+    scalar: String,
+}
+
+fn forward(
+    t: &[Token],
+    known: &BTreeMap<String, Func>,
+    selected: Vec<(&Func, usize, Vec<String>)>,
+) -> R<Option<Vec<Token>>> {
+    let mut templates = BTreeMap::new();
+    for (f, start, group) in selected {
+        let (policy, rest) = parse(t, f, group)?;
+        let mut c = Cursor { t, i: rest };
+        c.expect(Tok::Ident("int".into()))?;
+        let scalar = c.ident()?;
+        if c.i != f.args_end
+            || policy.params.iter().any(|p| !p.unary || p.name == scalar)
+            || crate::parser::is_reserved(&scalar)
+            || scalar == "_"
+            || crate::parser::is_reserved(&f.name)
+            || f.name == "_"
+            || known.contains_key(&scalar)
+            || policy
+                .params
+                .iter()
+                .any(|p| p.name == "_" || known.contains_key(&p.name))
+        {
+            return Err(fail(
+                t[start].pos,
+                PROFILE,
+                "expected distinct unary callbacks and one int parameter",
+            ));
+        }
+        c.expect(Tok::RParen)?;
+        c.expect(Tok::Colon)?;
+        c.expect(Tok::Ident("int".into()))?;
+        if c.i != f.body_start {
+            return Err(fail(c.pos(), PROFILE, "expected synchronous int return"));
+        }
+        templates.insert(
+            f.name.clone(),
+            TemplateInfo {
+                f,
+                start,
+                policy,
+                scalar,
+            },
+        );
+    }
+    let mut removed = BTreeMap::new();
+    let mut edges = BTreeMap::new();
+    for (name, src) in &templates {
+        let mut c = Cursor {
+            t,
+            i: src.f.body_start + 1,
+        };
+        if !c.eat(Tok::Ident("return".into())) {
+            continue;
+        }
+        let Ok(target) = c.ident() else { continue };
+        let Some(dst) = templates.get(&target) else {
+            continue;
+        };
+        let pos = t[src.start].pos;
+        c.expect(Tok::LParen)?;
+        for p in &src.policy.params {
+            c.expect(Tok::Ident(p.name.clone()))?;
+            if c.eat(Tok::ColonColon) {
+                c.expect(Tok::Ident("ref".into()))?;
+            }
+            c.expect(Tok::Comma)?;
+        }
+        c.expect(Tok::Ident(src.scalar.clone()))?;
+        c.expect(Tok::RParen)?;
+        c.expect(Tok::Semi)?;
+        if c.i != src.f.body_end {
+            return Err(fail(
+                c.pos(),
+                PROFILE,
+                "forwarding requires a single tail return",
+            ));
+        }
+        if src.policy.params.len() != dst.policy.params.len()
+            || (!src.policy.group.is_empty()
+                && (src.policy.group.len() != dst.policy.group.len()
+                    || !src
+                        .policy
+                        .group
+                        .iter()
+                        .all(|i| dst.policy.group.contains(i))))
+        {
+            return Err(fail(
+                pos,
+                PROFILE,
+                "incompatible forwarded callback roles or outcome group",
+            ));
+        }
+        for (outer, inner) in src.policy.params.iter().zip(&dst.policy.params) {
+            if inner.min < outer.min || inner.max > outer.max {
+                return Err(fail(
+                    pos,
+                    BAD,
+                    format!(
+                        "{target} cannot guarantee the invocation bounds of {}",
+                        outer.name
+                    ),
+                ));
+            }
+            if !outer.needs.iter().all(|i| inner.needs.contains(i)) {
+                return Err(fail(
+                    pos,
+                    "E_CALLBACK_ORDER",
+                    format!(
+                        "{target} does not guarantee the order required by {}",
+                        outer.name
+                    ),
+                ));
+            }
+        }
+        edges.insert(name.clone(), target);
+        removed.insert(src.start, src.f.end);
+    }
+    // Every wrapper must reach the same independently verified body.
+    let mut root = None;
+    for name in templates.keys() {
+        let mut node = name;
+        let mut seen = BTreeSet::new();
+        while let Some(next) = edges.get(node) {
+            if !seen.insert(node) {
+                return Err(fail(
+                    t[templates[node].start].pos,
+                    PROFILE,
+                    "recursive callback forwarding",
+                ));
+            }
+            node = next;
+        }
+        if root.replace(node).is_some_and(|r| r != node) {
+            return Err(fail(
+                t[templates[name].start].pos,
+                PROFILE,
+                "expected one concrete callback implementation",
+            ));
+        }
+    }
+    let root = root.expect("multiple templates");
+    let mut out = Vec::with_capacity(t.len());
+    let mut i = 0;
+    while i < t.len() {
+        if let Some(end) = removed.get(&i) {
+            i = *end;
+            continue;
+        }
+        let mut token = t[i].clone();
+        if matches!(&token.tok,Tok::Ident(n) if edges.contains_key(n)) {
+            if !known
+                .get("main")
+                .is_some_and(|m| m.body_start < i && i < m.body_end)
+                || !t.get(i + 1).is_some_and(|x| x.tok == Tok::LParen)
+                || i > 0 && t[i - 1].tok == Tok::Dot
+            {
+                return Err(fail(
+                    token.pos,
+                    PROFILE,
+                    "forwarder must be called directly from main",
+                ));
+            }
+            token.tok = Tok::Ident(root.clone());
+        }
+        out.push(token);
+        i += 1;
+    }
+    // Re-index after removal. Exactly one annotated implementation remains.
+    let functions = funcs(&out)?;
+    lower(&out, &functions)
+}
+
 pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec<Token>>> {
     // Restrict recognition to parameter headers and an immediately preceding
     // declaration group. In particular, never treat a local @once as metadata.
-    let mut selected = None;
+    let mut selected = Vec::new();
     for f in known.values() {
         let annotated = t[f.args_start + 1..f.args_end]
             .iter()
@@ -860,7 +1043,7 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
             }
         }
         if depth != 0
-            || selected.is_some()
+            || selected.len() >= LIMIT
             || f.routine
             || f.name == "main"
             || (start > 0 && t[start - 1].tok != Tok::RBrace)
@@ -872,9 +1055,12 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
                 "expected one private braced callback function",
             ));
         }
-        selected = Some((f, start, group));
+        selected.push((f, start, group));
     }
-    let Some((f, start, group)) = selected else {
+    if selected.len() > 1 {
+        return forward(t, known, selected);
+    }
+    let Some((f, start, group)) = selected.pop() else {
         return Ok(None);
     };
     let (policy, rest) = parse(t, f, group)?;
