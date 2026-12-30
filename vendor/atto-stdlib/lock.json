@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "3fe590daed7a632961bd2fdc5f5ef27918feff01",
-    "tree": "85529b3f5de30240107b41965042da97f3940d7c"
+    "commit": "4c1715dce2087ec5774ad754b086571d3a4f0081",
+    "tree": "4c247ea7ed7397b5561af0b23ecc3b3436074aab"
   },
   "units": [
     {
@@ -34,6 +34,12 @@
       "output": "stdlib/alloc/secure.atto",
       "source_sha256": "dafc5d4bd14836d49f5924589194ad6cb35be6803cfb9ef6ef35ff1664e55562",
       "output_sha256": "dafc5d4bd14836d49f5924589194ad6cb35be6803cfb9ef6ef35ff1664e55562"
+    },
+    {
+      "source": "stdlib/alloc/small_ascii_builder.atto",
+      "output": "stdlib/alloc/small_ascii_builder.atto",
+      "source_sha256": "701a6c5d0b8976afbcf42ec8bc8f08f354d9a80dfa73de1885c466f748f5e53a",
+      "output_sha256": "701a6c5d0b8976afbcf42ec8bc8f08f354d9a80dfa73de1885c466f748f5e53a"
     },
     {
       "source": "stdlib/alloc/stats.atto",
