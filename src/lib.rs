@@ -1201,15 +1201,20 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     };
     // Unsafe guest admission precedes every rewrite and lowering lane.
     lexer::reject_unsafe_guest_tokens(&tokens)?;
-    // Validate declarative policies before legacy lowering. Never emit a
-    // guest that silently drops a restart budget.
-    if tokens.windows(2).any(|w| matches!((&w[0].tok, &w[1].tok),
-        (lexer::Tok::Ident(a), lexer::Tok::Ident(b)) if a == "define" && b == "supervisor"))
-        && tokens.windows(2).any(|w| matches!((&w[0].tok, &w[1].tok),
-            (lexer::Tok::Ident(k), lexer::Tok::LBrace | lexer::Tok::LParen) if k == "policy"))
-    {
-        let program = v2::parse::Parser::new(tokens.clone()).parse_program()?;
-        v2::check::reject_unlowered_policy(&program)?;
+    // Validate supervisors before legacy lowering. No browser backend can
+    // currently implement their CONTROL authority, even without a policy.
+    if let Some(start) = tokens.iter().enumerate().find_map(|(i, token)| {
+        let word = |n| match tokens.get(n) {
+            Some(lexer::Token { tok: lexer::Tok::Ident(s), .. }) => Some(s.as_str()),
+            _ => None,
+        };
+        (matches!(&token.tok, lexer::Tok::Ident(s) if s == "define")
+            && (word(i + 1) == Some("supervisor")
+                || (word(i + 1) == Some("pub") && word(i + 2) == Some("supervisor")))).then_some(token.pos)
+    }) {
+        let program = v2::parse::Parser::new(tokens).parse_program()?;
+        v2::check::reject_unlowered_supervisors(&program)?;
+        return Err(Diagnostic::new(start, "E_UNSUPPORTED", "unsupported supervisor declaration"));
     }
     normalize_define_pub_class(&mut tokens)?;
     reject_unlowered_ensemble_publication(&tokens)?;

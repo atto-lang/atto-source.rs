@@ -594,7 +594,8 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
             }
             ('#', Some(next)) if next.is_ascii_alphabetic()
                 && matches!(out.as_slice(), [.., Token { tok: Tok::Ident(key), .. },
-                    Token { tok: Tok::Colon, .. }] if key == "strategy" || key == "restart") => {
+                    Token { tok: separator, .. }] if matches!(separator, Tok::Colon | Tok::Assign)
+                        && (key == "strategy" || key == "restart")) => {
                 bump!();
                 let start = i;
                 while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {

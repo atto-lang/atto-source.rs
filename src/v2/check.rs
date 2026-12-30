@@ -158,15 +158,18 @@ fn simple(ir: &Ir) -> bool {
     matches!(ir, Ir::Const(_) | Ir::Local(_))
 }
 
-pub(crate) fn reject_unlowered_policy(prog: &Program) -> R<()> {
+pub(crate) fn reject_unlowered_supervisors(prog: &Program) -> R<()> {
     if let Some(policy) = prog.objects.iter().find_map(|o| o.policy) {
         return Err(unsupported(policy.pos, "supervisor policy execution"));
+    }
+    if let Some(supervisor) = prog.objects.iter().find(|o| o.kind == ObjKind::Supervisor) {
+        return Err(unsupported(supervisor.pos, "supervisor CONTROL execution"));
     }
     Ok(())
 }
 
 pub fn check(prog: &Program, prelude: &Program) -> R<Module> {
-    reject_unlowered_policy(prog)?;
+    reject_unlowered_supervisors(prog)?;
     let mut c = Checker {
         prog,
         prelude,
@@ -240,6 +243,8 @@ impl Checker<'_> {
             if let Some(r) = &o.receive {
                 self.objs[i].mail = self.resolve(&r.payload, false)?;
                 self.objs[i].receive = Some(self.reserve(FnSig { suspends: true, ..void.clone() }));
+            } else if o.kind == ObjKind::Actor {
+                return Err(err(o.pos, "E_TYPE", "actor requires one receive(ActorMail<T> mail) entrypoint"));
             }
             for m in &o.methods {
                 self.reserved_name(&m.name, m.pos)?;
