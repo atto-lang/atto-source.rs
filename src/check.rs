@@ -5622,7 +5622,7 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
-                if cfg!(feature = "local-owner-permissions") && !writable_referent {
+                if cfg!(feature = "local-owner-permissions") && !writable_referent && self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                         "direct class field writes require an explicit mut binding"));
                 }
@@ -5957,12 +5957,6 @@ impl<'a> FnCx<'a> {
         if self.borrowed_slots.contains(&owner) {
             return Err(Diagnostic::new(pos, "E_BORROW", "reborrowing a borrowed handle requires a verified lifetime contract"));
         }
-        if cfg!(feature = "local-owner-permissions") && mutable && owner >= self.nparams
-            && matches!(owner_ty, Type::Class(_)) && !writable
-        {
-            return Err(Diagnostic::new(pos, "E_IMMUTABLE",
-                "a mutable class loan requires a writable owner"));
-        }
         // A field offset is a declaration-checked projection, not an index
         // or caller-supplied alias root. For now, only direct-new class roots
         // and immutable snapshots of scalar fields have a guest representation.
@@ -6032,6 +6026,12 @@ impl<'a> FnCx<'a> {
                         "mutable borrowing of a tuple root is not supported; use explicit element binding modes"));
                 }
             }
+        }
+        if cfg!(feature = "local-owner-permissions") && mutable && owner >= self.nparams
+            && matches!(owner_ty, Type::Class(_)) && !writable
+        {
+            return Err(Diagnostic::new(pos, "E_IMMUTABLE",
+                "a mutable class loan requires a writable owner"));
         }
         if !matches!(owner_ty, Type::Class(_)) {
             if mutable {
@@ -7300,10 +7300,16 @@ impl<'a> FnCx<'a> {
     }
 
     fn reader_args(&mut self, name: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
-        // Every operand must be a named place. This prevents a later
-        // operand from moving or mutating an earlier argument mid-call.
+        // Require named places when another operand could interfere.
+        // A single fresh allocation has no earlier or later argument
+        // and lives through the synchronous, non-escaping read.
         let mut values = Vec::with_capacity(args.len());
         for (arg, expected) in args.iter().zip(params) {
+            if args.len() == 1 && matches!(&arg.kind, ExprKind::New(..)
+                | ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, false, _))
+            {
+                return self.args(name, args, params);
+            }
             let place = match &arg.kind {
                 ExprKind::Ownership(OwnershipOp::Borrow, false, inner) => inner.as_ref(),
                 ExprKind::Ownership(..) => return Err(Diagnostic::new(arg.pos, "E_BORROW",
@@ -7322,6 +7328,14 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(place.pos, "E_BORROW_AMBIGUOUS",
                     "a shared reader needs a local root"));
             };
+            if self.shared_handles.contains(&slot) {
+                return Err(Diagnostic::new(place.pos, "E_SHARE",
+                    "a frozen handle requires a verified shared formal"));
+            }
+            if self.borrowed_slots.contains(&slot) {
+                return Err(Diagnostic::new(place.pos, "E_BORROW",
+                    "forwarding a local loan needs a verified reborrow lifetime"));
+            }
             if self.loans.values().any(|loan| loan.owner == slot && loan.mutable) {
                 return Err(Diagnostic::new(place.pos, "E_BORROW",
                     "cannot lend an owner while an exclusive loan is live"));

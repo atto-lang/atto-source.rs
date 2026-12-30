@@ -16,7 +16,7 @@ fn nested_leaf_never_becomes_an_owned_projection() {
     for body in [
         "let a = new Parcel(); let b = copy! a; let escaped = b.child; return escaped.n;",
         "let a = new Parcel(); let b = copy! a; let escaped = copy!! b.child; return escaped.n;",
-        "let a = new Parcel(); let b = copy! a; let x = new FixedLeaf(); b.child = x; return a.child.n;",
+        "let a = new Parcel(); let mut b = copy! a; let x = new FixedLeaf(); b.child = x; return a.child.n;",
     ] {
         let source = format!("{ROOT}pub fnc main(): int {{ {body} }}");
         assert_eq!(compile(&source).unwrap_err().code, "E_BORROW", "{source}");

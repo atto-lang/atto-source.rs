@@ -55,6 +55,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))',
 
 
 [features]
+default = ["local-owner-permissions"]
 # Direct local class owners under local-binding-mutability-v1.
 local-owner-permissions = []
 isolated-scalar-abi = []

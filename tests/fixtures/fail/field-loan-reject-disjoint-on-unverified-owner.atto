@@ -8,7 +8,7 @@ fnc make_person(): Person {
   return new Person();
 }
 pub fnc main(): int {
-  let person = make_person();
+  let mut person = make_person();
   person.age = 42;
   return person.age;
 }

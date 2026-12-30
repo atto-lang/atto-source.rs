@@ -8,7 +8,8 @@ pub fnc main(): int {
     val p = new P();
     let total = 0;
     for (let i = 0; i < 3; i++) {
-        total = total + read(p);
+        val moved = take! p;
+        total = total + read(moved);
     }
     return total;
 }

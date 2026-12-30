@@ -4,4 +4,4 @@ define class P as
     pub int x: 21
 end
 fnc read(P p): int { return p.x; }
-pub fnc main(): int { val p = new P(); return read(p) + read(p); }
+pub fnc main(): int { val p = new P(); val moved = take! p; return read(moved) + read(p); }

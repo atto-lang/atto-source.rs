@@ -24,8 +24,8 @@ jobs:
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - run: cargo test --locked --test shared_return_lifetimes --test borrow_pending_suspension
-      - run: cargo test --locked --features local-owner-permissions --test shared_return_lifetimes --test borrow_pending_suspension --test local_owner_permissions
+      - run: cargo test --locked --test shared_return_lifetimes --test borrow_pending_suspension --test local_owner_permissions --test local_binding_permission_compat
+      - run: cargo test --locked --no-default-features --test shared_return_lifetimes --test borrow_pending_suspension --test local_binding_permission_compat
       - run: cargo build --locked --release --bin attoc
       - run: |
           set -euo pipefail
@@ -45,10 +45,9 @@ jobs:
           ref: 429670587ada12bd267cfe696a25d1a672076674
           path: borrowing-corpus
           persist-credentials: false
-      - name: Execute ownership and lifetime fixtures with explicit local permissions
+      - name: Execute ownership and lifetime fixtures with the default release compiler
         run: |
           set -euo pipefail
-          test "$(git -C borrowing-corpus rev-parse HEAD^{tree})" = 08b358eb6ce71775fcb6b02c341cabb6d42f093c
-          cargo build --locked --release --features local-owner-permissions --bin attoc
+          test "$(git -C borrowing-corpus rev-parse 'HEAD^{tree}')" = 08b358eb6ce71775fcb6b02c341cabb6d42f093c
           node borrowing-corpus/tests/implicit-borrow-rust-wasm.mjs "$PWD/target/release/attoc" | tee "$RUNNER_TEMP/borrow.log"
           grep -Fx 'IMPLICIT_BORROW_RUST_WASM_PASS executed=23 rejected=34' "$RUNNER_TEMP/borrow.log"

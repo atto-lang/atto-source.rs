@@ -926,11 +926,10 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
             let (p,target)=resolve(&annotation)?;
             let key=load(p,&target,&mut units)?;
             if locals.insert(local.clone(),key.clone()).is_some(){return Err(err("E_DUPLICATE","duplicate external class local"));}
-            // Keep the production parser's binding spelling intact:
-            // val mut is currently rejected as a duplicate qualifier.
-            // Use explicit const mut for this bounded exclusive-loan lane.
-            if explicit_mut && word(root.get(j),"val"){
-                return Err(err("E_SYNTAX","duplicate val mut qualifier; use const mut"));
+            // A fixed name can hold a writable direct owner. Const never
+            // grants that authority in the local-permissions profile.
+            if explicit_mut && word(root.get(j),"const") && cfg!(feature = "local-owner-permissions") {
+                return Err(err("E_IMMUTABLE","use val mut for a writable class owner"));
             }
             caller.extend_from_slice(&root[j..type_at]);
             if explicit_mut {mutable_owners.insert(local.clone());}
