@@ -4573,6 +4573,7 @@ impl<'a> FnCx<'a> {
                         None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND",
                             format!("unknown name '{name}'"))),
                     };
+                    self.require_transfer_authority(slot, ty, e.pos)?;
                     if let Some(tr) = self.trace.as_mut() { tr.dropped(slot, e.pos); }
                     if self.moved.contains_key(&slot) {
                         return Err(Diagnostic::new(e.pos, "E_MOVED",
@@ -6099,6 +6100,7 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a local, not a computed value"));
                 };
                 let slot = *slot_ref;
+                self.require_transfer_authority(slot, value.ty, pos)?;
                 if self.shared_handles.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_SHARE",
                         "take! of a shared class handle requires verified unique-owner recovery"));
@@ -6118,12 +6120,29 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    // A source class formal supplies call-scoped access. It is not a
+    // caller-owned local which the callee may move, even via an alias.
+    // Internal tuple storage follows the value-type rules of its lowering.
+    fn require_transfer_authority(&self, slot: u32, ty: Type, pos: Pos) -> R<()> {
+        if self.owner == Owner::TopLevel && slot < self.nparams {
+            if let Type::Class(index) = ty {
+                let class = &self.g.classes[index as usize];
+                if !class.name.starts_with("__atto_tuple_private_") && !class.state_container {
+                    return Err(Diagnostic::new(pos, "E_BORROW",
+                        "a class parameter is borrowed; returning or transferring ownership requires an owned value"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A value in an ownership-transferring position (binding initializer,
     /// assignment, argument, return): naming an object local moves it.
     fn consume(&mut self, e: &Expr) -> R<TE> {
         let v = self.value(e)?;
         if let (ExprKind::Var(name), TExpr::Local(slot), Type::Class(_)) = (&e.kind, &v.e, v.ty) {
             let slot = *slot;
+            self.require_transfer_authority(slot, v.ty, e.pos)?;
             if self.shared_handles.contains(&slot) {
                 return Err(Diagnostic::new(e.pos, "E_SHARE",
                     format!("frozen shared handle '{name}' cannot be moved, returned, or passed as an owned class; use a verified shared formal")));

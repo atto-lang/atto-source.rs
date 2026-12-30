@@ -6,6 +6,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'tests/shared-return-selector-guest.mjs'
+      - 'tests/shared_return_lifetimes.rs'
       - 'verification/lifetime_shared_return_exhaustive.rs'
       - '.github/workflows/shared-return-selector-guest.yml'
 permissions:
@@ -23,11 +24,12 @@ jobs:
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: cargo test --locked --test shared_return_lifetimes
       - run: cargo build --locked --release --bin attoc
       - run: |
           set -euo pipefail
           node tests/shared-return-selector-guest.mjs "$PWD/target/release/attoc" | tee "$RUNNER_TEMP/shared-return.log"
-          grep -Fx 'SHARED_RETURN_GUEST_PASS executed=5 rejected=6' "$RUNNER_TEMP/shared-return.log"
+          grep -Fx 'SHARED_RETURN_GUEST_PASS executed=10 rejected=10' "$RUNNER_TEMP/shared-return.log"
       - name: Execute independent host oracle and require exact totals
         run: |
           set -euo pipefail
