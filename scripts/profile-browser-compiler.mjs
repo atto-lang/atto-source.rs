@@ -1,4 +1,5 @@
 // Profile a trusted, import-free compiler artifact after ABI verification.
+import {matchingNames} from './browser-symbols.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -39,6 +40,11 @@ while (pos < bytes.length) {
   pos = end;
 }
 assert.equal(8 + Object.values(sections).reduce((a,b) => a+b, 0), bytes.length);
+if (process.argv[3] || WebAssembly.Module.customSections(module, 'name').length) {
+  const named = process.argv[3] ? readFileSync(process.argv[3]) : bytes;
+  const names = matchingNames(bytes, named, functions.length);
+  for (const fn of functions) fn.name = names.get(fn.index);
+}
 console.log(JSON.stringify({
   sha256: createHash('sha256').update(bytes).digest('hex'),
   rawBytes: bytes.length,

@@ -36,6 +36,7 @@ cargo +1.85.1 rustc --locked --offline --release --lib \
 compiler="$root/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
 test -s "$compiler"
 node scripts/verify-browser-release.mjs "$compiler"
+node --test tests/browser-symbols.test.mjs
 node scripts/profile-browser-compiler.mjs "$compiler"
 export ATTO_RUST_WASM_COMPILER="$compiler"
 export ATTO_RUST_NATIVE_CLI="$root/target/release/attoc"

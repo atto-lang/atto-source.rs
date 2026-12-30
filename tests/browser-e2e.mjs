@@ -13,7 +13,7 @@ const files=new Map([
   ['/worker.mjs',[new URL('./browser/worker.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/state-runtime.mjs',[new URL('./browser/state-runtime.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/state-turn.mjs',[new URL('./browser/state-turn.mjs',import.meta.url),'text/javascript; charset=utf-8']],
-  ['/atto_compiler.wasm',[new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm',import.meta.url),'application/wasm']],
+  ['/atto_compiler.wasm',[process.env.ATTO_RUST_WASM_COMPILER ?? new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm',import.meta.url),'application/wasm']],
 ]);
 const server=createServer(async(req,res)=>{
   requests.push({method:req.method,path:req.url});
