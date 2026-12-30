@@ -14,6 +14,7 @@ type R<T> = Result<T, Diagnostic>;
 struct Capture { source: String, snapshot: String, ty: Type }
 
 struct Direct {
+    closed_const: bool,
     source: String,
     hidden: String,
     lambda: Expr,
@@ -233,6 +234,7 @@ pub fn lower(input: &Program) -> R<Program> {
                         });
                     }
                     direct.push(Direct {
+                        closed_const: *kind == BindKind::Const && declared.is_some(),
                         source: name.clone(),
                         hidden,
                         lambda: init.clone(),
@@ -276,7 +278,7 @@ pub fn lower(input: &Program) -> R<Program> {
             body.push(stmt);
         }
         for d in direct {
-            if d.calls == 0 {
+            if d.calls == 0 && !d.closed_const {
                 return Err(error(d.lambda.pos, "E_UNSUPPORTED",
                     "unused lambdas are not executable; first-class callables require verified indirect dispatch"));
             }

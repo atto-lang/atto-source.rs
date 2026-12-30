@@ -54,6 +54,19 @@ try {
   for (const expr of ['sub(50,8)', 'sub::do 50,8', 'sub::call 50,8']) {
     await check(prefix + 'pub fnc main():int{return ' + expr + ';}', 42);
   }
+  const pipeline = prefix + 'fnc twice(int x):int{return x*2;} pub fnc main():int{';
+  for (const [body, expected] of [
+    ['const f=sub::partial $,8;return f(50);', 42],
+    ['const f=sub::partial::do $,8;return f(50);', 42],
+    ['const f=sub::curry $, $;const g=f(50);return g(8);', 42],
+    ['const f=sub::curry::do $,$;const g=f(50);return g(8);', 42],
+    ['const f=sub::partial $,8;const g=f::and_then twice;return g(29);', 42],
+    ['const f=sub::partial $,8;const g=f::compose::do twice;return g(25);', 42],
+    ['const f=sub::partial $,8;const g=f::compose::do twice;const h=g::and_then twice;return h(15);', 44],
+    ['const f=sub::arity::ref;return 42;', 'E_VIRTUAL_REFERENCE'],
+    ['return sub::arity;', 'E_VIRTUAL_CALL'],
+    ['return sub::do!;', 'E_ARITY'],
+  ]) await check(pipeline + body + '}', expected);
   console.log('Passed', count, 'typed callable cases');
 } finally {
   await rm(dir, {recursive:true, force:true});

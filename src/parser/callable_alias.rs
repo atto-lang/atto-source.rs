@@ -62,7 +62,7 @@ impl Parser {
                     ));
                 }
                 let at = self.pos();
-                let arg = self.parse_type()?;
+                let arg = self.parse_type_until(end == Tok::Pipe)?;
                 if !matches!(arg, Type::Callable(_))
                     && !matches!(arg, Type::Int | Type::Bool | Type::Float | Type::Str)
                 {

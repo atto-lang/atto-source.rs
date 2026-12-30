@@ -820,16 +820,20 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> R<Type> {
+        self.parse_type_until(false)
+    }
+
+    fn parse_type_until(&mut self, pipe_terminator: bool) -> R<Type> {
         if self.type_depth >= 32 {
             return Err(Diagnostic::new(self.pos(), "E_NESTING", "type nesting limit"));
         }
         self.type_depth += 1;
-        let result = self.parse_type_inner();
+        let result = self.parse_type_inner(pipe_terminator);
         self.type_depth -= 1;
         result
     }
 
-    fn parse_type_inner(&mut self) -> R<Type> {
+    fn parse_type_inner(&mut self, pipe_terminator: bool) -> R<Type> {
         let pos = self.pos();
         if self.eat(&Tok::Pipe) {
             return self.parse_callable_delimited(Tok::Pipe, pos, false);
@@ -989,7 +993,9 @@ impl Parser {
                     "type suffix '?' requires a supported Option payload in this backend")),
             }
         } else { ty };
-        if (matches!(self.peek(), Tok::Lt | Tok::LBracket | Tok::Pipe) || (*self.peek() == Tok::Question && !self.default_pair())) {
+        if matches!(self.peek(), Tok::Lt | Tok::LBracket)
+            || (!pipe_terminator && *self.peek() == Tok::Pipe)
+            || (*self.peek() == Tok::Question && !self.default_pair()) {
             return Err(unsupported(self.pos(), "generic, nested optional, union and sequence types"));
         }
         Ok(ty)
