@@ -856,6 +856,33 @@ impl Parser {
                     self.i += at + 2;
                     prog.classes.push(self.parse_state_container(public)?);
                 }
+                (Some("define"), Some(w @ ("serial" | "isolated" | "shared" | "untrusted")))
+                    if self.word_at(at + 2) == Some("actor") =>
+                {
+                    if public {
+                        return Err(unsupported(start, "'pub' actors"));
+                    }
+                    let kind = match w {
+                        "serial" => ActorKind::Serial,
+                        "isolated" => ActorKind::Isolated,
+                        "shared" => ActorKind::Shared,
+                        "untrusted" => ActorKind::Untrusted,
+                        _ => unreachable!(),
+                    };
+                    self.i += at + 3;
+                    let mut decl = self.parse_actor(true, ActorPersistenceMode::Volatile)?;
+                    decl.kind = kind;
+                    prog.actors.push(decl);
+                }
+                (Some("serial"), Some("actor")) => {
+                    if public {
+                        return Err(unsupported(start, "'pub' actors"));
+                    }
+                    self.i += at + 2;
+                    let mut decl = self.parse_actor(false, ActorPersistenceMode::Volatile)?;
+                    decl.kind = ActorKind::Serial;
+                    prog.actors.push(decl);
+                }
                 (Some("define"), Some("actor")) => {
                     if public {
                         return Err(unsupported(start, "'pub' actors"));
@@ -1316,6 +1343,30 @@ impl Parser {
         let (name, pos) = self.ident("an actor name")?;
         reject_intrinsic_type_name(&name, pos)?;
         self.decl_head("actor")?;
+        // Message contracts are not recipient counts or host authority.
+        let receives = if self.eat_word("receives") {
+            if self.is_word("never") || self.is_word("void") {
+                return Err(Diagnostic::new(self.pos(), "E_ACTOR_RECEIVES",
+                    "receives requires a concrete mailbox payload type"));
+            }
+            Some(self.parse_type()?)
+        } else { None };
+        let sends = if self.eat_word("sends") {
+            if self.eat_word("never") {
+                Some(ActorSendEffect::Never)
+            } else {
+                let ty = self.parse_type()?;
+                if ty == Type::Void {
+                    return Err(Diagnostic::new(self.pos(), "E_ACTOR_SEND_CONTRACT",
+                        "sends void is invalid; use sends never"));
+                }
+                Some(ActorSendEffect::Payload(ty))
+            }
+        } else { None };
+        if self.is_word("receives") || self.is_word("sends") {
+            return Err(Diagnostic::new(self.pos(), "E_ACTOR_CONTRACT",
+                "duplicate or out-of-order actor message clause; use receives T sends U"));
+        }
         let close = if defined {
             self.expect_word("as")?;
             "end"
@@ -1339,8 +1390,8 @@ impl Parser {
             kind: ActorKind::Default,
             persistence,
             persistence_hooks: m.persistence_hooks,
-            receives: None,
-            sends: None,
+            receives,
+            sends,
             fields: m.fields,
             receive: m.receive,
             methods: m.methods,
@@ -1892,43 +1943,42 @@ impl Parser {
         let pos = self.pos();
         self.advance();
         self.expect(Tok::LParen, "'('")?;
-        if !self.is_word("ActorMail") {
+        let (mail, payload, envelope) = if self.is_word("ActorMail") {
+            self.advance();
+            if *self.peek() != Tok::Lt {
+                return Err(Diagnostic::new(
+                    self.pos(), "E_TYPE",
+                    "ActorMail requires an explicit payload type, for example ActorMail<int>",
+                ));
+            }
+            self.advance();
+            let payload = self.parse_type()?;
+            self.expect(Tok::Gt, "'>'")?;
+            let (mail, _) = self.ident("a mail parameter name")?;
+            (mail, payload, true)
+        } else if matches!(self.peek_at(1), Tok::Colon) {
+            let (mail, _) = self.ident("a message parameter name")?;
+            self.expect(Tok::Colon, "':' after message parameter")?;
+            let payload = self.parse_type()?;
+            (mail, payload, false)
+        } else {
             return Err(Diagnostic::new(
-                self.pos(),
-                "E_TYPE",
-                format!("actor mailbox handler '{owner}.receive' parameter must be ActorMail<T>"),
+                self.pos(), "E_TYPE",
+                format!("actor '{owner}.receive' takes exactly one typed message (msg: T) or ActorMail<T> mail"),
             ));
-        }
-        self.advance();
-        if *self.peek() != Tok::Lt {
-            return Err(Diagnostic::new(
-                self.pos(),
-                "E_TYPE",
-                "ActorMail requires an explicit payload type, for example ActorMail<int>",
-            ));
-        }
-        self.advance();
-        let payload = self.parse_type()?;
-        self.expect(Tok::Gt, "'>'")?;
-        let (mail, _) = self.ident("a mail parameter name")?;
+        };
         if *self.peek() == Tok::Comma {
-            return Err(Diagnostic::new(
-                self.pos(),
-                "E_TYPE",
-                format!("actor mailbox handler '{owner}.receive' takes exactly one ActorMail<T> parameter"),
-            ));
+            return Err(Diagnostic::new(self.pos(), "E_TYPE",
+                format!("actor mailbox handler '{owner}.receive' takes exactly one typed message parameter")));
         }
         self.expect(Tok::RParen, "')'")?;
         let (result, inferred) = self.parse_return_spec(&[])?;
         if inferred || result != Type::Void {
-            return Err(Diagnostic::new(
-                pos,
-                "E_TYPE",
-                format!("actor mailbox handler '{owner}.receive' must explicitly return void"),
-            ));
+            return Err(Diagnostic::new(pos, "E_TYPE",
+                format!("actor mailbox handler '{owner}.receive' must explicitly return void")));
         }
         let body = self.parse_block()?;
-        Ok(Receive { pos, mail, payload, envelope: true, body })
+        Ok(Receive { pos, mail, payload, envelope, body })
     }
 
     /// Named callables MUST spell their return, including void. The second
