@@ -1,0 +1,45 @@
+// Trusted attachment profile. The host pre-binds routes only.
+// The integer describes its length and confers no access by itself.
+define class Parcel as pub let int length = 104857600; end
+
+define actor First receives Parcel sends Parcel as
+    receive(ActorMail<Parcel> mail): void {
+        stdio.println(mail.bufferByte(0));
+        mail.forwardBuffer();
+        return;
+    }
+end
+
+define actor Transform receives Parcel sends Parcel as
+    receive(ActorMail<Parcel> mail): void {
+        stdio.println(mail.bufferByte(mail.value.length - 1));
+        mail.xorBuffer(165);
+        mail.forwardBuffer();
+        return;
+    }
+end
+
+define actor Last receives Parcel sends never as
+    receive(ActorMail<Parcel> mail): void {
+        stdio.println(mail.bufferByte(0));
+        stdio.println(mail.bufferByte(mail.value.length - 1));
+        return;
+    }
+end
+
+pub fnc main(): int {
+    val first = spawn First();
+    val middle = spawn Transform();
+    val last = spawn Last();
+    let parcel = new Parcel();
+    val admitted = first.trySendBuffer(move! parcel);
+    if admitted then
+        // The fixture host admits only one buffer until delivery.
+        let second = new Parcel();
+        if first.trySendBuffer(move! second) then
+            return 2;
+        fi
+        return 0;
+    fi
+    return 1;
+}

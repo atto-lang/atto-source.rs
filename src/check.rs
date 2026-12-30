@@ -85,6 +85,10 @@ pub enum Builtin {
     Xor,
     IntRem,
     IntMod,
+    BufferByte,
+    BufferXor,
+    ForwardBuffer(u32),
+    TrySendBuffer(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -105,10 +109,14 @@ pub enum Import {
     StateLeave,
     TraceSpanBegin,
     TraceSpanEnd,
+    BufferByte,
+    BufferXor,
+    ForwardBuffer,
+    TrySendBuffer,
 }
 
 impl Import {
-    pub const ALL: [Import; 12] = [
+    pub const ALL: [Import; 16] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
@@ -121,6 +129,10 @@ impl Import {
         Import::StateLeave,
         Import::TraceSpanBegin,
         Import::TraceSpanEnd,
+        Import::BufferByte,
+        Import::BufferXor,
+        Import::ForwardBuffer,
+        Import::TrySendBuffer,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -136,6 +148,10 @@ impl Import {
             Import::StateLeave => "state_leave",
             Import::TraceSpanBegin => "trace_span_begin",
             Import::TraceSpanEnd => "trace_span_end",
+            Import::BufferByte => "mail_buffer_byte_v1",
+            Import::BufferXor => "mail_buffer_xor_v1",
+            Import::ForwardBuffer => "mail_buffer_forward_v1",
+            Import::TrySendBuffer => "actor_try_send_buffer_v1",
         }
     }
 }
@@ -590,6 +606,7 @@ struct ClassInfo {
 }
 
 struct ActorInfo {
+    forwards_mail: bool,
     name: String,
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
@@ -1604,12 +1621,14 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
                     "void is not an outbound DATA payload"));
             }
-            if !matches!(declared, Type::Int | Type::Bool) {
+            if !matches!(declared, Type::Int | Type::Bool) && integer_mail_field(&classes, declared).is_none() {
                 return Err(Diagnostic::new(a.pos, "E_UNSUPPORTED_TYPE",
-                    "outbound DATA payload requires the verified int/bool mailbox profile"));
+                    "unsupported outbound DATA payload"));
             }
         }
+        let forwards_mail = matches!(a.sends, Some(ActorSendEffect::Payload(t)) if res(t)? == payload);
         actors.push(ActorInfo {
+            forwards_mail,
             name: a.name.clone(),
             fields,
             methods,
@@ -2038,7 +2057,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         let inspect = |e: &TE, sends: &mut Vec<Type>, calls: &mut Vec<u32>| {
             match &e.e {
-                TExpr::Send { value, .. } => sends.push(value.ty),
+                TExpr::Send { target, value } => sends.push(match target.ty {
+                    Type::ActorRef(id) => g.actors[id as usize].payload,
+                    _ => value.ty,
+                }),
+                TExpr::Builtin(Builtin::ForwardBuffer(id) | Builtin::TrySendBuffer(id), _, _) => sends.push(Type::Class(*id)),
                 TExpr::Call(index, _) => calls.push(*index),
                 // Spawn has implicit actor initialization effects not modeled
                 // by ordinary typed function edges. Reject a reachable spawn
@@ -3275,6 +3298,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
                 Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
+                Builtin::BufferByte | Builtin::BufferXor | Builtin::ForwardBuffer(_) | Builtin::TrySendBuffer(_) => false,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -6982,6 +7006,36 @@ impl<'a> FnCx<'a> {
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        // Host-attached mail v1. Only a receive binder can request these
+        // operations. Neither the word nor the sequence grants authority.
+        // The host validates the active delivery and consumes it on forward.
+        if let (Owner::Actor { a }, ExprKind::Var(n)) = (self.owner, &base.kind) {
+            if let Some(Type::Class(id)) = self.lookup(n).and_then(|l| l.mail) {
+                let (op, import, result) = match name {
+                    "bufferByte" => (Builtin::BufferByte, Import::BufferByte, Type::Int),
+                    "xorBuffer" => (Builtin::BufferXor, Import::BufferXor, Type::Void),
+                    "forwardBuffer" => {
+                        if !self.g.actors[a as usize].forwards_mail {
+                            return Err(Diagnostic::new(pos, "E_ACTOR_SEND_CONTRACT",
+                                "forwardBuffer requires an explicit sends clause matching the incoming class"));
+                        }
+                        (Builtin::ForwardBuffer(id), Import::ForwardBuffer, Type::Void)
+                    }
+                    _ => return Err(type_err(pos, "unknown nominal mailbox operation")),
+                };
+                self.arity(name, if import == Import::ForwardBuffer { 0 } else { 1 }, args.len(), pos)?;
+                let arg = if args.is_empty() {
+                    TE { e: TExpr::Local(0), ty: Type::Int }
+                } else {
+                    let v = self.value(&args[0])?;
+                    if v.ty != Type::Int { return Err(type_err(pos, "buffer operation requires int")); }
+                    v
+                };
+                self.imports.push(import);
+                let seq = TE { e: TExpr::Local(1), ty: Type::Int };
+                return Ok(TE { e: TExpr::Builtin(op, Box::new(seq), Box::new(arg)), ty: result });
+            }
+        }
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
             self.reject_moved_error(n, base.pos)?;
@@ -7213,7 +7267,7 @@ impl<'a> FnCx<'a> {
             }
             Type::ActorRef(a) => {
                 let actor = &self.g.actors[a as usize];
-                if name != "send" {
+                if name != "send" && name != "trySendBuffer" {
                     return Err(Diagnostic::new(
                         pos,
                         "E_UNSUPPORTED",
@@ -7233,7 +7287,7 @@ impl<'a> FnCx<'a> {
                     ));
                 }
                 let (payload, actor_name) = (actor.payload, actor.name.clone());
-                self.arity("ActorRef.send", 1, args.len(), pos)?;
+                self.arity(name, 1, args.len(), pos)?;
                 let v = self.value(&args[0])?;
                 if v.ty != payload {
                     return Err(type_err(
@@ -7254,6 +7308,22 @@ impl<'a> FnCx<'a> {
                     }
                     self.field_get(v, &field.name, args[0].pos)?
                 } else { v };
+                // Fused admission and zero-filled host allocation. The explicit
+                // move consumes the descriptor on either result. Rejection never
+                // creates a buffer or grants the receiver an attachment.
+                if name == "trySendBuffer" {
+                    let Type::Class(id) = payload else {
+                        return Err(type_err(pos, "trySendBuffer requires a nominal length descriptor"));
+                    };
+                    if !integer_mail_field(&self.g.classes, payload).is_some_and(|f| f.name == "length") {
+                        return Err(type_err(pos, "buffer descriptor must contain only public int length"));
+                    }
+                    self.imports.push(Import::TrySendBuffer);
+                    return Ok(TE {
+                        e: TExpr::Builtin(Builtin::TrySendBuffer(id), Box::new(recv), Box::new(v)),
+                        ty: Type::Bool,
+                    });
+                }
                 self.imports.push(Import::ActorSend);
                 Ok(TE {
                     e: TExpr::Send {
