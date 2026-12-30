@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "grouped-expression",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{return sub::call (50 + 1), 9;}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "nested-do",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{return sub::call (sub::do 60,10), 8;}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "parenthesized-call",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{return sub::call(50,8);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "reuse-in-composition",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=sub::partial $,record_value(4);const g=f::and_then f;return g(record_value(50));}",
+      "expectedReturn": 42,
+      "stdout": "4\n50\n"
+    },
+    {
+      "id": "metadata-only",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=sub::partial $,record_value(8);return f::arity!;}",
+      "expectedReturn": 1,
+      "stdout": "8\n"
+    },
+    {
+      "id": "unused-capture",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=sub::partial $,record_value(8);return sub(50,8);}",
+      "expectedReturn": 42,
+      "stdout": "8\n"
+    },
+    {
+      "id": "computed-binding",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=sub::partial::do $,record_value(2)*4;return f::do 25+25;}",
+      "expectedReturn": 42,
+      "stdout": "2\n"
+    },
+    {
+      "id": "curry-order",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=sub::curry $,$;const g=f(record_value(50));return g(record_value(8));}",
+      "expectedReturn": 42,
+      "stdout": "50\n8\n"
+    },
+    {
+      "id": "noncontiguous-mask",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=mix::partial record_value(40),$,record_value(5);return f(record_value(3));}",
+      "expectedReturn": 42,
+      "stdout": "40\n5\n3\n"
+    },
+    {
+      "id": "repeated-partial",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=mix::partial $,record_value(3),$;const g=f::partial $,record_value(5);return g(record_value(40));}",
+      "expectedReturn": 42,
+      "stdout": "3\n5\n40\n"
+    },
+    {
+      "id": "boolean-capture",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=choose::partial record_flag(true),$;return f(42);}",
+      "expectedReturn": 42,
+      "stdout": "9\n"
+    },
+    {
+      "id": "boolean-curry",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=choose::curry!;const g=f(record_flag(true));return g(42);}",
+      "expectedReturn": 42,
+      "stdout": "9\n"
+    },
+    {
+      "id": "wrong-capture-type",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=sub::partial $,record_flag(true);return f::arity!;}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "invalid-call-argument",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=sub::partial $,record_value(true);return f::arity!;}",
+      "reject": "E_TYPE"
+    },
+    {
+      "id": "invalid-call-arity",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=sub::partial $,record_value(1,2);return 42;}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "unknown-target",
+      "source": "\n    fnc record_value(int n):int{stdio.println(n);return n;}\n    fnc record_flag(bool flag):bool{stdio.println(9);return flag;}\n    fnc choose(bool flag,int n):int{if flag{return n;}return 0;}\n    fnc mix(int a,int b,int c):int{return a-b+c;}\n    fnc sub(int a,int b):int{return a-b;}\n    pub fnc main():int{const f=sub::partial $,unknown(8);return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    }
+  ]
+}

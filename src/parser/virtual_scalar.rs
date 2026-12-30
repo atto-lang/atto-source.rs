@@ -91,7 +91,30 @@ impl Parser {
         if !bang&&*self.peek()==Tok::Bang&&adjacent(&self.toks[self.i-1],&self.toks[self.i],width){
             self.advance();bang=true;width=1;
         }
-        let parens=!marker&&!bang&&self.eat(&Tok::LParen);
+        // A spaced group followed by another argument belongs to the first
+        // operand. Preserve the existing parenthesized whole-list spelling.
+        let grouped_operand = !marker && !bang && *self.peek() == Tok::LParen
+            && !adjacent(&self.toks[self.i-1], self.toks.get(self.i).ok_or_else(||err(pos))?, width)
+            && {
+                let mut depth = 0usize;
+                let mut grouped = false;
+                for (n, token) in self.toks[self.i..].iter().enumerate() {
+                    match token.tok {
+                        Tok::LParen => depth += 1,
+                        Tok::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                grouped = *self.peek_at(n+1) == Tok::Comma;
+                                break;
+                            }
+                        }
+                        Tok::Semi | Tok::Eof => break,
+                        _ => {}
+                    }
+                }
+                grouped
+            };
+        let parens=!marker&&!bang&&!grouped_operand&&self.eat(&Tok::LParen);
         let mut args=Vec::new();
         if *self.peek()==end&&!parens{
             if !bang{return Err(err(pos))}
@@ -141,7 +164,6 @@ impl Plan {
         if self.stages.len()!=1 || self.remaining()!=args.len() { return Err(err(pos)) }
         for (slot,a) in self.stages[0].slots.iter_mut().filter(|x| x.is_none()).zip(args) {
             if var(a).ok()==Some(HOLE) { continue }
-            literal_type(a)?;
             *slot=Some(a.clone());
         }
         Ok(())
@@ -150,8 +172,7 @@ impl Plan {
         if self.curried || self.arity()!=args.len() {
             return Err(err(pos))
         }
-        let actual=args.iter().map(literal_type).collect::<R<Vec<_>>>()?;
-        self.signature.check_arguments(&actual,pos)?;
+        // Inputs were checked and snapshotted in source order by lower().
         // Keep compiler stack use independent of chain length. Each result
         // is evaluated exactly once and never escapes the owning function.
         let count = self.stages.len();
@@ -195,6 +216,34 @@ fn literal_type(e: &Expr) -> R<Type> {
         ExprKind::Str(_) => Ok(Type::Str),
         _ => Err(err(e.pos)),
     }
+}
+
+// Only closed scalar operands can be snapshotted by the erased-plan pass.
+// Calls still go through ordinary effect, argument, and ownership checking.
+// Never inline an effectful operand into a reusable stage or metadata query.
+fn snapshot(
+    value: &Expr, expected: Type, signatures: &BTreeMap<String, Option<CallableSignature>>,
+    arities: &BTreeMap<String, Option<usize>>, steps: &mut Vec<Stmt>,
+) -> R<Expr> {
+    if let Ok(actual) = literal_type(value) {
+        return if actual == expected { Ok(value.clone()) } else { Err(err(value.pos)) };
+    }
+    if !closed_argument(value, arities, 0) { return Err(err(value.pos)); }
+    let actual = match &value.kind {
+        ExprKind::Call(name, _) => signatures.get(name).and_then(Option::as_ref)
+            .ok_or_else(||err(value.pos))?.result,
+        // The normal checker validates both operands, checked overflow and
+        // the explicit binding type. Restrict arithmetic snapshots to int.
+        ExprKind::Binary(..) | ExprKind::Unary(..) => Type::Int,
+        _ => return Err(err(value.pos)),
+    };
+    if actual != expected { return Err(err(value.pos)); }
+    let name = format!("$atto_capture_{}", steps.len());
+    steps.push(Stmt::Bind {
+        kind: BindKind::Val, name: name.clone(), ty: Some(expected),
+        init: value.clone(), pos: value.pos,
+    });
+    Ok(Expr { kind: ExprKind::Var(name), pos: value.pos })
 }
 
 // Direct invocation through an erased alias can keep checked arithmetic in
@@ -344,6 +393,14 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             let c=p.classes.iter().find(|c|c.name==*id).ok_or_else(||err(pos))?;
             receivers.insert(name.as_str(),c);
         }
+        let mut steps = Vec::new();
+        let freeze = |args: &[Expr], params: &[Type], holes: bool, steps: &mut Vec<Stmt>| -> R<Vec<Expr>> {
+            if args.len() != params.len() { return Err(err(pos)); }
+            args.iter().zip(params).map(|(arg, ty)| {
+                if holes && var(arg).ok()==Some(HOLE) { Ok(arg.clone()) }
+                else { snapshot(arg, *ty, &signatures, &sig, steps) }
+            }).collect()
+        };
         for b in &bindings[prefix..]{
             let Stmt::Bind{kind:BindKind::Const,name,ty:None,init,..}=b else{return Err(err(pos))};
             if sig.contains_key(name)||!seen.insert(name)||name=="_"{return Err(err(init.pos))}
@@ -365,10 +422,11 @@ pub(super) fn lower(p:&mut Program)->R<()>{
                 match op {
                     "ref" if args.is_empty() => left,
                     "partial" if !left.curried => {
-                        let slots=args.iter().map(|a|if var(a).ok()==Some(HOLE) {Ok(None)}
-                            else {literal_type(a).map(Some)}).collect::<R<Vec<_>>>()?;
+                        let args = freeze(args, &left.signature.params, true, &mut steps)?;
+                        let slots = args.iter().zip(&left.signature.params).map(|(arg, ty)|
+                            (var(arg).ok()!=Some(HOLE)).then_some(*ty)).collect::<Vec<_>>();
                         let reduced=left.signature.partial(&slots,init.pos).map_err(|_|err(init.pos))?;
-                        left.bind(args,init.pos)?;
+                        left.bind(&args,init.pos)?;
                         debug_assert_eq!(left.remaining(),reduced.params.len());
                         left.signature=reduced;
                         left
@@ -393,16 +451,16 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             } else if let ExprKind::Call(prev,args)=&init.kind {
                 let mut next=plans.get(prev).cloned().ok_or_else(||err(pos))?;
                 if !next.curried || args.len()!=1 {return Err(err(init.pos))}
-                if next.signature.params.first()!=Some(&literal_type(&args[0])?) {return Err(err(init.pos))}
+                let expected = *next.signature.params.first().ok_or_else(||err(init.pos))?;
+                let value = snapshot(&args[0], expected, &signatures, &sig, &mut steps)?;
                 next.signature.params.remove(0);
                 let slot=next.stages[0].slots.iter_mut().find(|x|x.is_none()).ok_or_else(||err(pos))?;
-                *slot=Some(args[0].clone());
+                *slot=Some(value);
                 next.curried=next.remaining()>1;
                 next
             } else {return Err(err(init.pos))};
             plans.insert(name.clone(),plan);
         }
-        let mut steps = Vec::new();
         let body=if let Some((r,op @ ("arity"|"signature"),[]))=selection(result) {
             let name=var(r)?;
             let kind=match plans.get(name){
@@ -411,7 +469,10 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             };
             Expr{kind,pos:result.pos}
         } else if let ExprKind::Call(id,args)=&result.kind {
-            if let Some(plan)=plans.remove(id) { plan.emit(args.clone(),result.pos,&mut steps)? }
+            if let Some(plan)=plans.remove(id) {
+                let values = freeze(args, &plan.signature.params, false, &mut steps)?;
+                plan.emit(values,result.pos,&mut steps)?
+            }
             else if arity(id)?==args.len() && args.iter().all(|a|closed_argument(a,&sig,0)) { result.clone() }
             else { return Err(err(result.pos)) }
         } else {return Err(err(result.pos))};
