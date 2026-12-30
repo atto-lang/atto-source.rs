@@ -55,6 +55,41 @@ The harness executes up to 16 calls and returns the final scalar observation.
 Earlier traps remain observable. It rejects init execution and receiver
 shadowing. General method inference and ownership MIR integration remain open.
 
+### Returning a named scalar result
+
+`plan_scoped_main` returns a read-only `ScopedPlan` after checking the
+selected provider pins. Use `sites()` to inspect ordered evidence and
+`result_index()` for the zero-based return slot. `emit()` sends those
+direct calls through the ordinary linker and checker. Planning alone does
+not validate the full bodies of provider functions.
+
+Use `named_impl_guest::compile_scoped_main` with the verified views and a
+slice of `CheckedMethod` records to choose a result explicitly. Each record
+identifies one prechecked receiver and method. Methods on the same receiver
+must agree on the nominal receiver type and scalar value. Duplicate receiver
+and method pairs are ambiguous.
+
+```atto
+import (impls Json, Xml) from pkg org.foo.model;
+
+pub fnc main(): int {
+    use impl Json;
+    let saved = customer.serialize();
+    block {
+        let saved = other.serialize() using impl Xml;
+    }
+    let later = other.serialize() using impl Xml;
+    return saved;
+}
+```
+
+With `customer` and `other` supplied by the host, the return reads the outer
+`saved`. Both later calls execute and can trap. The final return must name
+one result in the function's outer scope. Nested bindings cannot escape.
+This profile accepts at most 32 checked methods and 16 call sites. It uses
+the existing scalar linker and does not infer receiver types from source.
+The ordinary CLI does not supply the required method environment.
+
 ## Reproducing the additional checks
 
 Run `bash scripts/check-import-prerequisites.sh ../atto-common-source ../atto-platform-conformance`

@@ -114,6 +114,48 @@ fn scoped_impl_calls_link_only_the_exact_checked_provider() {
     let compiled = compile_scoped_source(program, &[&model], &checked).unwrap();
     assert_eq!(compiled,guest);
     run(compiled,43);
+    use atto_compiler::named_impl_guest::compile_scoped_main;
+    let second = |value| CheckedMethod {
+        receiver: "other", value, method: "serialize", registry: &registry, providers: &pins,
+    };
+    let first = || CheckedMethod { receiver: "customer", value: 41, method: "serialize", registry: &registry, providers: &pins };
+    let entry = "import (impls Json, Xml) from pkg org.foo.model;
+        pub fnc main(): int {
+            use impl Json;
+            let saved = customer.serialize();
+            block { let saved = other.serialize() using impl Xml; }
+            let later = other.serialize() using impl Xml;
+            return saved;
+        }";
+    let compile_entry = |src: &str| compile_scoped_main(src, &[&model], &[second(48), first()]);
+    let environment = [second(48), first()];
+    let resolved = atto_compiler::named_impl_guest::plan_scoped_main(entry, &[&model], &environment).unwrap();
+    assert_eq!(resolved.result_index(), 0);
+    assert_eq!(resolved.sites().iter().map(|s| s.evidence.selected().declaration.as_str()).collect::<Vec<_>>(), ["Json", "Xml", "Xml"]);
+    assert_eq!(resolved.emit().unwrap(), compile_entry(entry).unwrap());
+    run(resolved.emit().unwrap(), 42);
+    let mut tampered = pins.clone();
+    tampered[0].source = "pub fnc encode(int x): int { return 0; }";
+    let replaced = CheckedMethod { providers: &tampered, ..second(48) };
+    assert_eq!(atto_compiler::named_impl_guest::plan_scoped_main(entry, &[&model], &[first(), replaced]).err().unwrap().code, "E_IMPL_ABI");
+    run(compile_entry(&entry.replace("return saved", "return later")).unwrap(), 50);
+    // Returning the first observation must not discard traps in later calls.
+    run(compile_scoped_main(entry, &[&model], &[first(), second(i64::MAX)]).unwrap(), "trap");
+    assert_eq!(compile_scoped_main(entry, &[&model], &[first(), first()]).unwrap_err().code, "E_AMBIGUOUS");
+    for (bad, code) in [
+        (entry.replace("let saved = customer.serialize();", ""), "E_UNBOUND"),
+        (entry.replace("let later", "let saved"), "E_DUPLICATE"),
+        (entry.replace("let later", "let customer"), "E_DUPLICATE"),
+        (entry.replace("return saved;", ""), "E_SYNTAX"),
+        (entry.replace("return saved;", "return saved; return later;"), "E_SYNTAX"),
+        (entry.replace("return saved;", "return other;"), "E_UNBOUND"),
+        (entry.replace("use impl Json;", ""), "E_UNBOUND"),
+        (entry.replace("other.serialize", "other.unknown"), "E_UNBOUND"),
+        (entry.replace("block {", "init {"), "E_UNSUPPORTED"),
+        (entry.replace("main(): int", "main(): bool"), "E_SYNTAX"),
+    ] {
+        assert_eq!(compile_entry(&bad).unwrap_err().code, code, "{bad}");
+    }
     assert!(compile_scoped_source(program, &[&model,&model], &checked).is_err());
     for bad in [
         program.replace("use impl Xml;", ""),

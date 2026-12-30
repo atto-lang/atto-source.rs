@@ -109,6 +109,8 @@ pub struct Registry {
 }
 
 impl Registry {
+    pub(crate) fn receiver(&self) -> &Target { &self.obligation.receiver }
+
     pub fn new(obligation: Obligation, required: Contract, policy: Policy, views: &[&ExportView]) -> Result<Self> {
         if views.len() > LIMIT || obligation.arguments.len() > 32 || obligation.trait_id.kind != Kind::Trait {
             return Err(error("E_IMPL_ID", "invalid trait obligation or budget"));
@@ -311,17 +313,46 @@ impl LexicalScope {
     pub fn plan_calls<'a>(
         &self,
         tokens: &[Token],
-        mut obligation: impl FnMut(Pos, &str, &str) -> Result<&'a Registry>,
+        obligation: impl FnMut(Pos, &str, &str) -> Result<&'a Registry>,
     ) -> Result<Vec<CallSite>> {
+        Ok(self.plan_inner(tokens, obligation, None)?.0)
+    }
+
+    // A guest entry has its own result namespace. Only root locals can
+    // supply the return slot. The ordinary planner also handles init bodies.
+    pub(crate) fn plan_inner<'a>(
+        &self,
+        tokens: &[Token],
+        mut obligation: impl FnMut(Pos, &str, &str) -> Result<&'a Registry>,
+        guest: Option<(bool, &[&str])>,
+    ) -> Result<(Vec<CallSite>, Option<usize>)> {
         if tokens.len() > crate::lexer::MAX_TOKENS {
             return Err(error("E_SOURCE_LIMIT", "too many tokens in evidence plan"));
         }
         let mut scopes = vec![self.clone()];
+        let call_limit = if guest.is_some() { 16 } else { LIMIT };
+        let mut results = vec![BTreeMap::<&str, usize>::new()];
+        let mut returned = None;
         let mut calls = Vec::new();
         let mut i = 0;
         while let Some(token) = tokens.get(i) {
             let pos = token.pos;
             let syntax = || Diagnostic::new(pos, "E_SYNTAX", "invalid scoped implementation statement");
+            if let Some((entry, _)) = guest {
+                if word(token) == Some("init") {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "init requires the initialization pipeline"));
+                }
+                if !entry && scopes.len() == 1 && token.tok != Tok::Eof && word(token) != Some("block") {
+                    return Err(syntax());
+                }
+                if entry && scopes.len() == 1 && word(token) == Some("return") {
+                    let [_, name, semi] = &tokens[i..] else { return Err(syntax()); };
+                    if semi.tok != Tok::Semi { return Err(syntax()); }
+                    returned = Some(*results[0].get(word(name).ok_or_else(syntax)?)
+                        .ok_or_else(|| Diagnostic::new(name.pos, "E_UNBOUND", "return requires a visible scalar result"))?);
+                    break;
+                }
+            }
             match (&token.tok, word(token)) {
                 (Tok::Eof, _) if i + 1 == tokens.len() => break,
                 (_, Some("block" | "init")) => {
@@ -333,10 +364,12 @@ impl LexicalScope {
                         return Err(Diagnostic::new(pos, "E_NESTING", "too many implementation scopes"));
                     }
                     scopes.push(scopes.last().unwrap().clone());
+                    results.push(BTreeMap::new());
                     i += 2;
                 }
                 (Tok::RBrace, _) if scopes.len() > 1 => {
                     scopes.pop();
+                    results.pop();
                     i += 1;
                 }
                 (_, Some("use")) => {
@@ -345,7 +378,7 @@ impl LexicalScope {
                     i += 4;
                 }
                 (_, Some("let")) => {
-                    if calls.len() == LIMIT {
+                    if calls.len() == call_limit {
                         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many evidence sites"));
                     }
                     let stmt = tokens.get(i..i + 8).ok_or_else(syntax)?;
@@ -359,6 +392,14 @@ impl LexicalScope {
                         || stmt[7].tok != Tok::RParen
                     {
                         return Err(syntax());
+                    }
+                    if let Some((_, receivers)) = guest {
+                        let local = word(&stmt[1]).unwrap();
+                        if receivers.contains(&local) || self.bindings.contains_key(local)
+                            || results.last_mut().unwrap().insert(local, calls.len()).is_some()
+                        {
+                            return Err(Diagnostic::new(stmt[1].pos, "E_DUPLICATE", "conflicting scalar result binding"));
+                        }
                     }
                     let receiver = word(&stmt[3]).unwrap();
                     let method = word(&stmt[5]).unwrap();
@@ -396,6 +437,9 @@ impl LexicalScope {
         if scopes.len() != 1 {
             return Err(error("E_EOF", "unterminated implementation scope"));
         }
-        Ok(calls)
+        if matches!(guest, Some((true, _))) && returned.is_none() {
+            return Err(error("E_SYNTAX", "entry requires a final return of a named result"));
+        }
+        Ok((calls, returned))
     }
 }
