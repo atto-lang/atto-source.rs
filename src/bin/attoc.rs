@@ -210,10 +210,11 @@ fn main() -> ExitCode {
         let (Ok(original), Ok(candidate)) = (read_diagnostic_source(&raw[1]), read_diagnostic_source(&raw[2])) else { return ExitCode::from(2); };
         return write_diagnostic_report(atto_compiler::diag::recheck_v1(&original, &candidate, &raw[3], &raw[4], &raw[5]));
     }
-    if raw.first().is_some_and(|s| matches!(s.as_str(), "--diagnostics-v1" | "--diagnostics-v2")) {
+    if raw.first().is_some_and(|s| matches!(s.as_str(), "--diagnostics-v1" | "--diagnostics-v2" | "--diagnostics-v3")) {
         if raw.len() != 4 { return usage(); }
         let Ok(source) = read_diagnostic_source(&raw[1]) else { return ExitCode::from(2); };
-        let result = if raw[0] == "--diagnostics-v2" { atto_compiler::diag::report_v2(&source, &raw[2], &raw[3]) }
+        let result = if raw[0] == "--diagnostics-v3" { atto_compiler::diag::report_v3(&source, &raw[2], &raw[3]) }
+            else if raw[0] == "--diagnostics-v2" { atto_compiler::diag::report_v2(&source, &raw[2], &raw[3]) }
             else { atto_compiler::diag::report_v1(&source, &raw[2], &raw[3]) };
         return write_diagnostic_report(result);
     }

@@ -865,6 +865,13 @@ fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> 
 fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_collecting_warnings(source, logical_path, javascript, output, capture, direct, policy, None)
+}
+
+fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
+    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>,
+    warnings: Option<&mut Vec<Diagnostic>>)
+    -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -884,7 +891,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     }
     // Bounded local Pair sources take the ordinary checked lane (#1011).
     if pair_local_lower::present(&tokens) {
-        return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None);
+        return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None, warnings);
     }
     if output != WasmOutput::Plain && (measurement || contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
@@ -950,7 +957,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
         None if local => CompilerInput::Local(tokens),
         None => CompilerInput::Linked(tokens),
     };
-    compile_prelexed_mode_with_direct(input,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
+    compile_prelexed_mode_with_direct(input,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)),warnings)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -1135,7 +1142,7 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens),logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
+    compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens),logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None,None)
 }
 // Only an unlinked local source can introduce private nominal identities.
 enum CompilerInput<'a> {
@@ -1145,7 +1152,8 @@ enum CompilerInput<'a> {
 }
 fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
-    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)> )
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>,
+    mut warnings: Option<&mut Vec<Diagnostic>>)
     -> Result<Vec<u8>,Diagnostic>{
     let (mut tokens, allow_source_local_nominals, policy) = match input {
         CompilerInput::Contract(tokens, contract) => (tokens, false, Some(contract)),
@@ -1535,27 +1543,33 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
     // Only ambiguous mtd tokens may use the ordinary parser first.
     // Explicit target declarations retain every existing admission gate.
-    let parse_selected = |tokens| {
-        let mut parser = parser::Parser::new(tokens);
-        let result = parser.parse_program();
-        for warning in parser.warnings() {
-            eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col,
-                warning.code, warning.message);
+    // Only selected parses publish warnings. Keep the overflow sentinel
+    // so the v3 reporter can reject oversized batches without truncation.
+    let mut publish = |items: &[Diagnostic]| {
+        if let Some(out) = warnings.as_deref_mut() {
+            out.extend(items.iter().take(129usize.saturating_sub(out.len())).cloned());
+        } else {
+            for warning in items {
+                eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col,
+                    warning.code, warning.message);
+            }
         }
-        result
     };
     let ordinary = if target && !explicit_target {
         let mut candidate = parser::Parser::new(toks.clone());
         let result = candidate.parse_program().ok();
         // Do not publish diagnostics from a rejected speculative parse.
         if result.is_some() {
-            for warning in candidate.warnings() {
-                eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col,
-                    warning.code, warning.message);
-            }
+            publish(candidate.warnings());
         }
         result
     } else { None };
+    let mut parse_selected = |tokens| {
+        let mut parser = parser::Parser::new(tokens);
+        let result = parser.parse_program();
+        publish(parser.warnings());
+        result
+    };
     let mut program = if let Some(program) = ordinary {
         program
     } else if target {
