@@ -103,3 +103,28 @@ fn a_read_only_formal_does_not_supply_owned_return_authority() {
     let fresh = format!("{CLASS} fnc fresh(Item c): Item {{ return new Item(); }} pub fnc main(): int {{ val item = new Item(); return fresh(item).value; }}");
     assert!(compile(&fresh).is_ok());
 }
+
+#[test]
+fn diagnostics_identify_the_failed_lifetime_obligation() {
+    for (decl, code, reason) in [
+        (
+            "fnc view<lt! a>(Borrow<Item, lt=b> x): Borrow<Item, lt=a> { return x; }",
+            "E_LIFETIME",
+            "unbound lifetime",
+        ),
+        (
+            "fnc view<lt! a>(Borrow<Item, a> x): Borrow<Item, lt=a> { return x; }",
+            "E_SYNTAX",
+            "named lifetime",
+        ),
+        (
+            "fnc view<lt! a, lt! b>(Borrow<Item, lt=a> x, Borrow<Item, lt=b> y): Borrow<Item, lt=a> { return y; }",
+            "E_LIFETIME",
+            "not universally justified",
+        ),
+    ] {
+        let err = compile(&program(decl, "return 42;")).unwrap_err();
+        assert_eq!(err.code, code);
+        assert!(err.message.contains(reason), "{err:?}");
+    }
+}

@@ -109,17 +109,26 @@ fn explicit_lifetime_signature(tokens: &[Token], begin: usize, end: usize) -> Di
     if regions.len() > 64 || types.len() > 4 {
         return error(pos, "E_SOURCE_LIMIT", "too many lifetime/type binders");
     }
-    // Deliberately admit only simple Borrow<T, lt=a> type syntax for this
-    // diagnostic profile. All other types/body forms remain unsupported.
+    // Preserve nominal identity in diagnostic-only checks. This path never
+    // emits code, but must not mask a lifetime error behind a missing type
+    // parameter when the pointee was declared as a class.
+    let classes: std::collections::BTreeSet<_> = tokens[..begin].windows(3)
+        .filter(|t| word(&t[0]) == Some("define") && word(&t[1]) == Some("class"))
+        .filter_map(|t| word(&t[2])).collect();
     let at = |j: usize| tokens.get(j).map(|t| &t.tok);
     let w = |j: usize| tokens.get(j).and_then(word);
-    let borrow = |j: usize| -> Result<(usize, usize), Diagnostic> {
+    let borrow = |j: usize| -> Result<(&str, usize), Diagnostic> {
+        if w(j) == Some("Borrow") && at(j+1) == Some(&Tok::Lt)
+            && at(j+3) == Some(&Tok::Comma) && at(j+5) == Some(&Tok::Gt)
+            && w(j+4).is_some_and(|id| regions.contains(&id)) {
+            return Err(error(tokens[j+4].pos, "E_SYNTAX", "use a named lifetime argument such as lt=a"));
+        }
         if w(j) != Some("Borrow") || at(j+1) != Some(&Tok::Lt)
             || at(j+3) != Some(&Tok::Comma) || w(j+4) != Some("lt")
             || at(j+5) != Some(&Tok::Assign) || at(j+7) != Some(&Tok::Gt) {
             return Err(unsupported());
         }
-        let ty = w(j+2).and_then(|v| types.iter().position(|x| *x == v))
+        let ty = w(j+2).filter(|v| types.contains(v) || classes.contains(v) || *v == "int")
             .ok_or_else(|| invalid("unknown generic pointee type"))?;
         let lt = w(j+6).and_then(|v| regions.iter().position(|x| *x == v))
             .ok_or_else(|| invalid("unbound lifetime or unproved static lifetime"))?;
@@ -128,7 +137,7 @@ fn explicit_lifetime_signature(tokens: &[Token], begin: usize, end: usize) -> Di
     p = end + 1;
     if at(p) != Some(&Tok::LParen) { return unsupported(); }
     p += 1;
-    let mut params = Vec::<(&str, usize, usize)>::new();
+    let mut params = Vec::<(&str, &str, usize)>::new();
     loop {
         let (ty, lt) = match borrow(p) { Ok(x) => x, Err(e) => return e };
         let Some(name) = w(p+8) else { return unsupported(); };
