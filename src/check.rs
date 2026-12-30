@@ -889,7 +889,7 @@ fn const_init(e: &Expr) -> bool {
         ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_) => true,
         ExprKind::Unary(_, a) | ExprKind::Ascribe(a, _, _) => const_init(a),
         ExprKind::Binary(_, a, b) => const_init(a) && const_init(b),
-        ExprKind::Ternary(c, a, b) => const_init(c) && const_init(a) && const_init(b),
+        ExprKind::Ternary(c, a, b) | ExprKind::LogicalJoin(c, a, b) => const_init(c) && const_init(a) && const_init(b),
         ExprKind::Member(base, _) => matches!(base.kind, ExprKind::Var(_)),
         _ => false,
     }
@@ -963,7 +963,7 @@ fn generator_forin_scalar_expr(e: &Expr) -> bool {
         ExprKind::Unary(_, a) => generator_forin_scalar_expr(a),
         ExprKind::Binary(_, a, b) => generator_forin_scalar_expr(a)
             && generator_forin_scalar_expr(b),
-        ExprKind::Ternary(a, b, c) => generator_forin_scalar_expr(a)
+        ExprKind::Ternary(a, b, c) | ExprKind::LogicalJoin(a, b, c) => generator_forin_scalar_expr(a)
             && generator_forin_scalar_expr(b) && generator_forin_scalar_expr(c),
         _ => false,
     }
@@ -2921,7 +2921,7 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
             ctor_init_expr(a, flow, fields)?;
             ctor_init_expr(b, flow, fields)
         }
-        ExprKind::Ternary(cond, yes, no) => {
+        ExprKind::Ternary(cond, yes, no) | ExprKind::LogicalJoin(cond, yes, no) => {
             ctor_init_expr(cond, flow, fields)?;
             ctor_init_expr(yes, flow, fields)?;
             ctor_init_expr(no, flow, fields)
@@ -3170,7 +3170,7 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
             constructor_self_expr(left, captured)?;
             constructor_self_expr(right, captured)
         }
-        ExprKind::Ternary(cond, yes, no) => {
+        ExprKind::Ternary(cond, yes, no) | ExprKind::LogicalJoin(cond, yes, no) => {
             constructor_self_expr(cond, captured)?;
             constructor_self_expr(yes, captured)?;
             constructor_self_expr(no, captured)
@@ -4071,7 +4071,7 @@ impl<'a> FnCx<'a> {
                 // A false result implies both c and rhs were false. This
                 // implication also holds for an explicitly written ternary
                 // of the same shape, after the checker has typed it.
-                ExprKind::Ternary(c, yes, no)
+                ExprKind::Ternary(c, yes, no) | ExprKind::LogicalJoin(c, yes, no)
                     if matches!(&yes.kind, ExprKind::Bool(true)) => {
                     work.push(c);
                     work.push(no);
@@ -4469,7 +4469,7 @@ impl<'a> FnCx<'a> {
             }
             Stmt::Assign { name, value, pos } => {
                 // A write and a fresh local share TStmt::Set after lowering.
-                if self.value_region || self.declared_pure {
+                if self.value_region {
                     let code = if self.declared_pure { "E_PURE" } else { "E_IF_EFFECT" };
                     return Err(Diagnostic::new(*pos, code, "assignment in pure context"));
                 }
@@ -4481,6 +4481,9 @@ impl<'a> FnCx<'a> {
                     Some(l) => (l.slot, l.ty, l.permissions.can_rebind(), l.mail.is_some()),
                     None => return Err(Diagnostic::new(*pos, "E_UNBOUND", format!("unknown name '{name}'"))),
                 };
+                if self.declared_pure && (slot < self.nparams || !is_copy_scalar(ty)) {
+                    return Err(Diagnostic::new(*pos, "E_PURE", "only local scalar reassignment is pure"));
+                }
                 if self.shared_handles.contains(&slot) {
                     return Err(Diagnostic::new(*pos, "E_SHARED_MUTATION",
                         "frozen shared handle cannot be rebound without a verified shared-owner drop"));
@@ -6369,7 +6372,7 @@ impl<'a> FnCx<'a> {
                 | ExprKind::Var(_) | ExprKind::Unary(..) | ExprKind::Binary(..)
                 | ExprKind::Ascribe(..) | ExprKind::Call(..) | ExprKind::New(..)
                 | ExprKind::Member(..) | ExprKind::Ownership(..) => None,
-                ExprKind::Ternary(..) => Some("conditional expression (needs canonical joins)"),
+                ExprKind::Ternary(..) | ExprKind::LogicalJoin(..) => Some("conditional expression (needs canonical joins)"),
                 ExprKind::MethodCall(..) => Some("method call (receiver effect summary not exported)"),
                 ExprKind::Lambda { .. } => Some("closure capture"),
                 ExprKind::Spawn(_) | ExprKind::SelfRef | ExprKind::StateRead(_) =>
@@ -6391,6 +6394,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Binary(..) => self.binary_tree(e),
             ExprKind::Sequence(s, tail) => self.sequence(s, tail, e.pos),
             ExprKind::Ternary(c, a, b) => self.ternary(c, a, b, e.pos),
+            ExprKind::LogicalJoin(c, a, b) => self.join(c, a, b, e.pos, self.declared_pure),
             ExprKind::Ascribe(inner, target, explicit_cast) => {
                 let want = self.resolve(*target, e.pos)?;
                 // A contextual constructor (Some/Ok/Err/None) needs the
@@ -6761,14 +6765,21 @@ impl<'a> FnCx<'a> {
 
     #[inline(never)]
     fn ternary(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
+        self.join(c, a, b, pos, true)
+    }
+
+    // Even an ordinary short-circuit operand cannot conditionally move
+    // an owner. Only value expressions and pure callers require pure calls.
+    #[inline(never)]
+    fn join(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos, require_pure: bool) -> R<TE> {
         let previous = std::mem::replace(&mut self.value_region, true);
-        let result = self.check_value_region(c, a, b, pos);
+        let result = self.check_value_region(c, a, b, pos, require_pure);
         self.value_region = previous;
         result
     }
 
     #[inline(never)]
-    fn check_value_region(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
+    fn check_value_region(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos, require_pure: bool) -> R<TE> {
         Ok({
             let c = self.cond(c, "ternary")?;
             let a = self.ternary_arm(a, matches!(&c.e, TExpr::Bool(false)))?;
@@ -6776,7 +6787,7 @@ impl<'a> FnCx<'a> {
             let b = self.ternary_arm(b, matches!(&c.e, TExpr::Bool(true)))?;
             // Check resolved operands before folding. Compiler-generated joins
             // for unrelated control flow do not enter this source checker.
-            if ![&c, &a, &b].into_iter().all(|e| pure_expr(e, &self.g.pure_indices)) {
+            if require_pure && ![&c, &a, &b].into_iter().all(|e| pure_expr(e, &self.g.pure_indices)) {
                 let code = if self.declared_pure { "E_PURE" } else { "E_IF_EFFECT" };
                 return Err(Diagnostic::new(pos, code,
                     "value conditions and branches require verified pure expressions"));
@@ -6928,7 +6939,7 @@ impl<'a> FnCx<'a> {
                 }
                 None => return Err(Diagnostic::unresolved_value(pos, name)),
             },
-            ExprKind::Unary(..) | ExprKind::Trap(..) | ExprKind::Ownership(..) | ExprKind::Binary(..) | ExprKind::Ternary(..)
+            ExprKind::Unary(..) | ExprKind::Trap(..) | ExprKind::Ownership(..) | ExprKind::Binary(..) | ExprKind::Ternary(..) | ExprKind::LogicalJoin(..)
             | ExprKind::Propagate(..) | ExprKind::Ascribe(..) => unreachable!("handled by expr"),
             ExprKind::Call(name, _) if crate::prelude::core_constructor(name) =>
                 return Err(type_err(pos, format!("'{name}' requires a contextual Result/Option type"))),
@@ -8546,7 +8557,7 @@ impl FnCx<'_> {
                 ExprKind::Lambda { .. } => ix.gap("closure bodies are not indexed"),
                 ExprKind::Task { .. } | ExprKind::SuspLambda { .. } | ExprKind::SpawnTask { .. } =>
                     ix.gap("task bodies are not indexed"),
-                ExprKind::Ternary(..) => ix.gap("ternary arms are not guard-indexed"),
+                ExprKind::Ternary(..) | ExprKind::LogicalJoin(..) => ix.gap("ternary arms are not guard-indexed"),
                 _ => {}
             }
         }

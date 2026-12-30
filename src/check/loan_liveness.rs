@@ -149,7 +149,7 @@ fn expr_mentions(expr: &Expr, target: &str, fuel: &mut usize) -> bool {
         }
         ExprKind::Sequence(s, e) => s.iter().any(|x| stmt_mentions(x, target, fuel))
             || expr_mentions(e, target, fuel),
-        ExprKind::Ternary(a, b, c) => {
+        ExprKind::Ternary(a, b, c) | ExprKind::LogicalJoin(a, b, c) => {
             expr_mentions(a, target, fuel)
                 || expr_mentions(b, target, fuel)
                 || expr_mentions(c, target, fuel)

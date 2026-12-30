@@ -621,6 +621,8 @@ pub enum ExprKind {
     Ownership(OwnershipOp, bool, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Sequence(Vec<Stmt>, Box<Expr>),
+    /// Lazy boolean operators retain their origin until effect checking.
+    LogicalJoin(Box<Expr>, Box<Expr>, Box<Expr>),
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
     /// Expression-level `: T` (static ascription) or `as T` (checked explicit cast).
     /// The expected type is propagated into contextual ADT constructors;

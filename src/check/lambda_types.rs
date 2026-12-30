@@ -304,7 +304,7 @@ impl Context {
                 self.frames.pop();
                 result
             }
-            ExprKind::Ternary(cond, yes, no) => {
+            ExprKind::Ternary(cond, yes, no) | ExprKind::LogicalJoin(cond, yes, no) => {
                 if self.expression(cond)? != Type::Bool {
                     return Err(err(cond.pos, "E_TYPE", "lambda ternary condition must be bool"));
                 }

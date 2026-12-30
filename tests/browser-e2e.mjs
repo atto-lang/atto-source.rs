@@ -1,4 +1,5 @@
 // Actual Chromium + web workers + Rust-compiled compiler + guest Wasm.
+import {gzipSync} from 'node:zlib';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
@@ -10,15 +11,25 @@ const root=new URL('.',import.meta.url), tmp=await mkdtemp(join(tmpdir(),'atto-r
 const requests=[];
 const files=new Map([
   ['/index.html',[new URL('./browser/index.html',import.meta.url),'text/html; charset=utf-8']],
+  ['/compiler-module.mjs',[new URL('../browser/compiler-module.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/worker.mjs',[new URL('./browser/worker.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/state-runtime.mjs',[new URL('./browser/state-runtime.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/state-turn.mjs',[new URL('./browser/state-turn.mjs',import.meta.url),'text/javascript; charset=utf-8']],
-  ['/atto_compiler.wasm',[new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm',import.meta.url),'application/wasm']],
+  ['/atto_compiler.wasm',[process.env.ATTO_RUST_WASM_COMPILER ?? new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm',import.meta.url),'application/wasm']],
 ]);
+const compilerPath = '/atto_compiler.wasm';
+const binary = await readFile(files.get(compilerPath)[0]);
+const encoded = gzipSync(binary, {level: 9});
 const server=createServer(async(req,res)=>{
   requests.push({method:req.method,path:req.url});
   const entry=files.get(req.url||'');
   if(req.method!=='GET'||!entry){res.writeHead(404);res.end('Not found');return}
+  if (req.url === compilerPath) {
+    res.writeHead(200, {'content-type':'application/wasm','content-encoding':'gzip',
+      'content-length':encoded.length, 'cache-control':'no-store'});
+    res.end(encoded);
+    return;
+  }
   try{const body=await readFile(entry[0]);res.writeHead(200,{'content-type':entry[1],'x-content-type-options':'nosniff','cache-control':'no-store'});res.end(body)}
   catch{res.writeHead(404);res.end('missing')}
 });
@@ -68,6 +79,40 @@ try{
   assert.ok(!navigation.errorText,navigation.errorText||'navigation');
   await until(async()=>evaluate("!!document.querySelector('#source')"),'editor load');
   await until(async()=>evaluate('window.__attoReady===true'),'module script ready');
+  // Local HTTP timings in the page isolate. Worker execution is checked separately.
+  const profile = await evaluate(`(async () => {
+    const start = performance.now();
+    const [module, concurrent] = await Promise.all([window.__attoCompiler(), window.__attoCompiler()]);
+    if (module !== concurrent) throw new Error('concurrent loads duplicated the compiler');
+    const fetched = performance.now();
+    const instance = new WebAssembly.Instance(module);
+    const ready = performance.now();
+    const api = instance.exports;
+    const samples = [];
+    const initialBytes = api.memory.buffer.byteLength;
+    for (let i = 0; i <= 30; i++) {
+      const source = new TextEncoder().encode('pub fnc main(): int { return ' + i + ' + 2; }');
+      new Uint8Array(api.memory.buffer, api.input_ptr(), source.length).set(source);
+      const before = performance.now();
+      const status = api.compile(source.length);
+      samples.push(performance.now() - before);
+      if (status !== 0) throw new Error('profile source rejected');
+      const guest = new Uint8Array(api.memory.buffer, api.result_ptr(), api.result_length());
+      const result = new WebAssembly.Instance(new WebAssembly.Module(guest)).exports.main();
+      if (result !== BigInt(i + 2)) throw new Error('stale guest output');
+    }
+    const firstCompileMs = samples.shift();
+    samples.sort((a,b) => a-b);
+    const [request] = performance.getEntriesByName(new URL('/atto_compiler.wasm',location.href).href);
+    return {encodedBytes:request.encodedBodySize, decodedBytes:request.decodedBodySize,
+      fetchAndCompileMs: fetched-start, instantiateMs: ready-fetched, firstCompileMs,
+      warmSamples: samples.length, medianMs: samples[14], p95Ms: samples[28],
+      initialBytes, finalBytes: api.memory.buffer.byteLength};
+  })()`);
+  assert.equal(profile.encodedBytes, encoded.length);
+  assert.equal(profile.decodedBytes, binary.length);
+  assert.equal(profile.warmSamples, 30);
+  console.log('Chromium compiler profile', JSON.stringify(profile));
   const run=async(src,expected)=>{
     await evaluate("(()=>{let e=document.querySelector('#source');e.value="+JSON.stringify(src)+";document.querySelector('#run').click()})()");
     let lastOutput='not yet available';
@@ -261,7 +306,8 @@ try{
   assert.ok(requests.some(x=>x.path==='/state-runtime.mjs'),
     'the browser Worker must load the protected-state host admission module');
   assert.ok(requests.some(x=>x.path==='/state-turn.mjs'), 'the browser Worker must load the synchronous turn cleanup boundary');
-  assert.ok(requests.some(x=>x.path==='/atto_compiler.wasm'));
+  assert.equal(requests.filter(x=>x.path===compilerPath).length, 1);
+  console.log('PASS browser: one gzip compiler response shared across isolated workers');
   assert.ok(requests.every(x=>x.method==='GET'));
   console.log('PASS browser: no source POST or server-side compilation');
 }finally{

@@ -289,7 +289,7 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
             gaps.push("sequence locals require scope-aware indexing");
             expr_names(tail, out, gaps);
         }
-        ExprKind::Ternary(a, b, c) => {
+        ExprKind::Ternary(a, b, c) | ExprKind::LogicalJoin(a, b, c) => {
             expr_names(a, out, gaps); expr_names(b, out, gaps); expr_names(c, out, gaps);
         }
         ExprKind::Index(base, index) => { expr_names(base, out, gaps); expr_names(index, out, gaps); }

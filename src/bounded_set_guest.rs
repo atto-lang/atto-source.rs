@@ -49,7 +49,7 @@ fn scalar(e: &Expr, locals: &BTreeSet<String>, owner: Option<&str>, queried: &mu
         ExprKind::Unary(_, a) => scalar(a, locals, owner, queried),
         ExprKind::Binary(_, a, b) => scalar(a, locals, owner, queried)
             && scalar(b, locals, owner, queried),
-        ExprKind::Ternary(c, a, b) => scalar(c, locals, owner, queried)
+        ExprKind::Ternary(c, a, b) | ExprKind::LogicalJoin(c, a, b) => scalar(c, locals, owner, queried)
             && scalar(a, locals, owner, queried) && scalar(b, locals, owner, queried),
         ExprKind::MethodCall(base, name, args)
             if matches!(&base.kind, ExprKind::Var(n) if Some(n.as_str()) == owner) =>
@@ -182,7 +182,7 @@ fn map_scalar(e: &Expr, locals: &BTreeSet<String>, owners: &BTreeSet<String>, qu
         ExprKind::Unary(_, a) => map_scalar(a, locals, owners, queried),
         ExprKind::Binary(_, a, b) => map_scalar(a, locals, owners, queried)
             && map_scalar(b, locals, owners, queried),
-        ExprKind::Ternary(c, a, b) => map_scalar(c, locals, owners, queried)
+        ExprKind::Ternary(c, a, b) | ExprKind::LogicalJoin(c, a, b) => map_scalar(c, locals, owners, queried)
             && map_scalar(a, locals, owners, queried) && map_scalar(b, locals, owners, queried),
         ExprKind::MethodCall(base, name, args)
             if matches!(&base.kind, ExprKind::Var(n) if owners.contains(n)) =>

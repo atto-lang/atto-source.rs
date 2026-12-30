@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
-const browserPath = fileURLToPath(new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm', import.meta.url));
+const browserPath = process.env.ATTO_RUST_WASM_COMPILER || fileURLToPath(new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm', import.meta.url));
 const compilerBytes = await readFile(browserPath);
 assert.ok(WebAssembly.validate(compilerBytes), 'compiled wasm32 compiler binary is required');
 const module = new WebAssembly.Module(compilerBytes);
@@ -56,10 +56,10 @@ const endStyleFunctions = [
   'fnc process_explicit() -> void\n    guard false { ^ void }\nend',
   'fnc process_explicit() -> void\n    guard true else ^ void end\nend',
   'fnc process_explicit() -> void\n    guard true { ^ void }\nend',
-  'fnc overflow_if_called(int v): bool { return v + 1 > 0; }\nfnc process_explicit() -> void\n    guard false, overflow_if_called(9223372036854775807) else ^ void end\nend',
-  'fnc overflow_if_called(int v): bool { return v + 1 > 0; }\nfnc process_explicit() -> void\n    guard false, overflow_if_called(9223372036854775807) { ^ void }\nend',
-  'fnc overflow_if_called(int v): bool { return v + 1 > 0; }\nfnc process_explicit() -> void\n    guard true | overflow_if_called(9223372036854775807) else ^ void end\nend',
-  'fnc overflow_if_called(int v): bool { return v + 1 > 0; }\nfnc process_explicit() -> void\n    guard true | overflow_if_called(9223372036854775807) { ^ void }\nend',
+  'pure fnc overflow_if_called(int v): bool { return v + 1 > 0; }\nfnc process_explicit() -> void\n    guard false, overflow_if_called(9223372036854775807) else ^ void end\nend',
+  'pure fnc overflow_if_called(int v): bool { return v + 1 > 0; }\nfnc process_explicit() -> void\n    guard false, overflow_if_called(9223372036854775807) { ^ void }\nend',
+  'pure fnc overflow_if_called(int v): bool { return v + 1 > 0; }\nfnc process_explicit() -> void\n    guard true | overflow_if_called(9223372036854775807) else ^ void end\nend',
+  'pure fnc overflow_if_called(int v): bool { return v + 1 > 0; }\nfnc process_explicit() -> void\n    guard true | overflow_if_called(9223372036854775807) { ^ void }\nend',
 ];
 const goodSources = [
   ...goodBodies.map(body =>

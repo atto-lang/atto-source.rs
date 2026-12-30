@@ -19,7 +19,7 @@ fn expression_cost(e: &Expr) -> usize {
     let children = match &e.kind {
         ExprKind::Unary(_, a) => expression_cost(a),
         ExprKind::Binary(_, a, b) => expression_cost(a).saturating_add(expression_cost(b)),
-        ExprKind::Ternary(a, b, c) => expression_cost(a).saturating_add(expression_cost(b))
+        ExprKind::Ternary(a, b, c) | ExprKind::LogicalJoin(a, b, c) => expression_cost(a).saturating_add(expression_cost(b))
             .saturating_add(expression_cost(c)),
         ExprKind::Member(base, _) => expression_cost(base),
         _ => 0,
@@ -88,6 +88,9 @@ fn member_expr(e: &Expr, params: &Slots, fields: &Slots) -> R<Expr> {
         ExprKind::Binary(op, a, b) => ExprKind::Binary(*op,
             Box::new(member_expr(a, params, fields)?), Box::new(member_expr(b, params, fields)?)),
         ExprKind::Ternary(c, a, b) => ExprKind::Ternary(
+            Box::new(member_expr(c, params, fields)?), Box::new(member_expr(a, params, fields)?),
+            Box::new(member_expr(b, params, fields)?)),
+        ExprKind::LogicalJoin(c, a, b) => ExprKind::LogicalJoin(
             Box::new(member_expr(c, params, fields)?), Box::new(member_expr(a, params, fields)?),
             Box::new(member_expr(b, params, fields)?)),
         _ => return Err(denied(pos, "attached member requires a closed scalar expression")),
@@ -226,6 +229,7 @@ fn flatten_expr(e: &Expr) -> R<Expr> {
         ExprKind::Unary(op, a) => ExprKind::Unary(*op, Box::new(flatten_expr(a)?)),
         ExprKind::Binary(op, a, b) => ExprKind::Binary(*op, Box::new(flatten_expr(a)?), Box::new(flatten_expr(b)?)),
         ExprKind::Ternary(c, a, b) => ExprKind::Ternary(Box::new(flatten_expr(c)?), Box::new(flatten_expr(a)?), Box::new(flatten_expr(b)?)),
+        ExprKind::LogicalJoin(c, a, b) => ExprKind::LogicalJoin(Box::new(flatten_expr(c)?), Box::new(flatten_expr(a)?), Box::new(flatten_expr(b)?)),
         ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Var(_) => e.kind.clone(),
         _ => return Err(denied(pos, "nested member expression must be a closed scalar expression")),
     };
@@ -465,7 +469,7 @@ impl MainLower<'_> {
                     _ => Err(invalid()),
                 }
             }
-            ExprKind::Ternary(cond, yes, no) => {
+            ExprKind::Ternary(cond, yes, no) | ExprKind::LogicalJoin(cond, yes, no) => {
                 let (c, y, n) = (self.scalar_type(cond)?, self.scalar_type(yes)?, self.scalar_type(no)?);
                 if c == Type::Bool && y == n { Ok(y) } else { Err(invalid()) }
             }
@@ -499,6 +503,8 @@ impl MainLower<'_> {
             ExprKind::Binary(op, a, b) => ExprKind::Binary(*op, Box::new(self.expr(a)?),
                 Box::new(self.expr(b)?)),
             ExprKind::Ternary(c, a, b) => ExprKind::Ternary(Box::new(self.expr(c)?),
+                Box::new(self.expr(a)?), Box::new(self.expr(b)?)),
+            ExprKind::LogicalJoin(c, a, b) => ExprKind::LogicalJoin(Box::new(self.expr(c)?),
                 Box::new(self.expr(a)?), Box::new(self.expr(b)?)),
             ExprKind::MethodCall(base, name, args) => {
                 let ExprKind::Var(owner) = &base.kind else {

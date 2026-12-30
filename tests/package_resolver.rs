@@ -662,6 +662,7 @@ fn manifest_aliases_and_qualified_names_preserve_provider_identity() {
     for (clause, binding) in [
         ("import http from pkg '@org/project/package';", "http"),
         ("import namespace http as web from pkg '@org/project/package';", "web"),
+        ("import http as attoManifestBinding0 from pkg '@org/project/package';", "attoManifestBinding0"),
         ("import http as network.http from pkg '@org/project/package';", "network.http"),
         ("import namespace network.http from pkg '@org/project/package';", "network.http"),
         ("import network.http from pkg '@org/project/package/network/http';", "network.http"),
@@ -697,6 +698,8 @@ fn manifest_aliases_cannot_leak_natural_names_or_runtime_authority() {
         "pub fnc web(): int { return 0; } pub fnc main(): int { return 0; }",
         "pub fnc main(int web): int { return web.answer(); }",
         "pub fnc main(): int { return __atto_q_forged.answer(); }",
+        "pub fnc main(): int { return attoManifestBinding0.answer(); }",
+        "pub fnc main(): int { return __atto_manifest_import_0.answer(); }",
     ] {
         f.write("src/main.atto", &format!("import http as web from pkg '@org/project/package'; {body}"));
         assert!(compile_package(f.root(), "src/main.atto").is_err(), "{body}");
@@ -731,9 +734,17 @@ fn manifest_qualified_root_selectors_resolve_exactly_or_fail_ambiguous() {
         f.write("src/main.atto", &format!("{clause} pub fnc main(): int {{ return http.answer(); }}"));
         assert!(compile_package(f.root(), "src/main.atto").is_ok(), "{clause}");
     }
-    f.write("src/main.atto", "import http as web, other.http as other from pkg '@org/project/package'; pub fnc main(): int { return web.answer() + other.answer(); }");
-    // Two namespaces may export the same function name; each alias keeps its own.
-    assert!(compile_package(f.root(), "src/main.atto").unwrap().starts_with(b"\0asm"));
+    // Distinct, explicitly selected providers can share a leaf. Subtraction
+    // detects both swapped providers and accidental alias collapse.
+    f.write("src/main.atto", "import http as web, other.http as other from pkg '@org/project/package'; pub fnc main(): int { return web.answer() - other.answer(); }");
+    let guest = compile_package(f.root(), "src/main.atto").unwrap();
+    let path = f.root().join("aliased.wasm");
+    std::fs::write(&path, guest).unwrap();
+    let output = std::process::Command::new("node").arg("-e").arg(
+        "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[1])); \
+         require('assert').strictEqual(new WebAssembly.Instance(m).exports.main(), 21n);"
+    ).arg(path).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]

@@ -153,7 +153,7 @@ fn guard_lazy_boolean_canaries_compile_in_both_styles() {
             "{ ^ void }",
         ] {
             let src=format!(
-                "fnc overflow_if_called(int v): bool {{ return v + 1 > 0; }}\n\
+                "pure fnc overflow_if_called(int v): bool {{ return v + 1 > 0; }}\n\
                  fnc process_explicit() -> void\n    {prefix} {end}\nend\n{}",
                 entry()
             );

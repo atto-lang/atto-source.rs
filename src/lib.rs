@@ -696,24 +696,33 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
         return compile_inner(source, Some(logical_path));
     }
     let capture_borrow = borrow_export::enabled();
-    let mut provider_sources = std::collections::BTreeMap::new();
+    let mut provider_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<borrow_export::SourceOrigin>> = std::collections::BTreeMap::new();
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
-        if lexer::lex(&loaded).ok().is_some_and(|t| parser::Parser::has_named_stage(&t)) {
+        let dependency = lexer::lex(&loaded).ok();
+        if dependency.as_deref().is_some_and(parser::Parser::has_named_stage) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 "named pipeline stages require a closed single-file source"));
         }
-        if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
+        if dependency.as_deref().is_some_and(allocation_guarantees::present) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 "annotated dependency requires a verified cross-file effect contract"));
         }
-        if capture_borrow && !provider_sources.contains_key(path) {
+        if capture_borrow {
+            let digest = sha256::hex_digest(loaded.as_bytes());
+            if let Some(previous) = provider_sources.get(path) {
+                if previous.sha256 != digest {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                        "dependency changed during borrow collection"));
+                }
+                return Ok(loaded);
+            }
             let canonical = path.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()
                 .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData,
                     "borrow reports require UTF-8 dependency paths"))?.join("/");
             let unit_id = provider_sources.len() + 2;
             provider_sources.insert(path.to_owned(), std::sync::Arc::new(borrow_export::SourceOrigin {
-                path: canonical, sha256: sha256::hex_digest(loaded.as_bytes()), unit_id,
+                path: canonical, sha256: digest, unit_id,
             }));
         }
         Ok(loaded)
@@ -1280,7 +1289,26 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         _ => None,
     };
     let member = if word(1) == Some("pub") { 2 } else { 1 };
-    if word(0) == Some("define") && ((word(1) == Some("struct") && (word(3) == Some("as") || matches!(original_tokens.get(3).map(|t| &t.tok), Some(lexer::Tok::Lt))))
+    // Keyed products share a header with scalar structs. Select the
+    // grammar before lowering, never retry a rejected attached member.
+    let generic_header = word(1) == Some("struct")
+        && matches!(original_tokens.get(3).map(|t| &t.tok), Some(lexer::Tok::Lt));
+    let scalar_header = word(1) == Some("struct") && word(3) == Some("as");
+    let mut product = false;
+    let mut attached = false;
+    if scalar_header {
+        for (i, token) in original_tokens.iter().enumerate() {
+            match (&token.tok, word(i.saturating_sub(1))) {
+                (lexer::Tok::LBrace, Some(name)) if Some(name) == word(2)
+                    || (name == "struct" && i >= 2 && word(i - 2) == Some("infer")) => product = true,
+                (lexer::Tok::LParen, Some("mtd" | "constructor")) => product = true,
+                (lexer::Tok::Ident(w), Some("end")) if w == "with" => attached = true,
+                (lexer::Tok::Ident(w), Some("mtd" | "constructor")) if w == "on" => attached = true,
+                _ => {}
+            }
+        }
+    }
+    if word(0) == Some("define") && (generic_header || (scalar_header && (attached || !product))
         || (matches!(word(member), Some("constructor" | "mtd")) && word(member + 1) == Some("on"))) {
         return emit_struct();
     }
@@ -1731,7 +1759,10 @@ mod abi {
     }
     #[no_mangle]
     pub extern "C" fn result_ptr() -> u32 {
-        STATE.with(|s| s.borrow().bytes.as_ptr() as usize as u32)
+        STATE.with(|s| {
+            let state = s.borrow();
+            if state.bytes.is_empty() { 0 } else { state.bytes.as_ptr() as usize as u32 }
+        })
     }
     #[no_mangle]
     pub extern "C" fn result_length() -> u32 {

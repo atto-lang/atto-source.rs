@@ -412,7 +412,7 @@ impl Cx {
             ExprKind::Binary(BinOp::And | BinOp::Or, _, b) if contains_await(b) =>
                 return Err(err(e.pos, "E_UNSUPPORTED",
                     "await on the right of a short-circuit operator; bind it first")),
-            ExprKind::Ternary(_, a, b) if contains_await(a) || contains_await(b) =>
+            ExprKind::Ternary(_, a, b) | ExprKind::LogicalJoin(_, a, b) if contains_await(a) || contains_await(b) =>
                 return Err(err(e.pos, "E_UNSUPPORTED", "await inside a ternary arm or behind a short-circuit operator; bind it first or use if/else")),
             ExprKind::Lambda { .. } if contains_await(&e) =>
                 return Err(err(e.pos, "E_UNSUPPORTED",
@@ -671,7 +671,7 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             for s in steps { for_stmt_exprs(s, f); }
             f(tail);
         }
-        ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
+        ExprKind::Ternary(c, a, b) | ExprKind::LogicalJoin(c, a, b) => { f(c); f(a); f(b); }
         ExprKind::Index(base, index) => { f(base); f(index); }
         ExprKind::Slice { base, start, end, step } => {
             f(base);
@@ -875,7 +875,7 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             for s in steps { map_stmt_exprs(s, f); }
             f(tail);
         }
-        ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
+        ExprKind::Ternary(c, a, b) | ExprKind::LogicalJoin(c, a, b) => { f(c); f(a); f(b); }
         ExprKind::Index(base, index) => { f(base); f(index); }
         ExprKind::Slice { base, start, end, step } => {
             f(base);

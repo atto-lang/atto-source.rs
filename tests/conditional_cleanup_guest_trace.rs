@@ -173,3 +173,21 @@ pub fnc main(): int { val c = new Counter();
     }
     execute(&format!("{prefix} if true do return c.len(); else do return 0; fi }}"), 42, &[41]);
 }
+
+#[test]
+fn lazy_boolean_calls_keep_their_enclosing_effect_contract() {
+    let helper = "fnc mark(int n):bool { stdio.println(n); return true; }";
+    for (expr, events) in [
+        ("false && mark(1) || mark(2)", &[2][..]),
+        ("true || mark(1) && mark(2)", &[][..]),
+        ("mark(1) and mark(2) or mark(3)", &[1, 2][..]),
+    ] {
+        execute(&format!("{helper} pub fnc main():int {{ if {expr} then return 42; fi return 0; }}"), 42, events);
+    }
+    for body in ["if true || mark(1) then 42 else 0 fi", "false && mark(1) ? 0 : 42"] {
+        let src = format!("{helper} pub fnc main():int {{ return {body}; }}");
+        assert_eq!(compile(&src).unwrap_err().code, "E_IF_EFFECT");
+    }
+    let src = format!("{helper} pure fnc f():bool {{ return true || mark(1); }} pub fnc main():int {{ return 42; }}");
+    assert_eq!(compile(&src).unwrap_err().code, "E_PURE");
+}

@@ -1971,7 +1971,7 @@ impl Parser {
                         _ => Err(invalid()),
                     }
                 }
-                ExprKind::Ternary(cond, yes, no) => {
+                ExprKind::Ternary(cond, yes, no) | ExprKind::LogicalJoin(cond, yes, no) => {
                     let c = scalar(cond, fields, params, initialized)?;
                     let y = scalar(yes, fields, params, initialized)?;
                     let n = scalar(no, fields, params, initialized)?;
@@ -3387,7 +3387,7 @@ impl Parser {
                         _ => Err(fail()),
                     }
                 }
-                ExprKind::Ternary(_, yes, no) => {
+                ExprKind::Ternary(_, yes, no) | ExprKind::LogicalJoin(_, yes, no) => {
                     let a = expr_type(yes, params)?;
                     let b = expr_type(no, params)?;
                     if a == b { Ok(a) } else { Err(fail()) }
@@ -5844,7 +5844,7 @@ impl Parser {
                 return Ok(Expr { kind: ExprKind::Binary(op,
                     Box::new(Self::scalar_set_var(&tmp, pos)), Box::new(Self::set_int(right))), pos });
             }
-            ExprKind::Ternary(c, a, b) => {
+            ExprKind::Ternary(c, a, b) | ExprKind::LogicalJoin(c, a, b) => {
                 let cond = Self::lower_nested_set(*c, out, anchor, serial, seen, depth + 1)?;
                 // Only int-valued branches admitted by this bridge.
                 let mut yes = Vec::new();
@@ -6423,7 +6423,7 @@ impl Parser {
             ExprKind::Var(n) => state.iter().any(|(name, _)| name == n),
             ExprKind::Unary(_, a) => Self::state_loop_scalar(a, state),
             ExprKind::Binary(_, a, b) => Self::state_loop_scalar(a, state) && Self::state_loop_scalar(b, state),
-            ExprKind::Ternary(a, b, c) => Self::state_loop_scalar(a, state) && Self::state_loop_scalar(b, state) && Self::state_loop_scalar(c, state),
+            ExprKind::Ternary(a, b, c) | ExprKind::LogicalJoin(a, b, c) => Self::state_loop_scalar(a, state) && Self::state_loop_scalar(b, state) && Self::state_loop_scalar(c, state),
             _ => false,
         }
     }
@@ -6460,7 +6460,7 @@ impl Parser {
                     _ => None,
                 }
             }
-            ExprKind::Ternary(cond, yes, no) => {
+            ExprKind::Ternary(cond, yes, no) | ExprKind::LogicalJoin(cond, yes, no) => {
                 if Self::scalar_loop_result_hint(cond, state)? != Type::Bool { return None; }
                 let yes = Self::scalar_loop_result_hint(yes, state)?;
                 (Self::scalar_loop_result_hint(no, state)? == yes).then_some(yes)
@@ -8287,7 +8287,7 @@ impl Parser {
             links += 1;
             let right = self.parse_logical_and()?;
             left = Expr {
-                kind: ExprKind::Ternary(
+                kind: ExprKind::LogicalJoin(
                     Box::new(left),
                     Box::new(Expr { kind: ExprKind::Bool(true), pos }),
                     Box::new(right),
@@ -8319,7 +8319,7 @@ impl Parser {
             links += 1;
             let right = self.parse_bitwise_or()?;
             left = Expr {
-                kind: ExprKind::Ternary(
+                kind: ExprKind::LogicalJoin(
                     Box::new(left),
                     Box::new(right),
                     Box::new(Expr { kind: ExprKind::Bool(false), pos }),
@@ -9749,7 +9749,7 @@ impl Parser {
                     if !matches!(&operand.kind,
                         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) |
                         ExprKind::Str(_) | ExprKind::Unary(..) | ExprKind::Binary(..) |
-                        ExprKind::Ternary(..) | ExprKind::Ascribe(..)) {
+                        ExprKind::Ternary(..) | ExprKind::LogicalJoin(..) | ExprKind::Ascribe(..)) {
                         return Err(unsupported(pos, "value-loop operand requires typed CFG lowering"));
                     }
                     if *self.peek() == Tok::LParen {

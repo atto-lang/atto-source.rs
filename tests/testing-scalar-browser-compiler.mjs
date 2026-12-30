@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {SCALAR_TEST_CASES,SCALAR_TEST_NEGATIVES,scalarTestProgram} from './testing-scalar-vectors.mjs';
 
 const here=dirname(fileURLToPath(import.meta.url));
-const compilerPath=resolve(here,'../target/wasm32-unknown-unknown/release/atto_compiler.wasm');
+const compilerPath=process.env.ATTO_RUST_WASM_COMPILER??resolve(here,'../target/wasm32-unknown-unknown/release/atto_compiler.wasm');
 const nativePath=process.env.ATTOC??resolve(here,'../target/release/attoc');
 assert.ok(existsSync(compilerPath),'real wasm32 compiler artifact is required');
 assert.ok(existsSync(nativePath),'real native attoc compiler is required');

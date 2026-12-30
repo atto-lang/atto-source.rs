@@ -620,7 +620,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
             rewrite_statements(s, d)?;
             rewrite_expr(tail, d)
         }
-        ExprKind::Ternary(c, x, y) => {
+        ExprKind::Ternary(c, x, y) | ExprKind::LogicalJoin(c, x, y) => {
             rewrite_expr(c, d)?;
             rewrite_expr(x, d)?;
             rewrite_expr(y, d)
@@ -689,7 +689,7 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
         }
         ExprKind::Sequence(s, tail) => return Ok(calls_any_named_statements(s, names, d)?
             || calls_any_named(tail, names, d)?),
-        ExprKind::Ternary(a, b, c) => {
+        ExprKind::Ternary(a, b, c) | ExprKind::LogicalJoin(a, b, c) => {
             return Ok(calls_any_named(a, names, d)?
                 || calls_any_named(b, names, d)?
                 || calls_any_named(c, names, d)?);
@@ -862,7 +862,7 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
             free_names(tail, &mut used, depth + 1)?;
             names.extend(used.difference(&locals).cloned());
         }
-        ExprKind::Ternary(c, a, b) => {
+        ExprKind::Ternary(c, a, b) | ExprKind::LogicalJoin(c, a, b) => {
             free_names(c, names, depth + 1)?;
             free_names(a, names, depth + 1)?;
             free_names(b, names, depth + 1)?;

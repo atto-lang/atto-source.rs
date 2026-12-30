@@ -213,6 +213,7 @@ impl Scope {
             ExprKind::Unary(op, value) => ExprKind::Unary(*op, rewrite(value)?),
             ExprKind::Binary(op, left, right) => ExprKind::Binary(*op, rewrite(left)?, rewrite(right)?),
             ExprKind::Ternary(condition, yes, no) => ExprKind::Ternary(rewrite(condition)?, rewrite(yes)?, rewrite(no)?),
+            ExprKind::LogicalJoin(condition, yes, no) => ExprKind::LogicalJoin(rewrite(condition)?, rewrite(yes)?, rewrite(no)?),
             ExprKind::MethodCall(base, method, args) if method == "unwrap" && args.is_empty() => {
                 let ExprKind::MethodCall(owner, lookup, keys) = &base.kind else {
                     return None;
