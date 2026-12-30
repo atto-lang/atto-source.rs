@@ -572,6 +572,60 @@ fn locals(
     Ok(found)
 }
 
+// Resolve only fixed reference declarations at the start of the template.
+// The map holds original parameter slots, never new counters. All remaining
+// uses must be direct calls, so no reference can escape this activation.
+fn alias_prefix(
+    t: &[Token],
+    f: &Func,
+    rest: usize,
+    policy: &Policy,
+    known: &BTreeMap<String, Func>,
+) -> R<(usize, BTreeMap<String, usize>)> {
+    let mut aliases = BTreeMap::new();
+    let mut i = f.body_start + 1;
+    while i + 6 < f.body_end
+        && is(t, i, "val")
+        && t[i + 2].tok == Tok::Assign
+        && t[i + 4].tok == Tok::ColonColon
+        && is(t, i + 5, "ref")
+        && t[i + 6].tok == Tok::Semi
+    {
+        let (Tok::Ident(name), Tok::Ident(source)) = (&t[i + 1].tok, &t[i + 3].tok) else {
+            break;
+        };
+        let slot = policy
+            .params
+            .iter()
+            .position(|p| p.name == *source)
+            .or_else(|| aliases.get(source).copied())
+            .ok_or_else(|| {
+                fail(
+                    t[i + 3].pos,
+                    PROFILE,
+                    "expected a callback parameter or earlier alias",
+                )
+            })?;
+        if aliases.len() >= LIMIT
+            || name == "_"
+            || crate::parser::is_reserved(name)
+            || known.contains_key(name)
+            || aliases.contains_key(name)
+            || policy.params.iter().any(|p| p.name == *name)
+            || (rest..f.body_start).any(|k| is(t, k, name))
+        {
+            return Err(fail(
+                t[i + 1].pos,
+                PROFILE,
+                "ambiguous or excessive callback alias",
+            ));
+        }
+        aliases.insert(name.clone(), slot);
+        i += 7;
+    }
+    Ok((i, aliases))
+}
+
 pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec<Token>>> {
     // Restrict recognition to parameter headers and an immediately preceding
     // declaration group. In particular, never treat a local @once as metadata.
@@ -648,11 +702,23 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
     // Drop the callback formals only in this private working copy. Normalize
     // zero-argument bang calls before parsing the declaration with the real AST.
     let mut decl = t[f.start..=f.args_start].to_vec();
+    let (body, aliases) = alias_prefix(t, f, rest, &policy, known)?;
     let mut sites = Vec::new();
     let mut j = rest;
     while j < f.end {
-        let token = &t[j];
-        if let Some(i) = policy.params.iter().position(|p| is(t, j, &p.name)) {
+        if j == f.body_start + 1 {
+            j = body;
+        }
+        let mut token = t[j].clone();
+        let slot = match &token.tok {
+            Tok::Ident(name) => aliases
+                .get(name)
+                .copied()
+                .or_else(|| policy.params.iter().position(|p| p.name == *name)),
+            _ => None,
+        };
+        if let Some(i) = slot {
+            token.tok = Tok::Ident(policy.params[i].name.clone());
             if j <= f.body_start
                 || !matches!(t.get(j + 1).map(|x| &x.tok), Some(Tok::Bang | Tok::LParen))
             {
@@ -664,7 +730,7 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
             }
             sites.push((decl.len(), i));
             if t[j + 1].tok == Tok::Bang {
-                decl.push(token.clone());
+                decl.push(token);
                 for tok in [Tok::LParen, Tok::RParen] {
                     decl.push(Token {
                         tok,
@@ -675,7 +741,7 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
                 continue;
             }
         }
-        decl.push(token.clone());
+        decl.push(token);
         j += 1;
     }
     let ast = parsed(&decl, t.last().unwrap())?;
