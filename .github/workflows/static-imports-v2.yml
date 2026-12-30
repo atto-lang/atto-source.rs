@@ -3,11 +3,28 @@ on:
   pull_request:
     paths:
       - 'src/import_v2.rs'
+      - 'src/named_impl.rs'
+      - 'Cargo.toml'
+      - 'src/parser.rs'
+      - 'tests/core_types_namespace_import.rs'
+      - 'tests/core_namespace_import.rs'
+      - 'tests/namespace_relative_function_imports.rs'
+      - 'src/dependency_lock.rs'
+      - 'tests/dependency_lock.rs'
+      - 'tests/dependency_lock_graph_oracle.rs'
+      - 'src/named_impl_guest.rs'
+      - 'tests/named_impl_guest.rs'
+      - 'src/module_lower.rs'
+      - 'src/lexer.rs'
+      - 'scripts/check-static-imports.sh'
+      - 'scripts/verify-browser-cargo-tests.mjs'
+      - 'scripts/check-import-prerequisites.sh'
       - 'src/const_import_link.rs'
       - 'src/ref_layout.rs'
       - 'src/import_tree.rs'
       - 'tests/import_tree.rs'
       - 'src/registry_namespace.rs'
+      - 'src/located_package.rs'
       - 'src/package_resolver.rs'
       - 'tests/registry_namespace.rs'
       - 'src/import_link.rs'
@@ -49,9 +66,87 @@ jobs:
           test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
           test -z "$(git ls-files --others --exclude-standard)"
           rustc --version
-      - name: Run focused and compatibility compiler suites
+      - name: Check browser test registration and compilation
         run: |
-          cargo test --locked --no-fail-fast --test layout_plan --test import_tree --test registry_namespace --test static_import_graph --test static_imports_v2 --test unified_imports --test constant_import_syntax --test relative_file_imports --test const_import_link --test package_resolver --test package_cli --test namespace_storefront
+          node scripts/verify-browser-cargo-tests.mjs
+          cargo check --locked --tests --keep-going
+      - name: Run focused and compatibility compiler suites
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' }}
+        run: |
+          cargo test --locked --no-fail-fast --test actor_arena_contract \
+            --test actor_attached_state_preflight \
+            --test actor_bounded_checkpoint_v2 \
+            --test actor_scalar_signature_shared \
+            --test actor_spawn_reservation \
+            --test agent_diagnostics \
+            --test architecture_metadata_v1 \
+            --test attoc_cli \
+            --test bare_callable_root_v1 \
+            --test bare_receiver \
+            --test browser_project_v1 \
+            --test callable_metadata_closed_guest_v1 \
+            --test checked_const_overflow_boundary \
+            --test collection_syntax \
+            --test const_import_link \
+            --test constant_import_syntax \
+            --test core_namespace_import \
+            --test core_types_namespace_import \
+            --test dependency_lock \
+            --test dependency_lock_graph_oracle \
+            --test direct_census_identity \
+            --test error_census_wire_v1 \
+            --test error_path_census \
+            --test escape_new_site_seed \
+            --test growing_array_heap32_guest \
+            --test growing_array_host_backed_guest \
+            --test host_backed_task_v1 \
+            --test import_tree \
+            --test index_scalar_cfg \
+            --test inline_factory_certificate \
+            --test io_shorthand \
+            --test iterator_stream_admission \
+            --test layout_plan \
+            --test mobile_step_v1 \
+            --test named_impl_guest \
+            --test namespace_relative_function_imports \
+            --test namespace_storefront \
+            --test nominal_enum_local_dispatch_v1 \
+            --test package_cli \
+            --test package_resolver \
+            --test placement_preview \
+            --test portable_move_spans_v1 \
+            --test private_scalar_memory_v1 \
+            --test protocol_cfg_ledger_failure \
+            --test protocol_settlement_ir_v1 \
+            --test protocol_unary_cfg_v1 \
+            --test protocol_unary_plan_v1 \
+            --test proxy_receipt_gate_v1 \
+            --test registry_namespace \
+            --test relative_file_imports \
+            --test return_clause_report_cli \
+            --test ownership_arrow_scalar \
+            --test ownership_arrow_token_boundary \
+            --test scalar_binding_arrow_current_main \
+            --test shared_class_loan_wire \
+            --test shared_nominal_matrix \
+            --test shared_reference_encoding \
+            --test static_import_graph \
+            --test static_imports_v2 \
+            --test task_abi_v1 \
+            --test task_checked_wake_epoch \
+            --test typed_checked_trap_frame \
+            --test typed_checked_trap_matrix \
+            --test typed_scalar_frame_cfg \
+            --test typed_scalar_frame_cfg_matrix \
+            --test typed_scalar_frame_events \
+            --test typed_scalar_loop_frame \
+            --test typed_scalar_loop_frame_matrix \
+            --test unicode_identifier_negation_v1 \
+            --test unified_imports \
+            --test unsafe_g0_current_main
+      - name: Isolated static graph, module and implementation selection
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' }}
+        run: bash scripts/check-static-imports.sh
       - name: Execute shared nominal-kind matrix against production resolver
         if: ${{ !cancelled() && steps.identity.outcome == 'success' }}
         run: |

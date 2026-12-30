@@ -37,14 +37,9 @@ impl Cursor<'_> {
         }
     }
     fn kind(&mut self)->Option<Kind>{
-        let k=match self.tok() {
-            Tok::Ident(s)=>match s.as_str(){
-                "class"=>Kind::Class,"fnc"=>Kind::Fnc,"module"=>Kind::Module,
-                "namespace"=>Kind::Namespace,"const"=>Kind::Const,"actor"=>Kind::Actor,
-                "enum"=>Kind::Enum,"trait"=>Kind::Trait,"interface"=>Kind::Interface,
-                "type"=>Kind::Type,_=>return None,
-            },_=>return None,
-        };self.i+=1;Some(k)
+        let k = crate::import_v2::import_kind(self.t.get(self.i))?;
+        self.i += 1;
+        Some(k)
     }
     fn tree(&mut self, prefix:&[String], depth:usize)->R<()> {
         if depth>DEPTH { return Err(self.err("E_SOURCE_LIMIT","import tree nesting exceeds eight")); }

@@ -161,3 +161,26 @@ fn strict_grammar_rejects_unknown_keys_versions_and_sources() {
     assert_eq!(parse(&text.replace("\"0.4.1\"", "\"0.4\"")).unwrap_err().code, "E_LOCK");
     assert_eq!(parse(&text.replace("\"0.4.1\"", "\"00.4.1\"")).unwrap_err().code, "E_LOCK");
 }
+
+#[test]
+fn dotted_registry_identities_are_pinned_and_never_interpreted_as_subpaths() {
+    use atto_compiler::{dependency_lock::parse_pinned, sha256::hex_digest};
+    let mut lock = sample(false);
+    lock.root = "@owner.app@1.0.0".into();
+    lock.packages[0].name = "org.foo.json".into();
+    lock.packages[0].deps = vec!["@foo.codec.base64@0.4.1".into()];
+    lock.packages[1].name = "@foo.codec.base64".into();
+    lock.packages[1].source = Source::Registry("@foo.codec.base64".into());
+    let text = render(&lock);
+    let digest = hex_digest(text.as_bytes());
+    let parsed = parse_pinned(&text, &digest).unwrap();
+    assert_eq!(install_order(&parsed).unwrap(), ["@foo.codec.base64@0.4.1", "org.foo.json@1.2.3"]);
+    assert_eq!(verify(&parsed, &vendored()).unwrap(), ["@foo.codec.base64@0.4.1"]);
+    let changed = text.replace("0.4.1", "0.4.2");
+    assert_eq!(parse_pinned(&changed, &digest).unwrap_err().code, "E_LOCK_HASH");
+    for other in ["foo.codec.base64", "@foo.codec.base64.extra", "foo/base64", "@foo/codec/base64"] {
+        let swapped = text.replace("registry:@foo.codec.base64", &format!("registry:{other}"));
+        assert_ne!(text, swapped);
+        assert_eq!(parse(&swapped).unwrap_err().code, "E_LOCK");
+    }
+}

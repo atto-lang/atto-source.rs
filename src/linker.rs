@@ -715,10 +715,7 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
                     "fnc" | "class" | "actor" | "enum" | "type" | "const" | "module" | "trait" | "interface" | "pkg")) {
                 return Err(err(raw[i].pos, "E_UNSUPPORTED", "manifest resolver supports namespace selections only"));
             }
-            let selector = match raw.get(from + 2).map(|t| &t.tok) {
-                Some(Tok::Str(s)) if end == from + 3 => s,
-                _ => return Err(err(raw[i].pos, "E_SYNTAX", "expected one quoted manifest package selector")),
-            };
+            let selector = crate::import_v2::manifest_package(&raw, from + 1, end)?;
             let mut replacement = String::new();
             loop {
                 let selected = manifest_binding(&raw, &mut at, from)?;
@@ -732,7 +729,7 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
                 if bindings.len() >= MAX_IMPORTS {
                     return Err(err(raw[i].pos, "E_SOURCE_LIMIT", "too many manifest namespace selections"));
                 }
-                let (canonical, target) = manifest.select_local_namespace(selector, &selected.join("."))?;
+                let (canonical, target) = manifest.select_local_namespace(&selector, &selected.join("."))?;
                 let leaf = canonical.rsplit('.').next().unwrap_or(canonical).to_string();
                 if !providers.insert(target) {
                     return Err(err(raw[i].pos, "E_DUPLICATE", "namespace provider path already imported"));

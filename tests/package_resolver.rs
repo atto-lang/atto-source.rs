@@ -565,8 +565,8 @@ fn shorthand_manifest_imports_fail_closed_on_wrong_kind_scope_or_selector() {
         ("import missing from pkg '@org/project/package';", "E_UNBOUND"),
         ("import HTTP from pkg '@org/project/package';", "E_UNBOUND"),
         ("import http from pkg '@org/project/package/src/network/http';", "E_UNBOUND"),
-        ("import http from pkg '@org/project/package/../network/http';", "E_UNBOUND"),
-        ("import http from pkg '@org/project/package/network/http/';", "E_UNBOUND"),
+        ("import http from pkg '@org/project/package/../network/http';", "E_IMPORT_PATH"),
+        ("import http from pkg '@org/project/package/network/http/';", "E_IMPORT_PATH"),
         ("import http from pkg '@org/project/packageevil';", "E_UNSUPPORTED"),
         ("import http from pkg '@other/project/package';", "E_UNSUPPORTED"),
         ("import http from pkg 'https://example.test/package';", "E_UNSUPPORTED"),
@@ -732,6 +732,15 @@ fn manifest_qualified_root_selectors_resolve_exactly_or_fail_ambiguous() {
         assert!(compile_package(f.root(), "src/main.atto").is_ok(), "{clause}");
     }
     f.write("src/main.atto", "import http as web, other.http as other from pkg '@org/project/package'; pub fnc main(): int { return web.answer() + other.answer(); }");
+    // These exact exports have distinct provider paths and distinct aliases.
+    // The earlier ambiguous lookup must still fail before lowering.
+    let guest = compile_package(f.root(), "src/main.atto").unwrap();
+    let output = f.root().join("joined.wasm");
+    fs::write(&output, guest).unwrap();
+    assert!(std::process::Command::new("node")
+        .args(["-e", "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[1])); if (new WebAssembly.Instance(m).exports.main() !== 63n) process.exit(1)"])
+        .arg(output).status().unwrap().success());
+    f.write("src/main.atto", "import http as web, other.http as web from pkg '@org/project/package'; pub fnc main(): int { return web.answer(); }");
     rejects(f.root(), "src/main.atto", "E_DUPLICATE");
 }
 
@@ -743,4 +752,21 @@ fn manifest_aliases_with_shared_qualified_prefixes_and_multiline_comments() {
     f.write("src/a/b/c.atto", "use namespace c; pub fnc answer(): int { return 22; }");
     f.write("src/main.atto", "import http as api.web, c as api.calc from pkg '@org/project/package';\n// café\npub fnc main(): int { return api /* alias */ .web.answer() + api.\ncalc.answer(); }");
     assert!(compile_package(f.root(), "src/main.atto").unwrap().starts_with(b"\0asm"));
+}
+
+#[test]
+fn dotted_local_manifest_requires_the_exact_namespace() {
+    let f = Fixture::new();
+    f.write(".atto.pkg.toml", &NAMESPACE_MANIFEST.replace("@org/project/package", "org.example.database"));
+    f.write("src/network/http/namespace.atto", "use namespace http; pub fnc answer(): int { return 42; }");
+    let mut outputs = Vec::new();
+    for source in ["pkg 'org.example.database'", "pkg org.example.database", "pkg:zed org.example.database"] {
+        f.write("src/main.atto", &format!("import http from {source}; pub fnc main(): int {{ return http.answer(); }}"));
+        outputs.push(compile_package(f.root(), "src/main.atto").unwrap());
+    }
+    assert!(outputs.windows(2).all(|pair| pair[0] == pair[1]));
+    f.write("src/main.atto", "import http from pkg:unknown org.example.database; pub fnc main(): int { return http.answer(); }");
+    rejects(f.root(), "src/main.atto", "E_UNSUPPORTED");
+    f.write("src/main.atto", "import fake.http from pkg 'org.example.database'; pub fnc main(): int { return fake.http.answer(); }");
+    rejects(f.root(), "src/main.atto", "E_UNBOUND");
 }

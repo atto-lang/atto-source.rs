@@ -101,6 +101,7 @@ fn compiler_owned_scalar_alias_and_namespace_imports_compile() {
 #[test]
 fn compiler_owned_scalar_import_boundaries_are_fail_closed() {
     for (entry, expected) in [
+        ("import fnc * as all from \"std/testing_scalar\"; pub fnc main():int{return 0;}", "E_SYNTAX"),
         ("import fnc equal_int from \"std/testing_scalar.ores\"; pub fnc main():int{return 0;}", "E_UNSUPPORTED"),
         // The browser lexer fences traversal out of the std root before library resolution.
         ("import fnc equal_int from \"std/../testing_scalar\"; pub fnc main():int{return 0;}", "E_UNSAFE_DOMAIN"),

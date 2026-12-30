@@ -53,6 +53,9 @@ pub struct PackageManifest {
 }
 
 fn package_name_ok(name: &str) -> bool {
+    if name.contains('.') && !name.contains('/') {
+        return crate::import_v2::dotted_package(name);
+    }
     if let Some(scoped) = name.strip_prefix('@') {
         let parts: Vec<_> = scoped.split('/').collect();
         parts.len() == 3 && parts.iter().all(|p| package_segment(p))
@@ -130,6 +133,9 @@ impl PackageManifest {
             if let Some((key, path)) = self.namespaces.get_key_value(name) {
                 return Ok((key.as_str(), path.as_str()));
             }
+            if !self.name.contains('/') {
+                return Err(error("E_UNBOUND", "dotted packages require an exact namespace export"));
+            }
             if let Some((_, leaf)) = name.rsplit_once('.') {
                 let mut matches = self.namespaces.iter().filter(|(key, _)|
                     key.rsplit('.').next() == Some(leaf));
@@ -143,7 +149,7 @@ impl PackageManifest {
             return Err(error("E_UNBOUND", format!("namespace '{name}' is not exported")));
         }
         if let Some(subpath) = selector.strip_prefix(self.name.as_str()).and_then(|s| s.strip_prefix('/')) {
-            if !self.name.starts_with('@') {
+            if !self.name.starts_with('@') || !self.name.contains('/') {
                 return Err(error("E_UNSUPPORTED", "legacy package subpaths require explicit registry identity"));
             }
             return self.exported_subpath(subpath);
@@ -782,4 +788,15 @@ pub(crate) fn verify_registry_snapshot<'a>(
         }
     }
     Ok(sources)
+}
+
+/// Authenticate the complete lock before using its inventory for host I/O.
+#[cfg(target_os = "linux")]
+pub(crate) fn registry_source_paths(lock: &str, expected: &str) -> R<Vec<String>> {
+    if lock.len() > MAX_MANIFEST * 4 || !valid_sha256(expected)
+        || crate::sha256::hex_digest(lock.as_bytes()) != expected
+    {
+        return Err(error("E_LOCK_HASH", "package root lock digest mismatch"));
+    }
+    Ok(parse_source_lock(lock)?.files.into_keys().collect())
 }

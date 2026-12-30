@@ -22,8 +22,11 @@ assert.match(manifest, /^crate-type\s*=\s*\[\s*"cdylib"\s*,\s*"rlib"\s*\]\s*$/m,
 assert.match(manifest, /^name\s*=\s*"attoc"\s*$/m,
   'root executable must be named attoc');
 
-assert.equal((manifest.match(/^\[\[bin\]\]\s*$/gm) ?? []).length, 1,
-  'root Cargo package must expose exactly one executable target');
+assert.deepEqual([...manifest.matchAll(/^\[\[bin\]\]\s*\nname = "([^"]+)"\s*\npath = "([^"]+)"/gm)].map(m => m.slice(1)).sort(), [
+  ["atto-shared-class-loan-wire", "src/bin/atto-shared-class-loan-wire.rs"],
+  ["attoc", "src/bin/attoc.rs"],
+], "unexpected browser binary inventory");
+assert.equal((manifest.match(/^\[\[bin\]\]\s*$/gm) ?? []).length, 2);
 assert.match(manifest, /^path\s*=\s*"src\/bin\/attoc\.rs"\s*$/m,
   'root browser binary must be attoc, not an implicit native oresc target');
 assert.equal((manifest.match(/^\[lib\]\s*$/gm) ?? []).length, 1,
@@ -41,11 +44,12 @@ assert.ok(!existsSync(join(root, 'browser/Cargo.toml')),
 assert.doesNotMatch(manifest, /^\s*(?:cranelift|logos)\s*=/m,
   'Cranelift and Logos are native-only package dependencies');
 
-// Keep the remaining native-only root source explicit. The earlier 31
+// Keep the native-only root exclusions explicit. The earlier 32
 // relocated tests have actual native/tests counterparts; audit their presence
 // instead of requiring their old root paths. Presence is not execution.
-const nativeRootTests = new Set(["atto_immutable_parity"]);
+const nativeRootTests = new Set();
 const relocatedNativeTests = [
+  "atto_immutable_parity",
   "atto_match_tilde_failclosed_v1",
   "atto_scalar_java_llvm_v1",
   "checked_i64_cli",
@@ -123,7 +127,7 @@ if (missing.length) console.error('UNREGISTERED_BROWSER_TESTS: ' + missing.join(
 if (unexpected.length) console.error('UNEXPECTED_BROWSER_TESTS: ' + unexpected.join(','));
 assert.deepEqual(actual.sort(), expected,
   'Cargo browser test targets must cover every non-native root Rust test');
-assert.equal(nativeRootTests.size, 1, 'unexpected native legacy root inventory');
+assert.equal(nativeRootTests.size, 0, 'unexpected native legacy root inventory');
 console.log('BROWSER_CARGO_TARGETS_AUDITED: ' + actual.length +
   ' browser tests; ' + nativeRootTests.size +
   ' legacy native-only root tests explicitly excluded (not executed by this gate)');

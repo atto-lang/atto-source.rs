@@ -42,6 +42,10 @@ fn name_ok(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
+fn package_name_ok(s: &str) -> bool {
+    name_ok(s) || crate::import_v2::dotted_package(s)
+}
+
 fn version_ok(s: &str) -> bool {
     let parts: Vec<&str> = s.split('.').collect();
     parts.len() == 3
@@ -146,8 +150,17 @@ fn quoted(raw: &str, line: usize) -> R<String> {
 }
 
 fn parse_id(id: &str) -> Option<(&str, &str)> {
-    let (n, v) = id.split_once('@')?;
-    (name_ok(n) && version_ok(v)).then_some((n, v))
+    let (n, v) = id.rsplit_once('@')?;
+    (package_name_ok(n) && version_ok(v)).then_some((n, v))
+}
+
+/// Check a trusted, out-of-band lock digest before accepting any coordinates.
+/// The caller must authenticate the expected digest independently of this file.
+pub fn parse_pinned(text: &str, expected: &str) -> R<Lock> {
+    if text.len() > MAX_LOCK_BYTES || !sha_ok(expected) || sha256::hex_digest(text.as_bytes()) != expected {
+        return Err(err("E_LOCK_HASH", "lock does not match the trusted digest"));
+    }
+    parse(text)
 }
 
 /// Parse, validate and require canonical form.
@@ -231,7 +244,7 @@ pub fn parse(text: &str) -> R<Lock> {
     for table in packages {
         let get = |k: &str| table.get(k).cloned().ok_or_else(|| err("E_LOCK", format!("package missing '{k}'")));
         let (name, version, source, tree) = (get("name")?, get("version")?, get("source")?, get("tree_sha256")?);
-        if !name_ok(&name) || !version_ok(&version) {
+        if !package_name_ok(&name) || !version_ok(&version) {
             return Err(err("E_LOCK", format!("invalid package identity '{name}@{version}'")));
         }
         if !sha_ok(&tree) {
@@ -243,9 +256,15 @@ pub fn parse(text: &str) -> R<Lock> {
             }
             Source::Vendor(dir.to_string())
         } else if let Some(coord) = source.strip_prefix("registry:") {
-            let ok = coord.split_once('/').is_some_and(|(o, n)| name_ok(o) && name_ok(n));
+            // Dotted identities must match the entire registry coordinate.
+            // Existing unqualified locks keep their owner/name encoding.
+            let ok = if crate::import_v2::dotted_package(&name) {
+                coord == name
+            } else {
+                coord.split_once('/').is_some_and(|(o, n)| name_ok(o) && name_ok(n))
+            };
             if !ok {
-                return Err(err("E_LOCK", "registry source must be registry:owner/name"));
+                return Err(err("E_LOCK", "expected matching dotted registry identity or legacy owner/name"));
             }
             Source::Registry(coord.to_string())
         } else {

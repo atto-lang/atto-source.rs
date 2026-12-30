@@ -129,6 +129,8 @@ pub mod import_link;
 pub mod browser_project_v1;
 mod project_body_origin;
 pub mod import_v2;
+pub mod named_impl;
+pub mod named_impl_guest;
 pub mod import_tree;
 pub mod static_import_graph;
 /// Canonical bounded declaration identity v1 for incremental compiler metadata.
