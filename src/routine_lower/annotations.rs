@@ -13,6 +13,7 @@ struct Param {
     max: u64,
     unary: bool,
     needs: Vec<usize>,
+    after_init: Option<String>,
 }
 struct Policy {
     params: Vec<Param>,
@@ -87,6 +88,7 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
             return Err(fail(pos, PROFILE, "at most eight callback parameters"));
         }
         let mut bounds = None;
+        let mut after_init = None;
         let mut seen = BTreeSet::new();
         while c.eat(Tok::At) {
             let tag = c.ident()?;
@@ -114,6 +116,16 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
                     };
                     c.expect(Tok::RParen)?;
                     b
+                }
+                "after_init" => {
+                    c.expect(Tok::LParen)?;
+                    let local = c.ident()?;
+                    if local == "_" || crate::parser::is_reserved(&local) {
+                        return Err(fail(pos, BAD, "expected a named val milestone"));
+                    }
+                    after_init = Some(local);
+                    c.expect(Tok::RParen)?;
+                    continue;
                 }
                 "after" | "before" => {
                     c.expect(Tok::LParen)?;
@@ -158,6 +170,7 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
             max,
             unary,
             needs: vec![],
+            after_init,
         });
         if c.i == f.args_end {
             break;
@@ -203,7 +216,11 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
 
 // Keep an independent interval for the group sum. Adding individual lower
 // bounds after a branch would lose the correlation between alternative outcomes.
-type Counts = [(u64, u64); LIMIT + 1];
+// The group occupies LIMIT. One additional bit per callback records
+// successful completion of its own outer-scope initializer.
+const READY: usize = LIMIT + 1;
+const COUNT_SLOTS: usize = READY + LIMIT;
+type Counts = [(u64, u64); COUNT_SLOTS];
 fn join(a: Option<Counts>, b: Option<Counts>) -> Option<Counts> {
     match (a, b) {
         (Some(mut x), Some(y)) => {
@@ -310,6 +327,15 @@ impl Policy {
                     self.expr(arg, s, depth + 1, work)?
                 }
                 let p = &self.params[i];
+                if let Some(local) = &p.after_init {
+                    if s[READY + i].0 == 0 {
+                        return Err(fail(
+                            e.pos,
+                            "E_CALLBACK_ORDER",
+                            format!("{name} requires prior initialization of {local}"),
+                        ));
+                    }
+                }
                 for j in &p.needs {
                     if s[*j].0 == 0 {
                         return Err(fail(
@@ -370,6 +396,29 @@ impl Policy {
         if depth > 48 {
             return Err(fail(pos, PROFILE, "callback nesting limit"));
         }
+        if depth == 0 {
+            for p in &self.params {
+                if let Some(local) = &p.after_init {
+                    let mut defs = body
+                        .iter()
+                        .filter(|stmt| matches!(stmt, Stmt::Bind { name, .. } if name == local));
+                    if !matches!(
+                        defs.next(),
+                        Some(Stmt::Bind {
+                            kind: crate::ast::BindKind::Val,
+                            ..
+                        })
+                    ) || defs.next().is_some()
+                    {
+                        return Err(fail(
+                            pos,
+                            BAD,
+                            format!("expected one outer val named {local}"),
+                        ));
+                    }
+                }
+            }
+        }
         let mut flow = Some(entry);
         for stmt in body {
             let Some(mut s) = flow else {
@@ -378,6 +427,16 @@ impl Policy {
             flow = match stmt {
                 Stmt::Bind { init: e, .. } | Stmt::Expr(e) => {
                     self.expr(e, &mut s, 0, work)?;
+                    // A call inside the initializer still sees the old state.
+                    if let Stmt::Bind { name, .. } = stmt {
+                        if depth == 0 {
+                            for (i, p) in self.params.iter().enumerate() {
+                                if p.after_init.as_ref() == Some(name) {
+                                    s[READY + i] = (1, 1);
+                                }
+                            }
+                        }
+                    }
                     Some(s)
                 }
                 Stmt::Return(e, p) => {
@@ -455,6 +514,7 @@ impl Policy {
                                 p.min = 0;
                                 p.max = u64::MAX;
                                 p.needs.clear();
+                                p.after_init = None;
                             }
                             shape.block(body, s, *pos, depth + 1, work)?;
                             Some(s)
@@ -506,7 +566,7 @@ fn validate_leaf(t: &[Token], f: &Func, unary: bool) -> R<()> {
         params: vec![],
         group: vec![],
     }
-    .block(&p.body, [(0, 0); LIMIT + 1], p.pos, 0, &mut Work(100_000))?;
+    .block(&p.body, [(0, 0); COUNT_SLOTS], p.pos, 0, &mut Work(100_000))?;
     Ok(())
 }
 // Local lambdas are visible only in main, after their declaration. Each
@@ -979,6 +1039,11 @@ fn forward(
             ));
         }
         for (outer, inner) in src.policy.params.iter().zip(&dst.policy.params) {
+            // Each helper owns its milestone. Delegation occurs only
+            // after its checked preparation has completed successfully.
+            if outer.after_init.is_some() && outer.after_init != prepared {
+                return Err(fail(pos, BAD, "missing forwarding val milestone"));
+            }
             if inner.min < outer.min || inner.max > outer.max {
                 return Err(fail(
                     pos,
@@ -1201,7 +1266,7 @@ fn lower_routed(
         j += 1;
     }
     let ast = parsed(&decl, t.last().unwrap())?;
-    if let Some(s) = policy.block(&ast.body, [(0, 0); LIMIT + 1], pos, 0, &mut Work(100_000))? {
+    if let Some(s) = policy.block(&ast.body, [(0, 0); COUNT_SLOTS], pos, 0, &mut Work(100_000))? {
         policy.exit(s, t[f.body_end].pos)?
     }
     let locals = locals(t, known, &f.name, policy.params.len())?;
