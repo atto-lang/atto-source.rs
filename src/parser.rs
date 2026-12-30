@@ -4525,6 +4525,7 @@ impl Parser {
     /// Qualifier, optional type and name: everything before the initializer.
     fn parse_binding_decl(&mut self) -> R<(BindKind, String, Option<Type>, Pos, bool)> {
         let pos = self.pos();
+        let sigil = *self.peek() == Tok::At;
         let prefix_ty = if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
             && *self.peek_at(1) == Tok::At
         {
@@ -4577,6 +4578,10 @@ impl Parser {
         if self.state_method && name == "s" {
             return Err(Diagnostic::new(pos, "E_STATE_BORROW",
                 "a local named s would shadow the critical lease binder"));
+        }
+        if sigil && !explicit_mut && ty.is_none() {
+            return Err(Diagnostic::new(pos, "E_CONST_SIGIL_TYPE",
+                format!("'@{name}' requires an explicit type; use 'int @{name}' for an integer or 'const {name}' for inference")));
         }
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
