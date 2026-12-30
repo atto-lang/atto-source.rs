@@ -1,10 +1,27 @@
 name: Native checked call-site CLI
 on:
   pull_request:
+    paths:
+      - 'native/**'
+      - '.cargo/**'
+      - 'Cargo.*'
+      - 'rust-toolchain*'
+      - 'package.json'
+      - '.github/workflows/native-static-call-sites-cli-v1.yml'
   push:
+    paths:
+      - 'native/**'
+      - '.cargo/**'
+      - 'Cargo.*'
+      - 'rust-toolchain*'
+      - 'package.json'
+      - '.github/workflows/native-static-call-sites-cli-v1.yml'
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: native-static-call-sites-cli-v1-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   actual:
     runs-on: ubuntu-latest

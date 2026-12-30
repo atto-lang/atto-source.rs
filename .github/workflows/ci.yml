@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   shared-source:
     uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@f9980029fe59bc033af6a63bae41fa0cfd5dea35
