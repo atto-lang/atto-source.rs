@@ -115,3 +115,21 @@ test('manual delivery stays available without a failure sink', async () => {
     assert.ok(host.deliverNextString(a));
     assert.equal(count, 1);
 });
+
+test('automatic scalar delivery requires consistent protocol metadata', () => {
+    const protocol = (...flags) => section(0, ...str('atto.mail_protocols.v1'), ...flags);
+    const guest = (...sections) => new WebAssembly.Module(Uint8Array.from([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        ...sections.flat(),
+        ...section(1, 1, 0x60, 2, i32, i64, 0),
+        ...section(2, 1, ...str('atto'), ...str('actor_send'), 0, 0)
+    ]));
+    const automatic = module => supervisedHost(module, {}, [], {onFailure() {}});
+    for (const bad of [
+        guest(), guest(protocol()), guest(protocol(4)), guest(protocol(3)),
+        guest(protocol(1), protocol(1)),
+        guest(protocol(2), section(0, ...str('atto.string_mail.v1'), 1))
+    ]) assert.throws(() => automatic(bad), /mailbox metadata/);
+    assert.doesNotThrow(() => automatic(guest(protocol(1, 2))).instantiate());
+    assert.doesNotThrow(() => supervisedHost(guest(), {actor_send() {}}, []).instantiate());
+});

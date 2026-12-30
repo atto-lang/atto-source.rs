@@ -496,3 +496,68 @@ fn inline_state_is_private_and_initialized_once_per_child() {
         assert!(child.wait().unwrap().success());
     }
 }
+
+#[test]
+fn automatic_scalar_and_string_turns_share_one_scheduler() {
+    let source = PROGRAM.replace("b.send(true);", r#"
+        b.send(true);
+        b.send(false);
+        val c = spawn Actor.create({
+            susp receive(ActorMail<string> mail) -> void { stdio.println(mail.value); }
+        }) under supervisor.text;
+        c.send("one");
+        c.send("two");
+    "#);
+    let wasm = compile(&source).unwrap();
+    let mut child = Command::new("node")
+        .args(["--input-type=module", "-e", r#"
+            import assert from 'node:assert/strict';
+            import {readFileSync} from 'node:fs';
+            import {supervisedHost} from './runtime/supervised-spawn.mjs';
+            const mod = new WebAssembly.Module(readFileSync(0));
+            const [protocols] = WebAssembly.Module.customSections(mod, 'atto.mail_protocols.v1');
+            assert.deepEqual([...new Uint8Array(protocols)], [1, 2, 3]);
+            const owners = ['workers', 'audit', 'text'].map((name, i) => [name, {
+                capacity: 2, generation: 1, active: true, authorize: t => t === i
+            }]);
+            const seen = [], failures = [];
+            const host = supervisedHost(mod, {
+                print_i64(n) { seen.push(n); },
+                print_bool(b) { seen.push(Boolean(b)); },
+                print_utf8(s) { seen.push(s); },
+                print_newline() {}
+            }, owners, {onFailure: f => failures.push(f)});
+            assert.equal(host.instantiate().main(), 0n);
+            const send = host.imports.atto.actor_send;
+            assert.throws(() => send(3, 2n), /invalid scalar value/);
+            assert.throws(() => send(1, 1n << 63n), /invalid scalar value/);
+            assert.throws(() => send(4, 0n), /invalid scalar mailbox/);
+            send(1, -3n);
+            assert.deepEqual(seen, []);
+            await host.whenIdle();
+            assert.deepEqual(seen, [42n, 100n, true, 'one', -2n, false, 'two']);
+            seen.length = 0;
+            for (let n = 0n; n < 64n; n++) send(1, n);
+            assert.throws(() => send(1, 64n), /full/);
+            send(3, 1n);
+            owners[1][1].generation++;
+            await host.whenIdle();
+            assert.deepEqual(seen, Array.from({length:64}, (_, i) => BigInt(i+1)));
+            assert.equal(host.size, 3);
+            assert.throws(() => send(3, 0n), /invalid scalar mailbox/);
+            assert.deepEqual(failures, []);
+            send(1, (1n << 63n) - 1n);
+            send(1, 0n);
+            send(2, 41n);
+            await host.whenIdle();
+            assert.equal(failures.length, 1);
+            assert.equal(failures[0].id, 1);
+            assert.equal(host.lookup(1), undefined);
+            assert.equal(seen.at(-1), 42n);
+        "#])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    assert!(child.wait().unwrap().success());
+}

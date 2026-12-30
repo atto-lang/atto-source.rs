@@ -953,7 +953,7 @@ host.instantiate().main();
 await host.whenIdle();
 ```
 
-The single-threaded guest runs one string message per ready child in
+The single-threaded guest runs one int, bool or string message per ready child in
 round-robin order and yields to the event loop after at most 32 turns.
 A trap retires that child and discards its remaining messages before
 calling the failure callback. Queued work for revoked owners is discarded
@@ -961,7 +961,16 @@ when selected. The callback should return normally. `whenIdle()` waits for
 the current automatic queue to drain, including sends during delivery.
 It does not wait for future sends or asynchronous supervisor actions.
 
-Omit the fourth argument for manual delivery. The driver then calls
+In automatic mode the host supplies `atto.actor_send` for scalar mail.
+The `atto.mail_protocols.v1` custom section contains one byte per actor
+in declaration order (0 for no supported handler, 1 for int, 2 for bool,
+3 for string). Recompile old scalar guests before using automatic delivery.
+A scalar queue accepts up to 64 signed i64 values per child. Boolean mail
+accepts only 0 and 1. Invalid, stale or excess sends throw RangeError
+without changing the queue.
+
+Omit the fourth argument for manual delivery. Supply your own
+`atto.actor_send` for scalars. For strings the driver calls
 `host.deliverNextString(id)` once per turn and handles traps directly.
 Manual delivery returns false while automatic delivery is enabled.
 Run `node --test tests/supervised-spawn.test.mjs` for host-level checks.

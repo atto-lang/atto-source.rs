@@ -2427,6 +2427,18 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             });
         }
         section(&mut out, 0, modes);
+
+        // The scalar ABI erases int versus bool. Give the host enough
+        // information to reject invalid sends before reserving queue space.
+        let mut protocols = Vec::new();
+        name(&mut protocols, "atto.mail_protocols.v1");
+        protocols.extend(p.actors.iter().map(|a| match (a.receive, a.payload) {
+            (Some(_), Type::Int) => 1u8,
+            (Some(_), Type::Bool) => 2,
+            (Some(_), Type::Str) => 3,
+            _ => 0,
+        }));
+        section(&mut out, 0, protocols);
         if string_mail {
             let mut flags = Vec::new();
             name(&mut flags, "atto.string_mail.v1");

@@ -10,15 +10,41 @@ export function supervisedHost(mod, atto, bindings, {onFailure} = {}) {
     const sections = WebAssembly.Module.customSections(mod, 'atto.string_mail.v1');
     if (sections.length > 1) throw new TypeError('duplicate string mailbox metadata');
     const strings = new Uint8Array(sections[0] ?? 0);
+    const metadata = WebAssembly.Module.customSections(mod, 'atto.mail_protocols.v1');
+    const protocols = new Uint8Array(metadata[0] ?? 0);
+    if (metadata.length > 1 || (metadata.length && (!protocols.length ||
+        (strings.length && strings.length !== protocols.length) ||
+        protocols.some((kind, i) => kind > 3 || (kind === 3) !== (strings[i] === 1)))) ||
+        strings.some(flag => flag > 1)) {
+        throw new TypeError('invalid mailbox metadata');
+    }
     const page = 65536;
     const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
     const live = c => c && c.owner.active === true && c.owner.generation === c.generation;
 
-    // Supplying a failure sink opts into automatic string delivery. Keep one
+    // Supplying a failure sink opts into automatic delivery. Keep one
     // ready entry per child and yield to the event loop after a bounded batch.
     const automatic = onFailure !== undefined;
     if (automatic && typeof onFailure !== 'function')
         throw new TypeError('expected a failure callback');
+    // Manual hosts still supply their own actor_send import. In automatic
+    // mode a single queue per actor covers scalar and string protocols.
+    if (automatic) {
+        if (!protocols.length && WebAssembly.Module.imports(mod).some(
+            item => item.module === 'atto' && item.name === 'actor_send'))
+            throw new TypeError('automatic scalar delivery requires mailbox metadata');
+        Object.defineProperty(imports.atto, 'actor_send', {value(id, value) {
+            const c = children.get(id);
+            if (!live(c) || (c.protocol !== 1 && c.protocol !== 2))
+                throw new RangeError('invalid scalar mailbox');
+            if (typeof value !== 'bigint' || BigInt.asIntN(64, value) !== value ||
+                (c.protocol === 2 && value !== 0n && value !== 1n))
+                throw new RangeError('invalid scalar value');
+            if (c.inbox.length >= 64) throw new RangeError('scalar mailbox full');
+            c.inbox.push(value);
+            wake(id);
+        }});
+    }
     const ready = new Set();
     let scheduled = false;
     let idle;
@@ -72,7 +98,7 @@ export function supervisedHost(mod, atto, bindings, {onFailure} = {}) {
         const local = Object.create(imports.atto);
         Object.defineProperty(local, 'actor_send_string', {value(id, packed) {
             const c = children.get(id);
-            if (!live(c) || !c.inbox) throw new RangeError('invalid string mailbox');
+            if (!live(c) || c.protocol !== 3) throw new RangeError('invalid string mailbox');
             const offset = Number(BigInt.asUintN(64, packed) >> 32n);
             const length = Number(packed & 0xffffffffn);
             if (c.inbox.length >= 64 || length > page - c.bytes)
@@ -115,20 +141,22 @@ export function supervisedHost(mod, atto, bindings, {onFailure} = {}) {
         imports[key] = Object.freeze({
             reference: () => ref,
             spawn_actor(type) {
-                if (initializing || type < 0 || next > 0x7fffffff ||
+                if (initializing || !Number.isInteger(type) || type < 0 || next > 0x7fffffff ||
                     owned.size >= capacity) return 0;
                 initializing = true;
                 try {
                     if (!admitted(type)) return 0;
-                    if (strings.length && type >= strings.length) return 0;
+                    const count = protocols.length || strings.length;
+                    if (count && type >= count) return 0;
+                    const protocol = protocols[type] ?? (strings[type] === 1 ? 3 : 0);
                     const guest = instantiate();
                     guest.actor_init(type);
                     // Initialization can re-enter host code and revoke authority.
                     if (!admitted(type) || owned.size >= capacity) return 0;
                     const id = next++;
                     owned.add(id);
-                    children.set(id, {type, guest, owner, generation, owned,
-                        inbox: strings[type] === 1 ? [] : null, bytes: 0, sequence: 0n, busy: false});
+                    children.set(id, {type, guest, owner, generation, owned, protocol,
+                        inbox: protocol === 3 || (automatic && protocol) ? [] : null, bytes: 0, sequence: 0n, busy: false});
                     return id;
                 } finally {
                     initializing = false;
@@ -141,6 +169,15 @@ export function supervisedHost(mod, atto, bindings, {onFailure} = {}) {
         const c = children.get(id);
         if (!live(c) || !c.inbox?.length || c.busy) return false;
         if (c.sequence === 0x7fffffffffffffffn) throw new RangeError('mail sequence exhausted');
+        if (c.protocol !== 3) {
+            c.busy = true;
+            try {
+                c.guest.actor_receive(c.type, c.inbox.shift(), ++c.sequence);
+                return true;
+            } finally {
+                c.busy = false;
+            }
+        }
         const memory = c.guest.memory.buffer;
         const offset = memory.byteLength - page;
         const data = c.inbox.shift();
@@ -163,7 +200,7 @@ export function supervisedHost(mod, atto, bindings, {onFailure} = {}) {
         if (!c) return false;
         ready.delete(id);
         if (c.inbox) {
-            for (const bytes of c.inbox) bytes.fill(0);
+            if (c.protocol === 3) for (const bytes of c.inbox) bytes.fill(0);
             c.inbox.length = 0;
             c.bytes = 0;
         }
