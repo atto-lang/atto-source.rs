@@ -38,3 +38,17 @@ jobs:
           "$RUNNER_TEMP/shared-oracle" --exact every_three_binder_two_input_signature --nocapture | tee "$RUNNER_TEMP/shared-oracle.log"
           grep -Fx 'shared-return cases=497664 accepted=139320 infeasible=215496 unproven=142848 coincident-mask-denials=35712' "$RUNNER_TEMP/shared-oracle.log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/shared-oracle.log"
+      - name: Check out pinned public borrowing corpus
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-platform-conformance
+          ref: 429670587ada12bd267cfe696a25d1a672076674
+          path: borrowing-corpus
+          persist-credentials: false
+      - name: Execute ownership and lifetime fixtures with explicit local permissions
+        run: |
+          set -euo pipefail
+          test "$(git -C borrowing-corpus rev-parse HEAD^{tree})" = 08b358eb6ce71775fcb6b02c341cabb6d42f093c
+          cargo build --locked --release --features local-owner-permissions --bin attoc
+          node borrowing-corpus/tests/implicit-borrow-rust-wasm.mjs "$PWD/target/release/attoc" | tee "$RUNNER_TEMP/borrow.log"
+          grep -Fx 'IMPLICIT_BORROW_RUST_WASM_PASS executed=23 rejected=34' "$RUNNER_TEMP/borrow.log"

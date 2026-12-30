@@ -2656,9 +2656,10 @@ mod class_getter_current_main_tests {
         assert_ne!(crate::compile(&computed).expect("computed"), crate::compile(&local).expect("local"));
     }
     #[test]
-    fn legacy_consumption_is_not_relaxed_by_physical_elision() {
+    fn checked_projection_preserves_owner_without_eliding_the_call() {
         let s = "define class Parcel as pub let int value = 42; end\nfnc get(Parcel p): int { return p.value; }\npub fnc main(): int { let p = new Parcel(); return get(p) + p.value; }";
-        assert!(crate::compile(s).is_err());
+        assert!(crate::compile(s).is_ok());
+        assert!(crate::compile(&s.replace("get(p)", "get(take! p)")).is_err());
     }
 }
 

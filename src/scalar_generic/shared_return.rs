@@ -6,6 +6,8 @@ use crate::lifetime_regions_v1::{instantiate_shared_return, InputLoanRegion, Sha
 use std::collections::{BTreeMap, BTreeSet};
 
 mod nested;
+pub(super) mod conflict;
+pub(super) mod update;
 
 struct Cursor<'a> {
     tokens: &'a [Token],
@@ -532,4 +534,43 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
     out.extend(expr);
     out.extend_from_slice(&tokens[tail..]);
     (out.len() <= MAX_TOKENS).then_some(out)
+}
+
+/// Before falling back to the non-generic parser, check elided returns
+/// across the unit. An unsupported helper must not mask a dangling return
+/// in its caller. Only inspect simple class and scalar parameters here.
+pub(super) fn invalid_elision(tokens: &[Token]) -> Option<Pos> {
+    let classes: BTreeSet<_> = tokens.windows(3).filter_map(|w| {
+        (word(&w[0]) == Some("define") && word(&w[1]) == Some("class"))
+            .then(|| word(&w[2])).flatten()
+    }).collect();
+    for (start, t) in tokens.iter().enumerate() {
+        if word(t) != Some("fnc") { continue; }
+        let mut c = Cursor { tokens, i: start + 1 };
+        if c.id().is_none() || c.eat(Tok::LParen).is_none() { continue; }
+        let mut count = 0;
+        let mut simple = true;
+        if c.eat(Tok::RParen).is_none() {
+            loop {
+                if c.peek().is_some_and(|ty| classes.contains(ty)) {
+                    count += 1;
+                } else if scalar(tokens.get(c.i)?).is_none() {
+                    simple = false;
+                    break;
+                }
+                c.i += 1;
+                if c.id().is_none() { simple = false; break; }
+                if c.eat(Tok::RParen).is_some() { break; }
+                if c.eat(Tok::Comma).is_none() { simple = false; break; }
+            }
+        }
+        if !simple || count == 1 || c.eat(Tok::Colon).or_else(|| c.eat(Tok::Arrow)).is_none() { continue; }
+        let pos = tokens.get(c.i)?.pos;
+        if c.keyword("Borrow").is_some() && c.eat(Tok::Lt).is_some()
+            && c.id().is_some_and(|ty| classes.contains(ty))
+            && c.eat(Tok::Gt).is_some() && c.eat(Tok::LBrace).is_some() {
+            return Some(pos);
+        }
+    }
+    None
 }

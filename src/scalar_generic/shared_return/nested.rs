@@ -87,6 +87,7 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
             return None;
         }
         c.eat(Tok::LParen)?;
+        c.keyword("mut")?;
         c.keyword(parent)?;
         let arg = c.id()?;
         c.eat(Tok::RParen)?;

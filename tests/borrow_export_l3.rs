@@ -160,15 +160,12 @@ fn return_inside_a_block_closes_live_loans_and_records_nothing_after() {
 }
 
 #[test]
-fn passing_a_class_local_moves_it_on_current_main() {
-    // Faithful to this compiler today: ordinary arguments consume class
-    // locals. The spec's implicit-argument-borrow-v1 says they should borrow;
-    // L2 (BCV1-003) tracks that divergence, not this exporter.
+fn projection_reader_preserves_a_class_local() {
     let r = main_record(
         "fnc f(C p): int { return p.x; } pub fnc main(): int { val c = new C(); val a = f(c); return c.x; }",
     );
-    assert_eq!(code(&r), Some("E_MOVED"));
-    assert_eq!(ops(&r), ["Init(1)", "Read(1)", "Move(1->1000001)", "Init(2,copy)", "Read(1)", "Return"]);
+    assert_eq!(code(&r), None);
+    assert_eq!(ops(&r), ["Init(1)", "Read(1)", "Init(2,copy)", "Read(1)", "Return"]);
 }
 
 #[test]
@@ -529,7 +526,7 @@ fn conditionally_moved_loop_local_owner_is_released_by_a_drop_flag() {
 #[test]
 fn call_argument_temporaries_are_released_inside_loops() {
     let r = main_record(
-        "fnc f(C p): int { return p.x; } pub fnc main(): int { val int n = 2; while n > 0 { val c = new C(); val a = f(c); } return n; }",
+        "fnc f(C p): int { return 1; } pub fnc main(): int { val int n = 2; while n > 0 { val c = new C(); val a = f(c); } return n; }",
     );
     assert_eq!(code(&r), None);
     let body = cfg(&r)[2].clone();

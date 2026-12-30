@@ -561,6 +561,7 @@ struct FieldInfo {
 
 #[derive(Clone)]
 struct MethodInfo {
+    projection_reader: bool,
     name: String,
     public: bool,
     is_static: bool,
@@ -624,6 +625,7 @@ fn constant_default(value: &DefaultLiteral, ty: Type, tmp: u32, pos: Pos, data: 
 type OverloadTable = BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>>;
 
 struct Globals<'a> {
+    projection_readers: BTreeSet<u32>,
     pure_indices: BTreeSet<u32>,
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     /// (name, arity) of top-level `susp`/`suspends` callables.
@@ -1418,6 +1420,23 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let actor_names: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
     let res = |t: Type| resolve(t, tn, &class_names, &p.enums, &actor_names);
 
+    // Only synchronous, scalar field projections can use the shared
+    // argument path. Calls, writes and escaping class results stay out.
+    fn projection(e: &Expr, params: &[Param]) -> bool {
+        match &e.kind {
+            ExprKind::Member(base, _) => matches!(&base.kind,
+                ExprKind::Var(name) if params.iter().any(|p| p.name == *name)),
+            ExprKind::Binary(_, left, right) => projection(left, params) && projection(right, params),
+            _ => false,
+        }
+    }
+    fn is_reader(ret: Type, types: &[Type], params: &[Param], body: &[Stmt]) -> bool {
+        ret == Type::Int && !types.is_empty()
+            && types.iter().all(|t| matches!(t, Type::Class(_)))
+            && params.iter().all(|p| !p.mutable && !p.omittable)
+            && matches!(body, [Stmt::Return(Some(e), _)] if projection(e, params))
+    }
+    let mut projection_readers = BTreeSet::new();
     // ---- top-level signatures keep indices 0..funcs.len()
     let mut sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)> = BTreeMap::new();
     let mut overloads: OverloadTable = BTreeMap::new();
@@ -1433,6 +1452,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let key = (f.name.clone(), f.params.len());
         let params = f.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
         let ret = res(f.ret)?;
+        if !f.is_suspending && !f.is_generator
+            && is_reader(ret, &params, &f.params, &f.body)
+        {
+            projection_readers.insert(i as u32);
+        }
         if let Some(first) = sigs.get(&key) {
             // This bounded profile only admits exact, concrete Copy-like
             // caller types. Never select a generator or nominal owner by guess.
@@ -1511,13 +1535,16 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     format!("'{owner}' already declares a member named '{}'", m.name),
                 ));
             }
+            let params = m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
+            let ret = res(m.ret)?;
             out.push(MethodInfo {
+                projection_reader: is_reader(ret, &params, &m.params, &m.body),
                 name: m.name.clone(),
                 public: m.public,
                 is_static: m.is_static,
                 idx: 0,
-                params: m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
-                ret: res(m.ret)?,
+                params,
+                ret,
             });
         }
         Ok(out)
@@ -1771,6 +1798,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
     }
     let g = Globals {
+        projection_readers,
         pure_indices,
         sigs,
         overloads,
@@ -7271,6 +7299,38 @@ impl<'a> FnCx<'a> {
         Ok(checked)
     }
 
+    fn reader_args(&mut self, name: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
+        // Every operand must be a named place. This prevents a later
+        // operand from moving or mutating an earlier argument mid-call.
+        let mut values = Vec::with_capacity(args.len());
+        for (arg, expected) in args.iter().zip(params) {
+            let place = match &arg.kind {
+                ExprKind::Ownership(OwnershipOp::Borrow, false, inner) => inner.as_ref(),
+                ExprKind::Ownership(..) => return Err(Diagnostic::new(arg.pos, "E_BORROW",
+                    "a shared reader cannot consume or exclusively borrow its argument")),
+                _ => arg,
+            };
+            if !matches!(place.kind, ExprKind::Var(_)) {
+                return Err(Diagnostic::new(place.pos, "E_BORROW_AMBIGUOUS",
+                    "bind the computed owner before lending it to a reader"));
+            }
+            let value = self.value(place)?;
+            if value.ty != *expected {
+                return Err(type_err(place.pos, format!("expected {} for '{name}'", self.tn(*expected))));
+            }
+            let TExpr::Local(slot) = value.e else {
+                return Err(Diagnostic::new(place.pos, "E_BORROW_AMBIGUOUS",
+                    "a shared reader needs a local root"));
+            };
+            if self.loans.values().any(|loan| loan.owner == slot && loan.mutable) {
+                return Err(Diagnostic::new(place.pos, "E_BORROW",
+                    "cannot lend an owner while an exclusive loan is live"));
+            }
+            values.push(value);
+        }
+        Ok(values)
+    }
+
     fn args(&mut self, callee: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
         let mut out = Vec::new();
         for (i, (a, want)) in args.iter().zip(params).enumerate() {
@@ -7871,7 +7931,11 @@ impl<'a> FnCx<'a> {
             _ => None,
         };
         let mut targs = vec![recv];
-        targs.extend(self.args(&label, args, &m.params)?);
+        targs.extend(if m.projection_reader {
+            self.reader_args(&label, args, &m.params)?
+        } else {
+            self.args(&label, args, &m.params)?
+        });
         if live_receiver.is_some_and(|slot| self.moved.contains_key(&slot)) {
             return Err(Diagnostic::new(pos, "E_BORROW",
                 "cannot move a method receiver while evaluating its arguments"));
@@ -8248,7 +8312,11 @@ impl<'a> FnCx<'a> {
                 })
             }
         };
-        let targs = self.args(name, args, &params)?;
+        let targs = if self.g.projection_readers.contains(&idx) {
+            self.reader_args(name, args, &params)?
+        } else {
+            self.args(name, args, &params)?
+        };
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: ret,

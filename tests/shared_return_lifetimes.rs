@@ -160,7 +160,7 @@ fn embedded_child_loan_is_rooted_in_exactly_one_parent() {
     let src = "define class Leaf as pub let int n = 21; end
         define class Tree as pub let Leaf branch = new Leaf(); end
         fnc get(Tree t): Borrow<Leaf> { return t.branch; }
-        fnc bump(Tree t): void { t.branch.n += 1; }
+        fnc bump(mut Tree t): void { t.branch.n += 1; }
         pub fnc main(): int { let mut a = new Tree(); let mut b = new Tree();
           val v = get(a); bump(mut b); return v.n + b.branch.n - 1; }";
     let (_, loans) = compile_with_loan_binding_census(src).unwrap();
@@ -169,6 +169,7 @@ fn embedded_child_loan_is_rooted_in_exactly_one_parent() {
     assert_eq!(loans[0].kind, Kind::SharedClass);
     assert_eq!(compile(&src.replace("bump(mut b)", "bump(mut a)")).unwrap_err().code, "E_BORROW");
     for invalid in [
+        src.replace("mut Tree t", "Tree t"),
         src.replace("get(a)", "get(v)"),
         src.replace("bump(mut b)", "bump(b)"),
         src.replace("b.branch.n", "b.n"),
@@ -191,4 +192,92 @@ fn lowered_selector_does_not_grant_implicit_mutation() {
             "E_IMMUTABLE"
         );
     }
+}
+
+#[test]
+fn projection_readers_require_available_named_roots() {
+    let reader = "fnc sum(Item a, Item b): int { return a.value + b.value; }";
+    let implicit = compile(&program(reader, "return sum(one, one) + one.value;")).unwrap();
+    assert_eq!(implicit, compile(&program(reader, "return sum(borrow! one, one) + one.value;")).unwrap());
+    for (body, code) in [
+        ("return sum(one, take! one);", "E_BORROW"),
+        ("return sum(new Item(), one);", "E_BORROW_AMBIGUOUS"),
+        ("val other = take! one; return sum(one, other);", "E_MOVED"),
+        ("val view = borrow! mut one; return sum(one, one) + view.value;", "E_BORROW"),
+    ] {
+        assert_eq!(compile(&program(reader, body)).unwrap_err().code, code, "{body}");
+    }
+}
+
+#[test]
+fn forwarded_shared_arguments_retain_one_proven_root() {
+    let src = format!("{CLASS}
+        fnc sum(borrow! Item a, borrow! Item b): int {{ return a.value + b.value; }}
+        fnc forward(borrow! Item x): int {{ return sum(x, borrow! x); }}
+        pub fnc main(): int {{ val root = new Item(); return forward(borrow! root); }}");
+    let (_, loans) = compile_with_loan_binding_census(&src).unwrap();
+    assert_eq!(loans.len(), 1);
+    for args in ["x", "x, x, x", "x, root", "x, borrow! mut x"] {
+        assert!(compile(&src.replace("x, borrow! x", args)).is_err(), "{args}");
+    }
+}
+
+#[test]
+fn elided_borrow_needs_one_input_owner() {
+    for inputs in ["", "bool flag", "bool flag, Item a, Item b"] {
+        let bad = format!("fnc get({inputs}): Borrow<Item> {{ val local = new Item(); return local; }}");
+        assert_eq!(compile(&program(&bad, "return 42;")).unwrap_err().code, "E_LIFETIME");
+    }
+}
+
+#[test]
+fn method_projection_preserves_its_argument() {
+    let decl = "define class Reader as pub read(Item i): int { return i.value; } end";
+    let body = "val reader = new Reader(); return reader.read(one) + reader.read(borrow! one);";
+    assert!(compile(&program(decl, body)).is_ok());
+}
+
+#[test]
+fn checked_increment_needs_exclusive_permission_at_both_ends() {
+    let src = program("fnc bump(mut Item p): void { p.value += 21; }",
+                      "bump(mut one); return one.value;");
+    let (_, loans) = compile_with_loan_binding_census(&src).unwrap();
+    assert_eq!(loans.len(), 1);
+    assert!(compile(&src.replace("mut Item", "Item")).is_err());
+    assert_eq!(compile(&src.replace("mut one)", "one)")).unwrap_err().code, "E_BORROW_MUT_REQUIRED");
+    assert_eq!(compile(&src.replace("let mut one", "val one")).unwrap_err().code, "E_BORROW");
+    let overlap = src.replace("bump(mut one); return one", "val v = borrow! one; bump(mut one); return v");
+    assert_eq!(compile(&overlap).unwrap_err().code, "E_BORROW");
+}
+
+#[test]
+fn same_call_conflicts_follow_argument_evaluation_order() {
+    for (params, args, expected) in [
+        ("Item a, take! Item b", "one, take! one", "E_BORROW"),
+        ("take! Item a, Item b", "take! one, one", "E_MOVED"),
+        ("Item a, Item b", "b: take! one, a: one", "E_BORROW"),
+    ] {
+        let decl = format!("fnc combine({params}): int {{ return a.value + b.value; }}");
+        let body = format!("return combine({args});");
+        assert_eq!(compile(&program(&decl, &body)).unwrap_err().code, expected);
+    }
+}
+
+#[test]
+fn forwarding_cannot_upgrade_or_overlap_a_read() {
+    for (params, input, args) in [
+        ("borrow! mut Item a", "borrow! Item x", "borrow! mut x"),
+        ("borrow! Item a, borrow! mut Item b", "borrow! mut Item x", "x, borrow! mut x"),
+    ] {
+        let decl = format!("fnc read({params}): int {{ return a.value; }}
+            fnc forward({input}): int {{ return read({args}); }}");
+        assert_eq!(compile(&program(&decl, "return 42;")).unwrap_err().code, "E_BORROW");
+    }
+}
+
+#[test]
+fn apostrophe_binder_is_not_a_string_literal() {
+    let bad = "fnc get<T, 'a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }";
+    assert_eq!(compile(&program(bad, "return 42;")).unwrap_err().code, "E_SYNTAX");
+    assert_eq!(compile(&program("", "val x = 'oops; return 42;")).unwrap_err().code, "E_STRING");
 }
