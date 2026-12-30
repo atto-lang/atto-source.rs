@@ -22,12 +22,12 @@ fn contextual_const() {
     for at in ["@once", "@ once", "@optional", "@ after", "@exactly_one_of"] {
         let name = at.trim_start_matches('@').trim();
         run(
-            &format!("pub fnc main(): int {{ {at} = 42; return {name}; }}"),
+            &format!("pub fnc main(): int {{ int {at} = 42; return {name}; }}"),
             42,
         );
     }
     run(
-        &single("@once", "@ once = 1; return callback(x) + once;"),
+        &single("@once", "int @once = 1; return callback(x) + once;"),
         43,
     );
 }
@@ -198,7 +198,7 @@ fn zero_arg_statement() {
 fn documentation_examples() {
     run(
         "fnc apply(@once @noescape Fnc<int,int> callback, int x): int {
-        @ once = 1;
+        int @once = 1;
         return callback(x) + once;
     }
     fnc double_value(int n): int { return n * 2; }
@@ -225,4 +225,128 @@ fn documentation_examples() {
     pub fnc main(): int {return choose(first,second,21);}",
         42,
     );
+}
+
+fn local(capture: &str, body: &str, caller: &str) -> String {
+    format!(
+        "fnc apply(@once @noescape Fnc<int,int> callback, int x): int {{ {body} }}
+    pub fnc main(): int {{ {capture} val adjust = |n| : int -> n + offset; {caller} }}"
+    )
+}
+
+#[test]
+fn immutable_local_callback_snapshot() {
+    for binding in [
+        "val offset = 1;",
+        "const offset = 1;",
+        "int @offset = 1;",
+        "int @ offset = 1;",
+    ] {
+        run(
+            &local(
+                binding,
+                "return callback(x);",
+                "return apply(adjust::ref,41);",
+            ),
+            42,
+        );
+    }
+    run(
+        &local(
+            "val offset = 1;",
+            "return callback(x);",
+            "return apply(adjust,19) + apply(adjust,21);",
+        ),
+        42,
+    );
+    run(
+        "fnc invoke(@once Fnc action): int { return action!; }
+        pub fnc main(): int { int @once = 42; val answer = || -> once; return invoke(answer); }",
+        42,
+    );
+}
+
+#[test]
+fn local_outcome_and_order() {
+    let src = "fnc process(@once Fnc a, @once @after(a) Fnc b, int x): int { return b(a(x)); }
+        pub fnc main(): int { val offset = 1; val first = |n| -> n + offset;
+        val second = |int v| -> v * 2; return process(first,second,20); }";
+    run(src, 42);
+    reject(&src.replace("b(a(x))", "a(b(x))"), "E_CALLBACK_ORDER");
+    reject(
+        &src.replace("first,second", "first,first"),
+        "E_CALLBACK_PROFILE",
+    );
+    run(
+        "@exactly_one_of(a,b) fnc choose(@optional Fnc a, @optional Fnc b, int x): int {
+        if x < 1 {return a(x);} else {return b(x);} }
+        pub fnc main(): int { val left_side = |v| -> v + 2; val right_side = |v| -> v * 2;
+        return choose(left_side,right_side,21); }",
+        42,
+    );
+}
+
+#[test]
+fn local_rejections() {
+    let good = local(
+        "val offset = 1;",
+        "return callback(x);",
+        "return apply(adjust,41);",
+    );
+    reject(
+        &good.replace("return callback(x);", "return callback(x) + callback(x);"),
+        "E_CALLBACK_MAX",
+    );
+    for s in [
+        good.replace("val offset", "let offset"),
+        good.replace("val offset = 1;", ""),
+        good.replace("return apply", "val leak = adjust; return apply"),
+        good.replace("return apply", "val adjust = 42; return apply"),
+        good.replace("n + offset", "n + apply(adjust,1)"),
+        good.replace("|n| : int -> n + offset", "|| -> 1"),
+        good.replace("return apply", "val other = adjust(1); return apply"),
+    ] {
+        assert!(compile(&s).is_err(), "{s}");
+    }
+}
+
+#[test]
+fn ordinary_local_lambdas_remain_independent() {
+    let s = single("@once", "return callback(x);").replace(
+        "return apply(twice,21);",
+        "val extra = |n| -> n + 1; return apply(twice,20) + extra(1);",
+    );
+    run(&s, 42);
+}
+
+#[test]
+fn immutable_sigil_requires_type_but_keyword_infers() {
+    for binding in [
+        "@offset = 1;",
+        "@ offset = 1;",
+        "@once = 1;",
+        "@ offset = 1 as int;",
+    ] {
+        reject(
+            &format!("pub fnc main(): int {{ {binding} return 1; }}"),
+            "E_CONST_SIGIL_TYPE",
+        );
+    }
+    for binding in [
+        "int @offset = 1;",
+        "int @ offset = 1;",
+        "const offset = 1;",
+        "@offset: int = 1;",
+    ] {
+        run(
+            &format!("pub fnc main(): int {{ {binding} return offset; }}"),
+            1,
+        );
+    }
+}
+#[test]
+fn local_callback_scope_and_neighbor() {
+    run("fnc unrelated(int adjust): int {return adjust;}
+    fnc apply(@once Fnc<int,int> callback, int x): int {return callback(x);}
+    pub fnc main(): int { val extra = |x| -> x+1; val adjust = |x| -> x+2; return apply(adjust,39)+extra(0); }",42);
 }
