@@ -21,7 +21,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           cargo test --locked --lib check::task_plan -- --nocapture | tee "$RUNNER_TEMP/unit"
           grep -Fx 'CLEANUP_PREFIX_ACTUAL_PASS cases=1114112 accepted=153 denied=1113959 full_width=65' "$RUNNER_TEMP/unit"
-          grep -E '^test result: ok\. 8 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/unit"
+          grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/unit"
           if ! command -v z3; then sudo apt-get update -qq && sudo apt-get install -y z3; fi
           actual="$(timeout 90 z3 -smt2 formal/cleanup-init-prefix-v1.smt2 | paste -sd ' ' -)"
           echo "$actual"

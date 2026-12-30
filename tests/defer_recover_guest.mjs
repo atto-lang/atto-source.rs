@@ -779,16 +779,63 @@ pub fnc main(): int {
     }`,
     stdout: '', escapes: true,
   },
+  // atto-spec ch.25 (receive-invocation stacks) item 9: raise and panic both
+  // run defers before escalating; panic never reaches catch, trap or recover.
   {
-    name: 'panic bypasses catch, finally, defer and recover',
+    name: 'panic runs finally and defers but bypasses catch and recover',
     src: `fnc f(int big): int {
-      recover (|int v| -> |err, c| -> { return v; })(7);
-      defer || -> { stdio.println("UNEXPECTED defer"); };
-      try { return big * big; } catch (Error e) { return -1; }
-      finally { stdio.println("UNEXPECTED finally"); }
+      recover (|int v| -> |err, c| -> { stdio.println("UNEXPECTED recover"); return v; })(7);
+      defer || -> { stdio.println("defer"); };
+      try { return big * big; } catch (Error e) { stdio.println("UNEXPECTED catch"); return -1; }
+      finally { stdio.println("finally"); }
     }
     pub fnc main(): int { return f(4611686018427387904); }`,
-    stdout: '', panic: 1,
+    stdout: 'finally\ndefer\n', panic: 1,
+  },
+  {
+    name: 'panic unwinds every frame LIFO then traps with its code',
+    src: `fnc inner(int d): int {
+      defer { stdio.println("inner"); };
+      return d * d;
+    }
+    fnc middle(int d): int {
+      defer { stdio.println("middle"); };
+      return inner(d);
+    }
+    pub fnc main(): int {
+      defer { stdio.println("outer"); };
+      try { return middle(4611686018427387904); } catch (Error e) { stdio.println("UNEXPECTED catch"); return 1; }
+    }`,
+    stdout: 'inner\nmiddle\nouter\n', panic: 1,
+  },
+  ...['return big * big;', 'raise Error("failed");'].map(exit => ({
+    name: 'panic priority across failing finally after ' + exit,
+    src: `fnc outer(int big): int {
+        defer { stdio.println("older"); };
+        try { ${exit} }
+        finally { stdio.println("finally"); stdio.println(1 <<< big); }
+      }
+      pub fnc main(): int { return outer(4611686018427387904); }`,
+    stdout: 'finally\nolder\n', panic: exit.startsWith('return') ? 1 : 8,
+  })),
+  ...['return 42;', 'return big * big;', 'raise Error("failed");'].map(exit => ({
+    name: 'panicking cleanup preserves older defers after ' + exit,
+    src: `fnc boom(int n): void { stdio.println(1 <<< n); }
+      fnc outer(int big): int {
+        recover |err, cursor| -> { stdio.println("UNEXPECTED recover"); return 0; };
+        defer { stdio.println("older"); };
+        defer boom(64);
+        defer { stdio.println("newer"); };
+        ${exit}
+      }
+      pub fnc main(): int { return outer(4611686018427387904); }`,
+    stdout: 'newer\nolder\n', panic: exit === 'return big * big;' ? 1 : 8,
+  })),
+  {
+    name: 'no panic: cleanup module keeps ordinary results',
+    src: `fnc f(int a): int { defer { stdio.println("d"); }; return a * 2; }
+    pub fnc main(): int { return f(21); }`,
+    stdout: 'd\n', value: 42n,
   },
 ];
 

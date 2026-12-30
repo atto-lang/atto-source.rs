@@ -133,3 +133,34 @@ test('automatic scalar delivery requires consistent protocol metadata', () => {
     assert.doesNotThrow(() => automatic(guest(protocol(1, 2))).instantiate());
     assert.doesNotThrow(() => supervisedHost(guest(), {actor_send() {}}, []).instantiate());
 });
+
+test('revoking a binding retires idle and queued children and fences saved references', async () => {
+    let calls = 0;
+    const {host, owner, spawn, send} = setup(() => calls++);
+    const ref = host.imports['atto.supervisor.workers'].reference();
+    const a = spawn(), b = spawn();
+    send(a, 65);
+    assert.equal(host.revoke({...owner}), false);
+    assert.equal(host.revoke(owner), true);
+    assert.equal(host.revoke(owner), false);
+    assert.equal(host.size, 0);
+    assert.equal(host.lookup(b), undefined);
+    assert.throws(() => send(a, 66), /invalid/);
+    assert.equal(spawn(), 0);
+    assert.equal(host.imports.atto.spawn_under(ref, 0), 0);
+    await host.whenIdle();
+    assert.equal(calls, 0);
+});
+
+test('revocation inside final authorization aborts publication', () => {
+    const {host, owner, spawn} = setup(() => {});
+    let checks = 0;
+    owner.authorize = () => {
+        if (++checks === 2) host.revoke(owner);
+        return true;
+    };
+    assert.equal(spawn(), 0);
+    assert.equal(checks, 2);
+    assert.equal(host.size, 0);
+    assert.equal(spawn(), 0);
+});

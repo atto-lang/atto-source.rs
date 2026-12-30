@@ -24,7 +24,7 @@ fn source_tree_has_three_native_atto_modules_without_host_fallback() {
     }
     assert!(MATH.contains("contains_closed_int"));
     assert!(HASH.contains("step_byte"));
-    assert!(CELL.contains("not Cell<T>") || CELL.contains("not Cell<T> or RefCell<T>"));
+    assert!(CELL.contains("*not* shared mutable storage or RefCell<T>"));
 }
 #[test]
 fn checked_byte_fold_reference_vectors() {
@@ -50,7 +50,7 @@ fn borrowing_admission_is_policy_not_a_granted_loan() {
     assert!(write(0,false));
     assert!(!write(1,false));
     assert!(!write(0,true));
-    assert!(CELL.contains("not borrow tokens"));
+    assert!(CELL.contains("must NEVER be represented as a live borrow capability"));
 }
 
 

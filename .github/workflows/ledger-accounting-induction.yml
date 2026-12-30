@@ -25,7 +25,7 @@ jobs:
       - run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          test "$(git hash-object src/physical_reservation_ledger_v1.rs)" = 854751ac602b167b72fb9459da20be626c5fb3ef
+          test "$(git hash-object src/physical_reservation_ledger_v1.rs)" = a8e6abc2c54b7d78be75c7764180c65fccafbe8f
           test "$(git hash-object verification/formal/ledger-accounting-induction.smt2)" = 4fa3b25a664a2d51a26beae4a6bcf8084e3d192f
           sudo apt-get update
           sudo apt-get install -y z3

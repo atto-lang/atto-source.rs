@@ -14,6 +14,7 @@ type R<T> = Result<T, Diagnostic>;
 struct Capture { source: String, snapshot: String, ty: Type }
 
 struct Direct {
+    closed_const: bool,
     source: String,
     hidden: String,
     lambda: Expr,
@@ -233,6 +234,7 @@ pub fn lower(input: &Program) -> R<Program> {
                         });
                     }
                     direct.push(Direct {
+                        closed_const: *kind == BindKind::Const && declared.is_some(),
                         source: name.clone(),
                         hidden,
                         lambda: init.clone(),
@@ -276,7 +278,7 @@ pub fn lower(input: &Program) -> R<Program> {
             body.push(stmt);
         }
         for d in direct {
-            if d.calls == 0 {
+            if d.calls == 0 && !d.closed_const {
                 return Err(error(d.lambda.pos, "E_UNSUPPORTED",
                     "unused lambdas are not executable; first-class callables require verified indirect dispatch"));
             }
@@ -614,6 +616,10 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
             rewrite_expr(x, d)?;
             rewrite_expr(y, d)
         }
+        ExprKind::Sequence(s, tail) => {
+            rewrite_statements(s, d)?;
+            rewrite_expr(tail, d)
+        }
         ExprKind::Ternary(c, x, y) => {
             rewrite_expr(c, d)?;
             rewrite_expr(x, d)?;
@@ -681,6 +687,8 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
         ExprKind::Binary(_, a, b) => {
             return Ok(calls_any_named(a, names, d)? || calls_any_named(b, names, d)?);
         }
+        ExprKind::Sequence(s, tail) => return Ok(calls_any_named_statements(s, names, d)?
+            || calls_any_named(tail, names, d)?),
         ExprKind::Ternary(a, b, c) => {
             return Ok(calls_any_named(a, names, d)?
                 || calls_any_named(b, names, d)?
@@ -829,6 +837,30 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
         ExprKind::Binary(_, a, b) => {
             free_names(a, names, depth + 1)?;
             free_names(b, names, depth + 1)?;
+        }
+        ExprKind::Sequence(steps, tail) => {
+            let mut locals = BTreeSet::new();
+            for step in steps {
+                let mut used = BTreeSet::new();
+                match step {
+                    Stmt::Bind { name, init, .. } => {
+                        free_names(init, &mut used, depth + 1)?;
+                        names.extend(used.difference(&locals).cloned());
+                        locals.insert(name.clone());
+                        continue;
+                    }
+                    Stmt::Assign { name, value, .. } => {
+                        used.insert(name.clone());
+                        free_names(value, &mut used, depth + 1)?;
+                    }
+                    Stmt::Expr(value) => free_names(value, &mut used, depth + 1)?,
+                    _ => return Err(error(e.pos, "E_UNSUPPORTED", "invalid sequence step")),
+                }
+                names.extend(used.difference(&locals).cloned());
+            }
+            let mut used = BTreeSet::new();
+            free_names(tail, &mut used, depth + 1)?;
+            names.extend(used.difference(&locals).cloned());
         }
         ExprKind::Ternary(c, a, b) => {
             free_names(c, names, depth + 1)?;

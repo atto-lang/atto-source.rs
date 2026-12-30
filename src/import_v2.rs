@@ -172,7 +172,8 @@ impl Cursor<'_> {
             return Ok(Source::Builtin(format!("{root}.{unit}")));
         }
         if text.starts_with("std/") || text.starts_with("atto.std/") {
-            return Err(self.err("E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+            return Err(self.err("E_UNSUPPORTED",
+                &format!("unknown compiler-owned atto.std module '{text}'")));
         }
         Err(self.err("E_IMPORT", "expected registered builtin spelling or relative source"))
     }

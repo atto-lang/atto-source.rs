@@ -285,6 +285,10 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
         | ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _)
         | ExprKind::Await(a) => expr_names(a, out, gaps),
         ExprKind::Binary(_, a, b) => { expr_names(a, out, gaps); expr_names(b, out, gaps); }
+        ExprKind::Sequence(_, tail) => {
+            gaps.push("sequence locals require scope-aware indexing");
+            expr_names(tail, out, gaps);
+        }
         ExprKind::Ternary(a, b, c) => {
             expr_names(a, out, gaps); expr_names(b, out, gaps); expr_names(c, out, gaps);
         }

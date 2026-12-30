@@ -3,6 +3,16 @@ on:
   pull_request:
     paths:
       - 'native/src/receive_admission_v1.rs'
+      - 'native/qualification/checkpoint_codec.rs'
+      - 'src/actor_persistence.rs'
+      - 'src/ast.rs'
+      - 'src/diag.rs'
+      - 'src/diag_types.rs'
+      - 'src/diagnostic_codes.rs'
+      - 'src/pipe_template_v1.rs'
+      - 'src/lexer.rs'
+      - 'src/collection_layout.rs'
+      - 'src/collection_layout_plan.rs'
       - 'native/src/lib.rs'
       - '.github/workflows/native-receive-admission-v1.yml'
 permissions:
@@ -27,4 +37,16 @@ jobs:
           for opt in 0 3; do
             rustc --edition=2021 --test -D warnings -C opt-level="$opt" 'native/src/receive_admission_v1.rs' -o "$RUNNER_TEMP/admission"
             timeout 30 "$RUNNER_TEMP/admission" --nocapture
+          done
+      - name: Round trip scalar actor state through the local checkpoint worker
+        run: |
+          set -euo pipefail
+          fixture=native/qualification/checkpoint_codec.rs
+          for src in "$fixture" src/{actor_persistence,ast,diag,diag_types,diagnostic_codes,pipe_template_v1,lexer,collection_layout,collection_layout_plan}.rs; do
+            test "$(git hash-object --no-filters "$src")" = "$(git rev-parse "HEAD:$src")"
+          done
+          for opt in 0 3; do
+            rustc --edition=2021 --crate-type lib --crate-name codec -C opt-level="$opt" "$fixture" -o "$RUNNER_TEMP/libcodec.rlib"
+            rustc --edition=2021 --test -D warnings -C opt-level="$opt" "$fixture" --extern codec="$RUNNER_TEMP/libcodec.rlib" -o "$RUNNER_TEMP/roundtrip"
+            timeout 30 "$RUNNER_TEMP/roundtrip" --nocapture
           done

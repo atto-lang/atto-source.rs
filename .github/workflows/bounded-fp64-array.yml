@@ -1,0 +1,99 @@
+name: Actual bounded FP64 Array guest
+on:
+  pull_request:
+    paths: ['tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
+  push:
+    branches: [main]
+    paths: ['tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify head and compile actual guest
+        env:
+          CARGO_BUILD_JOBS: '1'
+          CARGO_PROFILE_TEST_CODEGEN_UNITS: '256'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 test --locked --test bounded_scalar_float_array --test bounded_scalar_array_static --test bounded_scalar_array_dynamic --test list_pattern_guest
+          cargo +1.85.1 build --profile test --locked --bin attoc
+          sha256sum target/debug/attoc
+          node tests/bounded-fp64-array.mjs
+          node tests/bounded-fp64-tensor.mjs
+          node tests/fp64-network.mjs
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+  layout-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check finite packed integer layout model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          z3 verification/collections/fp64-packed-matmul.smt2 | tee /tmp/layout-proof.out
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\n' | diff -u - /tmp/layout-proof.out
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify compiler revisions and run shared FP64 corpus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          checkout_exact() {
+            git init "$RUNNER_TEMP/$1"
+            git -C "$RUNNER_TEMP/$1" -c credential.helper= fetch --no-tags --depth=1 "https://github.com/atto-lang/atto-source.$1.git" "$2"
+            git -C "$RUNNER_TEMP/$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
+            test "$(git -C "$RUNNER_TEMP/$1" rev-parse 'HEAD^{tree}')" = "$3"
+          }
+          checkout_exact llvm dc8d40d921f0ca46dc8323e73298f209345d7b3f d5ec1d502ce870b666fdbe3239ba280ff32d6f53
+          checkout_exact js 93e7b7915bbbe2d60c81bfb8897ceb7858de42e1 c9df2d42a708bc5f278ac66f88dfc6ffc2d140bb
+          checkout_exact java 9a617587e7ff1a369642ca3f8139c1b347e7ea59 791dc13bb9175f52662de0862cf8bd90c11f0f38
+          ATTO_JS="$RUNNER_TEMP/js/src/bounded-fp64.mjs" node tests/fp64-runtime-index.mjs
+          mkdir "$RUNNER_TEMP/profile" "$RUNNER_TEMP/batch"
+          ln -s "$RUNNER_TEMP/java/src/main/java/dev" "$RUNNER_TEMP/profile/dev"
+          "$JAVA_HOME_21_X64/bin/javac" -proc:none -sourcepath "$RUNNER_TEMP/profile" -d "$RUNNER_TEMP/classes" "$RUNNER_TEMP/java/verification/fp64/FP64Guest.java"
+          for suite in bounded-fp64-array bounded-fp64-tensor fp64-network fp64-runtime-index; do
+            ATTO_FP64_EXPORT="$RUNNER_TEMP/batch" node "tests/$suite.mjs"
+          done
+          "$JAVA_HOME_21_X64/bin/java" -cp "$RUNNER_TEMP/classes" FP64Guest "$RUNNER_TEMP/batch" 142 16
+          (cd "$RUNNER_TEMP/llvm" && cargo build --locked --bin atto-llvm)
+          for suite in tests/bounded-fp64-array.mjs tests/bounded-fp64-tensor.mjs tests/fp64-network.mjs; do
+            ATTO_LLVM="$RUNNER_TEMP/llvm/target/debug/atto-llvm" node "$suite"
+            ATTO_JS="$RUNNER_TEMP/js/src/bounded-fp64.mjs" node "$suite"
+          done
+          git diff --exit-code HEAD

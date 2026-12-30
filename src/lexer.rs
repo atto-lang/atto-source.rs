@@ -152,6 +152,14 @@ pub(crate) fn reject_unsafe_guest_tokens(tokens: &[Token]) -> Result<(), Diagnos
 }
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    lex_profile(source, false)
+}
+
+pub(crate) fn lex_regex_guest(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    lex_profile(source, true)
+}
+
+fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic> {
     // Scan raw source before comments or quoted literals can hide controls.
     let (mut raw_line, mut raw_col) = (1u32, 1u32);
     let mut raw_previous_cr = false;
@@ -230,6 +238,20 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         }
         // A pipe template is an ordinary typed value only, never authority-bearing
         // quoted source metadata. The parser recognizes a distinct token.
+        // Only this closed profile admits one decimal identifier hole.
+        // The internal marker cannot be produced by the identifier scanner.
+        if regex_guest && chars[i..].starts_with(&['@', '|', '$', '{']) {
+            let mut end = i + 4;
+            while chars.get(end).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_') {
+                end += 1;
+            }
+            if end > i + 4 && chars[end..].starts_with(&['}', '|']) {
+                let id: String = chars[i+4..end].iter().collect();
+                while i < end + 2 { bump!(); }
+                out.push(Token { tok: Tok::Ident(format!("@decimal:{id}")), pos });
+                continue;
+            }
+        }
         if pipe_template_v1::has_opener(&chars, i) {
             let (end, value) = pipe_template_v1::static_value(&chars, i, MAX_STRING_BYTES)
                 .map_err(|code| Diagnostic::new(pos, code, "pipe template lexical boundary"))?;
@@ -251,10 +273,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             // Mandatory separator for complete Atto keyword suffixes (#449).
             // Keep != and exact !eq comparison token boundaries unchanged, and
             // keep the blocked trap!? candidate separate (spec #468).
-            if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "copy"
+            if ((regex_guest && s == "regex") || matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "copy"
                 | "take" | "move" | "borrow" | "share" | "mut" | "pin" | "drop" | "pipe" | "rpipe" | "stop" | "expand"
                 | "checkpoint" | "fork" | "migrate" | "hibernate" | "restore"
-                | "suspend" | "resume" | "terminate")
+                | "suspend" | "resume" | "terminate"))
                 && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
                 && !(s == "trap" && chars.get(i + 1) == Some(&'?'))
@@ -282,7 +304,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             // Exception-control bangs are contiguous contextual spellings.
             // Keep !eq and != intact; do not consume whitespace or alter
             // unrelated ownership-bang / boolean-not syntax.
-            if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic")
+            if ((regex_guest && s == "regex") || matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "seq"))
                 && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
                 && chars.get(i + 1) != Some(&'?')

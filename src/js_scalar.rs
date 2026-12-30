@@ -184,7 +184,8 @@ fn stmts(body: &[TStmt], out: &mut String, void_main: bool, loops: &mut Vec<usiz
 
 pub(crate) fn emit(p: &TProgram) -> R<String> {
     use std::fmt::Write;
-    if p.guest_eh || p.raise_tag || p.catch_depth ||
+    // A task entry point needs the resume ABI, which this scalar module lacks.
+    if p.task_main || p.guest_eh || p.raise_tag || p.catch_depth ||
         !p.actors.is_empty() || !p.generators.is_empty() || !p.globals.is_empty() ||
         p.imports.iter().any(|i| !matches!(i, Import::PrintI64 | Import::PrintBool | Import::PrintF64 | Import::PrintStr | Import::PrintNewline)) || p.data.len() > 65536 {
         return Err(unsupported());

@@ -123,6 +123,29 @@ int main(int argc,char **argv) {
             }
         }
     }
+    for body in [
+        "return if x < 0 then 7 elif x eq 0 then 8 elif x > 10 then 9 else 42 fi;",
+        "if x < 0 do return 7; elif x eq 0 do return 8; elif x > 10 do return 9; else do return 42; fi",
+        "do if x < 0 then return 7; elif x eq 0 then return 8; elif x > 10 then return 9; fi return 42;",
+        "return if x < 0 then 7 elif x eq 0 then 8 elif x > 10 then 9 elif x + 1 > 0 then 42 else 0 fi;",
+    ] {
+        let source = format!("pub fnc main(i32 x): i32 {{ {body} }}");
+        let object = if static_profile {
+            compile_static_checked_i32(&source)
+        } else {
+            compile_guarded_i32(&source)
+        }.unwrap_or_else(|e| panic!("{body}: {e}"));
+        let obj = dir.join("chain.o");
+        let exe = dir.join("chain");
+        fs::write(&obj, object).unwrap();
+        assert!(Command::new("cc").arg(&observer).arg(&obj).arg("-o").arg(&exe)
+            .status().unwrap().success());
+        for (input, want) in [(i32::MIN, 7), (0, 8), (1, 42), (10, 42), (11, 9), (i32::MAX, 9)] {
+            let r = Command::new(&exe).arg(input.to_string()).output().unwrap();
+            assert!(r.status.success(), "{body} {input}");
+            assert_eq!(r.stdout, format!("{want}\n").as_bytes());
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
     if static_profile {
         assert_eq!((values, traps, denials), (90, 0, 8));
@@ -133,4 +156,25 @@ int main(int argc,char **argv) {
             "GUARDED_I32_NATIVE_RUNTIME_PASS values={values} traps={traps} static_profile=false"
         );
     }
+}
+
+#[test]
+fn reject_invalid_chain_before_emission() {
+    for body in [
+        "return if x eq 0 then 1 fi;",
+        "return if 3 then 4 elif 4 then 5 else 8 fi;",
+        "return if x eq x then 1 elif x > 1 then main(x) else 0 fi;",
+        "return if x eq x then 1 elif missing > 0 then 2 else 3 fi;",
+        "if x eq 0 do return 1; elif x > 0 then return 2; else return 3; fi",
+        "if x eq 0 do return 1; else\ndo return 2; fi",
+    ] {
+        let source = format!("pub fnc main(i32 x): i32 {{ {body} }}");
+        assert!(compile_guarded_i32(&source).is_err(), "{body}");
+        assert!(compile_static_checked_i32(&source).is_err(), "{body}");
+    }
+    let unsafe_arm = "pub fnc main(i32 x): i32 { return if x < 0 then 0 elif x > 0 then x + 1 else 1 fi; }";
+    assert!(compile_static_checked_i32(unsafe_arm).is_err());
+    let arms = "elif x eq 0 then 2 ".repeat(17);
+    let long = format!("pub fnc main(i32 x): i32 {{ return if x < 0 then 1 {arms}else 3 fi; }}");
+    assert!(compile_guarded_i32(&long).is_err());
 }

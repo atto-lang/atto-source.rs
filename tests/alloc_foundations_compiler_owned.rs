@@ -60,6 +60,8 @@ fn filesystem_package_resolver_injects_builtin_without_disk_shadow() {
     let root = std::env::temp_dir().join(format!(
         "atto-alloc-package-{}-{nonce}", std::process::id()));
     fs::create_dir_all(root.join("src")).unwrap();
+    // macOS reaches its temporary directory through a symbolic link.
+    let root = fs::canonicalize(&root).unwrap();
     fs::create_dir_all(root.join("atto.alloc")).unwrap();
     fs::write(root.join(".atto.pkg.toml"),
         "[package]\nname=\"consumer\"\nversion=\"1.0.0\"\n").unwrap();

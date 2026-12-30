@@ -883,7 +883,12 @@ See [the synchronous host adapter](runtime/supervised-spawn.mjs) and
 [the executable example](tests/anonymous_actor.rs). Supply one registry per
 trusted module instance group and a distinct owner per binding. The host owns
 capacity, active status, monotonic generation and a synchronous authorization
-predicate. Retire stopped children explicitly. Resolve the reference through
+predicate. Retire stopped children explicitly. To permanently detach a
+supervisor from this host, call `host.revoke(owner)` with the original binding
+object. It retires all of that supervisor's children, discards queued mail
+and prevents new spawns through saved references. A synchronous turn already
+running can finish. Repeated revocation returns false. This operation leaves
+other supervisors and other host instances alone. Resolve the reference through
 `lookup` again before delivery to fence stale children. The adapter does not
 implement cross-thread scheduling, durable restart, TenantVM authorization or
 a supervisor CONTROL queue. Existing hosts using only `atto.actor_spawn`

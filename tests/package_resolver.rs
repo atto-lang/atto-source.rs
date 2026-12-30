@@ -732,7 +732,8 @@ fn manifest_qualified_root_selectors_resolve_exactly_or_fail_ambiguous() {
         assert!(compile_package(f.root(), "src/main.atto").is_ok(), "{clause}");
     }
     f.write("src/main.atto", "import http as web, other.http as other from pkg '@org/project/package'; pub fnc main(): int { return web.answer() + other.answer(); }");
-    rejects(f.root(), "src/main.atto", "E_DUPLICATE");
+    // Two namespaces may export the same function name; each alias keeps its own.
+    assert!(compile_package(f.root(), "src/main.atto").unwrap().starts_with(b"\0asm"));
 }
 
 #[test]

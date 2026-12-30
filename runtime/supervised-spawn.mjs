@@ -120,7 +120,7 @@ export function supervisedHost(mod, atto, bindings, {onFailure} = {}) {
 
     let next = 1;
     let initializing = false;
-    const owners = new Set();
+    const owners = new Map();
     for (const [slot, owner] of bindings) {
         const key = 'atto.supervisor.' + slot;
         if (owners.has(owner) || !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(slot) || key in imports ||
@@ -128,15 +128,17 @@ export function supervisedHost(mod, atto, bindings, {onFailure} = {}) {
             typeof owner.authorize !== 'function') {
             throw new TypeError('invalid or duplicate supervisor binding');
         }
-        owners.add(owner);
         const capacity = owner.capacity;
         const generation = owner.generation;
         if (!Number.isSafeInteger(generation) || generation < 1) {
             throw new TypeError('invalid supervisor generation');
         }
-        const admitted = type => owner.authorize(type, generation) === true &&
-            owner.generation === generation && owner.active === true;
         const owned = new Set();
+        owners.set(owner, owned);
+        // Authorization can re-enter the host. Check binding identity again
+        // before publishing a child, even if the owner still appears active.
+        const admitted = type => owners.has(owner) && owner.authorize(type, generation) === true &&
+            owner.generation === generation && owner.active === true && owners.has(owner);
         const ref = Object.freeze(Object.create(null));
         imports[key] = Object.freeze({
             reference: () => ref,
@@ -212,6 +214,13 @@ export function supervisedHost(mod, atto, bindings, {onFailure} = {}) {
         imports: Object.freeze(imports),
         instantiate,
         retire,
+        revoke(owner) {
+            const owned = owners.get(owner);
+            if (!owned) return false;
+            owners.delete(owner);
+            for (const id of owned) retire(id);
+            return true;
+        },
         whenIdle() { return idle ?? Promise.resolve(); },
         deliverNextString(id) {
             return !automatic && deliver(id);

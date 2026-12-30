@@ -111,7 +111,7 @@ fn vt(t: Type) -> Option<u8> {
         Type::Void => None,
         Type::Float => Some(F64),
         Type::Str => Some(I64),
-        Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr => Some(I32),
+        Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr => Some(I32),
         Type::GeneratorInt | Type::FutureInt => Some(I64),
         Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) | Type::GenericResult(_) => unreachable!("types are resolved or rejected by the checker"),
     }
@@ -173,6 +173,8 @@ struct Layout {
     catch_depth: Option<u32>,
     /// Module-private escalated-failure tag (index 1) exists.
     raise_tag: bool,
+    /// Module-private panic tag index; present only with panic cleanup.
+    panic_tag: Option<u32>,
     /// (current frame i32, wake value i64, frame free list i32) globals.
     task_globals: Option<(u32, u32, u32)>,
     /// Function index (in source-func space) of the first task runtime op.
@@ -407,7 +409,32 @@ impl Emit<'_> {
             self.op(0x19); // catch_all: raise, uncaught throw or rethrown failure
             self.landing();
             self.depth_restore(saved);
-            self.stmts(cleanup);
+            if let Some(tag) = self.l.panic_tag {
+                // Run the cleanup once. Only a second failure needs to
+                // distinguish an existing panic from a throw or raise.
+                self.open(0x06, 0x40, Frame::Other);
+                self.stmts(cleanup);
+                self.op(0x07);
+                uleb(&mut self.code, tag as u64);
+                self.landing();
+                self.op(0x1a); // payload remains available to rethrow
+                self.open(0x06, 0x40, Frame::Other);
+                self.op(0x09);
+                uleb(&mut self.code, 2); // original exception in outer catch_all
+                self.op(0x07);
+                uleb(&mut self.code, tag as u64);
+                self.landing();
+                self.op(0x09);
+                uleb(&mut self.code, 0); // original panic has priority
+                self.op(0x19);
+                self.landing();
+                self.op(0x09);
+                uleb(&mut self.code, 1); // cleanup panic outranks throw/raise
+                self.close();
+                self.close();
+            } else {
+                self.stmts(cleanup);
+            }
             self.op(0x09); // rethrow the caught exception unchanged
             uleb(&mut self.code, 0);
             self.close(); // end try
@@ -433,9 +460,41 @@ impl Emit<'_> {
     }
 
     fn run_defers(&mut self, defers: &[(u32, &[TStmt])]) {
+        let (_, _, msg, kind, _) = self.uw.expect("unwind slots");
         for (flag, body) in defers.iter().rev() {
             self.open_active_cleanup(*flag);
-            self.stmts(body);
+            if let Some(tag) = self.l.panic_tag {
+                // A panicking cleanup must not skip older active defers.
+                self.open(0x06, 0x40, Frame::Other);
+                self.stmts(body);
+                self.op(0x07);
+                uleb(&mut self.code, tag as u64);
+                self.landing();
+                // Stack: new payload, previous payload, kind != panic.
+                // A panic outranks a throw/raise. Keep the first panic.
+                self.get(msg);
+                self.get(kind);
+                self.i32c(2);
+                self.op(0x47);
+                self.op(0x1b); // select
+                self.set(msg);
+                self.i32c(2);
+                self.set(kind);
+                self.close();
+            } else {
+                self.stmts(body);
+            }
+            self.close();
+        }
+        // Covers a pending body panic and a panic during normal return.
+        if let Some(tag) = self.l.panic_tag {
+            self.get(kind);
+            self.i32c(2);
+            self.op(0x46);
+            self.open(0x04, 0x40, Frame::Other);
+            self.get(msg);
+            self.op(0x08);
+            uleb(&mut self.code, tag as u64);
             self.close();
         }
     }
@@ -494,6 +553,15 @@ impl Emit<'_> {
                 self.landing();
                 self.set(msg);
                 self.i32c(1);
+                self.set(kind);
+            }
+            if let Some(tag) = self.l.panic_tag {
+                // Panic: cleanup runs, recovery never does (spec ch.07).
+                self.op(0x07);
+                uleb(&mut self.code, tag as u64);
+                self.landing();
+                self.set(msg);
+                self.i32c(2);
                 self.set(kind);
             }
             self.close();
@@ -563,11 +631,13 @@ impl Emit<'_> {
                 uleb(&mut self.code, *slot as u64);
             }
             TStmt::CollectionStore { array, offset, value } => {
-                // The checked collection planner supplies an in-bounds byte
-                // offset, and the value is always a scalar i64 in this slice.
+                // Checked collection admission supplies a proven 8-byte
+                // cell offset. The length header stays i64; elements use
+                // their actual verified scalar type (never reinterpret f64).
+                assert!(matches!(value.ty, Type::Int | Type::Float));
                 self.expr(array);
                 self.expr(value);
-                field_op(&mut self.code, Type::Int, *offset, true);
+                field_op(&mut self.code, value.ty, *offset, true);
             }
             TStmt::FieldSet { obj, offset, ty, value } => {
                 self.expr(obj);
@@ -954,6 +1024,10 @@ impl Emit<'_> {
                 self.op(0x41); sleb(&mut self.code, i64::from(*failure));
                 self.call(self.l.helper(self.l.refinement_check.expect("refinement requires verified profile")));
             }
+            TExpr::Sequence(steps, tail) => {
+                self.stmts(steps);
+                self.expr(tail);
+            }
             TExpr::Ternary(c, a, b) => {
                 self.expr(c);
                 self.open(0x04, vt(v.ty).expect("ternary value type"), Frame::Other);
@@ -1132,8 +1206,9 @@ impl Emit<'_> {
                 field_op(&mut self.code, Type::Int, 8, false); // i64 Ok/Some payload
             },
             TExpr::CollectionLoad { array, offset } => {
+                assert!(matches!(v.ty, Type::Int | Type::Float));
                 self.expr(array);
-                field_op(&mut self.code, Type::Int, *offset, false);
+                field_op(&mut self.code, v.ty, *offset, false);
             }
             TExpr::FieldGet { obj, offset } => {
                 self.expr(obj);
@@ -1360,11 +1435,47 @@ fn bound_recursive_calls(bodies: &mut [Vec<u8>], meta: &[FnMeta], depth: u32) ->
     true
 }
 
-/// panic: `i32.const code; global.set $panic_code; unreachable`
+thread_local! {
+    /// Module-private panic tag index while emitting a module that has
+    /// cleanup (`defer` / `finally`). `None` keeps the trap lowering.
+    static PANIC_TAG: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Scopes [`PANIC_TAG`] to one `emit_inner` call (restored on drop/unwind).
+struct PanicTagScope(Option<u32>);
+impl PanicTagScope {
+    fn enter(tag: Option<u32>) -> Self { Self(PANIC_TAG.with(|t| t.replace(tag))) }
+}
+impl Drop for PanicTagScope {
+    fn drop(&mut self) { PANIC_TAG.with(|t| t.set(self.0)); }
+}
+
+/// panic: `i32.const code; global.set $panic_code; unreachable`.
+///
+/// In a module with cleanup, panic is instead a throw of the private panic
+/// tag (payload = code): spec ch.07/25 require defers and `finally` to run
+/// on panic. No `catch` / `trap!` / `recover` matches that tag; unwind
+/// boundaries run their cleanup and rethrow it, and export wrappers turn an
+/// escaped panic back into the documented trap, so hosts see no change.
 fn panic(c: &mut Vec<u8>, code: i32) {
     c.push(0x41);
     sleb(c, code as i64);
-    c.extend_from_slice(&[0x24, 0x00, 0x00]);
+    c.extend_from_slice(&[0x24, 0x00]);
+    match PANIC_TAG.with(|t| t.get()) {
+        Some(tag) => {
+            c.push(0x42);
+            sleb(c, code as i64);
+            c.push(0x08); // throw panic tag
+            uleb(c, tag as u64);
+        }
+        None => c.push(0x00),
+    }
+}
+
+/// Whether any function registers cleanup that must run on panic.
+fn has_panic_cleanup(p: &TProgram) -> bool {
+    p.guest_eh && p.funcs.iter().any(|f| crate::check::stmt_exists(&f.body, &|s| matches!(s,
+        TStmt::Defer { .. } | TStmt::Try { finally: Some(_), .. })))
 }
 
 pub(crate) fn helper_bodies() -> Vec<(Sig, Vec<u8>, Vec<u8>)> {
@@ -1671,18 +1782,22 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
     out
 }
 
+pub(crate) fn emit_durable_scalar(p: &TProgram, index: u32) -> Vec<u8> {
+    emit_inner(p, EmitProfile { scalar_export: Some(("atto_durable_transition_v1", index)), ..Default::default() })
+}
+
 pub fn emit(p: &TProgram) -> Vec<u8> {
     emit_inner(p, EmitProfile::default())
 }
 
 /// Only called after the compiler's narrow checked mobile admission (#1199).
 pub(crate) fn emit_mobile_counter(p: &TProgram, index: u32) -> Vec<u8> {
-    emit_inner(p, EmitProfile { mobile_export: Some(("atto_mobile_counter_step_v1", index)), ..Default::default() })
+    emit_inner(p, EmitProfile { scalar_export: Some(("atto_mobile_counter_step_v1", index)), ..Default::default() })
 }
 
 /// Called only after the closed scalar mobile profile admission (#1185).
 pub(crate) fn emit_mobile_step(p: &TProgram, index: u32) -> Vec<u8> {
-    emit_inner(p, EmitProfile { mobile_export: Some(("atto_mobile_step_v1", index)), ..Default::default() })
+    emit_inner(p, EmitProfile { scalar_export: Some(("atto_mobile_step_v1", index)), ..Default::default() })
 }
 
 pub(crate) fn emit_checked_task_wakes(p: &TProgram) -> Vec<u8> {
@@ -1815,14 +1930,17 @@ struct EmitProfile {
     function_coverage: bool,
     sequence_runner: Option<u32>,
     /// Single admitted scalar step callable, exported under a versioned name.
-    mobile_export: Option<(&'static str, u32)>,
+    scalar_export: Option<(&'static str, u32)>,
     host_task: bool,
     checked_wakes: bool,
     private_scalar_memory: bool,
 }
 
 fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
-    let EmitProfile { quantity_division, function_coverage, sequence_runner, mobile_export, host_task, checked_wakes, private_scalar_memory } = profile;
+    let EmitProfile { quantity_division, function_coverage, sequence_runner, scalar_export, host_task, checked_wakes, private_scalar_memory } = profile;
+    // Private panic tag after throw (0) and raise (1); see `panic`.
+    let panic_tag = has_panic_cleanup(p).then(|| 1 + u32::from(p.raise_tag));
+    let _panic_scope = PanicTagScope::enter(panic_tag);
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1878,6 +1996,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             1 + u32::from(p.heap) + p.globals.len() as u32 + u32::from(!p.generators.is_empty())
         ),
         raise_tag: p.raise_tag,
+        panic_tag,
         task_globals: (!p.tasks.is_empty()).then(|| {
             let base = 1 + u32::from(p.heap) + p.globals.len() as u32
                 + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth);
@@ -2180,6 +2299,53 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         }
     }
 
+    // Export wrappers: a panic that escaped every guest cleanup becomes the
+    // documented `unreachable` trap (panic_code already set), so hosts see
+    // exactly the pre-tag contract. Appended last; no index moves.
+    let mut exported: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    if let Some(tag) = panic_tag {
+        let mut targets = Vec::new();
+        if p.task_main {
+            for &which in task_runtime::exports(checked_wakes) {
+                targets.push(layout.func(layout.task_first_func + which));
+            }
+        } else {
+            targets.push(layout.func(p.main));
+        }
+        targets.extend(sequence_runner.map(|i| layout.func(i)));
+        targets.extend(scalar_export.map(|(_, i)| layout.func(i)));
+        if has_actors {
+            targets.extend([actor_init_idx, actor_init_idx + 1]);
+        }
+        let imports = p.imports.len() as u32;
+        for target in targets {
+            if exported.contains_key(&target) || target < imports { continue; }
+            let Sig(params, results) = types.0[func_types[(target - imports) as usize] as usize].clone();
+            let mut code = vec![0u8]; // no locals
+            code.push(0x06); // try (result-only block: operands pushed inside)
+            match results.as_slice() {
+                [] => code.push(0x40),
+                [one] => code.push(*one),
+                _ => sleb(&mut code, types.idx(Sig(vec![], results.clone())) as i64),
+            }
+            for i in 0..params.len() {
+                code.push(0x20);
+                uleb(&mut code, i as u64);
+            }
+            code.push(0x10);
+            uleb(&mut code, target as u64);
+            code.push(0x07); // catch panic tag
+            uleb(&mut code, tag as u64);
+            // Restore the winning payload even if a later cleanup changed
+            // the diagnostic global before control reached this wrapper.
+            code.extend_from_slice(&[0xa7, 0x24, 0x00, 0x00, 0x0b, 0x0b]);
+            exported.insert(target, imports + func_types.len() as u32);
+            func_types.push(types.idx(Sig(params, results)));
+            bodies.push(code);
+        }
+    }
+    let export_fn = |f: u32| exported.get(&f).copied().unwrap_or(f);
+
     // The tag has no JS import/export. Each instance gets its own identity,
     // so no host exception or foreign guest tag can be forged as an ordinary
     // Atto throw. Unaffected modules retain their original section layout.
@@ -2210,7 +2376,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // Opt-in isolated core ABI for pure scalar entry modules only. Keep the
     // internal trap global and ordinary browser export surface otherwise.
     let core_scalar = cfg!(feature = "isolated-scalar-abi")
-        && !function_coverage && sequence_runner.is_none() && mobile_export.is_none()
+        && !function_coverage && sequence_runner.is_none() && scalar_export.is_none()
         && !has_tasks && !p.task_main && !host_task && !has_actors
         && p.imports.is_empty() && p.data.is_empty() && !p.heap && !p.strings
         && p.generators.is_empty() && !p.catch_depth && guest_error_tag_type.is_none()
@@ -2232,7 +2398,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         // Legacy WebAssembly EH: section 13 is ordered between memory (5)
         // and globals (6). One private tag: (i64 error_message) -> ().
         // Tag 1 (same signature) is the escalated `raise` failure.
-        let count = 1 + u8::from(p.raise_tag);
+        let count = 1 + u8::from(p.raise_tag) + u8::from(panic_tag.is_some());
         let mut tags = vec![count];
         for _ in 0..count {
             tags.push(0); // attribute=exception
@@ -2280,27 +2446,27 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if scalar_abi { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_export.is_some()));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if scalar_abi { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(scalar_export.is_some()));
     if p.task_main {
         for &which in task_runtime::exports(checked_wakes) {
             name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
             exp.push(0x00);
-            uleb(&mut exp, layout.func(layout.task_first_func + which) as u64);
+            uleb(&mut exp, export_fn(layout.func(layout.task_first_func + which)) as u64);
         }
     } else {
         name(&mut exp, "main");
         exp.push(0x00);
-        uleb(&mut exp, layout.func(p.main) as u64);
+        uleb(&mut exp, export_fn(layout.func(p.main)) as u64);
     }
     if let Some(index)=sequence_runner {
         name(&mut exp,"__atto_sequence_run");
         exp.push(0x00);
-        uleb(&mut exp,layout.func(index) as u64);
+        uleb(&mut exp,export_fn(layout.func(index)) as u64);
     }
-    if let Some((export, index)) = mobile_export {
+    if let Some((export, index)) = scalar_export {
         name(&mut exp, export);
         exp.push(0x00);
-        uleb(&mut exp, layout.func(index) as u64);
+        uleb(&mut exp, export_fn(layout.func(index)) as u64);
     }
     // Core i64 host permits only entry and memory exports. Panic still writes
     // the internal global and traps; this profile deliberately omits its
@@ -2318,10 +2484,10 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if has_actors {
         name(&mut exp, "actor_init");
         exp.push(0x00);
-        uleb(&mut exp, actor_init_idx as u64);
+        uleb(&mut exp, export_fn(actor_init_idx) as u64);
         name(&mut exp, "actor_receive");
         exp.push(0x00);
-        uleb(&mut exp, actor_init_idx as u64 + 1);
+        uleb(&mut exp, export_fn(actor_init_idx + 1) as u64);
     }
     for i in 0..coverage_count {
         name(&mut exp,&format!("__atto_cov_fn_{i}"));

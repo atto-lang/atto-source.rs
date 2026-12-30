@@ -561,3 +561,19 @@ fn automatic_scalar_and_string_turns_share_one_scheduler() {
     child.stdin.take().unwrap().write_all(&wasm).unwrap();
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn required_supervisor_survives_formal_default_parsing() {
+    let named = FACTORY.replace("SupervisorRef owner", "owner: SupervisorRef");
+    assert_eq!(compile(FACTORY).unwrap(), compile(&named).unwrap());
+    for formal in [
+        "owner?: SupervisorRef", "owner: SupervisorRef?", "SupervisorRef owner?",
+        "owner: SupervisorRef ?= 0", "SupervisorRef owner ??= 0",
+        "owner: SupervisorRef mut",
+    ] {
+        assert!(compile(&FACTORY.replace("SupervisorRef owner", formal)).is_err(), "{formal}");
+    }
+    // The ordinary formal following a supervisor keeps its own None fallback.
+    let mixed = named.replace("owner: SupervisorRef", "owner: SupervisorRef, n: Option<int> ?= 3");
+    Parser::new(lexer::lex(&mixed).unwrap()).parse_program().unwrap();
+}

@@ -228,6 +228,9 @@ fn postfix_failure_and_prefix_success_are_independent() {
 #[test]
 fn conditional_ternary_only_evaluates_selected_branch_once() {
     let source = "fnc attempt(int n): int { stdio.println(n); return n; } pub fnc main(): int { ^? false ? attempt(99) : attempt(0); return? true ? attempt(42) : attempt(98); return 1; }";
+    let error = compile(source).expect_err("effects in ternary arms must be rejected");
+    assert_eq!(error.code, "E_IF_EFFECT", "{error}");
+    let source = "fnc attempt(int n): int { stdio.println(n); return n; } pub fnc main(): int { ^? attempt(false ? 99 : 0); return? attempt(true ? 42 : 98); return 1; }";
     let bytes = compile(source).unwrap_or_else(|e| panic!("{source}: {e}"));
     execute_guest_with_trace(&bytes, 42, "0\n42\n");
 }
@@ -295,4 +298,40 @@ fn immutable_positive_divisor_guard_does_not_leak() {
         assert_eq!(err.code, "E_UNSUPPORTED", "{src}: {err}");
         assert!(err.to_string().contains("checked integer division"), "{src}: {err}");
     }
+}
+
+#[test]
+fn supplied_none_omitted_and_utf8_payloads_take_distinct_paths() {
+    let source = r#"
+fnc score(x?: string? ?= "fallback" ??= "absent"): int {
+  val text = x.expect("expected a default or supplied string");
+  if x is omitted do
+    if text eq "absent" do return 10; fi
+    return -1;
+  fi
+  if text eq "fallback" do return 2; fi
+  if text eq "café" do return 10; fi
+  return -2;
+}
+pub fnc main(): int {
+  return score() + score(None) + score(Some("café")) + score(_) + score(omit);
+}
+"#;
+    execute_guest(&compile(source).unwrap(), 42);
+    execute_guest(&compile(&source.replace("?= \"fallback\"", "?? \"fallback\"")).unwrap(), 42);
+}
+
+#[test]
+fn omitted_none_never_triggers_the_supplied_none_default() {
+    let src = r#"
+fnc check(string? x? ?= Some("provided") ??= None): int {
+  if x is omitted do
+    if x.is_none() do return 20; fi
+    return -1;
+  fi
+  return match<int> x over on Some(s) -> 22, on None -> -2 end;
+}
+pub fnc main(): int { return check() + check(None); }
+"#;
+    execute_guest(&compile(src).unwrap(), 42);
 }

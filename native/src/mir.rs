@@ -278,9 +278,9 @@ pub(crate) fn lower_guarded_i32(source: &str) -> Result<GuardedI32Module, String
         vars.insert(name.clone());
     }
     check(&main.return_value, &vars)?;
-    if let Some(g) = &guard {
-        check(&g.yes, &vars)?;
-        let mut pending = vec![&g.condition];
+    for (condition, yes_value) in guard.iter().flat_map(|g| &g.arms) {
+        check(yes_value, &vars)?;
+        let mut pending = vec![condition];
         while let Some(c) = pending.pop() {
             match c {
                 Condition::Compare(_, a, b) => {

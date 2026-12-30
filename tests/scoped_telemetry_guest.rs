@@ -140,7 +140,9 @@ telemetry.setEnabled(true);
 assert.throws(run, WebAssembly.RuntimeError);
 assert.equal(instance.exports.panic_code.value, 1);
 const { completed, active, dropped } = telemetry.drain();
-assert.deepEqual(completed.map(s => [s.operation, s.disposition]), [['overflow', 'abandoned']]);
+// atto-spec ch.27: panic! is an unwinding exit, so the scope closes exactly once
+// in guest cleanup before the panic reaches the host as a trap (rs#2317).
+assert.deepEqual(completed.map(s => [s.operation, s.disposition]), [['overflow', 'closed']]);
 assert.equal(active, 0);
 assert.equal(dropped, 0);
 "#);

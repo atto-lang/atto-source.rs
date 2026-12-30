@@ -54,7 +54,8 @@ fn import_path(source_file: &Path, value: &str, pos: Pos) -> R<PathBuf> {
         return Ok(PathBuf::from(BUILTIN_TEST_SCALAR_KEY));
     }
     if value.starts_with("std/") || value.starts_with("atto.std/") {
-        return Err(diagnostic(pos, "E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+        return Err(diagnostic(pos, "E_UNSUPPORTED",
+            format!("unknown compiler-owned atto.std module '{value}'")));
     }
     // New canonical built-in roots are pkg-free: "std.fs", "core.result",
     // "alloc.arena". Never reinterpret these as ordinary source files.

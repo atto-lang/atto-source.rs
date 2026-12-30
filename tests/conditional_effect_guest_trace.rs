@@ -67,8 +67,16 @@ fn six_forms_observe_predicate_once_lazy_branch_and_return_scope() {
     let mut cases = 0;
     for p in [true, false] {
         let selected = if p { 7 } else { 9 };
-        for (body, expression) in forms(&format!("predicate({p})"), "selected(7)", "selected(9)") {
+        for ((body, expression), choice) in forms(&format!("predicate({p})"), "selected(7)", "selected(9)").into_iter().zip([
+            "if gate then 7 else 9 fi", "gate ? 7 : 9", "gate ? { return 7; } : { return 9; }", "", "", ""
+        ]) {
             let source = format!("{HELPERS}pub fnc main(): int {{ {body} }}");
+            let source = if expression {
+                // Keep the exact trace by evaluating the effectful predicate once
+                // before the pure selection and calling selected once afterwards.
+                assert_eq!(compile(&source).expect_err("impure value chain").code, "E_IF_EFFECT");
+                format!("{HELPERS}pub fnc main(): int {{ val bool gate = predicate({p}); val int choice = {choice}; val int v = selected(choice); return v + 100; }}")
+            } else { source };
             execute(&source, selected + if expression { 100 } else { 0 }, selected);
             cases += 1;
         }

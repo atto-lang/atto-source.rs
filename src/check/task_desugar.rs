@@ -667,6 +667,10 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
         ExprKind::Await(a) => f(a),
         ExprKind::Binary(_, a, b) => { f(a); f(b); }
+        ExprKind::Sequence(steps, tail) => {
+            for s in steps { for_stmt_exprs(s, f); }
+            f(tail);
+        }
         ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
         ExprKind::Index(base, index) => { f(base); f(index); }
         ExprKind::Slice { base, start, end, step } => {
@@ -867,6 +871,10 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
         ExprKind::Await(a) => f(a),
         ExprKind::Binary(_, a, b) => { f(a); f(b); }
+        ExprKind::Sequence(steps, tail) => {
+            for s in steps { map_stmt_exprs(s, f); }
+            f(tail);
+        }
         ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
         ExprKind::Index(base, index) => { f(base); f(index); }
         ExprKind::Slice { base, start, end, step } => {

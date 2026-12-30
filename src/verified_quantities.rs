@@ -84,7 +84,7 @@ pub(crate) fn lower(source: &str, tokens: &[Token]) -> R<Option<Lowered>> {
     lower_mode(source, tokens, false)
 }
 pub(crate) fn lower_mode(source: &str, tokens: &[Token], strict: bool) -> R<Option<Lowered>> {
-    let scalar_contract_profile = !strict && scalar_contract_header(tokens);
+    let scalar_contract_profile = scalar_contract_header(tokens);
     if !scalar_contract_profile && !has_declarations(tokens) { return Ok(None); }
     let mut p = Parser { tokens, at: 0, lines: source.lines().map(|l| l.chars().collect()).collect(),
         dimensions: BTreeMap::new(), bases: BTreeSet::new(), units: BTreeMap::new(), budget: 256, strict, scalar_contract_profile };
@@ -313,7 +313,13 @@ impl Parser<'_> {
         let end = self.decimal_end(pos);
         if end.is_none() { return Err(self.err("E_SYNTAX", "expected decimal integer")); }
         self.at += 1;
-        let unit = if self.token().tok == Tok::Lt {
+        // In a strict guard, '<' can start a comparison. Only a closed
+        // <identifier> suffix belongs to the literal. Preserve adjacency
+        // checks for units and the ordinary quantity grammar.
+        let suffix = !self.strict || (self.tokens.get(self.at + 1)
+            .is_some_and(|t| matches!(t.tok, Tok::Ident(_)))
+            && self.tokens.get(self.at + 2).is_some_and(|t| t.tok == Tok::Gt));
+        let unit = if self.token().tok == Tok::Lt && suffix {
             if self.token().pos.line != pos.line || end != Some(self.token().pos.col) {
                 return Err(self.err("E_SYNTAX", "quantity suffix must immediately follow decimal integer"));
             }

@@ -1,0 +1,32 @@
+name: Native actor receive components
+on:
+  pull_request:
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-actor-receive.yml'
+permissions:
+  contents: read
+jobs:
+  components:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check revision and test the native compiler
+        working-directory: native
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          rustc --version
+          cargo test --locked --lib
+          bash tests/actor_receive/run.sh
+          bash tests/actor_receive/application.sh
+          bash tests/actor_receive/multi.sh
+          bash tests/actor_receive/counter.sh
+          bash tests/actor_receive/checkpoint.sh
