@@ -9,8 +9,8 @@ const PROFILE: &str = "E_CALLBACK_PROFILE";
 #[derive(Clone)]
 struct Param {
     name: String,
-    min: usize,
-    max: usize,
+    min: u64,
+    max: u64,
     unary: bool,
     needs: Vec<usize>,
 }
@@ -56,7 +56,7 @@ impl Cursor<'_> {
             Err(fail(self.pos(), BAD, "expected a name"))
         }
     }
-    fn bound(&mut self) -> R<usize> {
+    fn bound(&mut self) -> R<u64> {
         if let Some(Token {
             tok: Tok::Int(Some(n)),
             ..
@@ -64,7 +64,7 @@ impl Cursor<'_> {
         {
             if *n <= u32::MAX as u64 {
                 self.i += 1;
-                return Ok(*n as usize);
+                return Ok(*n);
             }
         }
         Err(fail(
@@ -97,13 +97,13 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
                 "once" => (1, 1),
                 "optional" => (0, 1),
                 "never" => (0, 0),
-                "many" => (0, usize::MAX),
-                "some" => (1, usize::MAX),
+                "many" => (0, u64::MAX),
+                "some" => (1, u64::MAX),
                 "at_least" | "at_most" | "between" | "exactly" => {
                     c.expect(Tok::LParen)?;
                     let n = c.bound()?;
                     let b = match tag.as_str() {
-                        "at_least" => (n, usize::MAX),
+                        "at_least" => (n, u64::MAX),
                         "at_most" => (0, n),
                         "between" => {
                             c.expect(Tok::Comma)?;
@@ -151,7 +151,7 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
         {
             return Err(fail(pos, BAD, "duplicate or reserved callback name"));
         }
-        let (min, max) = bounds.unwrap_or((0, usize::MAX));
+        let (min, max) = bounds.unwrap_or((0, u64::MAX));
         params.push(Param {
             name,
             min,
@@ -203,7 +203,7 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
 
 // Keep an independent interval for the group sum. Adding individual lower
 // bounds after a branch would lose the correlation between alternative outcomes.
-type Counts = [(usize, usize); LIMIT + 1];
+type Counts = [(u64, u64); LIMIT + 1];
 fn join(a: Option<Counts>, b: Option<Counts>) -> Option<Counts> {
     match (a, b) {
         (Some(mut x), Some(y)) => {
@@ -216,10 +216,26 @@ fn join(a: Option<Counts>, b: Option<Counts>) -> Option<Counts> {
         _ => a.or(b),
     }
 }
-// Only accept an integer induction variable with a literal start, exclusive
-// end and unit increment. The admitted body has no assignment, break,
-// continue, nested loop, borrow or indirect call that can change the count.
-fn trips(init: &Stmt, cond: &Expr, update: &Stmt) -> Option<usize> {
+// Across all nested loops in a template. Charge even empty bodies and
+// zero-trip shape checks, and never reset the budget at a branch.
+struct Work(usize);
+impl Work {
+    fn spend(&mut self, pos: Pos) -> R<()> {
+        self.0 = self
+            .0
+            .checked_sub(1)
+            .ok_or_else(|| fail(pos, PROFILE, "callback analysis work limit"))?;
+        Ok(())
+    }
+}
+
+enum Trips {
+    Exact(usize),
+    Dynamic,
+}
+
+// The admitted body cannot mutate the induction variable or bound.
+fn trips(init: &Stmt, cond: &Expr, update: &Stmt) -> Option<Trips> {
     let Stmt::Bind {
         kind: crate::ast::BindKind::Let,
         name,
@@ -236,9 +252,7 @@ fn trips(init: &Stmt, cond: &Expr, update: &Stmt) -> Option<usize> {
     let ExprKind::Binary(BinOp::Lt, lhs, rhs) = &cond.kind else {
         return None;
     };
-    let ExprKind::Int(Some(end)) = rhs.kind else {
-        return None;
-    };
+
     let Stmt::Assign {
         name: dst, value, ..
     } = update
@@ -254,29 +268,35 @@ fn trips(init: &Stmt, cond: &Expr, update: &Stmt) -> Option<usize> {
         || !counter(var)
         || !matches!(step.kind, ExprKind::Int(Some(1)))
         || start > i64::MAX as u64
-        || end > i64::MAX as u64
     {
         return None;
     }
-    let count = end.saturating_sub(start);
-    (count <= 64).then_some(count as usize)
+    match &rhs.kind {
+        ExprKind::Int(Some(end)) if *end <= i64::MAX as u64 => {
+            let count = end.saturating_sub(start);
+            (count <= 64).then_some(Trips::Exact(count as usize))
+        }
+        ExprKind::Var(bound) if bound != name => Some(Trips::Dynamic),
+        _ => None,
+    }
 }
 
 impl Policy {
-    fn expr(&self, e: &Expr, s: &mut Counts, depth: usize) -> R<()> {
+    fn expr(&self, e: &Expr, s: &mut Counts, depth: usize, work: &mut Work) -> R<()> {
+        work.spend(e.pos)?;
         if depth > 64 {
             return Err(fail(e.pos, PROFILE, "callback expression nesting limit"));
         }
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Var(_) => (),
-            ExprKind::Unary(_, x) => self.expr(x, s, depth + 1)?,
+            ExprKind::Unary(_, x) => self.expr(x, s, depth + 1, work)?,
             ExprKind::Binary(
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Lt,
                 a,
                 b,
             ) => {
-                self.expr(a, s, depth + 1)?;
-                self.expr(b, s, depth + 1)?;
+                self.expr(a, s, depth + 1, work)?;
+                self.expr(b, s, depth + 1, work)?;
             }
             ExprKind::Call(name, args) => {
                 let i = self
@@ -287,7 +307,7 @@ impl Policy {
                         fail(e.pos, PROFILE, "only direct callback calls are admitted")
                     })?;
                 for arg in args {
-                    self.expr(arg, s, depth + 1)?
+                    self.expr(arg, s, depth + 1, work)?
                 }
                 let p = &self.params[i];
                 for j in &p.needs {
@@ -299,7 +319,7 @@ impl Policy {
                         ));
                     }
                 }
-                if s[i].1 >= p.max {
+                if p.max != u64::MAX && s[i].1 >= p.max {
                     return Err(fail(
                         e.pos,
                         "E_CALLBACK_MAX",
@@ -317,7 +337,7 @@ impl Policy {
                     s[LIMIT] = (1, 1);
                 }
                 s[i].0 += 1;
-                s[i].1 += 1;
+                s[i].1 = s[i].1.saturating_add(1);
             }
             _ => return Err(fail(e.pos, PROFILE, "unverified callback expression")),
         }
@@ -344,8 +364,9 @@ impl Policy {
         entry: Counts,
         pos: Pos,
         depth: usize,
-        in_loop: bool,
+        work: &mut Work,
     ) -> R<Option<Counts>> {
+        work.spend(pos)?;
         if depth > 48 {
             return Err(fail(pos, PROFILE, "callback nesting limit"));
         }
@@ -356,12 +377,12 @@ impl Policy {
             };
             flow = match stmt {
                 Stmt::Bind { init: e, .. } | Stmt::Expr(e) => {
-                    self.expr(e, &mut s, 0)?;
+                    self.expr(e, &mut s, 0, work)?;
                     Some(s)
                 }
                 Stmt::Return(e, p) => {
                     if let Some(e) = e {
-                        self.expr(e, &mut s, 0)?
+                        self.expr(e, &mut s, 0, work)?
                     }
                     self.exit(s, *p)?;
                     None
@@ -373,13 +394,13 @@ impl Policy {
                 } => {
                     let mut exits = None;
                     for (cond, branch) in arms {
-                        self.expr(cond, &mut s, 0)?;
-                        exits = join(exits, self.block(branch, s, *pos, depth + 1, in_loop)?);
+                        self.expr(cond, &mut s, 0, work)?;
+                        exits = join(exits, self.block(branch, s, *pos, depth + 1, work)?);
                     }
                     join(
                         exits,
                         match otherwise {
-                            Some(other) => self.block(other, s, *pos, depth + 1, in_loop)?,
+                            Some(other) => self.block(other, s, *pos, depth + 1, work)?,
                             None => Some(s),
                         },
                     )
@@ -390,30 +411,64 @@ impl Policy {
                     update: Some(update),
                     body,
                     pos,
-                } if !in_loop && !self.params.is_empty() => {
+                } if !self.params.is_empty() => {
                     let count = trips(init, cond, update).ok_or_else(|| fail(*pos, PROFILE,
-                        "expected a literal integer range with unit increment and at most 64 iterations"))?;
-                    if count == 0 {
-                        // Validate the unreachable syntax without spending permissions
-                        // or satisfying any minimum on the actual continuation.
-                        let mut shape = Policy {
-                            params: self.params.clone(),
-                            group: vec![],
-                        };
-                        for p in &mut shape.params {
-                            p.min = 0;
-                            p.max = usize::MAX;
-                            p.needs.clear();
+                        "expected a unit increment and variable bound or at most 64 literal iterations"))?;
+                    match count {
+                        Trips::Dynamic => {
+                            // The first entry may also be the exit (zero iterations).
+                            // Only normal continuations can reach a subsequent call.
+                            let mut head = s;
+                            if let Some(back) = self.block(body, s, *pos, depth + 1, work)? {
+                                for (slot, after) in head.iter_mut().zip(back) {
+                                    if after.1 > slot.1 {
+                                        slot.1 = u64::MAX;
+                                    }
+                                }
+                                // Re-check the body at the widened head. This detects
+                                // a finite budget spent on any repeatable path, even
+                                // if the next iteration returns before its update.
+                                if head != s {
+                                    if let Some(next) =
+                                        self.block(body, head, *pos, depth + 1, work)?
+                                    {
+                                        if join(Some(head), Some(next)) != Some(head) {
+                                            return Err(fail(
+                                                *pos,
+                                                PROFILE,
+                                                "loop invariant did not stabilize",
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            Some(head)
                         }
-                        shape.block(body, s, *pos, depth + 1, true)?;
+                        Trips::Exact(0) => {
+                            // Validate the unreachable syntax without spending permissions
+                            // or satisfying any minimum on the actual continuation.
+                            let mut shape = Policy {
+                                params: self.params.clone(),
+                                group: vec![],
+                            };
+                            for p in &mut shape.params {
+                                p.min = 0;
+                                p.max = u64::MAX;
+                                p.needs.clear();
+                            }
+                            shape.block(body, s, *pos, depth + 1, work)?;
+                            Some(s)
+                        }
+                        Trips::Exact(count) => {
+                            let mut next = Some(s);
+                            for _ in 0..count {
+                                let Some(entry) = next else { break };
+                                // Return edges are checked in block and never feed the back edge.
+                                next = self.block(body, entry, *pos, depth + 1, work)?;
+                            }
+                            next
+                        }
                     }
-                    let mut next = Some(s);
-                    for _ in 0..count {
-                        let Some(entry) = next else { break };
-                        // Return edges are checked in block and never feed the back edge.
-                        next = self.block(body, entry, *pos, depth + 1, true)?;
-                    }
-                    next
                 }
                 _ => return Err(fail(pos, PROFILE, "unverified callback control flow")),
             };
@@ -451,7 +506,7 @@ fn validate_leaf(t: &[Token], f: &Func, unary: bool) -> R<()> {
         params: vec![],
         group: vec![],
     }
-    .block(&p.body, [(0, 0); LIMIT + 1], p.pos, 0, false)?;
+    .block(&p.body, [(0, 0); LIMIT + 1], p.pos, 0, &mut Work(100_000))?;
     Ok(())
 }
 // Local lambdas are visible only in main, after their declaration. Each
@@ -870,7 +925,7 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
         j += 1;
     }
     let ast = parsed(&decl, t.last().unwrap())?;
-    if let Some(s) = policy.block(&ast.body, [(0, 0); LIMIT + 1], pos, 0, false)? {
+    if let Some(s) = policy.block(&ast.body, [(0, 0); LIMIT + 1], pos, 0, &mut Work(100_000))? {
         policy.exit(s, t[f.body_end].pos)?
     }
     let locals = locals(t, known, &f.name, policy.params.len())?;
