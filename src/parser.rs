@@ -7609,11 +7609,17 @@ impl Parser {
     // A lambda's outer expression stops before its `as <T>` result clause.
     // Nested expressions still parse normally, so parentheses keep their scope.
     fn parse_expr_with_result_boundary(&mut self, result_boundary: bool) -> R<Expr> {
+        self.parse_bounded_expr(result_boundary, false)
+    }
+
+    // Only the outer argument of an unparenthesized virtual call stops
+    // before |>. Nested expressions still own their internal pipelines.
+    fn parse_bounded_expr(&mut self, result_boundary: bool, stop_pipe: bool) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
         self.cond = 0;
         let r = (|| -> R<Expr> {
-            let mut expr = self.parse_ternary()?;
+            let mut expr = self.parse_ternary_until_pipe(stop_pipe)?;
             let mut links = 0u32;
             loop {
                 let pos = self.pos();
@@ -7774,8 +7780,7 @@ impl Parser {
         Ok(hidden)
     }
 
-    fn parse_ternary(&mut self) -> R<Expr> {
-        let mut c = self.parse_logical_or()?;
+    fn parse_forward_pipeline(&mut self, mut c: Expr) -> R<(Expr, u32)> {
         // Functional pipeline: value |> f |> g(extra) lowers to g(f(value), extra).
         // Only ordinary named functions are admitted: no computed callees,
         // receiver calls or actor piping. This preserves argument evaluation
@@ -7827,6 +7832,19 @@ impl Parser {
             c = Expr { kind: ExprKind::Call(name, args), pos };
         }
         self.height -= links;
+        Ok((c, links))
+    }
+
+    fn parse_ternary(&mut self) -> R<Expr> {
+        self.parse_ternary_until_pipe(false)
+    }
+
+    fn parse_ternary_until_pipe(&mut self, stop_pipe: bool) -> R<Expr> {
+        let base = self.parse_logical_or()?;
+        if stop_pipe && *self.peek() == Tok::PipeGt {
+            return Ok(base);
+        }
+        let (mut c, links) = self.parse_forward_pipeline(base)?;
         // Right-associative application: f <| g <| x == f(g(x)).
         // Lower only ordinary named calls; reject computed, receiver, actor
         // and dynamic callees rather than generating an unverified ABI.
