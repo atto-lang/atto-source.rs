@@ -19,6 +19,9 @@ function compile(source,expectedError){
     return;
   }
   assert.equal(r.status,0,source+r.stderr);
+  const ordinary=spawnSync(compiler,[file,'-o',output+'.ordinary'],{encoding:'utf8',timeout:10000});
+  assert.equal(ordinary.status,0,source+ordinary.stderr);
+  assert.deepEqual(readFileSync(output+'.ordinary'),readFileSync(output));
   const wasm=new WebAssembly.Module(readFileSync(output));
   assert.deepEqual(WebAssembly.Module.imports(wasm),[]);
   assert.deepEqual(WebAssembly.Module.exports(wasm),[{name:'classify',kind:'function'}]);
@@ -26,6 +29,23 @@ function compile(source,expectedError){
 }
 const guest=(p,s)=>'const Regex rx = Regex('+JSON.stringify(p)+'); define pub fnc classify(): int { return match<int> '+JSON.stringify(s)+' over regex! rx -> 1, _ -> 0 end; }';
 try {
+  // No flag is needed. Check that template punctuation in trivia or
+  // literals cannot change selection, and ordinary scalar code still works.
+  assert.equal(compile('/* @| */ '+guest('@|a','a'))(),1n);
+  const scalar=join(tmp,'scalar.atto'), out=scalar+'.wasm';
+  writeFileSync(scalar,'// const Regex x = Regex("a"); regex! x\ndefine pub fnc main(): int { return 13; }');
+  const plain=spawnSync(compiler,[scalar,'-o',out],{encoding:'utf8',timeout:10000});
+  assert.equal(plain.status,0,plain.stderr);
+  assert.equal(new WebAssembly.Instance(new WebAssembly.Module(readFileSync(out))).exports.main(),13n);
+  writeFileSync(scalar,fixture);
+  for(const args of [['--check',scalar],['--single-source',scalar,'-o',out+'.single']]){
+    const r=spawnSync(compiler,args,{encoding:'utf8',timeout:10000});
+    assert.equal(r.status,0,r.stderr);
+  }
+  writeFileSync(scalar,fixture+' return 0;');
+  const denied=spawnSync(compiler,[scalar,'-o',out+'.bad'],{encoding:'utf8',timeout:10000});
+  assert.equal(denied.status,1);
+  assert.equal(existsSync(out+'.bad'),false);
   // atto-platform-conformance/contracts/regex-bang-patterns-v1.json, regex-bang-full
   const examples=[
  [
@@ -127,6 +147,7 @@ try {
     [guest('a','a').replace(', _ -> 0',''),/E_REGEX_COVERAGE/],
     [guest('(?=a)','a'),/E_REGEX_UNSUPPORTED/],
     [guest('(a)\\1','aa'),/E_REGEX_UNSUPPORTED/],
+    ...['a**','a+++','a???','a{1}*','a}'].map(p=>[guest(p,'a'),/E_REGEX_SYNTAX/]),
     [guest('[z-a]','x'),/E_REGEX_SYNTAX/],
     [guest('[ab]*a[ab]{10}','a'),/E_REGEX_(PROOF_)?BUDGET/],
     [guest('(?:a{128}){128}','x'),/E_REGEX_BUDGET/],

@@ -182,6 +182,28 @@ fn write_diagnostic_report(result: Result<(bool, String), &'static str>) -> Exit
         Err(message) => { eprintln!("{message}"); ExitCode::from(2) }
     }
 }
+
+// Only the closed parser can admit a regex guest. It consumes the entire
+// source through EOF. A spelling in a comment or string is insufficient.
+// On rejection, retain the profile diagnostic for typed regex declarations.
+// The ordinary lexer cannot read decimal interpolation in the function body.
+fn closed_regex(source: &str) -> Option<Result<Vec<u8>, atto_compiler::Diagnostic>> {
+    use atto_compiler::lexer::{lex, Tok};
+    if source.len() > atto_compiler::SOURCE_CAP || !source.contains("Regex") || !source.contains("regex!") {
+        return None;
+    }
+    let result = atto_compiler::regex_pattern_v1::compile(source);
+    if result.is_ok() {
+        return Some(result);
+    }
+    let header = source.split_once("@|").map_or(source, |(prefix, _)| prefix);
+    let tokens = lex(header).ok()?;
+    let mut it = tokens.iter().map(|t| &t.tok);
+    matches!((it.next(), it.next()), (Some(Tok::Ident(a)), Some(Tok::Ident(b)))
+        if a == "const" && (b == "Regex" || (b == "Pattern" &&
+            it.any(|t| matches!(t, Tok::Ident(s) if s == "Regex"))))).then_some(result)
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     // Separate explicit ABI, no package/import lookup or borrow-report modes.
@@ -595,7 +617,8 @@ fn main() -> ExitCode {
             } else if single_source {
                 // Same closed-source entry as the browser compiler. No filesystem
                 // import resolver, no downgrade after linked-source denial.
-                (path, atto_compiler::compile(&source))
+                (path, if let Some(result) = closed_regex(&source) { result }
+                    else { atto_compiler::compile(&source) })
             } else {
             // A root-relative logical path enables use default namespace(N)
             // without leaking the host's absolute directory into symbol IDs.
@@ -612,7 +635,8 @@ fn main() -> ExitCode {
                 Ok(found) => {
                     no_manifest_root = !found.manifest;
                     let (root, name) = (found.root, found.logical);
-                    if closed { atto_compiler::compile_with_path(&source, name.as_path()) }
+                    if let Some(result) = closed_regex(&source) { result }
+                    else if closed { atto_compiler::compile_with_path(&source, name.as_path()) }
                     else { atto_compiler::compile_with_imports(&source, name.as_path(), |path| {
                         // Do not publish root-only freshness for a linked input.
                         if index_path.is_some() {
