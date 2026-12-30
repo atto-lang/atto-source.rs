@@ -211,6 +211,7 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct Method {
+    pub mutable_self: bool,
     pub override_member: bool,
     pub name: String,
     pub pos: Pos,

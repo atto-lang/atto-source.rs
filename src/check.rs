@@ -19,6 +19,7 @@ use crate::diag::{Diagnostic, Pos};
 use crate::checked_const_i64::{self, Scalar as ConstScalar};
 
 mod generator_lower;
+mod mutable_receiver;
 mod binding_permissions;
 use binding_permissions::BindingPermissions;
 mod loan_liveness;
@@ -555,6 +556,7 @@ struct FieldInfo {
 
 #[derive(Clone)]
 struct MethodInfo {
+    mutable_self: bool,
     name: String,
     public: bool,
     is_static: bool,
@@ -723,6 +725,7 @@ struct FnCx<'a> {
     /// Unguarded branch joins retain only unanimous origins.
     moved: BTreeMap<u32, Option<Pos>>,
     /// Directly constructed class roots, never aliases received from calls/fields.
+    mutable_self: bool,
     fresh_class_roots: BTreeSet<u32>,
     /// Stable CLASS borrow provenance; expiry never grants ownership.
     borrowed_slots: BTreeSet<u32>,
@@ -1189,6 +1192,7 @@ fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::
     origin:&mut Option<(String,Pos,bool)>,expected:Option<&[crate::direct_census_identity::DirectDecl]>)->R<TProgram>{
     *origin = None;
     validate_unlowered_nominal_types(p)?;
+    mutable_receiver::validate(p)?;
     let flattened;
     let p=if !p.contracts.is_empty() || p.classes.iter().any(|c| !c.bases.is_empty() || !c.implements.is_empty() || c.methods.iter().any(|m|m.override_member)) {
         flattened=inheritance::lower(p)?;
@@ -1451,6 +1455,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 ));
             }
             out.push(MethodInfo {
+                mutable_self: m.mutable_self,
                 name: m.name.clone(),
                 public: m.public,
                 is_static: m.is_static,
@@ -3231,6 +3236,9 @@ fn body_check_with_return_origin(
         constructor_self_stmts(body, false)?;
     }
     let mut cx = FnCx::new(g, owner, ret, imports, data);
+    if let Owner::Class {c,ctor:false,is_static:false} = owner {
+        cx.mutable_self = g.classes[c as usize].methods.iter().any(|m| m.idx == index && m.mutable_self);
+    }
     cx.nparams = named.len() as u32;
     cx.suspending = matches!(owner, Owner::TopLevel)
         && g.suspending.contains(&(label.to_string(), named.len()));
@@ -3615,6 +3623,7 @@ impl<'a> FnCx<'a> {
             loop_floors: Vec::new(),
             positive_divisor_params: BTreeSet::new(),
             moved: BTreeMap::new(),
+            mutable_self: false,
             fresh_class_roots: BTreeSet::new(),
             borrowed_slots: BTreeSet::new(),
             nll_fuel: NLL_WORK_BUDGET,
@@ -5586,7 +5595,7 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(pos, "E_STATE_BORROW",
                             "mutable state requires a checked critical-write scope"));
                     }
-                } else if !ctor {
+                } else if !ctor && !self.mutable_self {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         format!("cannot mutate field '{field}' through read-only binding 'self'")));
                 }
@@ -7645,6 +7654,9 @@ impl<'a> FnCx<'a> {
         }
         let label = format!("{cname}.{name}");
         self.arity(&label, m.params.len(), args.len(), pos)?;
+        if m.mutable_self {
+            self.check_mut_receiver(&recv, args, pos)?;
+        }
         // Lowering evaluates the receiver before the arguments, and the
         // method uses it after all arguments have evaluated. A live local
         // receiver must therefore survive their evaluation. A receiver

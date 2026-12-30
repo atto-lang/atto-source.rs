@@ -2,6 +2,8 @@
 //! No guest linkage, no ambient owner issuance, no zero-GC claim.
 //! The heap is exclusively owned by this wrapper; raw Ref32 never escapes.
 #![allow(dead_code)]
+#[path = "slab_utf8.rs"]
+pub(crate) mod utf8;
 use crate::actor_slab_heap::{ActorSlabHeap, Config, Handle32, SlabError, Stats};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Domain { pub(crate) tenant: u64, pub(crate) actor: u64, pub(crate) incarnation: u64, pub(crate) epoch: u64 }
@@ -17,6 +19,12 @@ pub(crate) struct SlabOwnedBytes {
     entries: [Option<Entry>; 4],
     logical_limit: usize,
     charged: usize,
+    #[cfg(test)]
+    allocations: usize,
+    #[cfg(test)]
+    copied_bytes: usize,
+    #[cfg(test)]
+    peak_requested: usize,
 }
 impl SlabOwnedBytes {
     /// Trusted runtime must issue a nonrepeating domain; this adapter does not issue it.
@@ -25,7 +33,11 @@ impl SlabOwnedBytes {
         if domain.tenant == 0 || domain.actor == 0 || domain.incarnation == 0 || domain.epoch == 0 { return Err(Fault::Owner); }
         if config.handle_capacity == 0 || logical_limit > u32::MAX as usize { return Err(Fault::Quota); }
         let heap = ActorSlabHeap::new(config).map_err(Fault::Heap)?;
-        Ok(Self { domain, heap, entries: [None;4], logical_limit, charged:0 })
+        Ok(Self { domain, heap, entries: [None;4], logical_limit, charged:0,
+            #[cfg(test)] allocations:0,
+            #[cfg(test)] copied_bytes:0,
+            #[cfg(test)] peak_requested:0,
+        })
     }
     fn owner(&self, caller: Domain) -> Result<(),Fault> {
         if caller != self.domain { Err(Fault::Owner) } else { Ok(()) }
@@ -35,12 +47,21 @@ impl SlabOwnedBytes {
         if key.domain != self.domain { return Err(Fault::Stale); }
         self.entries.iter().enumerate().find_map(|(i,e)| e.filter(|v|v.handle==key.handle).map(|v|(i,v))).ok_or(Fault::Stale)
     }
+    fn allocate_block(&mut self, capacity: usize) -> Result<Handle32, Fault> {
+        let handle = self.heap.allocate_handle(capacity, 8).map_err(Fault::Heap)?;
+        #[cfg(test)]
+        {
+            self.allocations += 1;
+            self.peak_requested = self.peak_requested.max(self.charged + capacity);
+        }
+        Ok(handle)
+    }
     pub(crate) fn allocate(&mut self, caller: Domain, capacity: usize) -> Result<RegionKey,Fault> {
         self.owner(caller)?;
         if capacity==0 { return Err(Fault::Bounds); }
         if capacity>self.logical_limit-self.charged { return Err(Fault::Quota); }
         let i=self.entries.iter().position(Option::is_none).ok_or(Fault::Slots)?;
-        let h=self.heap.allocate_handle(capacity,8).map_err(Fault::Heap)?;
+        let h=self.allocate_block(capacity)?;
         self.entries[i]=Some(Entry{handle:h,capacity});
         self.charged+=capacity;
         Ok(RegionKey{domain:self.domain,handle:h})
@@ -69,27 +90,24 @@ impl SlabOwnedBytes {
         self.grow_inner(caller,key,used,capacity,false)
     }
     fn grow_inner(&mut self,caller:Domain,key:RegionKey,used:usize,capacity:usize,fail:bool)->Result<RegionKey,Fault>{
+        if capacity < self.entry(caller,key)?.1.capacity { return Err(Fault::Bounds); }
+        self.resize_inner(caller,key,used,capacity,fail)
+    }
+    // Only a live owner can request compaction. Empty storage retires separately.
+    fn resize_inner(&mut self,caller:Domain,key:RegionKey,used:usize,capacity:usize,fail:bool)->Result<RegionKey,Fault>{
         let (i,old)=self.entry(caller,key)?;
-        if used>old.capacity || capacity<old.capacity { return Err(Fault::Bounds); }
+        if capacity==0 || used>old.capacity || used>capacity { return Err(Fault::Bounds); }
         if capacity==old.capacity { return Ok(key); }
         if capacity>self.logical_limit-self.charged { return Err(Fault::Quota); }
         let old_ref=self.heap.resolve_handle(old.handle).map_err(Fault::Heap)?;
         self.heap.bytes(old_ref,used).map_err(Fault::Heap)?;
-        let fresh=self.heap.allocate_handle(capacity,8).map_err(Fault::Heap)?;
+        let fresh=self.allocate_block(capacity)?;
         // No heap growth between resolving references and copying. No raw word escapes.
         let copy_result=(||->Result<(),Fault>{
             let fresh_ref=self.heap.resolve_handle(fresh).map_err(Fault::Heap)?;
-            self.heap.bytes_mut(fresh_ref,capacity).map_err(Fault::Heap)?;
-            let mut scratch=[0u8;256];
-            let mut at=0;
-            while at<used {
-                let count=(used-at).min(scratch.len());
-                let end=at+count;
-                scratch[..count].copy_from_slice(&self.heap.bytes(old_ref,end).map_err(Fault::Heap)?[at..end]);
-                self.heap.bytes_mut(fresh_ref,end).map_err(Fault::Heap)?[at..end].copy_from_slice(&scratch[..count]);
-                if fail { return Err(Fault::Injected); }
-                at=end;
-            }
+            self.heap.copy_range(old_ref, 0, fresh_ref, 0, used).map_err(Fault::Heap)?;
+            #[cfg(test)]
+            { self.copied_bytes += used; }
             if fail { return Err(Fault::Injected); }
             Ok(())
         })();

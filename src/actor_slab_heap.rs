@@ -854,6 +854,22 @@ impl ActorSlabHeap {
         Ok(&mut self.mem[at..at + len])
     }
 
+    /// Validate both live blocks before writing. Offsets survive backing Vec growth.
+    pub(crate) fn copy_range(
+        &mut self,
+        src: Ref32,
+        from: usize,
+        dst: Ref32,
+        to: usize,
+        len: usize,
+    ) -> Result<(), SlabError> {
+        self.bytes(src, from.checked_add(len).ok_or(SlabError::InvalidSize)?)?;
+        self.bytes(dst, to.checked_add(len).ok_or(SlabError::InvalidSize)?)?;
+        let start = src.offset() as usize + from;
+        self.mem.copy_within(start..start + len, dst.offset() as usize + to);
+        Ok(())
+    }
+
     // ---- Handle32 ---------------------------------------------------------
     fn entry(&self, slot: u32) -> (u32, u32) {
         let at = self.handle_base + slot as usize * 8;

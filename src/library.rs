@@ -58,6 +58,9 @@ const UNITS: &[Unit] = &[
     Unit { layer: Layer::Core, name: "option", os: OsFilter::Any, source: include_str!("../stdlib/core/option.atto") },
     Unit { layer: Layer::Core, name: "result", os: OsFilter::Any, source: include_str!("../stdlib/core/result.atto") },
     Unit { layer: Layer::Core, name: "mem", os: OsFilter::Any, source: include_str!("../stdlib/core/mem.atto") },
+    Unit { layer: Layer::Core, name: "byte_bounds", os: OsFilter::Any, source: include_str!("../stdlib/core/byte_bounds.atto") },
+    Unit { layer: Layer::Core, name: "string_growth", os: OsFilter::Any, source: include_str!("../stdlib/core/string_growth.atto") },
+    Unit { layer: Layer::Core, name: "unicode", os: OsFilter::Any, source: include_str!("../stdlib/core/unicode.atto") },
     Unit { layer: Layer::Alloc, name: "arena", os: OsFilter::Any, source: include_str!("../stdlib/alloc/arena.atto") },
     Unit { layer: Layer::Std, name: "io", os: OsFilter::Any, source: include_str!("../stdlib/std/io.atto") },
     Unit { layer: Layer::Std, name: "path", os: OsFilter::Posix, source: include_str!("../stdlib/std/path_posix.atto") },
@@ -141,7 +144,23 @@ fn find(layer: Layer, unit: &str, os: TargetOs) -> Option<&'static Unit> {
     })
 }
 
+// Only self-contained class units may be published through this table.
+// Never expose these sources as modules or grant access to native primitives.
+struct ClassUnit {
+    layer: Layer,
+    unit: &'static str,
+    export: &'static str,
+    source: &'static str,
+}
+const CLASS_UNITS: &[ClassUnit] = &[ClassUnit {
+    layer: Layer::Alloc,
+    unit: "small_ascii_builder",
+    export: "SmallAsciiBuilder",
+    source: include_str!("../stdlib/alloc/small_ascii_builder.atto"),
+}];
+
 struct LibImport {
+    class: Option<&'static ClassUnit>,
     binding: String,
     member: Option<String>,
     aliases: Vec<String>,
@@ -254,6 +273,25 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
                 return Err(err(pos, "E_IMPORT_PATH",
                     "constant file import needs a project-relative ./ or ../ .atto path"));
             }
+            if ident(body.get(1)) == Some("class") {
+                if at != 4 {
+                    return Err(err(pos, "E_IMPORT_KIND", "expected one unaliased class name"));
+                }
+                let symbol = binding_path(&body[2..3], pos)?;
+                let raw = selector.as_deref().unwrap();
+                let (layer, name) = normalize(raw)
+                    .ok_or_else(|| err(pos,"E_IMPORT","invalid builtin class selector"))?;
+                let class = CLASS_UNITS.iter().find(|c| c.layer == layer && c.unit == name)
+                    .ok_or_else(|| err(pos,"E_IMPORT",format!("no registered class unit for '{raw}'")))?;
+                if symbol != class.export {
+                    return Err(err(pos,"E_UNBOUND",format!("'{raw}' does not export class '{symbol}'")));
+                }
+                return Ok(Some(LibImport {
+                    class: Some(class), binding: symbol.clone(), member: None,
+                    aliases: vec![symbol], v2: false, selector: raw.to_string(),
+                    pos, start: 0, end: 0,
+                }));
+            }
             // A typed member import binds one public function from the same
             // compiler-owned registry used by builtin tree imports.
             if ident(body.get(1)) == Some("fnc") {
@@ -268,7 +306,7 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
                     _ => return Err(err(pos, "E_IMPORT_KIND", "typed builtin function import requires one member and optional alias")),
                 };
                 check_builtin_function(unit, &member, pos)?;
-                return Ok(Some(LibImport { binding: name.to_string(), member: Some(member), aliases: vec![alias], v2: true, selector: raw.to_string(), pos, start: 0, end: 0 }));
+                return Ok(Some(LibImport { class: None, binding: name.to_string(), member: Some(member), aliases: vec![alias], v2: true, selector: raw.to_string(), pos, start: 0, end: 0 }));
             }
             let mut left = &body[1..at - 1];
             legacy_module = ident(left.first()) == Some("module");
@@ -323,6 +361,7 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
             return Err(err(pos, "E_IMPORT", "use a natural or canonical binding, or direct import with an explicit as alias"));
         }
         return Ok(Some(LibImport {
+            class: None,
             binding: unit.to_string(),
             member: None,
             aliases,
@@ -392,7 +431,7 @@ fn builtin_tree(tokens: &[Token], start: usize, end: usize) -> R<Option<Vec<LibI
             }
             None
         };
-        out.push(LibImport{binding:name.to_string(),member,aliases:vec![leaf.binding],v2:true,selector,pos,start:0,end:0});
+        out.push(LibImport{class:None,binding:name.to_string(),member,aliases:vec![leaf.binding],v2:true,selector,pos,start:0,end:0});
     }
     Ok(Some(out))
 }
@@ -500,6 +539,14 @@ fn visit(
             "unknown compiler-owned {} module '{}'",
             reserved_layer_name(&imp.selector), imp.selector))
     })?;
+    if let Some(class) = imp.class {
+        if importer.is_some() || layer != class.layer || unit_name != class.unit
+            || imp.binding != class.export || done.len() >= MAX_UNITS {
+            return Err(err(imp.pos, "E_IMPORT", "invalid embedded class dependency"));
+        }
+        done.push((layer, class.unit, class.source.to_owned()));
+        return Ok(());
+    }
     let unit = find(layer, unit_name, os).ok_or_else(|| {
         err(imp.pos, "E_IMPORT", format!("unknown compiler-owned {} module '{}'", layer.name(), imp.selector))
     })?;
@@ -625,6 +672,7 @@ fn rewrite_v2(source: &str, imports: &[LibImport], units: &[(Layer, &'static str
     let mut protected = BTreeSet::<String>::new();
     for (_, name, _) in units { protected.insert((*name).to_string()); }
     for imp in imports {
+        if imp.class.is_some() { continue; } // Class uses remain ordinary nominal references.
         for alias in &imp.aliases {
             let parts: Vec<_> = alias.split('.').map(str::to_string).collect();
             protected.insert(parts[0].clone());
@@ -686,8 +734,8 @@ fn rewrite_v2(source: &str, imports: &[LibImport], units: &[(Layer, &'static str
             for alias in &imp.aliases {
                 scope.bind_verified(alias, Tier::Deliberate, Target {
                     origin: Origin::Builtin(identity.clone()),
-                    declaration: imp.member.as_ref().map_or_else(||name.to_string(),|m|format!("{name}.{m}")),
-                    kind: if imp.member.is_some(){Kind::Fnc}else{Kind::Namespace},
+                    declaration: if let Some(c)=imp.class {format!("{name}.{}", c.export)} else {imp.member.as_ref().map_or_else(||name.to_string(),|m|format!("{name}.{m}"))},
+                    kind: if imp.class.is_some(){Kind::Class}else if imp.member.is_some(){Kind::Fnc}else{Kind::Namespace},
                 })?;
             }
         }
