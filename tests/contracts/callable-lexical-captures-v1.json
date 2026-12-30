@@ -104,7 +104,8 @@
     {
       "id": "move",
       "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! n;return f(50);}",
-      "reject": "E_VIRTUAL_CALL"
+      "expectedReturn": 42,
+      "stdout": ""
     },
     {
       "id": "borrow",
