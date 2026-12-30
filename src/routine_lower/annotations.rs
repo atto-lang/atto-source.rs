@@ -413,6 +413,17 @@ fn locals(
     let mut values = BTreeMap::new();
     let mut i = main.body_start + 1;
     while i + 4 < main.body_end {
+        // This pass runs before binding validation. Avoid reporting an
+        // unknown callback when the capture declaration itself is invalid.
+        if t[i].tok == Tok::At && t[i + 2].tok == Tok::Assign {
+            if let Tok::Ident(name) = &t[i + 1].tok {
+                return Err(fail(
+                    t[i].pos,
+                    "E_CONST_SIGIL_TYPE",
+                    format!("'@{name}' requires an explicit type; use 'int @{name}' for an integer or 'const {name}' for inference"),
+                ));
+            }
+        }
         // Keep declarations in main for the normal binder and type checker.
         // Only snapshot integer literals. Never infer a type for bare @name.
         if i + 5 < main.body_end
