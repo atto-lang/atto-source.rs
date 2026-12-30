@@ -6,6 +6,7 @@ const LIMIT: usize = 8;
 const BAD: &str = "E_CALLBACK_ANNOTATION";
 const PROFILE: &str = "E_CALLBACK_PROFILE";
 
+#[derive(Clone)]
 struct Param {
     name: String,
     min: usize,
@@ -215,6 +216,52 @@ fn join(a: Option<Counts>, b: Option<Counts>) -> Option<Counts> {
         _ => a.or(b),
     }
 }
+// Only accept an integer induction variable with a literal start, exclusive
+// end and unit increment. The admitted body has no assignment, break,
+// continue, nested loop, borrow or indirect call that can change the count.
+fn trips(init: &Stmt, cond: &Expr, update: &Stmt) -> Option<usize> {
+    let Stmt::Bind {
+        kind: crate::ast::BindKind::Let,
+        name,
+        ty: None | Some(Type::Int),
+        init,
+        ..
+    } = init
+    else {
+        return None;
+    };
+    let ExprKind::Int(Some(start)) = init.kind else {
+        return None;
+    };
+    let ExprKind::Binary(BinOp::Lt, lhs, rhs) = &cond.kind else {
+        return None;
+    };
+    let ExprKind::Int(Some(end)) = rhs.kind else {
+        return None;
+    };
+    let Stmt::Assign {
+        name: dst, value, ..
+    } = update
+    else {
+        return None;
+    };
+    let ExprKind::Binary(BinOp::Add, var, step) = &value.kind else {
+        return None;
+    };
+    let counter = |expr: &Expr| matches!(&expr.kind, ExprKind::Var(n) if n == name);
+    if dst != name
+        || !counter(lhs)
+        || !counter(var)
+        || !matches!(step.kind, ExprKind::Int(Some(1)))
+        || start > i64::MAX as u64
+        || end > i64::MAX as u64
+    {
+        return None;
+    }
+    let count = end.saturating_sub(start);
+    (count <= 64).then_some(count as usize)
+}
+
 impl Policy {
     fn expr(&self, e: &Expr, s: &mut Counts, depth: usize) -> R<()> {
         if depth > 64 {
@@ -291,7 +338,14 @@ impl Policy {
         }
         Ok(())
     }
-    fn block(&self, body: &[Stmt], entry: Counts, pos: Pos, depth: usize) -> R<Option<Counts>> {
+    fn block(
+        &self,
+        body: &[Stmt],
+        entry: Counts,
+        pos: Pos,
+        depth: usize,
+        in_loop: bool,
+    ) -> R<Option<Counts>> {
         if depth > 48 {
             return Err(fail(pos, PROFILE, "callback nesting limit"));
         }
@@ -320,15 +374,46 @@ impl Policy {
                     let mut exits = None;
                     for (cond, branch) in arms {
                         self.expr(cond, &mut s, 0)?;
-                        exits = join(exits, self.block(branch, s, *pos, depth + 1)?);
+                        exits = join(exits, self.block(branch, s, *pos, depth + 1, in_loop)?);
                     }
                     join(
                         exits,
                         match otherwise {
-                            Some(other) => self.block(other, s, *pos, depth + 1)?,
+                            Some(other) => self.block(other, s, *pos, depth + 1, in_loop)?,
                             None => Some(s),
                         },
                     )
+                }
+                Stmt::For {
+                    init: Some(init),
+                    cond: Some(cond),
+                    update: Some(update),
+                    body,
+                    pos,
+                } if !in_loop && !self.params.is_empty() => {
+                    let count = trips(init, cond, update).ok_or_else(|| fail(*pos, PROFILE,
+                        "expected a literal integer range with unit increment and at most 64 iterations"))?;
+                    if count == 0 {
+                        // Validate the unreachable syntax without spending permissions
+                        // or satisfying any minimum on the actual continuation.
+                        let mut shape = Policy {
+                            params: self.params.clone(),
+                            group: vec![],
+                        };
+                        for p in &mut shape.params {
+                            p.min = 0;
+                            p.max = usize::MAX;
+                            p.needs.clear();
+                        }
+                        shape.block(body, s, *pos, depth + 1, true)?;
+                    }
+                    let mut next = Some(s);
+                    for _ in 0..count {
+                        let Some(entry) = next else { break };
+                        // Return edges are checked in block and never feed the back edge.
+                        next = self.block(body, entry, *pos, depth + 1, true)?;
+                    }
+                    next
                 }
                 _ => return Err(fail(pos, PROFILE, "unverified callback control flow")),
             };
@@ -366,7 +451,7 @@ fn validate_leaf(t: &[Token], f: &Func, unary: bool) -> R<()> {
         params: vec![],
         group: vec![],
     }
-    .block(&p.body, [(0, 0); LIMIT + 1], p.pos, 0)?;
+    .block(&p.body, [(0, 0); LIMIT + 1], p.pos, 0, false)?;
     Ok(())
 }
 // Local lambdas are visible only in main, after their declaration. Each
@@ -411,6 +496,7 @@ fn locals(
         }
     }
     let mut values = BTreeMap::new();
+    let mut loans = BTreeSet::new();
     let mut i = main.body_start + 1;
     while i + 4 < main.body_end {
         // This pass runs before binding validation. Avoid reporting an
@@ -423,6 +509,41 @@ fn locals(
                     format!("'@{name}' requires an explicit type; use 'int @{name}' for an integer or 'const {name}' for inference"),
                 ));
             }
+        }
+        // Leave object construction and shared loans intact for the ordinary
+        // checker. A later callback may consume a scalar argument read from a
+        // loan, but may never lift the loan into its synthesized leaf.
+        if i + 7 < main.body_end
+            && (is(t, i, "let") || is(t, i, "val"))
+            && matches!(t[i + 1].tok, Tok::Ident(_))
+            && t[i + 2].tok == Tok::Assign
+            && is(t, i + 3, "new")
+            && matches!(t[i + 4].tok, Tok::Ident(_))
+            && t[i + 5].tok == Tok::LParen
+            && t[i + 6].tok == Tok::RParen
+            && t[i + 7].tok == Tok::Semi
+        {
+            if let Tok::Ident(owner) = &t[i + 1].tok {
+                values.remove(owner);
+            }
+            i += 8;
+            continue;
+        }
+        if i + 6 < main.body_end
+            && is(t, i, "val")
+            && t[i + 2].tok == Tok::Assign
+            && is(t, i + 3, "borrow")
+            && t[i + 4].tok == Tok::Bang
+            && matches!(t[i + 5].tok, Tok::Ident(_))
+            && t[i + 6].tok == Tok::Semi
+        {
+            let Tok::Ident(loan) = &t[i + 1].tok else {
+                break;
+            };
+            values.remove(loan);
+            loans.insert(loan.clone());
+            i += 7;
+            continue;
         }
         // Keep declarations in main for the normal binder and type checker.
         // Only snapshot integer literals. Never infer a type for bare @name.
@@ -518,6 +639,10 @@ fn locals(
             let mut tok = t[c.i].clone();
             match &tok.tok {
                 Tok::Ident(n) if Some(n) == param.as_ref() => (),
+                Tok::Ident(n) if loans.contains(n) => {
+                    return Err(fail(tok.pos, "E_BORROW",
+                        "cannot capture a borrowed local in a lifted callback; pass a scalar argument instead"));
+                }
                 Tok::Ident(n) => {
                     let value = values.get(n).ok_or_else(|| {
                         fail(
@@ -745,7 +870,7 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
         j += 1;
     }
     let ast = parsed(&decl, t.last().unwrap())?;
-    if let Some(s) = policy.block(&ast.body, [(0, 0); LIMIT + 1], pos, 0)? {
+    if let Some(s) = policy.block(&ast.body, [(0, 0); LIMIT + 1], pos, 0, false)? {
         policy.exit(s, t[f.body_end].pos)?
     }
     let locals = locals(t, known, &f.name, policy.params.len())?;
