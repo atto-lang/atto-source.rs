@@ -50,3 +50,23 @@ index, JS, strict and typed-recovery entry points and their dispatch branches.
 It only ran a single guest returning 42. It cannot replace the full API.
 All three exceed the raw release limit. Compression measures transfer cost
 and cannot establish compliance with that limit.
+
+## Loading the compiler once per page
+
+The browser fixture in `tests/browser/index.html` creates one loader for the
+compiler URL. Serve the Wasm response with `Content-Type: application/wasm`.
+For a precompressed gzip response, also set `Content-Encoding: gzip` and
+vary on `Accept-Encoding` when supporting uncompressed clients.
+
+`compilerLoader(url)` returns a function. Repeated and concurrent calls share
+one promise for a compiled `WebAssembly.Module`. HTTP, decoding, ABI and
+timeout failures clear it for a later retry. Use a new loader when changing
+the compiler version. Send the module to each worker via structured clone.
+Each worker instantiates its own compiler with private linear memory and
+compiles the submitted Atto source locally. It then instantiates the guest
+Wasm separately with checked host imports.
+
+Run `node --test tests/browser-compiler-loader.test.mjs` and
+`node tests/browser-e2e.mjs` with the release artifact. The Chromium test
+checks one streamed compiler request and compares encoded and decoded
+body sizes to the files served. This measures the local fixture only.

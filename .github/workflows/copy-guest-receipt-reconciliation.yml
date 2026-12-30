@@ -27,7 +27,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/copy_guest_receipt.mjs)" = 7faed7c45fa3bedcb081a0e7e708cd126ba531c1
+          test "$(git hash-object tests/copy_guest_receipt.mjs)" = dcbf020e0bbd7092d77d8e81b9fcf464d2674c67
           test "$(git hash-object tests/copy_guest_receipt.test.mjs)" = 136310e538ebde456d7286543d1b0fe07113b8ca
           node --test tests/copy_guest_receipt.test.mjs
       - name: Compile actual browser compiler and execute unchanged guest fixture inventory

@@ -509,3 +509,61 @@ test('editable manifest links and executes every local import kind together',asy
   }
   assert.deepEqual([guests,denials],[36,12]);
 });
+
+test('persistent integer sequences keep prior snapshots and distinguish List from Vector', async () => {
+  const guests = [
+    ['val Map<string,int> original = {"a" => 1}; val Map<string,int> next = original.updated("b",42); val Set<int> s = Set.of(1,2); val Set<int> t = s.inserted(3); return next.get("b").unwrap();', 42n],
+    ['val Map<string,int> m = {"x" => 6}; val Map<string,int> n = m.updated("x",7); return m.get("x").unwrap() * n.get("x").unwrap();', 42n],
+    ['val Set<int> s = Set.of(1,1,2); val Set<int> t = s.inserted(3); val Set<int> u = t.inserted(3); return s.len()*100 + t.len()*10 + u.len();', 233n],
+    ['val Vector<int> a = [1,2,3,4]; val Vector<int> b = a.map(|x| -> x * 2); val Vector<int> c = b.filter(|x| -> x > 4); val total = c.reduce(0, |acc,v| -> acc + v); return total;', 14n],
+    ['val Vector<int> a = [1,2,3]; val Vector<int> b = a.filter(|x| -> x == 2); val total = b.reduce(0, |acc,v| -> acc + 10 * v); return total + a[2];', 23n],
+    ['val Vector<int> a = [9223372036854775807]; val Vector<int> b = a.filter(|x| -> x < 0); val total = b.reduce(1, |acc,v| -> acc + v); return total;', 1n],
+    ['const Vector<int> empty = []; val Vector<int> next = empty.appended(42); return next[0];', 42n],
+    ['const Vector<int> seed = [1,2]; val Vector<int> next = seed.appended(3); let Vector<int> current = next; set current <- current.updated(0,9); return seed[0]+current[0];', 10n],
+    ['val Vector<int> original = [10,20,30]; val changed: Vector<int> = original.updated(1,42); return original[1]+changed[1];', 62n],
+    ['val List<int> original = [2,3]; val List<int> prefixed = original.prepended(1); val List<int> empty = []; return prefixed[0]+original[0];', 3n],
+    ['let Vector<int> a = [4,8]; val Vector<int> old = a; set a <- a.updated(0,a[1]); return old[0]+a[0];', 12n],
+    ['val Vector<int> _items = [42]; return _items[0];', 42n],
+  ];
+  const rejected = [
+    'val Vector<int> _ = [42]; return _[0];',
+    'val Map<string,int> m = {"x" => 1}; return m.get("absent").unwrap();',
+    'val Map<string,int> m = {"x" => 1, "x" => 2}; return m.len();',
+    'val Map<string,int> m = {"x" => true}; return m.len();',
+    'val Set<int> s = Set.of(1,2); val Set<int> t = s.inserted(false); return t.len();',
+    'val Set<int> s = Set.of(1,2); val Vector<int> t = s; return t[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.map(|x| -> x > 0); return b[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.filter(|x| -> x + 1); return 0;',
+    'val Vector<int> a = [1]; val Vector<int> b = a.filter(|x| -> x > 0); return b[0];',
+    'val Vector<int> a = [1]; val total = a.reduce(0, |x| -> x + 1); return total;',
+    'val Vector<int> a = [1]; val Vector<int> b = a.map(|x| -> unknown + 1); return b[0];',
+    'val Vector<int> a = []; return a[0];',
+    'val Vector<int> a = [1]; return a[1];',
+    'val Vector<int> a = [1]; val i = 0; return a[i];',
+    'let Vector<int> a = [1]; val Vector<int> b = [2]; set a <- b; return a[0];',
+    'val Vector<int> a = [1]; set a <- a.updated(0,2); return a[0];',
+    'let Vector<int> a = [1]; a[0] = 2; return a[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.updated(1,3); return a[0];',
+    'const Vector<int> a = [true]; return 1;',
+    'val n = 42; const Vector<int> a = [n]; return a[0];',
+    'val List<int> a = [1]; val Vector<int> b = a; return b[0];',
+    'let Vector<int> a = [1]; val List<int> b = [2]; a = b; return a[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.prepended(2); return b[0];',
+    'val List<int> a = [1]; return a;',
+    'val Vector<int> a = [' + Array(17).fill(0).join(',') + ']; return a[0];',
+  ];
+  for (const build of [
+    src => compile(Buffer.from(src), api.compile),
+    src => compile(pack([['main.atto', src]])),
+    src => compile(pack([['main.atto', src]]), api.compile_project_transitive_v1),
+  ]) {
+    for (const body of rejected) assert.equal(build('pub fnc main(): int {' + body + '}'), null, body);
+    for (const [body, expected] of guests) {
+      const bytes = build('pub fnc main(): int {' + body + '}');
+      assert.ok(bytes, body);
+      const {instance, module} = await WebAssembly.instantiate(bytes, {});
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      assert.equal(instance.exports.main(), expected, body);
+    }
+  }
+});

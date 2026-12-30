@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/actor_slab_heap.rs)" = '2e65ef9cdd0f2b3a6a5bcf36ee9bb88ad7463e7a'
+          test "$(git hash-object src/actor_slab_heap.rs)" = 'e42e4fc6c741d9e9253e2ff44a5770a96b068235'
           test "$(git hash-object formal/ActorSlabRefWidthV2.smt2)" = '6e8a5a0490516757ba64324439777fc1040df0ea'
           git hash-object src/actor_slab_heap.rs
           rustc --version

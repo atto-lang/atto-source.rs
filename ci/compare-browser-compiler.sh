@@ -30,6 +30,7 @@ JS
 node --test tests/rust_browser_compiler_e2e.mjs tests/browser_project_v1_wasm.test.mjs
 ATTOC="$ATTO_RUST_NATIVE_CLI" node tests/testing-scalar-browser-compiler.mjs
 node tests/explicit-scalar-set-guest.mjs
+node --test tests/browser-compiler-loader.test.mjs
 node tests/browser-e2e.mjs
 node scripts/profile-browser-compiler.mjs "$base" | tee "$dir/base.json"
 node scripts/profile-browser-compiler.mjs "$ATTO_RUST_WASM_COMPILER" | tee "$dir/candidate.json"

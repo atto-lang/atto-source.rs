@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "copy-read",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,copy! n;return f(42+n);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "copy-before-take",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,copy! n;const g=sub::partial $,take! n;const h=f::and_then g;return h(58);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "take-reuse",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! n;const g=f::and_then f;return g(58);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "take-arity",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! n;return f::arity!;}",
+      "expectedReturn": 1,
+      "stdout": ""
+    },
+    {
+      "id": "copy-curry",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=50;const f=sub::curry $,$;const g=f(copy! n);return g(n-42);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "take-curry",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=50;const f=sub::curry $,$;const g=f(take! n);return g(8);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "take-param",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc test(int n):int{const f=sub::partial $,take! n;return f(50);}pub fnc main():int{return test(8);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "copy-bool",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc choose(bool b,int x):int{if b{return x;}return 0;}pub fnc main():int{val flag=true;const f=choose::partial copy! flag,$;return f(42);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "take-float",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc choose(float x,int y):int{if x==1.5{return y;}return 0;}pub fnc main():int{val n=1.5;const f=choose::partial take! n,$;return f(42);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "take-final",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=50;const f=sub::partial $,8;return f(take! n);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "copy-final",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=50;const f=sub::ref;return f(copy! n,n-42);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "method",
+      "source": "fnc sub(int a,int b):int{return a-b;}define class Counter as pub mut int count=0;constructor(int start){self.count=start;}pub mtd pair(int x,int y):int{return self.count+x+y;}end pub fnc main():int{val n=1;val c=new Counter(40);const f=c.pair::ref;const g=f::partial take! n,$;return g(1);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "same-plan-order",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc mix(int a,int b,int c):int{return a+b-c;}pub fnc main():int{val n=8;const f=mix::partial copy! n,$,take! n;return f(42);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "reversed-plan-order",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc mix(int a,int b,int c):int{return a+b-c;}pub fnc main():int{val n=8;const f=mix::partial take! n,$,copy! n;return f(42);}",
+      "reject": "E_MOVED"
+    },
+    {
+      "id": "take-read",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! n;return f(n);}",
+      "reject": "E_MOVED"
+    },
+    {
+      "id": "take-read-unused",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! n;return sub(50,n);}",
+      "reject": "E_MOVED"
+    },
+    {
+      "id": "take-copy-metadata",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! n;const g=sub::partial $,copy! n;return g::arity!;}",
+      "reject": "E_MOVED"
+    },
+    {
+      "id": "take-twice",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! n;const g=sub::partial $,take! n;return g(50);}",
+      "reject": "E_MOVED"
+    },
+    {
+      "id": "take-final-read",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=50;const f=sub::ref;return f(take! n,n-42);}",
+      "reject": "E_MOVED"
+    },
+    {
+      "id": "curry-read",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=50;const f=sub::curry!;const g=f(take! n);return g(n-42);}",
+      "reject": "E_MOVED"
+    },
+    {
+      "id": "temporary",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! 8;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "unknown",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,copy! missing;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "loan",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,borrow! n;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "nested",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,sub(take! n,1);return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "share",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,share! n;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "wrong-type",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=true;const f=sub::partial $,copy! n;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "take-receiver",
+      "source": "fnc sub(int a,int b):int{return a-b;}define class Counter as pub mut int count=0;end pub fnc main():int{val c=new Counter();const f=sub::partial $,take! c;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "escape",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! n;return f;}",
+      "reject": "E_VIRTUAL_CALL"
+    }
+  ]
+}

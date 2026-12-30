@@ -289,6 +289,28 @@ fn prove_contracts(p:&Parser<'_>,checks:&[Contract],v:&Checked,params:&[Refined]
         if !yes{return Err(p.err("E_REFINEMENT_POSTCONDITION","unproved ensures"));}
     }Ok(())
 }
+// Only opt in the current callable. The first nested block in this
+// closed grammar must start with an if or while statement. Never scan
+// beyond a callable delimiter or match a unit name in an expression.
+fn needs_flow(p: &Parser<'_>) -> bool {
+    let mut start = true;
+    for t in &p.tokens[p.at..] {
+        match &t.tok {
+            Tok::Eof | Tok::RBrace | Tok::LBrace => break,
+            Tok::Ident(n) if start && n == "end" => break,
+            Tok::Ident(n) if start && matches!(n.as_str(), "if" | "while") => return true,
+            _ => start = t.tok == Tok::Semi,
+        }
+    }
+    false
+}
+
+struct ReturnProof<'a> {
+    result: &'a Refined,
+    params: &'a [Refined],
+    checks: &'a [Contract],
+}
+
 pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
     let mut aliases = Aliases::new();
     while p.word("type") {
@@ -366,11 +388,14 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
             }else{return Err(p.err("E_SYNTAX","expected callable body opener"));};
         let mut body = Vec::new();
         let mut slots = Vec::new();
-        if p.strict {
-            if !checks.is_empty(){return Err(p.err("E_VERIFY_UNSUPPORTED","strict ensures with control flow require separate proof"));}
+        let strict_entry = p.strict;
+        if strict_entry || ((!aliases.is_empty() || p.scalar_contract_profile) && needs_flow(p)) {
+            p.strict = true;
+            let proof = ReturnProof { result: &result, params: &params, checks: &checks };
             let mut mutable = Aliases::new();
-            let (stmts, returns) = strict_block(p, &aliases, &signatures, &result,
-                &mut locals, &mut mutable, &mut slots, params.len(), 0, &mut Vec::new(), end_delimited)?;
+            let (stmts, returns) = strict_block(p, &aliases, &signatures, &proof,
+                &mut locals, &mut mutable, &mut slots, 0, &mut Vec::new(), end_delimited)?;
+            p.strict = strict_entry;
             if !returns { return Err(p.err("E_VERIFY_RETURN", "not every path returns")); }
             body = stmts;
         } else {
@@ -425,9 +450,8 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
     }
 }
 
- // Closed strict CFG: while uses declared scalar invariants; no aliases,
-// suspension, shadowing, break/continue or external calls.
- // Each local has a stable physical slot; mutable assignments replace its fact.
+// Loop headers use declared scalar invariants. Each local has a stable
+// slot. Assignments replace its fact and breaks bypass the false guard.
 fn loop_writes(p: &Parser<'_>) -> R<std::collections::BTreeSet<String>> {
     let mut writes = std::collections::BTreeSet::new();
     let mut braces = 0usize;
@@ -461,8 +485,9 @@ fn strict_backedge(p: &Parser<'_>, facts: &Locals, declared: &Aliases) -> R<()> 
 // Keep proof state, mutable locals and loop-exit authority explicit at recursion sites.
 #[allow(clippy::too_many_arguments)]
 fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
-    result: &Refined, locals: &mut Locals, mutable: &mut Aliases,
-    slots: &mut Vec<Type>, param_count: usize, depth: usize, loops: &mut Vec<StrictLoopExit>, end_delimited: bool) -> R<(Vec<TStmt>, bool)> {
+    proof: &ReturnProof<'_>, locals: &mut Locals, mutable: &mut Aliases,
+    slots: &mut Vec<Type>, depth: usize, loops: &mut Vec<StrictLoopExit>, end_delimited: bool) -> R<(Vec<TStmt>, bool)> {
+    let param_count = proof.params.len();
     if depth > 16 { return Err(p.err("E_UNIT_LIMIT", "strict block depth")); }
     let mut body = Vec::new();
     let mut returned = false;
@@ -477,7 +502,21 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
         let pos = p.token().pos;
         if p.word("return") {
             let v = expr(p, aliases, locals, funcs, 0, 0)?;
-            boundary(result, &v, pos, "E_REFINEMENT_RETURN")?;
+            boundary(proof.result, &v, pos, "E_REFINEMENT_RETURN")?;
+            // The straight-line proof can follow immutable initializers.
+            // Under control flow an earlier assignment need not dominate
+            // this return. Use only current facts and immutable parameters.
+            if !proof.checks.is_empty() {
+                // Parameters occupy the first slots and cannot be rebound.
+                // Narrow a private snapshot, never the caller's preconditions.
+                let mut params = proof.params.to_vec();
+                for (slot, fact) in locals.values() {
+                    if let Some(param) = params.get_mut(*slot as usize) {
+                        param.range = fact.range;
+                    }
+                }
+                prove_contracts(p, proof.checks, &v, &params, &[], funcs)?;
+            }
             p.expect(Tok::Semi)?;
             body.push(TStmt::Return(Some(v.ir)));
             returned = true;
@@ -522,8 +561,8 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
             let (cond, mut yes, no) = strict_condition(p, aliases, &header, funcs)?;
             p.expect(Tok::LBrace)?;
             loops.push(StrictLoopExit { header, declared: mutable.clone(), breaks: None });
-            let (loop_body, terminated) = strict_block(p, aliases, funcs, result,
-                &mut yes, &mut mutable.clone(), slots, param_count, depth+1, loops, false)?;
+            let (loop_body, terminated) = strict_block(p, aliases, funcs, proof,
+                &mut yes, &mut mutable.clone(), slots, depth+1, loops, false)?;
             let frame=loops.pop().expect("nearest loop context");
             if !terminated { strict_backedge(p,&yes,&frame.declared)?; }
             // A break bypasses the false header guard. Merge only projected
@@ -535,12 +574,12 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
             p.expect(Tok::LBrace)?;
             let mut yes = yes;
             let mut no = no;
-            let (a, ar) = strict_block(p, aliases, funcs, result, &mut yes,
-                &mut mutable.clone(), slots, param_count, depth+1, loops, false)?;
+            let (a, ar) = strict_block(p, aliases, funcs, proof, &mut yes,
+                &mut mutable.clone(), slots, depth+1, loops, false)?;
             let (b, br) = if p.word("else") {
                 p.expect(Tok::LBrace)?;
-                strict_block(p, aliases, funcs, result, &mut no,
-                    &mut mutable.clone(), slots, param_count, depth+1, loops, false)?
+                strict_block(p, aliases, funcs, proof, &mut no,
+                    &mut mutable.clone(), slots, depth+1, loops, false)?
             } else { (Vec::new(), false) };
             // Only incoming bindings survive lexical exit. Returning arms
             // contribute no continuation; otherwise take the interval hull.
@@ -646,6 +685,26 @@ fn restrict(r: Range, op: BinOp, n: i64) -> Range {
     };
     candidate.and_then(|x|r.intersect(x)).unwrap_or(r)
 }
+// Project one comparison edge onto a single scalar interval. This does
+// not retain a relation between slots after either local is reassigned.
+fn project(r: Range, op: BinOp, peer: Range) -> Range {
+    match op {
+        BinOp::Lt | BinOp::Le => restrict(r, op, peer.hi),
+        BinOp::Gt | BinOp::Ge => restrict(r, op, peer.lo),
+        BinOp::Eq => r.intersect(peer).unwrap_or(r),
+        BinOp::Ne if peer.lo == peer.hi => restrict(r, op, peer.lo),
+        _ => r,
+    }
+}
+
+fn swapped(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt, BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt, BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
 fn join_facts(mut a: Locals, b: &Locals) -> Locals {
     for (name, (_, fact)) in &mut a {
         fact.range = fact.range.join(b.get(name).expect("same condition scope").1.range);
@@ -728,16 +787,18 @@ fn strict_predicate(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals,
         _ => return Err(p.err("E_VERIFY_UNSUPPORTED","condition comparison")),
     };
     let mut yes = locals.clone(); let mut no = locals.clone();
-    // Refine only a resolved local compared with a singleton value.
-    // Calls are closed, scalar by value and already safety-checked.
-    // Arithmetic or other RHSs cannot manufacture a refinement.
-    if let TExpr::Local(slot) = &left.ir.e {
-        if right.range.lo == right.range.hi {
-            if let Some((name,(_,fact))) = locals.iter().find(|(name, (s,_))| !name.starts_with("$array:") && s == slot) {
-                yes.get_mut(name).expect("resolved local").1.range = restrict(fact.range,op,right.range.lo);
-                no.get_mut(name).expect("resolved local").1.range = restrict(fact.range,inverse,right.range.lo);
-            }
-        }
+    // Read both bounds from the pre-branch environment. Never infer a
+    // fact about a subexpression, an array metadata slot or a call target.
+    for (operand, peer, on_true, on_false) in [
+        (&left, right.range, op, inverse),
+        (&right, left.range, swapped(op), swapped(inverse)),
+    ] {
+        let TExpr::Local(slot) = &operand.ir.e else { continue; };
+        let Some((name, (_, fact))) = locals.iter().find(|(name, (s, _))|
+            !name.starts_with("$array:") && s == slot && *s != u32::MAX
+        ) else { continue; };
+        yes.get_mut(name).expect("resolved local").1.range = project(fact.range, on_true, peer);
+        no.get_mut(name).expect("resolved local").1.range = project(fact.range, on_false, peer);
     }
     let cond = bool_ir(TExpr::Bin(op,Box::new(left.ir),Box::new(right.ir)));
     Ok((cond,yes,no))
@@ -756,7 +817,7 @@ fn literal(p: &mut Parser<'_>, min: bool) -> R<Checked> {
     }
     if p.token().tok == Tok::Dot && !p.tokens.get(p.at+1).is_some_and(|t| t.tok == Tok::Lt) {
         p.at += 1;
-        if min || value.unit == Unit::scalar() {
+        if value.unit == Unit::scalar() {
             return Err(p.err("E_UNSUPPORTED", "conversion requires ordinary quantity literal"));
         }
         p.expect_word("to_unit")?;
@@ -928,6 +989,40 @@ mod strict_tests {
             assert_eq!(a.proves_binary(*b,BinOp::Div),all);
         }}
     }
+    #[test]
+    fn both_projections_cover_every_comparison_witness() {
+        let mut ranges = Vec::new();
+        for start in [i64::MIN, -3, i64::MAX - 5] {
+            for lo in start..=start+5 {
+                for hi in lo..=start+5 {
+                    for holes in 0..4 {
+                        if let Some(r) = (Range { lo, hi, holes }).normalized() {
+                            if !ranges.contains(&r) { ranges.push(r); }
+                        }
+                    }
+                }
+            }
+        }
+        for &a in &ranges { for &b in &ranges {
+            for op in [BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge, BinOp::Eq, BinOp::Ne] {
+                let l = project(a, op, b);
+                let r = project(b, swapped(op), a);
+                assert!(a.contains(l) && b.contains(r));
+                for x in (a.lo..=a.hi).filter(|&x| a.has(x)) {
+                    for y in (b.lo..=b.hi).filter(|&y| b.has(y)) {
+                        let holds = match op {
+                            BinOp::Lt => x < y, BinOp::Le => x <= y,
+                            BinOp::Gt => x > y, BinOp::Ge => x >= y,
+                            BinOp::Eq => x == y, BinOp::Ne => x != y,
+                            _ => unreachable!(),
+                        };
+                        if holds { assert!(l.has(x) && r.has(y)); }
+                    }
+                }
+            }
+        }}
+    }
+
     #[test]
     fn branch_facts_cover_every_sampled_concrete_successor() {
         let mut samples = vec![i64::MIN, i64::MIN+1, i64::MIN+2];

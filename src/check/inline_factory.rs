@@ -27,7 +27,7 @@ fn collect(e:&Expr,arg:&str,params:&[Param],used:&mut BTreeSet<String>,depth:usi
         ExprKind::Var(n)=>{if !params.iter().any(|p|p.name==*n){return None;}used.insert(n.clone());},
         ExprKind::Unary(_,x)=>collect(x,arg,params,used,depth+1)?,
         ExprKind::Binary(_,a,b)=>{collect(a,arg,params,used,depth+1)?;collect(b,arg,params,used,depth+1)?;},
-        ExprKind::Ternary(c,a,b)=>{collect(c,arg,params,used,depth+1)?;collect(a,arg,params,used,depth+1)?;collect(b,arg,params,used,depth+1)?;},
+        ExprKind::Ternary(c,a,b) | ExprKind::LogicalJoin(c,a,b)=>{collect(c,arg,params,used,depth+1)?;collect(a,arg,params,used,depth+1)?;collect(b,arg,params,used,depth+1)?;},
         _=>return None,
     }
     Some(())
@@ -71,7 +71,7 @@ pub(super) fn inline_scalar_returns(source: &Program) -> Option<Program> {
             ExprKind::Int(_) | ExprKind::Bool(_) => true,
             ExprKind::Unary(_, a) => closed(a, depth + 1),
             ExprKind::Binary(_, a, b) => closed(a, depth + 1) && closed(b, depth + 1),
-            ExprKind::Ternary(c,a,b) => closed(c, depth + 1) && closed(a, depth + 1) && closed(b, depth + 1),
+            ExprKind::Ternary(c,a,b) | ExprKind::LogicalJoin(c,a,b) => closed(c, depth + 1) && closed(a, depth + 1) && closed(b, depth + 1),
             _ => false,
         }
     }
@@ -85,6 +85,8 @@ pub(super) fn inline_scalar_returns(source: &Program) -> Option<Program> {
             ExprKind::Binary(op,a,b) => ExprKind::Binary(*op,
                 Box::new(rewrite(a,env,helper,depth+1)?),Box::new(rewrite(b,env,helper,depth+1)?)),
             ExprKind::Ternary(c,a,b) => ExprKind::Ternary(Box::new(rewrite(c,env,helper,depth+1)?),
+                Box::new(rewrite(a,env,helper,depth+1)?),Box::new(rewrite(b,env,helper,depth+1)?)),
+            ExprKind::LogicalJoin(c,a,b) => ExprKind::LogicalJoin(Box::new(rewrite(c,env,helper,depth+1)?),
                 Box::new(rewrite(a,env,helper,depth+1)?),Box::new(rewrite(b,env,helper,depth+1)?)),
             ExprKind::Call(name,args) => {
                 let captures = env.get(name)?;

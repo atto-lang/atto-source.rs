@@ -21,7 +21,19 @@ fn choose(c: Expr, a: Expr, b: Expr, pos: Pos) -> Expr {
     expr(ExprKind::Ternary(Box::new(c), Box::new(a), Box::new(b)), pos)
 }
 fn slot(i: usize, pos: Pos) -> Expr {
-    expr(ExprKind::Member(Box::new(expr(ExprKind::SelfRef, pos)), format!("v{i}")), pos)
+    var(&format!("snapshot{i}"), pos)
+}
+
+// Read bounded, initialized scalar fields once at query entry. Generated
+// ternaries then inspect only locals, using the ordinary source purity rules.
+fn query_body(indices: impl Iterator<Item = usize>, value: Expr, pos: Pos) -> Vec<Stmt> {
+    let mut body: Vec<_> = indices.map(|i| Stmt::Bind {
+        kind: BindKind::Val, name: format!("snapshot{i}"), ty: Some(Type::Int),
+        init: expr(ExprKind::Member(Box::new(expr(ExprKind::SelfRef, pos)), format!("v{i}")), pos),
+        pos,
+    }).collect();
+    body.push(Stmt::Return(Some(value), pos));
+    body
 }
 fn param(n: String, pos: Pos) -> Param {
     Param { name: n, pos, ty: Type::Int, mutable: false, omittable: false,
@@ -37,7 +49,7 @@ fn scalar(e: &Expr, locals: &BTreeSet<String>, owner: Option<&str>, queried: &mu
         ExprKind::Unary(_, a) => scalar(a, locals, owner, queried),
         ExprKind::Binary(_, a, b) => scalar(a, locals, owner, queried)
             && scalar(b, locals, owner, queried),
-        ExprKind::Ternary(c, a, b) => scalar(c, locals, owner, queried)
+        ExprKind::Ternary(c, a, b) | ExprKind::LogicalJoin(c, a, b) => scalar(c, locals, owner, queried)
             && scalar(a, locals, owner, queried) && scalar(b, locals, owner, queried),
         ExprKind::MethodCall(base, name, args)
             if matches!(&base.kind, ExprKind::Var(n) if Some(n.as_str()) == owner) =>
@@ -84,10 +96,10 @@ fn storage(n: usize, pos: Pos) -> ClassDecl {
         fields, ctor: Some(Constructor { pos, params, body }),
         methods: vec![
             Method { override_member: false, name: "len".into(), pos, public: true, is_static: false,
-                params: vec![], ret: Type::Int, body: vec![Stmt::Return(Some(count), pos)] },
+                params: vec![], ret: Type::Int, body: query_body(0..n, count, pos) },
             Method { override_member: false, name: "contains".into(), pos, public: true, is_static: false,
                 params: vec![param("needle".into(), pos)], ret: Type::Bool,
-                body: vec![Stmt::Return(Some(contains), pos)] },
+                body: query_body(0..n, contains, pos) },
         ] }
 }
 
@@ -170,7 +182,7 @@ fn map_scalar(e: &Expr, locals: &BTreeSet<String>, owners: &BTreeSet<String>, qu
         ExprKind::Unary(_, a) => map_scalar(a, locals, owners, queried),
         ExprKind::Binary(_, a, b) => map_scalar(a, locals, owners, queried)
             && map_scalar(b, locals, owners, queried),
-        ExprKind::Ternary(c, a, b) => map_scalar(c, locals, owners, queried)
+        ExprKind::Ternary(c, a, b) | ExprKind::LogicalJoin(c, a, b) => map_scalar(c, locals, owners, queried)
             && map_scalar(a, locals, owners, queried) && map_scalar(b, locals, owners, queried),
         ExprKind::MethodCall(base, name, args)
             if matches!(&base.kind, ExprKind::Var(n) if owners.contains(n)) =>
@@ -203,10 +215,10 @@ fn map_storage(n: usize, pos: Pos) -> ClassDecl {
             params: vec![], ret: Type::Int, body: vec![Stmt::Return(Some(int(n as u64, pos)), pos)] },
         Method { override_member: false, name: "contains_key".into(), pos, public: true, is_static: false,
             params: vec![param("needle".into(), pos)], ret: Type::Bool,
-            body: vec![Stmt::Return(Some(contains), pos)] },
+            body: query_body((0..2*n).step_by(2), contains, pos) },
         Method { override_member: false, name: "get_or".into(), pos, public: true, is_static: false,
             params: vec![param("needle".into(), pos), param("fallback".into(), pos)], ret: Type::Int,
-            body: vec![Stmt::Return(Some(lookup), pos)] },
+            body: query_body(0..2*n, lookup, pos) },
     ];
     c
 }
@@ -254,7 +266,7 @@ pub(crate) fn lower_map(p: &mut Program) {
                 let Some(flat) = map_args(args, &locals) else { return; };
                 factory = Some((index, flat, *pos));
                 owners.insert(name.clone());
-                if *kind == BindKind::Let { mutable_owners.insert(name.clone()); }
+                if crate::check::local_owner_writable(*kind) { mutable_owners.insert(name.clone()); }
                 continue;
             }
         }
@@ -278,7 +290,7 @@ pub(crate) fn lower_map(p: &mut Program) {
             if *kind != BindKind::Const && ty.is_none() && owners.len() < MAX_MAP_OWNERS
                 && matches!(&source.kind, ExprKind::Var(n) if owners.contains(n)) {
                 owners.insert(name.clone());
-                if *kind == BindKind::Let { mutable_owners.insert(name.clone()); }
+                if crate::check::local_owner_writable(*kind) { mutable_owners.insert(name.clone()); }
                 continue;
             }
         }
@@ -374,23 +386,23 @@ mod map_copy_guest_tests {
     #[test]
     fn map_copy_guest_existing_key_mutation_isolated() {
         for op in ["copy!","copy!!"] {
-            execute(&format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,20),Entry.of(2,7)); let c={op} m; c.insert(1,22); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
-            execute(&format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,20)); let c={op} m; m.insert(1,9); c.insert(1,33); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
+            execute(&format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(1,20),Entry.of(2,7)); let mut c={op} m; c.insert(1,22); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
+            execute(&format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(1,20)); let mut c={op} m; m.insert(1,9); c.insert(1,33); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
         }
-        execute("pub fnc main(): int { let m=Map.of(Entry.of(-1,10)); let a=copy! m; let b=copy!! a; a.insert(-1,12); b.insert(-1,20); return m.get_or(-1,0)+a.get_or(-1,0)+b.get_or(-1,0); }",42);
+        execute("pub fnc main(): int { let mut m=Map.of(Entry.of(-1,10)); let mut a=copy! m; let mut b=copy!! a; a.insert(-1,12); b.insert(-1,20); return m.get_or(-1,0)+a.get_or(-1,0)+b.get_or(-1,0); }",42);
     }
     #[test]
     fn map_copy_guest_mutation_fail_closed() {
         for body in [
             "val c=copy! m; c.insert(1,22); return c.get_or(1,0);",
-            "let c=copy! m; c.insert(2,22); return c.get_or(1,0);",
-            "let c=copy! m; val k=1; c.insert(k,22); return c.get_or(1,0);",
-            "let c=copy! m; c.v1=22; return c.get_or(1,0);",
-            "let c=copy! m; val old=c.insert(1,22); return old;",
-            "let c=copy! m; c.remove(1); return c.get_or(1,0);",
-            "let c=copy! m; c.insert(1,true); return c.get_or(1,0);",
+            "let mut c=copy! m; c.insert(2,22); return c.get_or(1,0);",
+            "let mut c=copy! m; val k=1; c.insert(k,22); return c.get_or(1,0);",
+            "let mut c=copy! m; c.v1=22; return c.get_or(1,0);",
+            "let mut c=copy! m; val old=c.insert(1,22); return old;",
+            "let mut c=copy! m; c.remove(1); return c.get_or(1,0);",
+            "let mut c=copy! m; c.insert(1,true); return c.get_or(1,0);",
         ] {
-            let src=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,42)); {body} }}");
+            let src=format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(1,42)); {body} }}");
             assert!(compile(&src).is_err(),"unexpected mutation admission: {src}");
         }
     }
@@ -405,7 +417,7 @@ mod map_copy_guest_tests {
                     let found=if let Some(pair)=copied.iter_mut().find(|p|p.0==k){pair.1=v;true}else{false};
                     let second=if let Some(pair)=copied.iter_mut().find(|p|p.0==k){pair.1=v+1;true}else{false};
                     let expected=1000*(found as i64)+100*(second as i64)+copied[0].1*3+copied[1].1*5+original[0].1*7+original[1].1*11;
-                    let source=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(-7,11),Entry.of(7,23)); let c={op} m; val k={k}; val v={v}; val a=c.update_existing(k,v); val b=c.update_existing(k,v+1); return (a ? 1000 : 0)+(b ? 100 : 0)+c.get_or(-7,0)*3+c.get_or(7,0)*5+m.get_or(-7,0)*7+m.get_or(7,0)*11; }}");
+                    let source=format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(-7,11),Entry.of(7,23)); let mut c={op} m; val k={k}; val v={v}; val a=c.update_existing(k,v); val b=c.update_existing(k,v+1); return (a ? 1000 : 0)+(b ? 100 : 0)+c.get_or(-7,0)*3+c.get_or(7,0)*5+m.get_or(-7,0)*7+m.get_or(7,0)*11; }}");
                     execute(&source,expected);
                 }
             }
@@ -415,13 +427,13 @@ mod map_copy_guest_tests {
     fn map_copy_guest_update_existing_denies_invalid_authority_and_types() {
         for body in [
             "val c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);",
-            "let c=copy! m; val ok=c.update_existing(true,9); return c.get_or(1,0);",
-            "let c=copy! m; val ok=c.update_existing(1,false); return c.get_or(1,0);",
-            "let c=copy! m; val ok=c.update_existing(1); return c.get_or(1,0);",
-            "let c=copy! m; c.update_existing(1,9); return c.get_or(1,0);",
-            "let c=copy! m; const ok=c.update_existing(1,9); return c.get_or(1,0);",
+            "let mut c=copy! m; val ok=c.update_existing(true,9); return c.get_or(1,0);",
+            "let mut c=copy! m; val ok=c.update_existing(1,false); return c.get_or(1,0);",
+            "let mut c=copy! m; val ok=c.update_existing(1); return c.get_or(1,0);",
+            "let mut c=copy! m; c.update_existing(1,9); return c.get_or(1,0);",
+            "let mut c=copy! m; const ok=c.update_existing(1,9); return c.get_or(1,0);",
         ] {
-            let src=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,42)); {body} }}");
+            let src=format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(1,42)); {body} }}");
             assert!(compile(&src).is_err(),"unexpected admission: {src}");
         }
     }
@@ -449,4 +461,27 @@ mod map_copy_guest_tests {
             assert!(compile(&source).is_err(),"unexpected admission: {source}");
         }
     }
+}
+
+// Only the closed single-main lowering can mint this witness. A source
+// class with the same name never grants access to the query whitelist.
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratedQueries(&'static str);
+
+impl GeneratedQueries {
+    pub(crate) fn admits(self, class: &str, method: &str) -> bool {
+        class == self.0 && match self.0 {
+            CLASS => matches!(method, "contains" | "len"),
+            MAP_CLASS => matches!(method, "contains_key" | "len" | "get_or"),
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn lower_queries(p: &mut Program) -> Option<GeneratedQueries> {
+    if !p.classes.is_empty() { return None; }
+    lower(p);
+    if !p.classes.is_empty() { return Some(GeneratedQueries(CLASS)); }
+    lower_map(p);
+    (!p.classes.is_empty()).then_some(GeneratedQueries(MAP_CLASS))
 }

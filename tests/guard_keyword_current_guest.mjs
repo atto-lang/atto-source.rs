@@ -9,7 +9,7 @@ const good=[
   'pub fnc main():int{guard true else return 1; end return 42;}',
   'pub fnc main():int{guard false else return 42; end return 1;}',
   'pub fnc main():int{if true then guard true {return 1;} else return 2; fi return 42;}',
-  'fnc fault(int n):bool{return n+1>0;}pub fnc main():int{guard false,fault(9223372036854775807) else return 42; end return 1;}'
+  'pure fnc fault(int n):bool{return n+1>0;}pub fnc main():int{guard false,fault(9223372036854775807) else return 42; end return 1;}'
 ];
 const bad=[
   'pub fnc main():int{guard false else val x=1; end return 42;}',

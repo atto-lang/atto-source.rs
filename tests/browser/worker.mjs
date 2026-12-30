@@ -119,9 +119,8 @@ export function validateGuestImportABI(bytes, module = null) {
 
 self.onmessage=async ({data})=>{
   try{
-    const bytes=await (await fetch('/atto_compiler.wasm')).arrayBuffer();
-    if(!WebAssembly.validate(bytes))throw new Error('invalid compiler wasm');
-    const compiler=new WebAssembly.Module(bytes);
+    const compiler=data.compiler;
+    if(!(compiler instanceof WebAssembly.Module))throw new Error('missing compiler module');
     if(WebAssembly.Module.imports(compiler).length)throw new Error('unexpected compiler imports');
     const api=new WebAssembly.Instance(compiler,{}).exports;
     const encoded=new TextEncoder().encode(data.source);

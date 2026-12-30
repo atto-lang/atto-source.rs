@@ -24,3 +24,6 @@ path = "src/bin/atto_telemetry_ids.rs"
 [[bin]]
 name = "ci_verify"
 path = "src/bin/ci_verify.rs"
+
+[features]
+native-session-v1 = []

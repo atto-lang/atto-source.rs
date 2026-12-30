@@ -124,7 +124,8 @@ pub struct AttachedStateField {
     pub pos: Pos,
 }
 
-struct Cursor<'a> { toks: &'a [Token], i: usize }
+use crate::parser::LanguageVersion;
+struct Cursor<'a> { version: LanguageVersion, toks: &'a [Token], i: usize }
 impl Cursor<'_> {
     fn tok(&self) -> &Tok { &self.toks[self.i.min(self.toks.len()-1)].tok }
     fn pos(&self) -> Pos { self.toks[self.i.min(self.toks.len()-1)].pos }
@@ -316,6 +317,13 @@ impl Cursor<'_> {
         if !arrow_type {
             return Err(self.err("E_SYNTAX", "expected '{' or begin/end for a method body"));
         }
+        if *self.tok() != Tok::ColonColon {
+            match Parser::target_arrow_end(self.toks, self.i, self.version) {
+                Ok(end) => { self.i = end; return Ok(()); }
+                Err(e) if self.version == LanguageVersion::Explicit => return Err(e),
+                Err(_) => {} // Preserve legacy syntax-only targets outside the executable subset.
+            }
+        }
         if self.take(&Tok::ColonColon) && *self.tok() == Tok::LBrace {
             return Err(self.err("E_SYNTAX", "'::' requires a comma/end body, not '{'"));
         }
@@ -428,7 +436,7 @@ impl Cursor<'_> {
     /// Use production parsing for one declaration; unlike a token-only scan,
     /// it consumes inner Erlang-style method 'end' without closing the class.
     fn definition(&mut self, start: usize) -> R<ActorDecl> {
-        let (decl, end) = Parser::parse_target_actor_at(self.toks, start)?;
+        let (decl, end) = Parser::parse_target_actor_at_versioned(self.toks, start, self.version)?;
         self.i = end;
         Ok(decl)
     }
@@ -543,7 +551,7 @@ impl Cursor<'_> {
     }
 
     fn class_definition(&mut self, start: usize) -> R<ClassDecl> {
-        let (decl, end) = Parser::parse_target_class_at(self.toks, start)?;
+        let (decl, end) = Parser::parse_target_class_at_versioned(self.toks, start, self.version)?;
         self.i = end;
         Ok(decl)
     }
@@ -590,14 +598,19 @@ pub fn parse_target_declarations(toks: &[Token]) -> R<TargetHeaders> {
 pub fn parse_target_declarations_with_path(toks: &[Token], logical_path: Option<&std::path::Path>)
     -> R<TargetHeaders> {
     let normalized = crate::namespace::normalize(toks, logical_path)?;
-    parse_target_declarations_normalized(&normalized, false)
+    parse_target_declarations_normalized(&normalized, false, LanguageVersion::Legacy)
 }
 
-fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHeaders> {
+pub fn parse_target_declarations_versioned(toks: &[Token], version: LanguageVersion) -> R<TargetHeaders> {
+    let normalized = crate::namespace::normalize(toks, None)?;
+    parse_target_declarations_normalized(&normalized, false, version)
+}
+
+fn parse_target_declarations_normalized(toks: &[Token], v2: bool, version: LanguageVersion) -> R<TargetHeaders> {
     if toks.is_empty() {
         return Err(Diagnostic::new(Pos::default(), "E_EOF", "empty token stream"));
     }
-    let mut c = Cursor { toks, i: 0 };
+    let mut c = Cursor { toks, i: 0, version };
     let mut out = TargetHeaders::default();
     let mut spans: Vec<(usize, usize, usize)> = Vec::new();
     let mut function_names: Vec<String> = Vec::new();
@@ -1574,7 +1587,7 @@ pub(crate) fn complete_file_classes_v2(toks: &[Token]) -> R<Option<Vec<Token>>> 
         (Tok::Ident(a), Tok::Ident(b)) if a == "declare" && (b == "class" || b == "pub"))) {
         return Ok(None);
     }
-    let mut headers = parse_target_declarations_normalized(toks, true)?;
+    let mut headers = parse_target_declarations_normalized(toks, true, LanguageVersion::Legacy)?;
     let pos = toks.first().map_or(Pos::default(), |t| t.pos);
     if headers.class_forwards.is_empty() || headers.namespace.is_some() ||
         !headers.imports.is_empty() || !headers.mixed_imports.is_empty() ||

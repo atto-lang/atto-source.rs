@@ -7,10 +7,12 @@ use std::collections::VecDeque;
 pub enum Policy {
     Affine,
     Linear,
+    // Dormant until the edge that creates the obligation is taken.
+    LinearOnAcquire,
 }
 
 // The analysis covers the full event vocabulary; the current owned-unwind
-// lowering only emits Consume and Exit nodes.
+// lowering emits Acquire, Consume and Exit nodes.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
@@ -51,7 +53,9 @@ pub fn check(policy: &[Policy], nodes: &[Node]) -> Result<(), &'static str> {
         }
     }
     let mut incoming = vec![vec![0u8; policy.len()]; nodes.len()];
-    incoming[0].fill(LIVE);
+    for (bits, kind) in incoming[0].iter_mut().zip(policy) {
+        *bits = if *kind == Policy::LinearOnAcquire { GONE } else { LIVE };
+    }
     let mut work = VecDeque::from([0usize]);
     let mut queued = vec![false; nodes.len()];
     queued[0] = true;
@@ -65,7 +69,7 @@ pub fn check(policy: &[Policy], nodes: &[Node]) -> Result<(), &'static str> {
                     if bits & LOAN != 0 {
                         return Err("E_RESOURCE_LOAN");
                     }
-                    if kind == Policy::Linear && bits & LIVE != 0 {
+                    if kind != Policy::Affine && bits & LIVE != 0 {
                         return Err("E_LINEAR_EXIT");
                     }
                 }
@@ -90,7 +94,7 @@ pub fn check(policy: &[Policy], nodes: &[Node]) -> Result<(), &'static str> {
                 if state[i] != LIVE {
                     return Err("E_MOVED");
                 }
-                if matches!(node.event, Event::Drop(_)) && policy[i] == Policy::Linear {
+                if matches!(node.event, Event::Drop(_)) && policy[i] != Policy::Affine {
                     return Err("E_LINEAR_DROP");
                 }
                 state[i] = if matches!(node.event, Event::Borrow(_)) { LOAN } else { GONE };
@@ -126,6 +130,21 @@ mod tests {
         let graph = [n(Consume(0), &[1, 2]), n(Consume(1), &[2]), n(Exit, &[])];
         assert_eq!(check(&[Linear, Affine], &graph), Ok(()));
         assert_eq!(check(&[Linear, Linear], &graph), Err("E_LINEAR_EXIT"));
+    }
+
+    #[test]
+    fn conditional_obligation_cannot_escape_after_activation() {
+        let mut graph = [n(Pass, &[1, 3]), n(Acquire(0), &[2]), n(Consume(0), &[3]), n(Exit, &[])];
+        assert_eq!(check(&[LinearOnAcquire], &graph), Ok(()));
+        graph[2].event = Pass;
+        assert_eq!(check(&[LinearOnAcquire], &graph), Err("E_LINEAR_EXIT"));
+        graph[2].event = Drop(0);
+        assert_eq!(check(&[LinearOnAcquire], &graph), Err("E_LINEAR_DROP"));
+        graph[2].event = Acquire(0);
+        assert_eq!(check(&[LinearOnAcquire], &graph), Err("E_RESOURCE_OVERWRITE"));
+        graph[2].event = Consume(0);
+        graph[0].edges = vec![1, 2];
+        assert_eq!(check(&[LinearOnAcquire], &graph), Err("E_MOVED"));
     }
 
     #[test]

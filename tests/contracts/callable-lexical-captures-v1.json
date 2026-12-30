@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "const",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{const n=8;const f=sub::partial $,n;return f(50);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "typed-val",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val int n=8;const f=sub::partial $,n;return f(50);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "param",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc use_arg(int x,int y):int{const f=sub::partial $,y;return f(x);}pub fnc main():int{return use_arg(50,8);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "curry",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val x=50;val y=8;const f=sub::curry $,$;const g=f(x);return g(y);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "bool",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc choose(bool b,int a):int{if b{return a;}return 0;}fnc test_flag(bool flag):int{const f=choose::partial flag,$;return f(42);}pub fnc main():int{return test_flag(true);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "float",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc choose(float v,int a):int{if v==1.5{return a;}return 0;}fnc test_float(float v):int{const f=choose::partial v,$;return f(42);}pub fnc main():int{return test_float(1.5);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "order",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc mark(int a):int{stdio.println(a);return a;}pub fnc main():int{val n=mark(3);val m=n+1;const f=sub::partial $,mark(m);const g=f::and_then f;return g(mark(50));}",
+      "expectedReturn": 42,
+      "stdout": "3\n4\n50\n"
+    },
+    {
+      "id": "bound",
+      "source": "fnc sub(int a,int b):int{return a-b;}define class Counter as pub mut int count=0;constructor(int start){self.count=start;}pub mtd pair(int x,int y):int{return self.count+x+y;}end pub fnc main():int{val n=1;val c=new Counter(40);const f=c.pair::ref;const g=f::partial n,$;return g(n);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "arith",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{const n=6;const f=sub::partial $,n+2;return f(50);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "metadata",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,n;return f::arity!;}",
+      "expectedReturn": 1,
+      "stdout": ""
+    },
+    {
+      "id": "unknown",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{const f=sub::partial $,missing;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "forward",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{const f=sub::partial $,later;const later=8;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "wrong-kind",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=true;const f=sub::partial $,n;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "duplicate",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=4;val n=8;const f=sub::partial $,n;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "shadow-target",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val sub=8;const f=sub::partial $,sub;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "shadow-plan",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val f=8;const f=sub::partial $,f;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "escape",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,n;return f;}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "mutable",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{let n=8;const f=sub::partial $,n;return f(50);}",
+      "reject": "E_UNSUPPORTED"
+    },
+    {
+      "id": "move",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,take! n;return f(50);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "borrow",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=8;const f=sub::partial $,borrow! n;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "independent-invocations",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc offset_by(int x,int y):int{const f=sub::partial $,y;return f(x);}pub fnc main():int{return offset_by(30,6)+offset_by(21,3);}",
+      "expectedReturn": 42,
+      "stdout": ""
+    },
+    {
+      "id": "invalid-inner-type",
+      "source": "fnc sub(int a,int b):int{return a-b;}pub fnc main():int{val n=true;const f=sub::partial $,sub(50,n);return f(50);}",
+      "reject": "E_TYPE"
+    },
+    {
+      "id": "receiver-as-scalar",
+      "source": "fnc sub(int a,int b):int{return a-b;}define class Counter as pub mut int count=0;end pub fnc main():int{val c=new Counter();const f=sub::partial $,c;return f(50);}",
+      "reject": "E_VIRTUAL_CALL"
+    },
+    {
+      "id": "param-shadow",
+      "source": "fnc sub(int a,int b):int{return a-b;}fnc shadow(int y):int{const y=4;const f=sub::partial $,y;return f(50);}pub fnc main():int{return shadow(8);}",
+      "reject": "E_VIRTUAL_CALL"
+    }
+  ]
+}

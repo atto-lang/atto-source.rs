@@ -113,6 +113,13 @@ impl<const N: usize, const R: usize> Gate<N, R> {
         e.next_receive = id;
         Ok(Some(ReceiveLease { permit: p.clone(), id }))
     }
+    /// Checked admission distinguishes capacity pressure from an inactive permit.
+    pub fn try_enter_receive_checked(&mut self, p: &Permit) -> Result<Option<ReceiveLease>, Error> {
+        match self.try_enter_receive(p)? {
+            None if self.may_receive(p) => Err(Error::Full),
+            result => Ok(result),
+        }
+    }
     pub fn finish_receive(&mut self, lease: &ReceiveLease) -> Result<(), Error> {
         let e = self.entry_mut(&lease.permit)?;
         let slot = e.receives.iter_mut().find(|s| **s == Some(lease.id)).ok_or(Error::Stale)?;
@@ -131,5 +138,33 @@ impl<const N: usize, const R: usize> Gate<N, R> {
         self.entries[p.slot] = None;
         for i in 0..4 { self.used[i] -= charge.0[i]; }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod checked_admission {
+    use super::*;
+
+    #[test]
+    fn full_closed_and_stale_are_distinct() {
+        let cost = Charge::new(1, 2, 3, 4).unwrap();
+        let mut g = Gate::<1, 2>::new(cost);
+        let p = g.reserve_with_receive_limit(cost, 1).unwrap();
+        assert!(g.try_enter_receive_checked(&p).unwrap().is_none());
+        let init = g.begin_init(&p).unwrap();
+        assert!(g.complete_init(&init, true).unwrap());
+        let a = g.try_enter_receive_checked(&p).unwrap().unwrap();
+        assert!(g.try_enter_receive(&p).unwrap().is_none());
+        assert_eq!(g.try_enter_receive_checked(&p).unwrap_err(), Error::Full);
+        g.finish_receive(&a).unwrap();
+        let b = g.try_enter_receive_checked(&p).unwrap().unwrap();
+        assert_eq!(g.finish_receive(&a), Err(Error::Stale));
+        g.retire(&p).unwrap();
+        assert!(g.try_enter_receive_checked(&p).unwrap().is_none());
+        assert_eq!(g.release_after_quiescence(&p), Err(Error::InFlight));
+        g.finish_receive(&b).unwrap();
+        g.release_after_quiescence(&p).unwrap();
+        assert_eq!(g.try_enter_receive_checked(&p).unwrap_err(), Error::Stale);
+        assert_eq!(g.usage(), [0; 4]);
     }
 }

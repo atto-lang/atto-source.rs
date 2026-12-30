@@ -1,0 +1,9 @@
+define actor Offset as
+    suspends receive(ActorMail<int> mail): void {
+        await time.sleep(3ms);
+        await time.sleep(1ms);
+        await time.sleep(3ms);
+        self.send(mail.value + 7);
+        return;
+    }
+end

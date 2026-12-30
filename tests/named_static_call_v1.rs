@@ -41,11 +41,13 @@ fn shadowing_and_noncallables_do_not_fall_back_to_global_function() {
               "return combine.call true,2;"] {
         assert!(compile(&body(t)).is_err(), "{t}");
     }
-    let nominal = "define class Calculator as int bias: 1; end pub mtd (self: Calculator) call(int n) -> int :: self.bias+n end pub fnc main():int { val c = new Calculator(); return c.call(41); }";
-    // Bare receiver syntax must resolve the same method as the parenthesized form.
-    let expected = compile(nominal).unwrap();
-    assert_eq!(compile(&nominal.replace("c.call(41)", "c.call 41")).unwrap(), expected);
-    assert!(compile(&nominal.replace("c.call(41)", "c.call true")).is_err());
+    let nominal = "fnc c(int a,int b):int{return a+b;} define class Calculator as int bias: 1; end pub mtd (self: Calculator) call(int n) -> int :: self.bias+n end pub fnc main():int { val c = new Calculator(); return c.call(41); }";
+    // A declared method named call follows ordinary receiver resolution.
+    let direct = compile(nominal).unwrap();
+    assert_eq!(compile(&nominal.replace("c.call(41)", "c.call 41")).unwrap(), direct);
+    for invalid in ["c.call true", "c.call 41,1", "c.call 41,"] {
+        assert!(compile(&nominal.replace("c.call(41)", invalid)).is_err(), "{invalid}");
+    }
 }
 
 #[test]

@@ -19,14 +19,15 @@ fnc choose(bool b,int x):int{if b {return x;}return 0;}
 const receiver='val c=new Counter(40);';
 const bound=receiver+'const f=c.add::ref;';
 let count=0;
-async function check(body,want=42,extra=''){
+async function check(body,want=42,extra='',diagnostic=null){
   const file=join(dir,String(count++)),out=file+'.wasm';
   await writeFile(file+'.atto',base+extra+'pub fnc main():int{'+body+'}');
   const r=spawnSync(process.env.ATTOC,[file+'.atto','-o',out],{encoding:'utf8',timeout:20000});
   assert.ifError(r.error);
   assert.equal(r.signal,null);
   if(want===null){
-    assert.notEqual(r.status,0,body);
+    assert.equal(r.status,1,body);
+    if(diagnostic)assert.match(r.stderr,diagnostic,body);
     assert.doesNotMatch(r.stderr,/panicked/);
     await assert.rejects(access(out),{code:'ENOENT'});
     return;
@@ -45,6 +46,26 @@ async function check(body,want=42,extra=''){
   return bytes;
 }
 try{
+  // The sign is part of a callable argument, but remains subtraction
+  // when a lexical receiver shadows the function with a numeric field.
+  const homonym='fnc negate(int x):int{return -x;} define class Meter as pub let int call=50; end ';
+  const direct=await check('return negate(-42);',42,homonym);
+  const local='let negate=new Meter();';
+  const arithmetic=await check(local+'return (negate.call)-8;',42,homonym);
+  for(const gap of ['', ' ', '/*gap*/']){
+    assert.deepEqual(await check('return negate.call -'+gap+'42;',42,homonym),direct);
+    assert.deepEqual(await check(local+'return negate.call -'+gap+'8;',42,homonym),arithmetic);
+    await check('return negate.call -'+gap+'42,1;',null,homonym,/E_ARITY/);
+  }
+  for(const invocation of ['f(-2)','f::call -2','f::do -2']){
+    const r='val c=new Counter(44);';
+    assert.deepEqual(await check(r+'const f=c.add::ref;return '+invocation+';'),
+      await check(r+'return c.add(-2);'));
+  }
+  await check(receiver+'const f=c.pair::ref;const g=f::partial $,-2;return g::call 4;');
+  await check(receiver+'const f=c.pair::ref;const g=f::curry $, $;const h=g(-2);return h::do 4;');
+  await check(bound+'return f::call -2,1;',null,'',/E_VIRTUAL_CALL/);
+  await check(bound+'return f::do -2,1;',null,'',/E_VIRTUAL_CALL/);
   assert.deepEqual(await check(bound+'return f::do 2;'),await check(receiver+'return c.add(2);'));
   await check(receiver+'const f=c.read::ref;return f::call!;',40);
   await check(receiver+'const f=c.pair::ref;const g=f::partial $,1;return g(1);');

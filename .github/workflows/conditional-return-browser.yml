@@ -7,6 +7,8 @@ on:
       - 'tests/fixtures/conditional-return-boundaries-v1.json'
       - 'tests/fixtures/conditional-return-selector-corpus*'
       - 'src/**'
+      - 'tests/pure-conditionals.mjs'
+      - 'tests/fixtures/pure-conditionals-scalar-v1.json'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/conditional-return-browser.yml'
@@ -53,6 +55,7 @@ jobs:
           compiler=target/wasm32-unknown-unknown/release/atto_compiler.wasm
           wc -c "$compiler"
           sha256sum "$compiler"
+          node tests/pure-conditionals.mjs target/release/attoc
           node --test tests/fixtures/conditional-return-selector-corpus.test.mjs
           ATTO_SHARED_SELECTOR_CORPUS=1 node --test tests/conditional-return-browser.mjs
           echo 'NON_RELEASE_SEMANTIC_TEST_ONLY; no upload, publication, or change to release size gate'

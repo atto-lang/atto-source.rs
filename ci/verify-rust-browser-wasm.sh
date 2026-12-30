@@ -42,6 +42,7 @@ export ATTO_RUST_WASM_COMPILER="$compiler"
 export ATTO_RUST_NATIVE_CLI="$root/target/release/attoc"
 node --test tests/rust_browser_compiler_e2e.mjs tests/browser_project_v1_wasm.test.mjs
 ATTOC="$ATTO_RUST_NATIVE_CLI" node tests/testing-scalar-browser-compiler.mjs
+node --test tests/browser-compiler-loader.test.mjs
 node tests/browser-e2e.mjs
 node tests/explicit-scalar-set-guest.mjs
 actual_bytes="$(wc -c < "$compiler")"

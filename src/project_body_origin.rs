@@ -50,6 +50,7 @@ fn expr(a: &Expr, b: &Expr, sites: &mut Vec<Pos>, fuel: &mut usize, depth: usize
             op == oq && expr(a, b, sites, fuel,depth+1,calls),
         (ExprKind::Binary(op, a, b), ExprKind::Binary(oq, c, d)) =>
             op == oq && expr(a, c, sites, fuel,depth+1,calls) && expr(b, d, sites, fuel,depth+1,calls),
+        (ExprKind::LogicalJoin(a,b,c), ExprKind::LogicalJoin(d,e,f)) |
         (ExprKind::Ternary(a,b,c), ExprKind::Ternary(d,e,f)) =>
             expr(a,d,sites,fuel,depth+1,calls) && expr(b,e,sites,fuel,depth+1,calls) && expr(c,f,sites,fuel,depth+1,calls),
         (ExprKind::Ascribe(a,t,k), ExprKind::Ascribe(b,u,l)) =>

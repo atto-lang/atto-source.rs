@@ -295,7 +295,16 @@ impl Context {
                         op.symbol(), left.name(), right.name()))),
                 }
             }
-            ExprKind::Ternary(cond, yes, no) => {
+            ExprKind::Sequence(steps, tail) => {
+                self.frames.push(Vec::new());
+                let result = self.statements(steps).and_then(|terminal| {
+                    if terminal { return Err(err(e.pos, "E_RETURN", "sequence prefix cannot return")); }
+                    self.expression(tail)
+                });
+                self.frames.pop();
+                result
+            }
+            ExprKind::Ternary(cond, yes, no) | ExprKind::LogicalJoin(cond, yes, no) => {
                 if self.expression(cond)? != Type::Bool {
                     return Err(err(cond.pos, "E_TYPE", "lambda ternary condition must be bool"));
                 }

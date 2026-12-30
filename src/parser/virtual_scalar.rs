@@ -91,7 +91,30 @@ impl Parser {
         if !bang&&*self.peek()==Tok::Bang&&adjacent(&self.toks[self.i-1],&self.toks[self.i],width){
             self.advance();bang=true;width=1;
         }
-        let parens=!marker&&!bang&&self.eat(&Tok::LParen);
+        // A spaced group followed by another argument belongs to the first
+        // operand. Preserve the existing parenthesized whole-list spelling.
+        let grouped_operand = !marker && !bang && *self.peek() == Tok::LParen
+            && !adjacent(&self.toks[self.i-1], self.toks.get(self.i).ok_or_else(||err(pos))?, width)
+            && {
+                let mut depth = 0usize;
+                let mut grouped = false;
+                for (n, token) in self.toks[self.i..].iter().enumerate() {
+                    match token.tok {
+                        Tok::LParen => depth += 1,
+                        Tok::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                grouped = *self.peek_at(n+1) == Tok::Comma;
+                                break;
+                            }
+                        }
+                        Tok::Semi | Tok::Eof => break,
+                        _ => {}
+                    }
+                }
+                grouped
+            };
+        let parens=!marker&&!bang&&!grouped_operand&&self.eat(&Tok::LParen);
         let mut args=Vec::new();
         if *self.peek()==end&&!parens{
             if !bang{return Err(err(pos))}
@@ -141,18 +164,19 @@ impl Plan {
         if self.stages.len()!=1 || self.remaining()!=args.len() { return Err(err(pos)) }
         for (slot,a) in self.stages[0].slots.iter_mut().filter(|x| x.is_none()).zip(args) {
             if var(a).ok()==Some(HOLE) { continue }
-            literal_type(a)?;
             *slot=Some(a.clone());
         }
         Ok(())
     }
-    fn emit(self, mut args: Vec<Expr>, pos: Pos) -> R<Expr> {
+    fn emit(self, mut args: Vec<Expr>, pos: Pos, steps: &mut Vec<Stmt>) -> R<Expr> {
         if self.curried || self.arity()!=args.len() {
             return Err(err(pos))
         }
-        let actual=args.iter().map(literal_type).collect::<R<Vec<_>>>()?;
-        self.signature.check_arguments(&actual,pos)?;
-        for stage in self.stages {
+        // Inputs were checked and snapshotted in source order by lower().
+        // Keep compiler stack use independent of chain length. Each result
+        // is evaluated exactly once and never escapes the owning function.
+        let count = self.stages.len();
+        for (index, stage) in self.stages.into_iter().enumerate() {
             let mut inputs=args.into_iter();
             let slots=stage.slots.into_iter().map(|x| x.or_else(||inputs.next()).ok_or_else(||err(pos)))
                 .collect::<R<Vec<_>>>()?;
@@ -161,9 +185,20 @@ impl Plan {
                 Some(name)=>ExprKind::MethodCall(Box::new(Expr{kind:ExprKind::Var(name),pos}),stage.target,slots),
                 None=>ExprKind::Call(stage.target,slots)
             };
-            args=vec![Expr{kind,pos}];
+            let result = Expr { kind, pos };
+            if index + 1 == count { return Ok(result); }
+            // Keep short chains byte-identical to their direct nested calls.
+            if (index + 1) % 4 != 0 {
+                args = vec![result];
+                continue;
+            }
+            let name = format!("$atto_stage_{index}");
+            steps.push(Stmt::Bind {
+                kind: BindKind::Val, name: name.clone(), ty: None, init: result, pos,
+            });
+            args = vec![Expr { kind: ExprKind::Var(name), pos }];
         }
-        args.pop().ok_or_else(||err(pos))
+        Err(err(pos))
     }
 }
 fn var(e:&Expr)->R<&str>{if let ExprKind::Var(s)=&e.kind{Ok(s)}else{Err(err(e.pos))}}
@@ -183,15 +218,65 @@ fn literal_type(e: &Expr) -> R<Type> {
     }
 }
 
+// A copy environment exists only during lowering. Its names are in scope
+// before any plan, and remain live through the single terminal expression.
+type Copies = BTreeMap<String, Type>;
+fn copy_type(ty: Type) -> bool {
+    matches!(ty, Type::Int | Type::Bool | Type::Float)
+}
+fn operand_type(value: &Expr, signatures: &BTreeMap<String, Option<CallableSignature>>,
+                copies: &Copies) -> R<Type> {
+    match &value.kind {
+        ExprKind::Var(name) => copies.get(name).copied().ok_or_else(||err(value.pos)),
+        ExprKind::Call(name, _) => signatures.get(name).and_then(Option::as_ref)
+            .map(|s|s.result).ok_or_else(||err(value.pos)),
+        ExprKind::Binary(..) | ExprKind::Unary(..) => Ok(Type::Int),
+        _ => literal_type(value),
+    }
+}
+
+// Calls still go through ordinary effect, argument, and ownership checking.
+// Never inline an effectful operand into a reusable stage or metadata query.
+fn snapshot(
+    value: &Expr, expected: Type, signatures: &BTreeMap<String, Option<CallableSignature>>,
+    arities: &BTreeMap<String, Option<usize>>, copies: &Copies, steps: &mut Vec<Stmt>,
+) -> R<Expr> {
+    if let Ok(actual) = literal_type(value) {
+        return if actual == expected { Ok(value.clone()) } else { Err(err(value.pos)) };
+    }
+    // An explicit transfer is a whole operand of a plan, never an
+    // arbitrary subtree. Keep the ownership node on the generated binding:
+    // the ordinary checker must see the move even for an unused plan.
+    // Reuse reads the scalar snapshot, never the original owner.
+    let actual = match &value.kind {
+        ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::Take, false, source) => {
+            let name = var(source)?;
+            copies.get(name).copied().ok_or_else(||err(source.pos))?
+        }
+        _ => {
+            if !safe_argument(value, arities, copies, 0) { return Err(err(value.pos)); }
+            operand_type(value, signatures, copies)?
+        }
+    };
+    if actual != expected { return Err(err(value.pos)); }
+    let name = format!("$atto_capture_{}", steps.len());
+    steps.push(Stmt::Bind {
+        kind: BindKind::Val, name: name.clone(), ty: Some(expected),
+        init: value.clone(), pos: value.pos,
+    });
+    Ok(Expr { kind: ExprKind::Var(name), pos: value.pos })
+}
+
 // Direct invocation through an erased alias can keep checked arithmetic in
-// source order. No lexical reads, removed names or synthetic calls may escape.
-fn closed_argument(e:&Expr, sig:&BTreeMap<String,Option<usize>>, depth:u32)->bool {
+// source order. Only proven scalar reads are admitted.
+fn safe_argument(e:&Expr, sig:&BTreeMap<String,Option<usize>>, copies:&Copies, depth:u32)->bool {
     if depth>MAX_DEPTH { return false }
-    let child=|x:&Expr|closed_argument(x,sig,depth+1);
+    let child=|x:&Expr|safe_argument(x,sig,copies,depth+1);
     match &e.kind {
         ExprKind::Binary(BinOp::Add|BinOp::Sub|BinOp::Mul,a,b)=>child(a)&&child(b),
         ExprKind::Unary(UnOp::Neg,x)=>child(x),
         ExprKind::Call(id,args)=>sig.get(id)==Some(&Some(args.len())) && args.iter().all(child),
+        ExprKind::Var(name)=>copies.contains_key(name),
         _=>literal_type(e).is_ok(),
     }
 }
@@ -309,27 +394,53 @@ pub(super) fn lower(p:&mut Program)->R<()>{
                 e.kind=metadata(op,signature,false);
             }
         }
-        // Keep fresh receiver declarations in their original order. Restrict
-        // the rest of the scope to erased plans and one terminal expression.
-        let prefix=f.body.iter().take_while(|b|matches!(b,Stmt::Bind{kind:BindKind::Val|BindKind::Const,
-            ty:None,init:Expr{kind:ExprKind::New(..),..},..})).count();
+        // Retain initializers in source order. Stop at the first operation
+        // so a later local cannot be read by an earlier capture.
+        let prefix=f.body.iter().take_while(|b|matches!(b,
+            Stmt::Bind{kind:BindKind::Val|BindKind::Const,init,..}
+            if selection(init).is_none() && var(init).ok()!=Some("$library_binding"))).count();
         let Some(Stmt::Bind{init,..})=f.body.get(prefix) else{continue};
-        if prefix>0 && !matches!(selection(init),Some((_,"bound",_))){continue}
         if selection(init).is_none() && var(init).ok()!=Some("$library_binding"){continue}
         let pos=f.pos;
-        if sig.get(&f.name)!=Some(&Some(0))||f.body.len()>65{return Err(err(pos))}
+        if sig.get(&f.name)!=Some(&Some(f.params.len()))||f.body.len()>65{return Err(err(pos))}
         let mut plans=BTreeMap::<String,Plan>::new();
         let arity=|s:&str|sig.get(s).copied().flatten().ok_or_else(||err(pos));
         let Some((Stmt::Return(Some(result),_),bindings))=f.body.split_last() else{return Err(err(pos))};
         let mut seen=std::collections::BTreeSet::new();
         let mut receivers=BTreeMap::new();
-        for b in &bindings[..prefix] {
-            let Stmt::Bind{name,init:Expr{kind:ExprKind::New(id,args),..},..}=b else{return Err(err(pos))};
-            if !seen.insert(name)||sig.contains_key(name)||name=="_"||name=="Fnc"||
-                args.iter().any(|a|literal_type(a).is_err()){return Err(err(pos))}
-            let c=p.classes.iter().find(|c|c.name==*id).ok_or_else(||err(pos))?;
-            receivers.insert(name.as_str(),c);
+        let mut copies = Copies::new();
+        for param in &f.params {
+            let name = &param.name;
+            if !copy_type(param.ty) || !seen.insert(name) || sig.contains_key(name)
+                || name=="_" || name=="Fnc" { return Err(err(param.pos)); }
+            copies.insert(name.clone(), param.ty);
         }
+        for b in &bindings[..prefix] {
+            let Stmt::Bind{name,ty,init,..}=b else{return Err(err(pos))};
+            if !seen.insert(name)||sig.contains_key(name)||name=="_"||name=="Fnc" {
+                return Err(err(init.pos));
+            }
+            if let ExprKind::New(id,args)=&init.kind {
+                if ty.is_some() || args.iter().any(|a|literal_type(a).is_err()) {return Err(err(pos))}
+                let c=p.classes.iter().find(|c|c.name==*id).ok_or_else(||err(pos))?;
+                receivers.insert(name.as_str(),c);
+            } else {
+                if !safe_argument(init,&sig,&copies,0) {return Err(err(init.pos))}
+                let actual=operand_type(init,&signatures,&copies)?;
+                if !copy_type(actual) || ty.is_some_and(|declared|declared!=actual) {
+                    return Err(err(init.pos));
+                }
+                copies.insert(name.clone(),actual);
+            }
+        }
+        let mut steps = Vec::new();
+        let freeze = |args: &[Expr], params: &[Type], holes: bool, steps: &mut Vec<Stmt>| -> R<Vec<Expr>> {
+            if args.len() != params.len() { return Err(err(pos)); }
+            args.iter().zip(params).map(|(arg, ty)| {
+                if holes && var(arg).ok()==Some(HOLE) { Ok(arg.clone()) }
+                else { snapshot(arg, *ty, &signatures, &sig, &copies, steps) }
+            }).collect()
+        };
         for b in &bindings[prefix..]{
             let Stmt::Bind{kind:BindKind::Const,name,ty:None,init,..}=b else{return Err(err(pos))};
             if sig.contains_key(name)||!seen.insert(name)||name=="_"{return Err(err(init.pos))}
@@ -351,10 +462,11 @@ pub(super) fn lower(p:&mut Program)->R<()>{
                 match op {
                     "ref" if args.is_empty() => left,
                     "partial" if !left.curried => {
-                        let slots=args.iter().map(|a|if var(a).ok()==Some(HOLE) {Ok(None)}
-                            else {literal_type(a).map(Some)}).collect::<R<Vec<_>>>()?;
+                        let args = freeze(args, &left.signature.params, true, &mut steps)?;
+                        let slots = args.iter().zip(&left.signature.params).map(|(arg, ty)|
+                            (var(arg).ok()!=Some(HOLE)).then_some(*ty)).collect::<Vec<_>>();
                         let reduced=left.signature.partial(&slots,init.pos).map_err(|_|err(init.pos))?;
-                        left.bind(args,init.pos)?;
+                        left.bind(&args,init.pos)?;
                         debug_assert_eq!(left.remaining(),reduced.params.len());
                         left.signature=reduced;
                         left
@@ -379,10 +491,11 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             } else if let ExprKind::Call(prev,args)=&init.kind {
                 let mut next=plans.get(prev).cloned().ok_or_else(||err(pos))?;
                 if !next.curried || args.len()!=1 {return Err(err(init.pos))}
-                if next.signature.params.first()!=Some(&literal_type(&args[0])?) {return Err(err(init.pos))}
+                let expected = *next.signature.params.first().ok_or_else(||err(init.pos))?;
+                let value = snapshot(&args[0], expected, &signatures, &sig, &copies, &mut steps)?;
                 next.signature.params.remove(0);
                 let slot=next.stages[0].slots.iter_mut().find(|x|x.is_none()).ok_or_else(||err(pos))?;
-                *slot=Some(args[0].clone());
+                *slot=Some(value);
                 next.curried=next.remaining()>1;
                 next
             } else {return Err(err(init.pos))};
@@ -396,12 +509,16 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             };
             Expr{kind,pos:result.pos}
         } else if let ExprKind::Call(id,args)=&result.kind {
-            if let Some(plan)=plans.remove(id) { plan.emit(args.clone(),result.pos)? }
-            else if arity(id)?==args.len() && args.iter().all(|a|closed_argument(a,&sig,0)) { result.clone() }
+            if let Some(plan)=plans.remove(id) {
+                let values = freeze(args, &plan.signature.params, false, &mut steps)?;
+                plan.emit(values,result.pos,&mut steps)?
+            }
+            else if arity(id)?==args.len() && args.iter().all(|a|safe_argument(a,&sig,&copies,0)) { result.clone() }
             else { return Err(err(result.pos)) }
         } else {return Err(err(result.pos))};
         let at=result.pos;
         f.body.truncate(prefix);
+        f.body.extend(steps);
         f.body.push(Stmt::Return(Some(body),at));
     }
     Ok(())

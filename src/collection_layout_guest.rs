@@ -271,6 +271,8 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
 // CollectionAlloc/Load/Store IR as the nominal struct layout path.
 // The whole program must be a single scalar entry with one local owner.
 // No aliases, calls, escaping values, dynamic indices, or recovery are admitted.
+const MAX_FLOAT_CELLS: usize = 256;
+const MAX_FLOAT_STEPS: usize = 1024;
 const MAX_SCALAR_CELLS: usize = 32;
 const MAX_SCALAR_WRITES: usize = 128;
 
@@ -475,10 +477,134 @@ fn scalar_array_candidate(toks: &[Token]) -> bool {
         matches!(prefix[4].tok, Tok::Colon | Tok::Arrow) &&
         (word(5, "int") || (selector.is_some() && word(5, "void"))) && prefix[6].tok == Tok::LBrace &&
         word(7, "val") && word(8, "Array") &&
-        prefix[9].tok == Tok::Lt && word(10, "int") &&
+        prefix[9].tok == Tok::Lt && (word(10, "int") || word(10, "float")) &&
         prefix[11].tok == Tok::Gt &&
         matches!(&prefix[12].tok, Tok::Ident(_)) &&
         prefix[13].tok == Tok::Assign && prefix[14].tok == Tok::LBracket
+}
+
+// Fixed owner-local FP64 storage extends the same checked collection IR.
+// Only literal/static cell expressions are admitted; no escaping reference,
+// dynamic selector, arbitrary calls, host storage or implicit conversions.
+fn scalar_float_const(p: &mut Parser<'_>) -> Result<TE, Diagnostic> {
+    let pos = p.pos();
+    let negative = p.eat(Tok::Minus);
+    let Tok::Float(bits) = p.take() else {
+        return Err(error(pos, "E_LAYOUT_TYPE", "Array<float> requires an explicit float literal"));
+    };
+    let v = f64::from_bits(bits);
+    if !v.is_finite() { return Err(error(pos, "E_LAYOUT_TYPE", "nonfinite array literal")); }
+    Ok(TE { e: TExpr::F64(if negative { -v } else { v }), ty: Type::Float })
+}
+
+fn float_cell(offset: u32) -> TE {
+    TE { e: TExpr::CollectionLoad { array: Box::new(loc()), offset }, ty: Type::Float }
+}
+
+const MAX_FLOAT_EXPR_DEPTH: usize = 32;
+const MAX_FLOAT_EXPR_NODES: usize = 128;
+fn float_budget(p: &Parser<'_>, budget: &mut usize) -> Result<(), Diagnostic> {
+    if *budget == 0 { return Err(error(p.pos(), "E_SOURCE_LIMIT", "Array<float> expression exceeds node budget")); }
+    *budget -= 1;
+    Ok(())
+}
+fn float_expr(p: &mut Parser<'_>, owner: &str, len: usize, depth: usize,
+    min_prec: u8, budget: &mut usize) -> Result<TE, Diagnostic> {
+    if depth >= MAX_FLOAT_EXPR_DEPTH {
+        return Err(error(p.pos(), "E_SOURCE_LIMIT", "Array<float> expression nesting exceeds budget"));
+    }
+    float_budget(p, budget)?;
+    let mut left = if p.eat(Tok::Minus) {
+        let arg = float_expr(p,owner,len,depth+1,3,budget)?;
+        TE { e: TExpr::FNeg(Box::new(arg)), ty: Type::Float }
+    } else if p.eat(Tok::LParen) {
+        let value = float_expr(p,owner,len,depth+1,0,budget)?;
+        p.expect(Tok::RParen, "')' after float expression")?;
+        value
+    } else if matches!(p.peek(), Tok::Ident(n) if n == owner) {
+        p.word(owner)?;
+        let offset = if p.eat(Tok::Dot) {
+            p.word("get")?;
+            p.expect(Tok::LParen, "'(' after get")?;
+            let pos=p.pos();
+            let n=scalar_literal(p)?;
+            p.expect(Tok::RParen, "')' after get index")?;
+            if n<0 || n as u64>=len as u64 {
+                return Err(error(pos, "E_LAYOUT_BOUNDS", "array index outside logical length"));
+            }
+            ((n as u32)+1)*8
+        } else { scalar_cell_offset(p,len)? };
+        float_cell(offset)
+    } else {
+        scalar_float_const(p)?
+    };
+    loop {
+        let (op,prec) = match p.peek() {
+            Tok::Plus => (BinOp::Add,1),
+            Tok::Minus => (BinOp::Sub,1),
+            Tok::Star => (BinOp::Mul,2),
+            _ => break,
+        };
+        if prec < min_prec { break; }
+        float_budget(p,budget)?;
+        p.take();
+        let right=float_expr(p,owner,len,depth+1,prec+1,budget)?;
+        left=TE { e:TExpr::Bin(op,Box::new(left),Box::new(right)),ty:Type::Float };
+    }
+    Ok(left)
+}
+fn finish_float_array(p: &mut Parser<'_>, owner: &str, len: usize,
+    mut body: Vec<TStmt>) -> Result<TProgram,Diagnostic> {
+    // The same typed heap, bounded static offsets and exact local owner are
+    // used for reads and writes. Every parse/type/bounds check finishes before
+    // emitting the module; no user-controlled offset is passed to Wasm.
+    let mut steps=0;
+    while !matches!(p.peek(),Tok::Ident(w) if w=="return") {
+        if steps==MAX_FLOAT_STEPS {
+            return Err(error(p.pos(),"E_SOURCE_LIMIT","float Array exceeds 1024 operations"));
+        }
+        let mut budget=MAX_FLOAT_EXPR_NODES;
+        if matches!(p.peek(),Tok::Ident(w) if w=="if") {
+            p.word("if")?;
+            let left=float_expr(p,owner,len,0,0,&mut budget)?;
+            let pos=p.pos();
+            let op=match p.take() {
+                Tok::Ident(w) if w=="eq" => BinOp::Eq,
+                Tok::Ident(w) if w=="neq" => BinOp::Ne,
+                Tok::EqEq => BinOp::Eq,
+                Tok::NotEq => BinOp::Ne,
+                _=>return Err(error(pos,"E_LAYOUT_SYNTAX","expected float equality guard")),
+            };
+            let right=float_expr(p,owner,len,0,0,&mut budget)?;
+            p.word("then")?;p.word("return")?;
+            let code=scalar_literal(p)?;
+            p.expect(Tok::Semi,"';' after guarded return")?;
+            p.word("fi")?;
+            body.push(TStmt::If(vec![(TE {e:TExpr::Bin(op,Box::new(left),Box::new(right)),ty:Type::Bool},
+                vec![TStmt::Return(Some(i64_const(code)))])],None));
+        } else {
+            let pos=p.pos();
+            if p.ident()?!=owner {
+                return Err(error(pos,"E_UNSUPPORTED","scalar Array mutation requires its exact local owner"));
+            }
+            let offset=scalar_cell_offset(p,len)?;
+            p.expect(Tok::Assign,"'=' in scalar cell write")?;
+            let value=float_expr(p,owner,len,0,0,&mut budget)?;
+            p.expect(Tok::Semi,"';' after scalar cell write")?;
+            body.push(write(offset,value));
+        }
+        steps+=1;
+    }
+    p.word("return")?;
+    body.push(TStmt::Return(Some(i64_const(scalar_literal(p)?))));
+    p.expect(Tok::Semi,"';' after return")?;
+    p.expect(Tok::RBrace,"'}' after main")?;
+    if *p.peek()!=Tok::Eof { return Err(unsupported(p.pos(),"additional source in bounded Array<float> profile")); }
+    Ok(TProgram {
+        funcs:vec![TFunc {name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body}],
+        generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
+        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false,
+    })
 }
 
 fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
@@ -513,7 +639,11 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     p.word("val")?;
     p.word("Array")?;
     p.expect(Tok::Lt, "'<'")?;
-    p.word("int")?;
+    let float_owner = matches!(p.peek(), Tok::Ident(w) if w=="float");
+    if float_owner && (selector.is_some() || void_main) {
+        return Err(unsupported(p.pos(),"dynamic selector or recovery in bounded Array<float>"));
+    }
+    p.word(if float_owner {"float"} else {"int"})?;
     p.expect(Tok::Gt, "'>'")?;
     let pos = p.pos();
     let owner = p.ident()?;
@@ -525,10 +655,13 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     let mut values = Vec::new();
     if !p.eat(Tok::RBracket) {
         loop {
-            if values.len() >= MAX_SCALAR_CELLS {
+            if float_owner && values.len() >= MAX_FLOAT_CELLS {
+                return Err(error(p.pos(), "E_SOURCE_LIMIT", "float Array exceeds 256 cells"));
+            }
+            if !float_owner && values.len() >= MAX_SCALAR_CELLS {
                 return Err(error(p.pos(), "E_SOURCE_LIMIT", "scalar Array exceeds 32 cells"));
             }
-            values.push(scalar_literal(p)?);
+            values.push(if float_owner { scalar_float_const(p)? } else { i64_const(scalar_literal(p)?) });
             if p.eat(Tok::RBracket) { break; }
             p.expect(Tok::Comma, "','")?;
             if p.eat(Tok::RBracket) { break; }
@@ -542,8 +675,9 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         e: TExpr::CollectionAlloc(((len + 1) * 8) as u32), ty: Type::Array(0),
     }), write(0, i64_const(len as i64))];
     for (index, value) in values.into_iter().enumerate() {
-        body.push(write(((index + 1) * 8) as u32, i64_const(value)));
+        body.push(write(((index + 1) * 8) as u32, value));
     }
+    if float_owner { return finish_float_array(p,&owner,len,body); }
     let mut locals = vec![Type::Array(0)];
     let mut index_name = None;
     if let Some((name,_)) = &selector {

@@ -77,6 +77,10 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => {
                     work.push(Work::Expr(a)); work.push(Work::Expr(b));
                 }
+                TExpr::Sequence(steps, tail) => {
+                    work.push(Work::Expr(tail));
+                    work.extend(steps.iter().map(Work::Stmt));
+                }
                 TExpr::Ternary(a, b, c) => {
                     work.push(Work::Expr(a)); work.push(Work::Expr(b));
                     work.push(Work::Expr(c));
