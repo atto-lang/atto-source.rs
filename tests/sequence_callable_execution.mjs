@@ -65,13 +65,16 @@ try{
     ['return seq! (1,2) + missing;','E_UNBOUND'],
     ['const f=sub::arity::ref;return 42;','E_VIRTUAL_REFERENCE'],
   ])await check(pre+body+'}',want);
-  const vectors=JSON.parse(await readFile(new URL('./contracts/callable-scalar-captures-v1.json',import.meta.url),'utf8'));
-  assert.equal(vectors.version,1);
-  assert.equal(vectors.cases.length,16);
-  assert.equal(new Set(vectors.cases.map(c=>c.id)).size,16);
-  for(const c of vectors.cases){
-    assert.notEqual(Object.hasOwn(c,'reject'),Object.hasOwn(c,'expectedReturn'));
-    await check(c.source,c.reject ?? c.expectedReturn,c.stdout);
+  for(const [name,size] of [['scalar',16],['lexical',24]]){
+    const path=new URL(`./contracts/callable-${name}-captures-v1.json`,import.meta.url);
+    const vectors=JSON.parse(await readFile(path,'utf8'));
+    assert.equal(vectors.version,1);
+    assert.equal(vectors.cases.length,size);
+    assert.equal(new Set(vectors.cases.map(c=>c.id)).size,size);
+    for(const c of vectors.cases){
+      assert.notEqual(Object.hasOwn(c,'reject'),Object.hasOwn(c,'expectedReturn'));
+      await check(c.source,c.reject ?? c.expectedReturn,c.stdout);
+    }
   }
   for(const n of [2,5,10,32,64,65,100,1000]){
     let chain='const f0=inc::ref;';
