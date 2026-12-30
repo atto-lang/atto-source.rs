@@ -953,3 +953,119 @@ fn forwarding_depth_and_disconnected_implementations_fail_closed() {
         .replace("apply(action::ref,value)", "action(value)");
     reject(&disconnected, "E_CALLBACK_PROFILE");
 }
+
+fn staged_relay() -> String {
+    relay("@once", "@once", "return callback(x);").replace(
+        "return apply(action::ref,value);",
+        "val prepared = value + 1; return apply(action::ref,prepared) - 2;",
+    )
+}
+
+#[test]
+fn scalar_work_is_evaluated_in_chain_order() {
+    let s = staged_relay().replace("n * 2", "n * 3");
+    run(&s, 64);
+    run(
+        &s.replace(
+            "return relay(twice,21);",
+            "return relay(twice,2) * 3 + apply(twice,7);",
+        ),
+        42,
+    );
+    run(
+        &s.replace(
+            "return relay(twice,21);",
+            "val add = |v| -> v+1; return relay(add::ref,42);",
+        ),
+        42,
+    );
+    let chain=format!("fnc outer(@optional Fnc<int,int> op, int arg): int {{ val scaled = arg * 2; return relay(op,scaled) * 3; }} {}",
+        s.replace("relay(twice,21)", "outer(twice,2)"));
+    run(&chain, 39);
+    run(
+        &s.replace("relay(twice,21)", "relay(twice,relay(twice,1))"),
+        13,
+    );
+}
+
+#[test]
+fn each_callback_target_retains_its_own_adapter() {
+    let s = staged_relay()
+        .replace(
+            "pub fnc main",
+            "fnc triple(int n): int {return n * 3;} pub fnc main",
+        )
+        .replace(
+            "relay(twice,21)",
+            "relay(twice,4) + relay(triple,5) + relay(twice,9)",
+        );
+    run(&s, 42);
+    run(
+        &staged_relay()
+            .replace(" - 2;", ";")
+            .replace("twice,21", "twice,20"),
+        42,
+    );
+    run(
+        &relay("@once", "@once", "return callback(x);")
+            .replace("::ref,value);", "::ref,value) + 2;")
+            .replace("twice,21", "twice,20"),
+        42,
+    );
+}
+
+#[test]
+fn scalar_work_cannot_widen_or_redirect_a_contract() {
+    let src = staged_relay();
+    reject(
+        &src.replace("apply(@once", "apply(@optional"),
+        "E_CALLBACK_ANNOTATION",
+    );
+    reject(
+        &src.replace("return callback(x);", "return callback(callback(x));"),
+        "E_CALLBACK_MAX",
+    );
+    for bad in [
+        src.replace("value + 1", "action(value)"),
+        src.replace("value + 1", "value + action(value)"),
+        src.replace(" - 2;", " + action(value);"),
+        src.replace("::ref,prepared", "::ref,value"),
+        src.replace("prepared", "action"),
+        src.replace("prepared", "value"),
+        src.replace("prepared", "twice"),
+        src.replace("val prepared", "let prepared"),
+        src.replace(" - 2;", "; return 0;"),
+    ] {
+        assert!(compile(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn scalar_work_traps_are_observable_even_with_unused_values() {
+    let s = staged_relay().replace("n * 2", "42");
+    for src in [
+        s.replace("value + 1", "value + 9223372036854775807"),
+        s.replace(" - 2;", " + 9223372036854775807;"),
+        staged_relay()
+            .replace("n * 2", "n + 9223372036854775786")
+            .replace(" - 2;", " * 0;"),
+    ] {
+        let bytes = compile(&src).unwrap_or_else(|e| panic!("{e} {src}"));
+        let mut child = Command::new("node")
+            .args([
+                "-e",
+                r#"
+            const assert=require('node:assert/strict');
+            const m=new WebAssembly.Module(require('node:fs').readFileSync(0));
+            const g=new WebAssembly.Instance(m,{}).exports;
+            assert.throws(()=>g.main(), WebAssembly.RuntimeError);
+            assert.equal(g.panic_code.value,1);
+        "#,
+            ])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        assert!(child.wait().unwrap().success(), "{src}");
+    }
+}
