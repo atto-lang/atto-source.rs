@@ -4,6 +4,8 @@
 //! The payload charge covers queued bytes only. This is not a process quota.
 use super::{ArenaError, ArenaHandle, FixedActorArena};
 use std::sync::Arc;
+#[path = "transfer/router.rs"]
+pub mod router;
 
 /// The payload uses the global allocator and can outlive its source arena.
 /// No Clone implementation. A successful take invalidates the original handle.

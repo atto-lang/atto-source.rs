@@ -34,20 +34,25 @@ public final class ScheduledRelay {
         check(length >= 3 && step(-1, length) == length);
         var retired = new AtomicInteger();
         try (var timers = new OresTimers(); var scheduler = new OresScheduler(1)) {
+            long originalMiddle = step(-3, 1);
             for (int actor = 0; actor < 3; actor++) {
                 final int id = actor;
-                var gate = serial ? ActorReceiveAdmission.serial(1)
-                                  : ActorReceiveAdmission.concurrent(1, 2);
+                long epoch = step(-3, id);
+                check(epoch > 0);
+                long stale = id == 1 ? originalMiddle : epoch + 1;
+                check(epoch != stale && step(id, stale) == -1);
+                var gate = serial ? ActorReceiveAdmission.serial(epoch)
+                                  : ActorReceiveAdmission.concurrent(epoch, 2);
                 OresScheduler.Task<Long> deliver = r -> {
                     check(OresScheduler.currentDispatchId() != 0);
-                    return OresScheduler.done(step(id, 0));
+                    return OresScheduler.done(step(id, epoch));
                 };
                 try {
-                    scheduler.tryStartReceive(gate, 2, deliver, retired::incrementAndGet);
+                    scheduler.tryStartReceive(gate, stale, deliver, retired::incrementAndGet);
                     throw new AssertionError("stale incarnation admitted");
                 } catch (SecurityException expected) { check(gate.activeReceives() == 0); }
                 var started = new CountDownLatch(1);
-                OresFuture<Long> waiting = scheduler.tryStartReceive(gate, 1, r -> {
+                OresFuture<Long> waiting = scheduler.tryStartReceive(gate, epoch, r -> {
                     if (started.getCount() == 0) return deliver.resume(r);
                     started.countDown();
                     return OresScheduler.sleepNanos(timers, TimeUnit.MINUTES.toNanos(1));
@@ -56,20 +61,20 @@ public final class ScheduledRelay {
                 // A second turn on the sole worker proves the sleeper yielded.
                 scheduler.start(r -> OresScheduler.done(1L)).get(10, TimeUnit.SECONDS);
                 check(gate.activeReceives() == 1 && step(-2, 0) == length);
-                var result = scheduler.tryStartReceive(gate, 1, deliver, retired::incrementAndGet);
+                var result = scheduler.tryStartReceive(gate, epoch, deliver, retired::incrementAndGet);
                 check((result == null) == serial);
                 if (!serial) check(result.get(10, TimeUnit.SECONDS) == length);
                 check(waiting.cancel(true));
                 drain(gate);
                 if (serial) {
                     check(step(-2, 0) == length);
-                    result = scheduler.tryStartReceive(gate, 1, deliver, retired::incrementAndGet);
+                    result = scheduler.tryStartReceive(gate, epoch, deliver, retired::incrementAndGet);
                     check(result.get(10, TimeUnit.SECONDS) == length);
                     drain(gate);
                 }
                 check(gate.peakReceives() == (serial ? 1 : 2));
                 check(retired.get() == 2 * (actor + 1));
-                check(step(id, 0) == -1);
+                check(step(id, epoch) == -1);
                 check(step(-2, 0) == (id == 2 ? 0 : length));
                 gate.close();
             }
