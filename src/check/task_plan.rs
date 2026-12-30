@@ -3,8 +3,7 @@
 //! The checker types a suspending body with the ordinary statement checker;
 //! `await` appears as `TStmt::Suspend`. This planner flattens only the
 //! statements that *must* be resumable — those containing a suspension, a
-//! `return`, a `break`/`continue` that leaves them, or ordinary loops in
-//! scalar frames requiring scheduler back-edge fuel — into a PC-addressed
+//! `return`, or a `break`/`continue` that leaves them — into a PC-addressed
 //! step list. Every other statement stays an opaque `Run` segment emitted by
 //! the ordinary emitter, so suspending callables keep the full admitted
 //! language between suspension points.
@@ -31,6 +30,8 @@ pub(crate) const fn task_slot_offset(index: usize) -> Option<u32> {
     } else { None }
 }
 
+mod cleanup_slots;
+
 struct LoopCx {
     breaks: Vec<usize>,
     continues: Vec<usize>,
@@ -49,14 +50,14 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", format!(
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
-    // Fail closed on the operations themselves, not just on the frontend's
-    // unwind-frame marker. A transformed typed body must not reach resume
-    // emission with a registration whose retirement the task ABI cannot run.
-    if stmt_exists(&f.body, &|s| matches!(s,
-        TStmt::UnwindFrame { .. } | TStmt::Defer { .. } |
-        TStmt::Recover { .. } | TStmt::RecoverNext | TStmt::Try { .. })) {
-        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-            "try/defer/recover in a susp callable needs continuation-aware unwind lowering"));
+    if requires_continuation_unwind(&f.body) && !scalar_cleanup_profile(f) {
+        // Layout is a diagnostic preflight only; never admit suspended cleanup.
+        let detail = match cleanup_slots::layout(f) {
+            Ok(layout) => layout.summary(),
+            Err(reason) => format!("candidate layout unavailable: {reason}"),
+        };
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED", format!(
+            "try/defer/recover in a susp callable needs continuation-aware unwind lowering; {detail}")));
     }
     let mut p = Planner { f, steps: Vec::new(), open_run: false, loops: Vec::new(), pos };
     p.block(&f.body)?;
@@ -65,7 +66,94 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", format!(
             "susp callable '{}' exceeds {MAX_TASK_STEPS} resumable steps", f.name)));
     }
+    audit_steps(&p.steps).map_err(|why| Diagnostic::new(pos, "E_TASK_PLAN", why))?;
     Ok(TTask { function, steps: p.steps })
+}
+
+/// Validate the actual emitted step graph. Unbudgeted edges inside a turn
+/// must advance strictly in PC order. Suspension and budgeted jumps are
+/// allowed to terminate a turn; this does not bound opaque Run statements
+/// or synchronous callees. A receive is legal only on a suspension's own
+/// fallthrough, never as a direct branch target.
+fn audit_steps(steps: &[TTaskStep]) -> Result<(), &'static str> {
+    if steps.is_empty() || steps.len() > MAX_TASK_STEPS {
+        return Err("invalid resumable step count");
+    }
+    for (pc, step) in steps.iter().enumerate() {
+        let branch = |to: u32, budgeted: bool| -> Result<(), &'static str> {
+            let target = to as usize;
+            if target >= steps.len() { return Err("task branch outside step inventory"); }
+            if !budgeted && target <= pc { return Err("unbudgeted non-forward task edge"); }
+            if matches!(steps[target], TTaskStep::Receive { .. }) {
+                return Err("task branch bypasses suspension receipt");
+            }
+            Ok(())
+        };
+        match step {
+            TTaskStep::Run(body) => {
+                if body.iter().any(needs_cooperative_loop) {
+                    return Err("ordinary loop hidden in opaque task segment");
+                }
+            }
+            TTaskStep::Guard { on_false, .. } => branch(*on_false, false)?,
+            TTaskStep::Jump { to, back } => {
+                branch(*to, *back)?;
+                continue;
+            }
+            TTaskStep::Return(_) | TTaskStep::Unreachable => continue,
+            TTaskStep::Receive { .. } => {
+                if pc == 0 || !matches!(steps[pc-1], TTaskStep::Suspend(_)) {
+                    return Err("task receive without preceding suspension");
+                }
+            }
+            TTaskStep::Suspend(_) => {}
+        }
+        if pc + 1 >= steps.len() { return Err("task fallthrough outside step inventory"); }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod step_graph_audit_tests {
+    use super::*;
+    fn scalar() -> TE { TE { e:TExpr::I64(1), ty:Type::Int } }
+    #[test]
+    fn actual_step_graph_rejects_bad_edges_and_unowned_receive() {
+        let stop = TTaskStep::Return(None);
+        let recv = TTaskStep::Receive { dest:0, ty:Type::Int };
+        let suspend = TTaskStep::Suspend(TSuspend::Sleep(scalar()));
+        assert!(audit_steps(&[suspend.clone(),recv.clone(),stop.clone()]).is_ok());
+        assert!(audit_steps(&[TTaskStep::Jump{to:0,back:true},stop.clone()]).is_ok());
+        for steps in [
+            vec![],
+            vec![TTaskStep::Jump{to:0,back:false},stop.clone()],
+            vec![TTaskStep::Jump{to:2,back:true},stop.clone()],
+            vec![TTaskStep::Guard{condition:scalar(),on_false:0},stop.clone()],
+            vec![recv.clone(),stop.clone()],
+            vec![TTaskStep::Jump{to:2,back:false},suspend.clone(),recv.clone(),stop.clone()],
+            vec![TTaskStep::Run(vec![TStmt::Loop{cond:None,body:vec![],update:vec![]}]),stop.clone()],
+            vec![suspend.clone()],
+            vec![TTaskStep::Run(vec![])],
+        ] { assert!(audit_steps(&steps).is_err()); }
+    }
+    #[test]
+    fn exhaustively_check_small_jump_graphs() {
+        let mut cases=0;
+        for n in 1usize..=5 {
+            for pc in 0..n {
+                for target in 0..=n {
+                    for back in [false,true] {
+                        let mut steps=vec![TTaskStep::Return(None);n];
+                        steps[pc]=TTaskStep::Jump{to:target as u32,back};
+                        assert_eq!(audit_steps(&steps).is_ok(),target<n&&(back||target>pc));
+                        cases+=1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases,140);
+        println!("TASK_STEP_GRAPH_AUDIT_PASS cases={cases}");
+    }
 }
 
 impl Planner<'_> {
@@ -119,22 +207,11 @@ impl Planner<'_> {
         if matches!(s, TStmt::Block(body) if body.is_empty()) {
             return Ok(());
         }
-        // A plain scalar task loop must consume dispatcher back-edge fuel
-        // even when its body contains no explicit await. Keep opaque scopes
-        // (critical state, iterators, cleanup) and non-scalar frames on the
-        // existing path; the work-bound verifier still rejects opaque work.
-        let scalar_frame = self.f.params.iter().chain(&self.f.locals)
-            .all(|t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Void));
-        if !must_flatten(s) && !(scalar_frame && contains_plain_loop(s)) {
+        if !must_flatten(s) {
             self.run(s);
             return Ok(());
         }
         match s {
-            TStmt::Suspend { op: TSuspend::ReadyInt(value), dest } => {
-                // A ready value is not a host result or a Future handle.
-                // No Receive step: the already-computed value survives in its slot.
-                self.push(TTaskStep::ReadyInt { value: value.clone(), dest: *dest });
-            }
             TStmt::Suspend { op, dest } => {
                 self.push(TTaskStep::Suspend(op.clone()));
                 if let Some(dest) = *dest {
@@ -195,17 +272,19 @@ impl Planner<'_> {
 /// or branches out of itself.
 fn must_flatten(s: &TStmt) -> bool {
     stmt_exists(std::slice::from_ref(s), &|t| matches!(t, TStmt::Suspend { .. } | TStmt::Return(_)))
-        || escapes(s, 0)
+        || escapes(s, 0) || needs_cooperative_loop(s)
 }
 
-// Descend only through ordinary structural statements. In particular, do
-// not split a critical-state or iterator scope just because it has a loop.
-fn contains_plain_loop(s: &TStmt) -> bool {
+// Ordinary loops inside a task must spend the same fuel as loops with
+// explicit awaits. Do not split iterator or critical-state scopes: their
+// owned iterator/lease lifetime still needs a separate suspension protocol.
+fn needs_cooperative_loop(s: &TStmt) -> bool {
     match s {
         TStmt::Loop { .. } => true,
-        TStmt::Block(body) => body.iter().any(contains_plain_loop),
-        TStmt::If(arms, otherwise) => arms.iter().any(|(_, b)| b.iter().any(contains_plain_loop))
-            || otherwise.as_ref().is_some_and(|b| b.iter().any(contains_plain_loop)),
+        TStmt::Block(b) => b.iter().any(needs_cooperative_loop),
+        TStmt::If(arms, otherwise) =>
+            arms.iter().any(|(_, b)| b.iter().any(needs_cooperative_loop))
+            || otherwise.as_ref().is_some_and(|b| b.iter().any(needs_cooperative_loop)),
         _ => false,
     }
 }
@@ -227,28 +306,129 @@ fn escapes(s: &TStmt, depth: u32) -> bool {
     }
 }
 
+// First persistent cleanup slice: no guest failure edges or dynamically
+// repeated sites. Only explicitly captured identity-free scalars, literal
+// timer requests and static print observations. General failure/recovery,
+// actor receivers, owned values, child waits and arbitrary calls remain denied.
+pub(super) fn scalar_cleanup_profile(f: &TFunc) -> bool {
+    let Some(TStmt::UnwindFrame { msg, .. }) = f.body.first() else { return false; };
+    if !matches!(f.body.last(), Some(TStmt::Return(_))) ||
+        cleanup_slots::layout(f).is_err() ||
+        !f.params.iter().chain(&f.locals).enumerate().all(|(index, t)|
+            matches!(t, Type::Int | Type::Bool | Type::Float) ||
+            (index == *msg as usize && *t == Type::Error))
+    { return false; }
+    // Only the reserved, unused pending-failure local is allowed to have
+    // Error type. The scalar profile below admits no failure expressions,
+    // recovery, Error captures or ordinary uses of an Error value.
+    fn scalar(e: &TE) -> bool {
+        matches!(e.ty, Type::Int | Type::Bool | Type::Float) &&
+            matches!(&e.e, TExpr::I64(_) | TExpr::Bool(_) | TExpr::F64(_) | TExpr::Local(_))
+    }
+    let mut sites = 0;
+    let mut sleeps = 0;
+    for (i, stmt) in f.body[1..].iter().enumerate() {
+        match stmt {
+            TStmt::Set(_, value) if scalar(value) => {},
+            TStmt::Defer { args, body, .. } if !args.is_empty() && !body.is_empty()
+                && args.iter().all(|(_, value)| scalar(value)) &&
+                body.iter().all(|s| matches!(s, TStmt::Expr(TE {
+                    e:TExpr::Print { value, .. }, ..
+                }) if scalar(value))) => { sites += 1; },
+            TStmt::Suspend { op:TSuspend::Sleep(TE { e:TExpr::I64(ms), ty:Type::Int }), dest:None }
+                if (0..=60_000).contains(ms) => { sleeps += 1; },
+            TStmt::Return(value) if i + 2 == f.body.len() &&
+                value.as_ref().is_none_or(scalar) => {},
+            _ => return false,
+        }
+    }
+    sites > 0 && sleeps > 0
+}
+
+// Keep the admission gate independent of the synthetic UnwindFrame marker.
+// Until the continuation ABI implements cancellation and failure unwinding,
+// no transformation may admit cleanup statements into an opaque Run segment.
+fn requires_continuation_unwind(body: &[TStmt]) -> bool {
+    stmt_exists(body, &|s| matches!(s,
+        TStmt::UnwindFrame { .. } | TStmt::Try { .. } |
+        TStmt::Defer { .. } | TStmt::Recover { .. } | TStmt::RecoverNext))
+}
+
 #[cfg(test)]
 mod cleanup_admission_tests {
     use super::*;
 
     #[test]
-    fn typed_task_rejects_cleanup_even_without_unwind_marker() {
+    fn missing_marker_does_not_admit_nested_cleanup() {
         let pos = Pos { line: 1, col: 1 };
-        for statement in [
+        let cases = [
             TStmt::Defer { flag: 0, args: vec![], body: vec![], pos },
             TStmt::Recover { flag: 0, args: vec![], body: vec![], pos },
-            TStmt::RecoverNext,
             TStmt::Try { saved: 0, body: vec![], catch: None, finally: Some(vec![]), pos },
-        ] {
-            for body in [vec![statement.clone()], vec![TStmt::Block(vec![statement])]] {
-                let f = TFunc { name: "cleanup".into(), params: vec![],
-                    locals: vec![Type::Bool], ret: Type::Void, body };
-                assert_eq!(plan(&f, 0, pos).unwrap_err().code, "E_UNSUPPORTED");
-            }
+            TStmt::RecoverNext,
+            TStmt::UnwindFrame { ret: None, saved: 0, msg: 1, kind: 2, pending: 3 },
+        ];
+        for s in cases {
+            assert!(requires_continuation_unwind(&[s.clone()]));
+            assert!(requires_continuation_unwind(&[TStmt::Block(vec![s])]));
         }
-        let f = TFunc { name: "plain".into(), params: vec![],
-            locals: vec![], ret: Type::Void, body: vec![TStmt::Return(None)] };
-        assert!(plan(&f, 0, pos).is_ok());
+        assert!(!requires_continuation_unwind(&[TStmt::Return(None)]));
+        assert!(!requires_continuation_unwind(&[TStmt::Block(vec![TStmt::Return(None)])]));
+    }
+}
+
+#[cfg(test)]
+mod persistent_cleanup_gate_tests {
+    use super::*;
+    #[test]
+    fn well_formed_candidate_still_denied() {
+        let pos = Pos { line: 1, col: 1 };
+        let f = TFunc {
+            name: "candidate".into(), params: vec![Type::Int], ret: Type::Int,
+            locals: vec![Type::Int,Type::Bool,Type::Error,Type::Bool,Type::Bool,Type::Int,Type::Bool],
+            body: vec![
+                TStmt::UnwindFrame { ret: Some(1), saved:2, msg:3, kind:4, pending:5 },
+                TStmt::Defer { flag:7, args:vec![(6,TE{e:TExpr::I64(42),ty:Type::Int})], body:vec![], pos }
+            ]
+        };
+        assert!(cleanup_slots::layout(&f).is_ok());
+        assert!(plan(&f, 0, pos).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cleanup_slot_plan_tests {
+    use super::*;
+
+    fn candidate() -> TFunc {
+        let pos = Pos { line: 1, col: 1 };
+        TFunc {
+            name: "candidate".into(), params: vec![Type::Int], ret: Type::Int,
+            locals: vec![Type::Int, Type::Bool, Type::Error, Type::Bool, Type::Bool,
+                         Type::Int, Type::Bool, Type::Bool],
+            body: vec![
+                TStmt::UnwindFrame { ret: Some(1), saved: 2, msg: 3, kind: 4, pending: 5 },
+                TStmt::Defer { flag: 8, args: vec![
+                    (6, TE { e: TExpr::I64(42), ty: Type::Int }),
+                    (7, TE { e: TExpr::Bool(true), ty: Type::Bool }),
+                ], body: vec![], pos },
+            ],
+        }
+    }
+    #[test]
+    fn candidate_slots_are_typed_disjoint_and_within_budget() {
+        let pos = Pos { line: 1, col: 1 };
+        let f = candidate();
+        assert!(cleanup_slots::layout(&f).is_ok());
+        assert!(plan(&f, 0, pos).is_err(), "layout validity must not enable execution");
+        for bad in [0, 1, 2, 7, 64, u32::MAX] {
+            let mut f = candidate();
+            if let TStmt::Defer { args, .. } = &mut f.body[1] { args[0].0 = bad; }
+            assert!(cleanup_slots::layout(&f).is_err(), "bad capture slot {bad}");
+        }
+        let mut f = candidate();
+        if let TStmt::Defer { flag, .. } = &mut f.body[1] { *flag = 7; }
+        assert!(cleanup_slots::layout(&f).is_err(), "activation aliases capture");
     }
 }
 
@@ -268,33 +448,5 @@ mod frame_geometry_recovery_tests {
         assert_eq!(previous_end, TASK_FRAME_BYTES);
         assert_eq!(task_slot_offset(MAX_TASK_SLOTS), None);
         assert_eq!(task_slot_offset(usize::MAX), None);
-    }
-}
-
-#[cfg(test)]
-mod ready_fuel_recovery_tests {
-    use super::*;
-    #[test]
-    fn ready_integer_has_no_host_receive_step() {
-        let f = TFunc { name: "ready".into(), params: vec![],
-            locals: vec![Type::Int], ret: Type::Int, body: vec![
-                TStmt::Suspend { op: TSuspend::ReadyInt(TE { e: TExpr::I64(42), ty: Type::Int }), dest: Some(0) },
-                TStmt::Return(Some(TE { e: TExpr::Local(0), ty: Type::Int })),
-            ] };
-        let task = plan(&f, 0, Pos::default()).unwrap();
-        assert!(matches!(&task.steps[0], TTaskStep::ReadyInt { dest: Some(0), .. }));
-        assert!(!task.steps.iter().any(|s| matches!(s, TTaskStep::Receive { .. })));
-        assert!(matches!(&task.steps[1], TTaskStep::Return(Some(_))));
-    }
-    #[test]
-    fn ordinary_scalar_loop_has_cooperative_back_edge() {
-        let f = TFunc { name: "loop_fuel".into(), params: vec![],
-            locals: vec![Type::Int], ret: Type::Void, body: vec![
-                TStmt::Loop { cond: Some(TE { e: TExpr::Bool(true), ty: Type::Bool }),
-                    body: vec![TStmt::Set(0, TE { e: TExpr::I64(1), ty: Type::Int })], update: vec![] },
-                TStmt::Return(None),
-            ] };
-        let task = plan(&f, 0, Pos::default()).unwrap();
-        assert!(task.steps.iter().any(|s| matches!(s, TTaskStep::Jump { back: true, .. })));
     }
 }

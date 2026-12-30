@@ -1,3 +1,5 @@
+// Shared production source; this test exercises only part of its API.
+#[allow(dead_code)]
 #[path = "../src/protocol_session_ledger_v1.rs"]
 mod protocol_session_ledger_v1;
 use protocol_session_ledger_v1::{Cancellation, Handle, Ledger, Pending, Rule};
@@ -558,12 +560,12 @@ mod lifecycle_history {
             history.push(event);
         }
         // Ordered residual probes check actual returned terminal authority and all stale pending operations.
-        for i in 0..2 {
+        for (i, slot) in terminal.iter_mut().enumerate().take(2) {
             for op in [Admit,Commit,Wrong,Reply,Cancel,Complete,Complete] {
-                let (event, returned) = call(op,i,terminal[i].as_ref());
+                let (event, returned) = call(op,i,slot.as_ref());
                 if returned.is_some() {
-                    assert!(terminal[i].is_none());
-                    terminal[i] = returned;
+                    assert!(slot.is_none());
+                    *slot = returned;
                 }
                 history.push(event);
             }

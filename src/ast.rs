@@ -36,6 +36,10 @@ pub enum Type {
     /// Other generic instantiations reject without emitting an artifact.
     OptionInt,
     ResultIntStr,
+    /// Interned source-level Result<Ok,Err> instantiation in Program::generic_results.
+    /// The normal checker preserves both type arguments and enforces nominal
+    /// identities; unsupported guest layouts cannot be erased to ResultIntStr.
+    GenericResult(u32),
     /// Result<int,int>: integer error codes (core/result v1).
     ResultIntInt,
     /// First nested ADT profile: Some(Result<int,string>) or None.
@@ -62,6 +66,7 @@ impl Type {
             Type::Str => "string",
             Type::OptionInt => "Option<int>",
             Type::ResultIntStr => "Result<int,string>",
+            Type::GenericResult(_) => "Result<T,E>",
             Type::ResultIntInt => "Result<int,int>",
             Type::OptionResultIntStr => "Option<Result<int,string>>",
             Type::GeneratorInt => "Generator<int>",
@@ -87,7 +92,6 @@ pub struct ArrayType {
 pub struct Program {
     pub funcs: Vec<Func>,
     pub classes: Vec<ClassDecl>,
-    /// Interface requirements and trait default methods; lowered before codegen.
     pub contracts: Vec<ContractDecl>,
     pub enums: Vec<EnumDecl>,
     pub actors: Vec<ActorDecl>,
@@ -99,6 +103,33 @@ pub struct Program {
     pub type_names: Vec<(String, Pos)>,
     /// Interned Array specializations shared by all ordinary declarations.
     pub array_types: Vec<ArrayType>,
+    /// Real nominal declarations retained by the regular production AST
+    /// instead of being silently reinterpreted as scalar classes.
+    pub newtypes: Vec<NewtypeDecl>,
+    /// Canonically interned parameterized Result types; each argument is a
+    /// real AST Type and retains the source position for diagnostics.
+    pub generic_results: Vec<GenericResultType>,
+}
+
+/// Bounded opaque i64 newtype descriptor. Physical guest layout and an
+/// owned RangeError runtime must both be proven before this can be emitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewtypeDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub representation: Type,
+    pub low: i64,
+    pub high: i64,
+    pub public: bool,
+}
+
+/// Source-order stable generic Result instantiation. Argument erasure is
+/// forbidden: Result<Port,RangeError> is not Result<int,string>.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenericResultType {
+    pub ok: Type,
+    pub err: Type,
+    pub pos: Pos,
 }
 
 
@@ -180,12 +211,11 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct Method {
+    pub override_member: bool,
     pub name: String,
     pub pos: Pos,
     pub public: bool,
     pub is_static: bool,
-    /// True only for a source-declared explicit instance override.
-    pub override_member: bool,
     pub params: Vec<Param>,
     pub ret: Type,
     pub body: Vec<Stmt>,
@@ -198,28 +228,17 @@ pub struct Constructor {
     pub body: Vec<Stmt>,
 }
 
-/// Interface requirements and reusable trait method defaults.
-#[derive(Clone, Debug)]
-pub struct ContractDecl {
-    pub name: String,
-    pub pos: Pos,
-    pub public: bool,
-    pub interface: bool,
-    pub methods: Vec<Method>,
-}
-
-/// `define class Name [extends Bases] [implements Contracts] as ... end`.
+/// `[pub] define class Name as { member } end` (grammar.ebnf `class_decl`).
 #[derive(Clone, Debug)]
 pub struct ClassDecl {
+    pub bases: Vec<(String, Pos)>,
+    pub implements: Vec<(String, Pos)>,
     pub name: String,
     pub pos: Pos,
     pub public: bool,
     /// Distinct nominal protected-state declaration, never an ordinary class.
     /// Only a restricted Worker-local scalar backend has executable lowering.
     pub state_container: bool,
-    /// Named superclasses and interface/trait contracts, checked and flattened.
-    pub bases: Vec<(String, Pos)>,
-    pub implements: Vec<(String, Pos)>,
     pub fields: Vec<Field>,
     pub ctor: Option<Constructor>,
     pub methods: Vec<Method>,
@@ -661,4 +680,13 @@ pub enum ExprKind {
 pub struct Expr {
     pub kind: ExprKind,
     pub pos: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContractDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub public: bool,
+    pub interface: bool,
+    pub methods: Vec<Method>,
 }

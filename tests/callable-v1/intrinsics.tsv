@@ -1,0 +1,31 @@
+intrinsic_arity_ref	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::arity::ref;return f();}
+intrinsic_signature_ref	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::signature::ref;return f();}
+intrinsic_partial_ref	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::partial::ref;return f();}
+intrinsic_curry_ref	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::curry::ref;return f();}
+intrinsic_compose_ref	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::compose::ref;return f();}
+intrinsic_and_then_ref	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::and_then::ref;return f();}
+intrinsic_do_ref	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::do::ref;return f();}
+intrinsic_call_ref	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::call::ref;return f();}
+intrinsic_ref_ref	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::ref::ref;return f();}
+intrinsic_bad0	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::arity;}
+intrinsic_bad1	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::signature;}
+intrinsic_bad2	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::ref!;return f(5);}
+intrinsic_bad3	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::ref();return f(5);}
+intrinsic_bad4	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::partial::partial $,5;return f(5);}
+intrinsic_bad5	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::partial::curry!;return f(5);}
+intrinsic_bad6	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=inc::compose::curry!;return f(5);}
+intrinsic_bad7	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=inc::compose::call::do! twice;return f(5);}
+intrinsic_bad8	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=inc::compose::call::call twice;return f(5);}
+intrinsic_bad9	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=inc::compose::do::call twice;return f(5);}
+intrinsic_bad10	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::arity::arity!;}
+intrinsic_bad11	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::call::do 9,4;}
+intrinsic_bad12	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::curry::call();return f(5);}
+intrinsic_bad13	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::arity::call;}
+intrinsic_bad14	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::ref::call 9,4;}
+intrinsic_partial_result_ref	4	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::partial::do $,5;const h=f::ref;return h(9);}
+intrinsic_stage_ref	4	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::curry::call!;const g=f(9);const h=g::ref;return h(5);}
+intrinsic_compose_result_ref	11	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=inc::compose::call twice;const h=f::ref;return h(5);}
+intrinsic_metadata	2	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::arity::do!;}
+intrinsic_metadata_call	2	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::arity::call!;}
+intrinsic_generated_arity	1	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::partial::call $,5;return f::arity!;}
+intrinsic_slot_alias	4	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::partial::do ::,5;return f(9);}

@@ -151,7 +151,7 @@ fn contracts(t: &[Token]) -> R<BTreeMap<String, Contract>> {
 
 /// Return the matching interface for the exact four-token Dyn<I> spelling.
 /// Generic nesting is intentionally unsupported in this first guest profile.
-fn dyn_type<'a>(t: &'a [Token], i: usize) -> Option<&'a str> {
+fn dyn_type(t: &[Token], i: usize) -> Option<&str> {
     if word(t, i, "Dyn") && is(t, i + 1, Tok::Lt)
         && is(t, i + 3, Tok::Gt) { ident(t, i + 2) }
     else { None }

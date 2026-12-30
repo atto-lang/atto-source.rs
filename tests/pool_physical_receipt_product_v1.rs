@@ -1,5 +1,7 @@
 //! HOST_ONLY composition of independent real registry modules.
 //! The AND gate here is a test observer, not production actor retirement.
+// Shared production source; this test exercises only part of its API.
+#[allow(dead_code)]
 #[path="../src/pool_retirement_registry_v1.rs"]
 mod pool_retirement_registry_v1;
 #[path="../src/physical_receipt_registry_v1.rs"]

@@ -102,13 +102,14 @@ fn compiler_owned_scalar_alias_and_namespace_imports_compile() {
 fn compiler_owned_scalar_import_boundaries_are_fail_closed() {
     for (entry, expected) in [
         ("import fnc equal_int from \"std/testing_scalar.ores\"; pub fnc main():int{return 0;}", "E_UNSUPPORTED"),
-        ("import fnc equal_int from \"std/../testing_scalar\"; pub fnc main():int{return 0;}", "E_UNSUPPORTED"),
+        // The browser lexer fences traversal out of the std root before library resolution.
+        ("import fnc equal_int from \"std/../testing_scalar\"; pub fnc main():int{return 0;}", "E_UNSAFE_DOMAIN"),
         ("import fnc equal_int from \"std/unknown\"; pub fnc main():int{return 0;}", "E_UNSUPPORTED"),
         ("import fnc missing from \"std/testing_scalar\"; pub fnc main():int{return missing(1,1);}", "E_UNBOUND"),
         ("import fnc equal_int as alias, in_range_int as alias from \"std/testing_scalar\"; pub fnc main():int{return 0;}", "E_DUPLICATE"),
         ("import fnc equal_int from \"std/testing_scalar\"; pub fnc equal_int(int x,int y):int{return 1;} pub fnc main():int{return 0;}", "E_DUPLICATE"),
         ("import fnc equal_int from \"std/testing_scalar\"; pub fnc main():int{return __atto_file_import_0.equal_int(1,1);}", "E_RESERVED"),
-        ("import fnc equal_int from \"./stdlib/testing_scalar.atto\"; pub fnc main():int{return 0;}", "E_IMPORT"),
+        ("import fnc equal_int from \"./stdlib/testing_scalar.atto\"; pub fnc main():int{return 0;}", "E_UNSUPPORTED"),
     ] {
         let err = compile(entry).expect_err("invalid library import must never emit Wasm");
         assert_eq!(err.code, expected, "{entry}: unexpected compiler diagnostic");

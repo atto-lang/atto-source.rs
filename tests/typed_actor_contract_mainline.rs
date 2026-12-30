@@ -113,7 +113,10 @@ fn explicit_contract_scalar_profile_and_ordinary_helper_controls() {
     assert_eq!(compile(&legacy_missing).unwrap_err().code, "E_TYPE");
     for (source, code) in [
         (BASE.replace("receives int", "receives void"), "E_ACTOR_RECEIVES"),
-        (BASE.replace("sends never", "sends string"), "E_ACTOR_SEND_CONTRACT"),
+        // The contract code covers void and bound violations; a payload type
+        // outside the verified mailbox profile is an unsupported type.
+        (BASE.replace("sends never", "sends void"), "E_ACTOR_SEND_CONTRACT"),
+        (BASE.replace("sends never", "sends string"), "E_UNSUPPORTED_TYPE"),
     ] {
         assert_eq!(compile(&source).unwrap_err().code, code, "{source}");
     }

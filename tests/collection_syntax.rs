@@ -21,7 +21,7 @@ fn init<'a>(statements: &'a [Stmt], name: &str) -> &'a ExprKind {
 #[test]
 fn spread_is_atomic_and_member_dot_and_floats_still_lex() {
     let tokens = lexer::lex("[...items, value.field, 1.5]").unwrap();
-    assert!(tokens.iter().any(|t| t.tok == Tok::Spread));
+    assert!(tokens.iter().any(|t| t.tok == Tok::Ellipsis));
     assert!(tokens.iter().any(|t| t.tok == Tok::Dot));
     assert!(tokens.iter().any(|t| matches!(&t.tok, Tok::Float(_))));
 }
@@ -74,7 +74,7 @@ fn spread_only_parses_in_collection_and_call_contexts() {
         matches!(&args[0].kind, ExprKind::Spread(..))));
 }
 #[test]
-fn Unicode_scalar_slice_is_recognized_without_claiming_execution() {
+fn unicode_scalar_slice_is_recognized_without_claiming_execution() {
     let stmts = parse_body("val text = \"héllo\"; val a = text[1]; val b = text[:2];").unwrap();
     assert!(matches!(init(&stmts, "a"), ExprKind::Index(..)));
     assert!(matches!(init(&stmts, "b"), ExprKind::Slice { .. }));

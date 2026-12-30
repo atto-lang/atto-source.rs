@@ -52,12 +52,12 @@ pub fn inspect(tokens: &[Token]) -> Result<Vec<TypeCandidate>, Diagnostic> {
         let begin = i + 2;
         let mut end = None;
         let mut commas = 0usize;
-        for j in begin..tokens.len() {
-            match &tokens[j].tok {
+        for (j, token) in tokens.iter().enumerate().skip(begin) {
+            match &token.tok {
                 Tok::Lt => {
                     depth += 1;
                     if depth > MAX_STREAM_GENERIC_NESTING {
-                        return Err(error(tokens[j].pos, "E_STREAM_TYPE",
+                        return Err(error(token.pos, "E_STREAM_TYPE",
                             "iterator generic nesting exceeds 128"));
                     }
                 }
@@ -142,7 +142,7 @@ impl PipelinePlan {
         }
         match &stage {
             Stage::Map { input, output, mode, consuming_proven } => {
-                if input != &self.item_type || output.is_empty() || output == "void" || output == "never" {
+                if input != &self.item_type || output.is_empty() || output == "void" {
                     return Err(error(pos, "E_STREAM_TYPE",
                         "map input/output element type mismatch"));
                 }
@@ -172,10 +172,7 @@ impl PipelinePlan {
             }
             Stage::Skip { .. } => {}
             Stage::Collect { max_items } => {
-                let cap = match (*max_items, self.bounded_items) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                }
+                let cap = (*max_items).or(self.bounded_items)
                     .ok_or_else(|| error(pos, "E_STREAM_UNBOUNDED_COLLECT",
                         "collect requires max_items or a proved take(n) bound"))?;
                 self.bounded_items = Some(cap);

@@ -26,7 +26,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object native/src/cfg.rs)" = 1098dcb88f790145e3fac9c7865def7f55bedd6a
-          test "$(git hash-object native/src/flow.rs)" = 6dcb2fcebd9cd05bfda9e538eff81f369a4d5962
+          test "$(git hash-object native/src/flow.rs)" = 728090953acd47a4a7d039451f1a0a1f78133733
           test "$(git hash-object native/verification/flow_order_model.mjs)" = 44819b878377ee5382da15e97dc6a3368d522253
           test "$(git hash-object native/verification/flow_budget_v1.smt2)" = 13e9624cf9a1cc26864de1acf948c96f60f66597
           node native/verification/flow_order_model.mjs | grep -Fx 'FLOW_ORDER_PASS cases=68340 accepted=11974 rejected=56366 order_mutant=10450 budget_mutant=16151'

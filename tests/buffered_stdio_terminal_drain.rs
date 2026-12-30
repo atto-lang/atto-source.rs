@@ -1,4 +1,6 @@
 // Owner-lane host stdio only: no guest, physical sink or scheduler liveness claim.
+// Shared production source; this test exercises only part of its API.
+#[allow(dead_code)]
 #[path = "../src/buffered_stdio.rs"]
 mod buffered_stdio;
 use buffered_stdio::{Admission, BufferedStdio, Error, Owner};

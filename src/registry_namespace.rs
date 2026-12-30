@@ -155,7 +155,7 @@ impl FrozenRegistry {
             identity.extend_from_slice(&(ns.len() as u32).to_be_bytes());
             identity.extend_from_slice(ns.as_bytes());
             identity.extend_from_slice(&(matching.len() as u32).to_be_bytes());
-            for (&path,&bytes) in matching.iter().copied(){
+            for (&path,&bytes) in matching.iter(){
                 identity.extend_from_slice(&(path.len() as u32).to_be_bytes());
                 identity.extend_from_slice(path.as_bytes());
                 identity.extend_from_slice(&crate::sha256::sha256(bytes.as_bytes()));
