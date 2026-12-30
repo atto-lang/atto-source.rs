@@ -103,11 +103,71 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
+    /// Reserve once, then publish the whole batch in a single length update.
+    pub(crate) fn append_parts(&mut self, parts: &[&str]) -> Result<(), Fault> {
+        let mut additional = 0usize;
+        for part in parts {
+            additional = additional.checked_add(part.len()).ok_or(Fault::Quota)?;
+        }
+        if additional == 0 {
+            return Ok(());
+        }
+        self.reserve(additional, false)?;
+        let text = &mut self.text;
+        let key = text.key.ok_or(Fault::Bounds)?;
+        let mut cursor = text.used;
+        for part in parts {
+            text.pool
+                .write_slice(text.owner, key, cursor, part.as_bytes())?;
+            cursor += part.len();
+        }
+        text.used = cursor;
+        Ok(())
+    }
+
     pub(crate) fn append_utf8(&mut self, bytes: &[u8]) -> Result<(), Fault> {
         if bytes.len() > self.limit - self.text.used {
             return Err(Fault::Quota);
         }
         self.append(std::str::from_utf8(bytes).map_err(|_| Fault::Bounds)?)
+    }
+
+    /// Copy a stable, distinct region in the same actor pool. The exclusive
+    /// pool loan keeps the validated source unchanged during reservation.
+    pub(crate) fn append_region(
+        &mut self,
+        source: RegionKey,
+        offset: usize,
+        count: usize,
+    ) -> Result<(), Fault> {
+        let owner = self.text.owner;
+        let pool = &*self.text.pool;
+        let (_, entry) = pool.entry(owner, source)?;
+        if self.text.key == Some(source) {
+            return Err(Fault::Owner);
+        }
+        let end = offset.checked_add(count).ok_or(Fault::Bounds)?;
+        if end > entry.capacity {
+            return Err(Fault::Bounds);
+        }
+        if count > self.limit - self.text.used {
+            return Err(Fault::Quota);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        std::str::from_utf8(&pool.view(owner, source, end)?[offset..])
+            .map_err(|_| Fault::Bounds)?;
+        self.reserve(count, false)?;
+        let text = &mut self.text;
+        let dest = text.key.ok_or(Fault::Bounds)?;
+        let heap = &mut text.pool.heap;
+        let src = heap.resolve_handle(source.handle).map_err(Fault::Heap)?;
+        let dst = heap.resolve_handle(dest.handle).map_err(Fault::Heap)?;
+        heap.copy_range(src, offset, dst, text.used, count)
+            .map_err(Fault::Heap)?;
+        text.used += count;
+        Ok(())
     }
 
     pub(crate) fn append_scalar(&mut self, value: u32) -> Result<(), Fault> {
@@ -297,5 +357,81 @@ mod tests {
         assert_eq!(result.unwrap_err().downcast_ref::<u32>(), Some(&42));
         assert_eq!(p.charged, 0);
         assert_eq!(p.stats().live_block_bytes, 0);
+    }
+
+    #[test]
+    fn batch_is_atomic_and_reuses_capacity() {
+        let mut p = pool(10);
+        let mut b = Builder::new(&mut p, A, 4, 12).unwrap();
+        b.append_parts(&["", "é", "\0"]).unwrap();
+        assert_eq!(b.append_parts(&["a", "😀"]), Err(Fault::Quota));
+        assert_eq!(b.as_str(), Ok("é\0"));
+        assert_eq!(b.capacity, 4);
+        assert_eq!(b.append_parts(&["0123456789"]), Err(Fault::Quota));
+        b.clear();
+        b.append_parts(&["", "😀", ""]).unwrap();
+        assert_eq!(b.as_str(), Ok("😀"));
+        assert_eq!(b.text.pool.allocations, 1);
+    }
+
+    #[test]
+    fn allocation_profiles() {
+        let parts = ["a"; 4096];
+        for (profile, initial, expected) in [
+            ("geometric", 0, (13, 4095, 6144)),
+            ("reserved", 4096, (1, 0, 4096)),
+            ("batch", 0, (1, 0, 4096)),
+        ] {
+            let mut p = pool(8192);
+            let mut b = Builder::new(&mut p, A, initial, 4096).unwrap();
+            if profile == "batch" {
+                b.append_parts(&parts).unwrap();
+            } else {
+                for part in &parts {
+                    b.append(part).unwrap();
+                }
+            }
+            let frozen = b.freeze();
+            let bytes = frozen.as_str().unwrap().as_bytes();
+            assert_eq!(bytes.len(), 4096);
+            assert!(bytes.iter().all(|&byte| byte == b'a'));
+            drop(frozen);
+            let measured = (p.allocations, p.copied_bytes, p.peak_requested);
+            println!("profile={profile} (allocations, prefix bytes, peak requested bytes) = {measured:?}");
+            assert_eq!(measured, expected);
+            assert_eq!(p.charged, 0);
+            assert_eq!(p.stats().live_objects, 0);
+        }
+    }
+
+    #[test]
+    fn borrowed_region_no_staging_and_rejected_ranges() {
+        let mut p = pool(32);
+        let stale = p.allocate(A, 1).unwrap();
+        p.retire(A, stale).unwrap();
+        let source = p.allocate(A, 8).unwrap();
+        p.write_slice(A, source, 0, "xé😀y".as_bytes()).unwrap();
+        {
+            let mut b = Builder::new(&mut p, A, 1, 13).unwrap();
+            b.append("!").unwrap();
+            let own = b.text.key.unwrap();
+            assert_eq!(b.append_region(own, 0, 1), Err(Fault::Owner));
+            assert_eq!(b.append_region(stale, 0, 1), Err(Fault::Stale));
+            assert_eq!(b.append_region(source, usize::MAX, 1), Err(Fault::Bounds));
+            assert_eq!(b.append_region(source, 7, 2), Err(Fault::Bounds));
+            assert_eq!(b.append_region(source, 2, 1), Err(Fault::Bounds));
+            b.append_region(source, 8, 0).unwrap();
+            assert_eq!(b.capacity, 1);
+            let before = b.text.pool.allocations;
+            b.append_region(source, 1, 6).unwrap();
+            assert_eq!(b.text.pool.allocations, before + 1);
+            assert_eq!(b.as_str(), Ok("!é😀"));
+            assert_eq!(b.append_region(source, 0, 8), Err(Fault::Quota));
+            b.append_region(source, 1, 6).unwrap();
+            assert_eq!(b.as_str(), Ok("!é😀é😀"));
+        }
+        assert_eq!(p.view(A, source, 8).unwrap(), "xé😀y".as_bytes());
+        p.retire(A, source).unwrap();
+        assert_eq!(p.charged, 0);
     }
 }
