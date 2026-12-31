@@ -100,6 +100,7 @@ function executeGuest(bytes, expected, trace, label) {
 }
 const main = body => 'pub fnc main(): int { ' + body + ' }';
 const positives = [
+  ['dead-divisor', main('^? false ? 1 / 0 : 42; return 7;'), 42, ''],
   ['short-default', main('^? 0; ^? -42; return 1;'), -42, ''],
   ['long-default', main('return? 0; return? 42; return 1;'), 42, ''],
   ['short-explicit-zero', main('^?=0 42; ^?=0 0; return 1;'), 0, ''],
@@ -145,7 +146,7 @@ if(includeShared) {
   for(const c of shared.filter(c=>c.expect==='accept')) positives.push(['shared-'+c.id,c.source,c.expectedReturn,'']);
   for(const c of shared.filter(c=>c.expect==='reject')) rejectSources.push({id:'shared-reject-'+c.id,source:c.source});
 }
-assert.equal(positives.length,includeShared?338:24);
+assert.equal(positives.length,includeShared?339:25);
 assert.equal(rejectSources.length,includeShared?27:23);
 test('conditional return native and browser compiler differential (non-release)', async t => {
   console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' compiler_bytes='+compilerBytes.length);
