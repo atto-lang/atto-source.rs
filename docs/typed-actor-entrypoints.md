@@ -5,17 +5,17 @@ Every concrete executable actor must declare exactly **one** private, sealed
 
 ```atto
 define serial actor Counter as
-    receive(msg: int): void {
+    receive(ActorMail<int> msg): void {
         // An ordinary actor-local method can be called here.
         return;
     }
 end
 ```
 
-The direct message syntax `receive(msg: T)` is the preferred spelling; the
-existing `receive(ActorMail<T> mail)` remains supported when a handler needs
-`mail.value` or `mail.sequence`. Both are always a single parameter and
-`void` result. Public or duplicate `receive` declarations are invalid.
+Use exactly one explicit `ActorMail<T> mail` parameter and a void result.
+Migrate `receive(msg: T)` to `receive(ActorMail<T> msg)` and read the payload
+through `msg.value`. The sequence is available through `msg.sequence`.
+Public and duplicate handlers are invalid.
 
 ## Actor kinds and current coverage
 
@@ -34,8 +34,8 @@ actor (0=default, 1=serial), indexed in `atto.actors` declaration order.
 Consumers that do not implement other scheduling strategies may still execute
 default actors serially; they must not silently enable parallel state mutation.
 
-The first executable direct payload type is `int`; `ActorMail<bool>` remains
-executable. `receive(msg: bool)`, tagged enum/ADT/object payloads,
+The browser executes `ActorMail<int>` and `ActorMail<bool>`. Other types including
+tagged enum/ADT/object payloads,
 `match`-based dispatch, ownership transfer, bounded async send/admission
 receipts, suspend/await retention, and parallel default actor dispatch require
 subsequent compiler and host ABI work, and are **not claimed as implemented**.
@@ -63,19 +63,15 @@ The resulting actor declaration preserves **two independent contracts**:
 `ActorPersistenceMode` (volatile/persistent/durable). The browser runtime
 accepts only the two serially-executing kinds and fails closed for unproved
 isolation. Persistence and durable modes are still checked separately and
-must not be silently lowered to volatile execution. The `Receive.envelope`
-bit distinguishes `receive(msg: int)` from `receive(ActorMail<T> mail)`;
-the former cannot access envelope metadata. Direct bool payloads remain
-unsupported until tagged ingress is proven. Checked signed-i64 booleans
+must not be silently lowered to volatile execution. Checked signed-i64 booleans
 and sequence validation still occur inside guest Wasm.
 
-`tests/typed_receive_mainline_merge.rs` is a regression gate for actor
-kind metadata, direct-vs-envelope ingress, persistence identity, rejected
-unproved isolation kinds, rejected direct bool and the one-receiver rule.
+`tests/typed_receive_mainline_merge.rs` covers actor kinds, explicit envelopes,
+persistence identity, unsupported isolation kinds and the one-receiver rule.
 The existing executable guest corpus and `tests/conformance.mjs` remain
 required as well.
 
-**Current-head status: NOT_EXECUTED.** Prior 305-test/496-guest private
+**Historical verification note for the 2026-11-20 reconciliation.** Prior 305-test/496-guest private
 carrier green runs documented in this PR belong to much older source
 trees, not the new merge commit or latest test addition. All inspected
 current-head GitHub Actions jobs failed with **zero executed steps**, so
@@ -85,6 +81,37 @@ Chromium Worker E2E and cross-tenant negative evidence before Ready.
 
 This PR provides typed receiver ingestion, **not** the full canonical
 `Counter` actor with `on_start`, `using state.read/write`,
-`critical-read`/`critical-write` and actor-state attachement. Those
+`critical-read`/`critical-write` and actor-state attachment. Those
 semantics are tracked in atto-platform-conformance#114 and must be
 reconciled with actor-state PRs #418 and #167.
+
+
+## Supervisor admission in the browser frontend
+
+The supervisor declaration is a parser preview. A valid block records the
+strategy, restart count and rolling window on the supervisor AST.
+
+```atto
+define supervisor Workers as
+    policy{
+        strategy: #one_for_one,
+        max_restarts: 3,
+        within_ms: 10000
+    }
+    async on_start() -> void {
+        await self.spawn_actor(Worker(), restart: #transient);
+    }
+end
+```
+
+Each field occurs once. A zero count disables retries and the window must
+be positive. The frontend accepts restart symbols on direct
+`self.spawn_actor` and `self.spawn_supervisor` calls in supervisor methods.
+Parsing alone establishes no authority. Both compiler entry points reject
+supervisor execution with `E_UNSUPPORTED` until the runtime can enforce
+CONTROL ownership and recovery. This also applies to a supervisor without
+a policy block. Full decision hooks and runtime recovery remain outstanding.
+
+Run `cargo test --test supervisor_policy` for parser and admission coverage.
+The Wasm conformance harness also checks that rejected declarations leave
+the artifact buffer empty.

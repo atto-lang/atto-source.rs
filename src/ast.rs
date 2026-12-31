@@ -258,15 +258,12 @@ pub struct EnumDecl {
     pub variants: Vec<(String, Pos)>,
 }
 
-/// One sealed actor ingress. Direct typed payloads and ActorMail<T> are
-/// semantically distinct: only the latter exposes envelope metadata.
+/// One sealed actor ingress with an explicit ActorMail<T> parameter.
 #[derive(Clone, Debug)]
 pub struct Receive {
     pub pos: Pos,
     pub mail: String,
     pub payload: Type,
-    /// True for receive(ActorMail<T> mail), false for receive(msg: T).
-    pub envelope: bool,
     pub body: Vec<Stmt>,
 }
 

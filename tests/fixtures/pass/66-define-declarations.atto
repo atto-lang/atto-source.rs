@@ -11,7 +11,7 @@ define pub class CanonicalShape as
 end
 
 define actor Worker as
-    receive(msg: int): void {
+    receive(ActorMail<int> msg): void {
         return;
     }
 end

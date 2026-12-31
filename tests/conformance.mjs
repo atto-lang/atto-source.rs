@@ -248,12 +248,29 @@ function check(label, fn) {
 const digests = [];
 const executedGuestCases = []; // recorded only after observed guest assertions pass
 
+check('actors/explicit-mail-and-supervisor-admission', () => {
+  const main = '\npub fnc main() -> int { return 0; }';
+  const policy = 'strategy: #one_for_one, max_restarts: 3, within_ms: 10000';
+  for (const [declaration, expected] of [
+    ['define actor A as receive(msg: int) -> void {} end', 'E_TYPE'],
+    ['define actor A as receive(int msg) -> void {} end', 'E_TYPE'],
+    [`define supervisor S as policy(${policy}) end`, 'E_SYNTAX'],
+    [`define supervisor S as policy{${policy}, within_ms: 1} end`, 'E_DUPLICATE'],
+    [`define pub supervisor S as policy{${policy}} end`, 'E_UNSUPPORTED'],
+    ['define supervisor S as end', 'E_UNSUPPORTED'],
+  ]) {
+    const result = compile(declaration + main);
+    assert.equal(result.ok, false, declaration);
+    assert.equal(result.code, expected, result.message);
+  }
+});
+
 // Tests here are executed against the actual compiled Wasm guest. They reject
 // host-forged message values even if the browser host forgets type checks.
 check('actors/typed-receive-modes-and-guest-wire-admission', () => {
   const source = [
     'define actor Scalar as',
-    '  receive(msg: int): void { return; }',
+    '  receive(ActorMail<int> msg): void { return; }',
     'end',
     'define serial actor BoolMail as',
     '  receive(ActorMail<bool> mail): void { return; }',

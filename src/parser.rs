@@ -3278,36 +3278,24 @@ impl Parser {
         })
     }
 
-    /// Receive exactly one typed message or an explicit ActorMail envelope.
-    /// The envelope is the only spelling that exposes sequence metadata.
+    /// Every handler binds a runtime envelope, even for scalar payloads.
     fn parse_receive(&mut self, owner: &str) -> R<Receive> {
         let pos = self.pos();
         self.advance();
         self.expect(Tok::LParen, "'('")?;
-        let (mail, payload, envelope) = if self.is_word("ActorMail") {
-            self.advance();
-            if *self.peek() != Tok::Lt {
-                return Err(Diagnostic::new(
-                    self.pos(), "E_TYPE",
-                    "ActorMail requires an explicit payload type, for example ActorMail<int>",
-                ));
-            }
-            self.advance();
-            let payload = self.parse_type()?;
-            self.expect(Tok::Gt, "'>'")?;
-            let (mail, _) = self.ident("a mail parameter name")?;
-            (mail, payload, true)
-        } else if matches!(self.peek_at(1), Tok::Colon) {
-            let (mail, _) = self.ident("a message parameter name")?;
-            self.expect(Tok::Colon, "':' after message parameter")?;
-            let payload = self.parse_type()?;
-            (mail, payload, false)
-        } else {
+        if !self.eat_word("ActorMail") {
             return Err(Diagnostic::new(
                 self.pos(), "E_TYPE",
-                format!("actor '{owner}.receive' takes exactly one typed message (msg: T) or ActorMail<T> mail"),
+                format!("actor '{owner}.receive' requires ActorMail<T> mail; read the payload via mail.value"),
             ));
-        };
+        }
+        if !self.eat(&Tok::Lt) {
+            return Err(Diagnostic::new(self.pos(), "E_TYPE",
+                "ActorMail requires an explicit payload type, for example ActorMail<int>"));
+        }
+        let payload = self.parse_type()?;
+        self.expect(Tok::Gt, "'>'")?;
+        let (mail, _) = self.ident("a mail parameter name")?;
         if *self.peek() == Tok::Comma {
             return Err(Diagnostic::new(self.pos(), "E_TYPE",
                 format!("actor mailbox handler '{owner}.receive' takes exactly one typed message parameter")));
@@ -3319,7 +3307,7 @@ impl Parser {
                 format!("actor mailbox handler '{owner}.receive' must explicitly return void")));
         }
         let body = self.parse_block()?;
-        Ok(Receive { pos, mail, payload, envelope, body })
+        Ok(Receive { pos, mail, payload, body })
     }
 
     /// Named callables MUST spell their return, including void. The second

@@ -114,6 +114,7 @@ pub enum Ex {
     Bool(bool),
     Str(String),
     Var(String),
+    ChildRestart(ChildRestart),
     SelfRef,
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -230,6 +231,28 @@ pub enum ObjKind {
     Supervisor,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildRestart {
+    Permanent,
+    Transient,
+    Temporary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartStrategy {
+    OneForOne,
+    OneForAll,
+    RestForOne,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SupervisorPolicy {
+    pub pos: Pos,
+    pub strategy: RestartStrategy,
+    pub max_restarts: u64,
+    pub within_ms: u64,
+}
+
 /// `define actor|supervisor Name as ... end`
 #[derive(Clone, Debug)]
 pub struct Object {
@@ -237,6 +260,7 @@ pub struct Object {
     pub name: String,
     pub pos: Pos,
     pub fields: Vec<Field>,
+    pub policy: Option<SupervisorPolicy>,
     pub receive: Option<Receive>,
     pub methods: Vec<Func>,
 }

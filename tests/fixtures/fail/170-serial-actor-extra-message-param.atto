@@ -1,5 +1,5 @@
 // expect-error: E_TYPE
 define serial actor Worker as
-    receive(msg: int, other: int): void { return; }
+    receive(ActorMail<int> msg, other: int): void { return; }
 end
 pub fnc main(): int { return 0; }

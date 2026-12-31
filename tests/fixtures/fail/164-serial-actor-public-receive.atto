@@ -1,5 +1,5 @@
 // expect-error: E_ACTOR
 define serial actor Worker as
-    pub receive(msg: int): void { return; }
+    pub receive(ActorMail<int> msg): void { return; }
 end
 pub fnc main(): int { return 0; }

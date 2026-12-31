@@ -87,7 +87,7 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let schema = crate::actor_persistence::ActorStateSchema::for_actor(actor)?;
     let initial = schema.encode(&[crate::actor_persistence::StateScalar::Int(0)])?;
     let receive = actor.receive.as_ref().ok_or_else(|| denied(actor.pos))?;
-    if !receive.envelope || receive.payload != Type::Int {
+    if receive.payload != Type::Int {
         return Err(denied(receive.pos));
     }
     let [Stmt::FieldAssign { target, field: assigned, value, .. }] = receive.body.as_slice() else {

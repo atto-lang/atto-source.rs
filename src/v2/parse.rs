@@ -32,11 +32,12 @@ pub struct Parser {
     depth: u32,
     /// > 0 while parsing an if/while condition, where `,` is AND and `|` is OR
     cond: u32,
+    supervisor_method: bool,
 }
 
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Self {
-        Parser { toks, i: 0, depth: 0, cond: 0 }
+        Parser { toks, i: 0, depth: 0, cond: 0, supervisor_method: false }
     }
 
     fn peek(&self) -> &Tok {
@@ -163,8 +164,8 @@ impl Parser {
                 self.terminator()?;
                 p.uses.push((path, pos));
             } else if self.is_word("define") || (self.is_word("pub") && self.word_at(1) == Some("define")) {
-                self.eat_word("pub");
-                p.objects.push(self.parse_define()?);
+                let public = self.eat_word("pub");
+                p.objects.push(self.parse_define(public)?);
             } else {
                 p.funcs.push(self.parse_func(false)?);
             }
@@ -172,8 +173,11 @@ impl Parser {
         Ok(p)
     }
 
-    fn parse_define(&mut self) -> R<Object> {
+    fn parse_define(&mut self, public: bool) -> R<Object> {
         self.expect_word("define")?;
+        if !public && self.word_at(1) == Some("supervisor") {
+            self.eat_word("pub");
+        }
         let kind = if self.eat_word("actor") {
             ObjKind::Actor
         } else if self.eat_word("supervisor") {
@@ -184,7 +188,7 @@ impl Parser {
         };
         let (name, pos) = self.ident("a type name")?;
         self.expect_word("as")?;
-        let mut o = Object { kind, name, pos, fields: Vec::new(), receive: None, methods: Vec::new() };
+        let mut o = Object { kind, name, pos, fields: Vec::new(), policy: None, receive: None, methods: Vec::new() };
         loop {
             if self.eat_word("end") {
                 break;
@@ -195,6 +199,16 @@ impl Parser {
             if o.fields.len() + o.methods.len() >= 256 {
                 return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many members"));
             }
+            if self.is_word("policy") && (kind == ObjKind::Supervisor || *self.peek_at(1) == Tok::LBrace) {
+                if kind != ObjKind::Supervisor {
+                    return Err(self.expected("a supervisor declaration for policy{ ... }"));
+                }
+                if o.policy.is_some() {
+                    return Err(Diagnostic::new(self.pos(), "E_DUPLICATE", "duplicate supervisor policy"));
+                }
+                o.policy = Some(self.parse_policy()?);
+                continue;
+            }
             if self.is_word("state") && *self.peek_at(1) == Tok::LBrace {
                 self.advance();
                 self.advance();
@@ -202,6 +216,13 @@ impl Parser {
                     o.fields.push(self.parse_field()?);
                 }
                 continue;
+            }
+            // Match the ordinary frontend: these markers still introduce
+            // sealed handlers and must never create callable methods.
+            if kind == ObjKind::Actor && matches!(self.word_at(0), Some("mtd" | "suspends"))
+                && self.word_at(1) == Some("receive")
+            {
+                self.advance();
             }
             if self.is_word("receive") && *self.peek_at(1) == Tok::LParen {
                 if kind != ObjKind::Actor {
@@ -217,9 +238,79 @@ impl Parser {
                 o.fields.push(self.parse_field()?);
                 continue;
             }
-            o.methods.push(self.parse_func(true)?);
+            let async_hook = kind == ObjKind::Supervisor && self.is_word("async")
+                && self.word_at(1) == Some("on_start");
+            if async_hook {
+                self.advance();
+            }
+            self.supervisor_method = kind == ObjKind::Supervisor;
+            let mut method = self.parse_func(true)?;
+            self.supervisor_method = false;
+            if method.name == "receive" || (kind == ObjKind::Supervisor && method.name == "policy") {
+                return Err(Diagnostic::new(method.pos, "E_SYNTAX",
+                    format!("'{}' cannot be declared as an ordinary method here", method.name)));
+            }
+            if kind == ObjKind::Supervisor && matches!(method.name.as_str(), "on_start" | "on_panic" | "tear_down")
+                && o.methods.iter().any(|m| m.name == method.name)
+            {
+                return Err(Diagnostic::new(method.pos, "E_DUPLICATE", "duplicate supervisor lifecycle hook"));
+            }
+            method.suspends |= async_hook;
+            o.methods.push(method);
         }
         Ok(o)
+    }
+
+    fn parse_policy(&mut self) -> R<SupervisorPolicy> {
+        let pos = self.advance().pos;
+        self.expect(Tok::LBrace, "policy{ ... }")?;
+        let (mut strategy, mut max_restarts, mut within_ms) = (None, None, None);
+        while *self.peek() != Tok::RBrace {
+            let (key, at) = self.ident("a policy field")?;
+            self.expect(Tok::Colon, "':'")?;
+            match key.as_str() {
+                "strategy" if strategy.is_none() => {
+                    let Tok::SupervisorSymbol(value) = self.peek() else {
+                        return Err(self.expected("a #strategy symbol"));
+                    };
+                    strategy = Some(match value.as_str() {
+                        "one_for_one" => RestartStrategy::OneForOne,
+                        "one_for_all" => RestartStrategy::OneForAll,
+                        "rest_for_one" => RestartStrategy::RestForOne,
+                        _ => return Err(self.expected("#one_for_one, #one_for_all or #rest_for_one")),
+                    });
+                    self.advance();
+                }
+                "max_restarts" if max_restarts.is_none() => {
+                    max_restarts = Some(self.policy_integer(0)?);
+                }
+                "within_ms" if within_ms.is_none() => {
+                    within_ms = Some(self.policy_integer(1)?);
+                }
+                "strategy" | "max_restarts" | "within_ms" => {
+                    return Err(Diagnostic::new(at, "E_DUPLICATE", format!("duplicate policy field '{key}'")));
+                }
+                _ => return Err(Diagnostic::new(at, "E_SYNTAX", format!("unknown policy field '{key}'"))),
+            }
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBrace, "'}'")?;
+        let (Some(strategy), Some(max_restarts), Some(within_ms)) = (strategy, max_restarts, within_ms) else {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "policy requires strategy, max_restarts and within_ms"));
+        };
+        Ok(SupervisorPolicy { pos, strategy, max_restarts, within_ms })
+    }
+
+    fn policy_integer(&mut self, min: u64) -> R<u64> {
+        match *self.peek() {
+            Tok::Int(Some(value)) if value >= min => {
+                self.advance();
+                Ok(value)
+            }
+            _ => Err(self.expected(&format!("an integer literal >= {min}"))),
+        }
     }
 
     fn parse_field(&mut self) -> R<Field> {
@@ -247,11 +338,12 @@ impl Parser {
         self.expect(Tok::Gt, "'>'")?;
         let (mail, _) = self.ident("a parameter name")?;
         self.expect(Tok::RParen, "')'")?;
-        if self.eat(&Tok::Colon) || self.eat(&Tok::Arrow) {
-            let t = self.parse_type()?;
-            if !matches!(&t, TyEx::Name(n, a, _) if n == "void" && a.is_empty()) {
-                return Err(Diagnostic::new(t.pos(), "E_TYPE", "receive returns void"));
-            }
+        if !(self.eat(&Tok::Colon) || self.eat(&Tok::Arrow)) {
+            return Err(self.expected("an explicit receive return type"));
+        }
+        let t = self.parse_type()?;
+        if !matches!(&t, TyEx::Name(n, a, _) if n == "void" && a.is_empty()) {
+            return Err(Diagnostic::new(t.pos(), "E_TYPE", "receive returns void"));
         }
         let body = self.parse_body()?;
         Ok(Receive { pos, mail, payload, body })
@@ -1021,19 +1113,43 @@ impl Parser {
         Ok(Expr { kind: Ex::Unary(op, Box::new(inner)), pos })
     }
 
-    fn parse_args(&mut self) -> R<Vec<Arg>> {
+    fn parse_args(&mut self, child_spawn: bool) -> R<Vec<Arg>> {
         self.expect(Tok::LParen, "'('")?;
         let mut args = Vec::new();
         if *self.peek() != Tok::RParen {
             loop {
-                let name = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+                let name = if matches!(self.peek(), Tok::Ident(_)) && (*self.peek_at(1) == Tok::Colon
+                    || (child_spawn && *self.peek_at(1) == Tok::Assign)) {
                     let (n, _) = self.ident("an argument name")?;
                     self.advance();
                     Some(n)
                 } else {
                     None
                 };
-                args.push(Arg { name, value: self.parse_expr()? });
+                if child_spawn && args.is_empty() && name.is_some() {
+                    return Err(self.expected("a child constructor before named options"));
+                }
+                if child_spawn && !args.is_empty() && name.is_none() {
+                    return Err(self.expected("a named child option after the child constructor"));
+                }
+                let value = if child_spawn && name.as_deref() == Some("restart") {
+                    if args.iter().any(|arg: &Arg| arg.name.as_deref() == Some("restart")) {
+                        return Err(Diagnostic::new(self.pos(), "E_DUPLICATE", "duplicate restart option"));
+                    }
+                    let Tok::SupervisorSymbol(symbol) = self.peek() else {
+                        return Err(self.expected("a restart mode symbol"));
+                    };
+                    let mode = match symbol.as_str() {
+                        "permanent" => ChildRestart::Permanent,
+                        "transient" => ChildRestart::Transient,
+                        "temporary" => ChildRestart::Temporary,
+                        _ => return Err(self.expected("#permanent, #transient or #temporary")),
+                    };
+                    Expr { kind: Ex::ChildRestart(mode), pos: self.advance().pos }
+                } else {
+                    self.parse_expr()?
+                };
+                args.push(Arg { name, value });
                 if args.len() > 32 {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many call arguments"));
                 }
@@ -1041,6 +1157,9 @@ impl Parser {
                     break;
                 }
             }
+        }
+        if child_spawn && args.is_empty() {
+            return Err(self.expected("a child constructor"));
         }
         self.expect(Tok::RParen, "')' to close the call")?;
         Ok(args)
@@ -1061,7 +1180,7 @@ impl Parser {
                         Ex::Var(n) => n.clone(),
                         _ => return Err(unsupported(self.pos(), "calling a computed value")),
                     };
-                    let args = self.parse_args()?;
+                    let args = self.parse_args(false)?;
                     e = Expr { kind: Ex::Call { name, targs: Vec::new(), args }, pos };
                 }
                 Tok::Dot => {
@@ -1073,7 +1192,9 @@ impl Parser {
                     };
                     self.advance();
                     if *self.peek() == Tok::LParen {
-                        let args = self.parse_args()?;
+                        let child_spawn = self.supervisor_method && matches!(e.kind, Ex::SelfRef)
+                            && matches!(member.as_str(), "spawn_actor" | "spawn_supervisor");
+                        let args = self.parse_args(child_spawn)?;
                         e = Expr { kind: Ex::Method { base: Box::new(e), name: member, args }, pos: dot };
                     } else {
                         e = Expr { kind: Ex::Member(Box::new(e), member), pos: dot };
@@ -1181,7 +1302,7 @@ impl Parser {
                 "spawn" => {
                     self.advance();
                     let (actor, _) = self.ident("an actor name after 'spawn'")?;
-                    let args = self.parse_args()?;
+                    let args = self.parse_args(false)?;
                     Ex::Spawn(actor, args)
                 }
                 "task" if *self.peek_at(1) == Tok::LBrace => {
@@ -1201,12 +1322,12 @@ impl Parser {
                         self.i -= 0;
                         if let Some(targs) = self.try_type_args() {
                             if *self.peek() == Tok::LParen {
-                                let args = self.parse_args()?;
+                                let args = self.parse_args(false)?;
                                 return self.finish_postfix(Expr { kind: Ex::Call { name: s, targs, args }, pos });
                             }
                             self.advance(); // '.'
                             let (name, _) = self.ident("a member name after '.'")?;
-                            let args = self.parse_args()?;
+                            let args = self.parse_args(false)?;
                             let ty = TyEx::Name(s, targs, pos);
                             return self.finish_postfix(Expr { kind: Ex::TypeStatic { ty, name, args }, pos });
                         }
