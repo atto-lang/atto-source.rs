@@ -215,6 +215,7 @@ pub struct Field {
 pub struct Method {
     /// An out-of-line class method requiring exclusive access to its receiver.
     pub mutable_receiver: bool,
+    pub exclusive_receiver: bool,
     pub override_member: bool,
     pub name: String,
     pub pos: Pos,

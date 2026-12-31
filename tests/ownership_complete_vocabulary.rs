@@ -66,7 +66,12 @@ fn immutable_primitives_support_shallow_deep_shared_and_frozen_values() {
         ));
         error(&binding(&format!("borrow! {expression}")), "E_BORROW");
         for operation in ["copy!", "copy!!", "share!", "freeze!"] {
-            wasm_ok(&binding(&format!("{operation} {expression}")));
+            let source = binding(&format!("{operation} {expression}"));
+            if operation == "share!" && expression == r#""immutable""# {
+                error(&source, "E_SHARE");
+            } else {
+                wasm_ok(&source);
+            }
         }
     }
 }
@@ -157,5 +162,78 @@ fn named_lifetime_binders_are_never_treated_as_runtime_values() {
 fn new_operations_cannot_claim_mutable_qualifiers() {
     for op in ["copy!!", "freeze!", "weak!", "pin!", "drop!"] {
         error(&binding(&format!("{op} mut x")), "E_SYNTAX");
+    }
+}
+
+#[test]
+fn borrowed_text_requires_explicit_extraction() {
+    let getter = |body: &str| format!(r#"
+define class Profile as
+  pub let String name = "Ada";
+  pub label(): String {{ {body} }}
+end
+pub fnc main(): int {{
+  val p = new Profile();
+  if p.label() == "Ada"; then return 42; fi
+  return 0;
+}}
+"#);
+    for body in [
+        "return self.name;",
+        "val s = self.name; return s;",
+        "return self.name as String;",
+        "return freeze! self.name;",
+        "return borrow! self.name;",
+    ] {
+        error(&getter(body), "E_MOVE_FROM_BORROWED_FIELD");
+    }
+    // Conditional field reads hit the independent purity gate first.
+    error(&getter("return true ? self.name : self.name;"), "E_IF_EFFECT");
+    error(&getter("return share! self.name;"), "E_SHARE");
+    wasm_ok(&getter("return copy! self.name;"));
+    wasm_ok(&getter("return copy!! self.name;"));
+    wasm_ok(&getter("if self.name == \"Ada\"; then return copy! self.name; fi return \"\";"));
+}
+
+#[test]
+fn named_loan_string_field_cannot_escape() {
+    let src = r#"
+define class Label as
+  pub let String name = "Ada";
+end
+pub fnc main(): int {
+  let p = new Label();
+  val view = borrow! p;
+  val text = view.name;
+  if text == "Ada"; then return 42; fi
+  return 0;
+}
+"#;
+    error(src, "E_MOVE_FROM_BORROWED_FIELD");
+    wasm_ok(&src.replace("= view.name", "= copy! view.name"));
+}
+
+#[test]
+fn exclusive_getter_checks_authority_even_for_read_only_body() {
+    let guest = |setup: &str, call: &str| format!(r#"
+define class Profile as
+  pub let String name = "Ada";
+  pub label(mut self)(): String {{ return copy! self.name; }}
+end
+pub fnc main(): int {{
+  {setup}
+  val text = {call}.label();
+  if text == "Ada"; then return 42; fi
+  return 0;
+}}
+"#);
+    wasm_ok(&guest("let mut Profile p = new Profile();", "p"));
+    error(&guest("const Profile p = new Profile();", "p"), "E_BORROW");
+    error(&guest("let mut Profile p = new Profile(); val view = borrow! p;", "view"), "E_BORROW");
+    error(&guest("let mut Profile p = new Profile(); val view = borrow! p;", "p")
+        .replace("if text", "val after = copy! view.name; if text"), "E_BORROW");
+    for op in ["rt share", "share!"] {
+        error(&guest("let mut Profile p = new Profile();", "p")
+            .replace("copy!", op), "E_SHARE");
     }
 }

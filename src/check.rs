@@ -564,6 +564,7 @@ struct FieldInfo {
 #[derive(Clone)]
 struct MethodInfo {
     projection_reader: bool,
+    exclusive_receiver: bool,
     name: String,
     public: bool,
     is_static: bool,
@@ -1540,10 +1541,16 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     format!("'{owner}' already declares a member named '{}'", m.name),
                 ));
             }
+            if m.exclusive_receiver && (!instance_overloads || m.is_static || !m.params.is_empty()
+                || m.override_member || !matches!(m.ret, Type::Int | Type::Bool | Type::Str | Type::Float)) {
+                return Err(Diagnostic::new(m.pos, "E_UNSUPPORTED",
+                    "exclusive receiver requires a non-overriding scalar class method without arguments"));
+            }
             let params = m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
             let ret = res(m.ret)?;
             out.push(MethodInfo {
                 projection_reader: is_reader(ret, &params, &m.params, &m.body),
+                exclusive_receiver: m.exclusive_receiver,
                 name: m.name.clone(),
                 public: m.public,
                 is_static: m.is_static,
@@ -6136,6 +6143,10 @@ impl<'a> FnCx<'a> {
                 // ordinary flat class whose full stored field layout was
                 // independently checked before this expression was lowered.
                 let value = self.value(inner)?;
+                if action == OwnershipOp::Share && value.ty == Type::Str {
+                    return Err(Diagnostic::new(pos, "E_SHARE",
+                        "share! requires a distinct Shared<String> handle; it cannot yield plain String"));
+                }
                 if matches!(action, OwnershipOp::Copy | OwnershipOp::DeepCopy) {
                     if let Type::Class(ci) = value.ty {
                         let shallow = action == OwnershipOp::Copy;
@@ -6276,8 +6287,40 @@ impl<'a> FnCx<'a> {
 
     /// A value in an ownership-transferring position (binding initializer,
     /// assignment, argument, return): naming an object local moves it.
+    // Inspect the source after typing, before scalar lowering erases the
+    // difference between an observation and a detached string snapshot.
+    // No operand is re-evaluated. Comparisons and explicit copies stop the walk.
+    fn borrowed_string_place(&self, expr: &Expr) -> Option<Pos> {
+        match &expr.kind {
+            ExprKind::Member(base, _) => {
+                let mut root = base.as_ref();
+                while let ExprKind::Member(parent, _) | ExprKind::Ascribe(parent, _, _) = &root.kind {
+                    root = parent;
+                }
+                match &root.kind {
+                    ExprKind::SelfRef => Some(expr.pos),
+                    ExprKind::Var(name) if self.lookup(name).is_some_and(|local|
+                        self.borrowed_slots.contains(&local.slot)) => Some(expr.pos),
+                    _ => None,
+                }
+            }
+            ExprKind::Ascribe(inner, _, _) | ExprKind::Sequence(_, inner)
+            | ExprKind::Ownership(OwnershipOp::Borrow | OwnershipOp::Freeze, _, inner) =>
+                self.borrowed_string_place(inner),
+            ExprKind::Ternary(_, yes, no) => self.borrowed_string_place(yes)
+                .or_else(|| self.borrowed_string_place(no)),
+            _ => None,
+        }
+    }
+
     fn consume(&mut self, e: &Expr) -> R<TE> {
         let v = self.value(e)?;
+        if v.ty == Type::Str {
+            if let Some(pos) = self.borrowed_string_place(e) {
+                return Err(Diagnostic::new(pos, "E_MOVE_FROM_BORROWED_FIELD",
+                    "owned string extraction from a borrowed field requires copy! on the field"));
+            }
+        }
         if let (ExprKind::Var(name), TExpr::Local(slot), Type::Class(_)) = (&e.kind, &v.e, v.ty) {
             let slot = *slot;
             self.require_transfer_authority(slot, v.ty, e.pos)?;
@@ -7966,6 +8009,23 @@ impl<'a> FnCx<'a> {
                 "E_PRIVATE",
                 format!("private method '{cname}.{name}' is accessible only from code declared in class {cname}"),
             ));
+        }
+        if m.exclusive_receiver {
+            // No arguments or callbacks may intervene between admission and dispatch.
+            // Do not infer write permission from the Wasm handle representation.
+            let authorized = match &recv.e {
+                TExpr::Local(slot) if *slot >= self.nparams =>
+                    !self.moved.contains_key(slot) && !self.shared_handles.contains(slot)
+                    && !self.borrowed_slots.contains(slot)
+                    && !self.loans.values().any(|loan| loan.owner == *slot)
+                    && self.scopes.iter().flatten().any(|l| l.slot == *slot
+                        && l.ty == recv.ty && l.permissions.can_write_referent()),
+                _ => false,
+            };
+            if !authorized {
+                return Err(Diagnostic::new(pos, "E_BORROW",
+                    "exclusive method requires a writable owned local with no live loans"));
+            }
         }
         let label = format!("{cname}.{name}");
         self.arity(&label, m.params.len(), args.len(), pos)?;
