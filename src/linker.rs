@@ -40,6 +40,7 @@ struct Import {
     star: bool,
 }
 
+#[derive(Clone)]
 struct Header {
     /// Declared namespace, or the folder-derived default when undeclared.
     namespace: Option<String>,
@@ -204,6 +205,10 @@ fn relative_path(from: &str, rel: &str, pos: Pos) -> R<String> {
 /// declarations. No import is executable merely because its name occurs in a
 /// namespace. The path must resolve exactly among provided input units.
 fn header(source: &str, file: &str) -> R<Header> {
+    unit_memo::header(source, file, header_uncached)
+}
+
+fn header_uncached(source: &str, file: &str) -> R<Header> {
     // Normalize explicit/dotted and folder-derived namespace spellings using
     // the same production grammar as the single-file compiler.
     let raw = lexer::lex(source)?;
@@ -823,6 +828,17 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
     Ok(result)
 }
 
+fn check_import_visibility(imp: &Import, public: bool, provider: &str, entry_package: &str) -> R<()> {
+    if !public && provider != entry_package {
+        return Err(err(
+            imp.pos,
+            "E_VISIBILITY",
+            "pub[pkg] module cannot be imported by a different package",
+        ));
+    }
+    Ok(())
+}
+
 fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
     let hdr = header(dependency.source, dependency.path)?;
     if imp.namespace {
@@ -859,7 +875,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // Refuse namespace source with no public callable, or any non-function
         // declaration. The established module lowering validates functions,
         // visibility, private helpers and safe, braced source bodies.
-        let _source_tokens = lexer::lex(&hdr.body)?;
+        let _source_tokens = unit_memo::lex_body(&hdr.body)?;
         let any_public = top_level_declarations(&hdr.body)?.values().any(|(_, public)| *public);
         if !any_public {
             return Err(err(imp.pos, "E_VISIBILITY",
@@ -884,10 +900,17 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         return imported_module(&synthetic_import, &synthetic_unit, entry_package);
     }
 
+    // Cache only source-local facts. Package identity belongs to the current
+    // import edge, so always recheck it, even on an exact body hit.
+    if let Some((source, public)) = unit_memo::module(&hdr.body, &imp.name) {
+        check_import_visibility(imp, public, dependency.package, entry_package)?;
+        return Ok(source);
+    }
+
     // Each import edge was validated against the whole graph before this
     // function is called. Module imports in the header are not declarations
     // and are erased before local parsing; no transitive runtime authority.
-    let tokens = lexer::lex(&hdr.body)?;
+    let tokens = unit_memo::lex_body(&hdr.body)?;
     // Only a real, file-owned module declaration may satisfy an import.
     let mut visible = visibility_lower::lower(tokens.clone())?;
     let lowered = module_lower::lower_with_manifest(visible.tokens)?;
@@ -927,13 +950,8 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         return Err(err(imp.pos, "E_VISIBILITY", "imported module is not exported"));
     }
     let public = module.inline_public || allowed.is_some_and(|e| e.visibility == visibility_lower::Visibility::Public);
-    if !public && dependency.package != entry_package {
-        return Err(err(
-            imp.pos,
-            "E_VISIBILITY",
-            "pub[pkg] module cannot be imported by a different package",
-        ));
-    }
+    check_import_visibility(imp, public, dependency.package, entry_package)?;
+    let cache_key = unit_memo::module_key(&hdr.body, &imp.name);
     // Erase all file export directives: a referenced module's visibility is
     // checked above, but must NOT be serialized as an entry-file re-export.
     let mut spans = Vec::new();
@@ -962,7 +980,11 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         }
         i += 1;
     }
-    Ok(erase(hdr.body, spans))
+    let source = erase(hdr.body, spans);
+    if let Some(key) = cache_key {
+        unit_memo::remember_module(key, &source, public);
+    }
+    Ok(source)
 }
 
 /// Read only the declared import graph; the filesystem resolver uses this
@@ -998,7 +1020,7 @@ fn visit<'a>(
     // A file may import different file-local modules, but this executable
     // profile permits exactly one module declaration per imported source.
     let provider = if path != entry {
-        let source = lexer::lex(&hdr.body)?;
+        let source = unit_memo::lex_body(&hdr.body)?;
         let vis = visibility_lower::lower(source)?;
         let module = module_lower::lower_with_manifest(vis.tokens)?;
         // One declared module OR one file-scoped namespace whose leaf
@@ -1058,7 +1080,7 @@ fn preflight_file_authority(
     is_entry: bool,
 ) -> R<()> {
     let hdr = header(source, path)?;
-    let tokens = lexer::lex(&hdr.body)?;
+    let tokens = unit_memo::lex_body(&hdr.body)?;
     let lexical = visibility_lower::lower(tokens.clone())?;
     let modules = module_lower::lower_with_manifest(lexical.tokens)?;
     let imported: std::collections::BTreeSet<&str> = hdr.imports.iter().map(|i| i.local.as_str()).collect();
@@ -1247,7 +1269,7 @@ fn compile_linked_impl(
     }
     // Entry exports must resolve locally. Direct imports cannot be used as
     // either a declaration name or an export alias in this linker profile.
-    let own = visibility_lower::lower(lexer::lex(&hdr.body)?)?;
+    let own = visibility_lower::lower(unit_memo::lex_body(&hdr.body)?)?;
     let entry_imports: BTreeSet<_> = hdr.imports.iter().map(|import| import.local.as_str()).collect();
     for export in &own.exports {
         if entry_imports.contains(export.name.as_str()) {
@@ -1571,3 +1593,120 @@ pub fn plan_recheck(previous: &[UnitInterface], current: &[UnitInterface]) -> Re
     }
     plan
 }
+
+/// Per-unit front-end reuse (incremental-compilation-unit-boundaries-v1,
+/// slice 2). Every linked unit was lexed for its header, and its body lexed
+/// again, at many independent call sites per build, and again on every build
+/// of an edit loop. Both are pure functions of their exact inputs, so they
+/// are memoized by full content: the key is the complete source/body text
+/// plus the unit path (namespace normalization reads the path), never a
+/// digest alone, so a hit is byte-identical by construction. Only successful
+/// results are kept; failures re-run and re-report with their exact
+/// diagnostic. The memo is thread-local and bounded by entries and retained
+/// bytes; eviction clears it (correct, merely cold), keeping no LRU state.
+pub(crate) mod unit_memo {
+    use super::{Header, R};
+    use crate::lexer::{self, Token};
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+
+    const MAX_ENTRIES: usize = 512;
+    const MAX_BYTES: usize = 32 << 20;
+
+    #[derive(Default)]
+    struct Memo {
+        headers: HashMap<(String, String), Header>,
+        bodies: HashMap<String, Vec<Token>>,
+        modules: HashMap<(String, String), (String, bool)>,
+        bytes: usize,
+    }
+
+    thread_local! {
+        static MEMO: RefCell<Memo> = RefCell::new(Memo::default());
+        static MODULE_MISSES: Cell<u64> = const { Cell::new(0) };
+        static HEADER_MISSES: Cell<u64> = const { Cell::new(0) };
+        static BODY_MISSES: Cell<u64> = const { Cell::new(0) };
+        static ENABLED: Cell<bool> = const { Cell::new(true) };
+    }
+
+    fn admit(m: &mut Memo, bytes: usize) -> bool {
+        if bytes > MAX_BYTES / 4 { return false; }
+        if m.headers.len() + m.bodies.len() + m.modules.len() >= MAX_ENTRIES || m.bytes + bytes > MAX_BYTES {
+            *m = Memo::default();
+        }
+        m.bytes += bytes;
+        true
+    }
+
+    pub(super) fn header(source: &str, file: &str, compute: fn(&str, &str) -> R<Header>) -> R<Header> {
+        if !ENABLED.with(Cell::get) { return compute(source, file); }
+        let key = (file.to_owned(), source.to_owned());
+        if let Some(h) = MEMO.with(|m| m.borrow().headers.get(&key).cloned()) {
+            return Ok(h);
+        }
+        HEADER_MISSES.with(|c| c.set(c.get() + 1));
+        let h = compute(source, file)?;
+        MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if admit(&mut m, 2 * source.len() + file.len()) { m.headers.insert(key, h.clone()); }
+        });
+        Ok(h)
+    }
+
+    pub(super) fn module_key(body: &str, name: &str) -> Option<(String, String)> {
+        (ENABLED.with(Cell::get) && body.len() + name.len() <= MAX_BYTES / 4)
+            .then(|| (body.to_owned(), name.to_owned()))
+    }
+
+    pub(super) fn module(body: &str, name: &str) -> Option<(String, bool)> {
+        let key = module_key(body, name)?;
+        let hit = MEMO.with(|m| m.borrow().modules.get(&key).cloned());
+        if hit.is_none() {
+            MODULE_MISSES.with(|c| c.set(c.get() + 1));
+        }
+        hit
+    }
+
+    pub(super) fn remember_module(key: (String, String), source: &str, public: bool) {
+        MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if admit(&mut m, key.0.len() + key.1.len() + source.len()) {
+                m.modules.insert(key, (source.to_owned(), public));
+            }
+        });
+    }
+
+    /// Source-local import cache misses on this thread, excluding bypasses.
+    pub fn module_misses() -> u64 {
+        MODULE_MISSES.with(Cell::get)
+    }
+
+    pub(super) fn lex_body(body: &str) -> R<Vec<Token>> {
+        if !ENABLED.with(Cell::get) { return lexer::lex(body); }
+        if let Some(t) = MEMO.with(|m| m.borrow().bodies.get(body).cloned()) {
+            return Ok(t);
+        }
+        BODY_MISSES.with(|c| c.set(c.get() + 1));
+        let t = lexer::lex(body)?;
+        MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if admit(&mut m, 8 * body.len()) { m.bodies.insert(body.to_owned(), t.clone()); }
+        });
+        Ok(t)
+    }
+
+    /// (header computations, body lexes) actually performed on this thread.
+    pub fn misses() -> (u64, u64) {
+        (HEADER_MISSES.with(Cell::get), BODY_MISSES.with(Cell::get))
+    }
+
+    /// Clean-build mode for equivalence checks: bypass and drop the memo.
+    pub fn set_enabled(on: bool) {
+        ENABLED.with(|e| e.set(on));
+        MEMO.with(|m| *m.borrow_mut() = Memo::default());
+    }
+}
+
+/// Public observation of per-unit front-end reuse (tests, `--explain-rebuild`).
+pub use unit_memo::module_misses as unit_module_misses;
+pub use unit_memo::{misses as unit_frontend_misses, set_enabled as set_unit_frontend_memo};

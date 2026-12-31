@@ -1,0 +1,30 @@
+name: Incremental imported module regression
+on:
+  push:
+    branches: [feat/incremental-unit-frontend-memo]
+  pull_request:
+    paths:
+      - src/linker.rs
+      - tests/incremental_unit_frontend.rs
+      - .github/workflows/incremental-imported-module.yml
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Compare cold, warm, edited, denied and rolled-back inputs
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          rustc -Vv
+          cargo test --locked --test incremental_unit_frontend -- --nocapture | tee "$RUNNER_TEMP/results"
+          grep -F 'test imported_parse_reuse_survives_edit_and_rollback ... ok' "$RUNNER_TEMP/results"
+          grep -F 'test cached_package_export_is_rechecked_for_each_consumer ... ok' "$RUNNER_TEMP/results"
