@@ -1053,6 +1053,10 @@ impl Emit<'_> {
                 self.expr(x);
                 self.expr(y);
                 match b {
+                    Builtin::BufferByte => self.call(self.l.import(Import::BufferByte)),
+                    Builtin::BufferXor => self.call(self.l.import(Import::BufferXor)),
+                    Builtin::ForwardBuffer(_) => self.call(self.l.import(Import::ForwardBuffer)),
+                    Builtin::TrySendBuffer(_) => self.call(self.l.import(Import::TrySendBuffer)),
                     Builtin::And => self.op(0x71),
                     Builtin::Or => self.op(0x72),
                     Builtin::Xor => self.op(0x73),
@@ -1998,6 +2002,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::PrintF64 => Sig(vec![F64], vec![]),
             Import::ActorSpawn => Sig(vec![I32], vec![I32]),
             Import::ActorSend => Sig(vec![I32, I64], vec![]),
+            Import::BufferByte => Sig(vec![I64, I64], vec![I64]),
+            Import::BufferXor | Import::ForwardBuffer => Sig(vec![I64, I64], vec![]),
+            Import::TrySendBuffer => Sig(vec![I32, I64], vec![I32]),
             Import::StateRegister => Sig(vec![I32], vec![]),
             Import::StateEnter => Sig(vec![I32, I32], vec![I64]),
             Import::StateLeave => Sig(vec![I64], vec![]),

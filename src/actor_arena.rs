@@ -65,7 +65,10 @@ struct Slot<T> {
 /// enforced by future runtime contracts, not by these identifiers alone.
 /// Limit fixed slot count and inline bytes even before the allocator is integrated.
 /// Hot-upgrade memory side (v1): adopt in place or migrate on schema change.
+#[path = "actor_arena/upgrade_v1.rs"]
 pub mod upgrade_v1;
+#[path = "actor_arena/transfer.rs"]
+pub mod transfer;
 
 pub const MAX_ARENA_SLOTS: usize = 4096;
 pub const MAX_ARENA_INLINE_BYTES: usize = 4 * 1024 * 1024;

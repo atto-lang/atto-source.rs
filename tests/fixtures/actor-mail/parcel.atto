@@ -1,0 +1,13 @@
+define class Parcel as pub let int value = 42; end
+define actor Sink as
+    receive(ActorMail<Parcel> mail): void {
+        stdio.println(mail.value.value);
+        return;
+    }
+end
+pub fnc main(): int {
+    val sink = spawn Sink();
+    let parcel = new Parcel();
+    sink.send(move! parcel);
+    return 0;
+}
