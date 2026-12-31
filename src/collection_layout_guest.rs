@@ -318,7 +318,13 @@ fn scalar_selector_prefix(toks: &[Token]) -> Option<usize> {
     Some(literal+3)
 }
 
+#[derive(Clone, Copy)]
 enum ScalarCell { Static(u32), Dynamic }
+impl ScalarCell {
+    fn offset(self, selected: u32) -> u32 {
+        match self { Self::Static(offset) => offset, Self::Dynamic => selected }
+    }
+}
 fn scalar_cell(p: &mut Parser<'_>, len: usize, index_name: Option<&str>) -> Result<ScalarCell, Diagnostic> {
     if matches!(p.tokens.get(p.at+1).map(|t| &t.tok), Some(Tok::Ident(n)) if Some(n.as_str()) == index_name)
         && *p.peek() == Tok::LBracket {
@@ -335,6 +341,13 @@ fn scalar_bounds_throw(message_tmp: u32, handle_tmp: u32) -> TStmt {
         0, SCALAR_BOUNDS_MESSAGE.len() as u32, message_tmp, handle_tmp))
 }
 fn scalar_dispatch(len: usize, store: Option<i64>, message_tmp: u32, handle_tmp: u32) -> TStmt {
+    dispatch_cell(len, message_tmp, handle_tmp, |offset| match store {
+        Some(value) => write(offset, i64_const(value)),
+        None => TStmt::Return(Some(cell(offset))),
+    })
+}
+
+fn dispatch_cell(len: usize, message_tmp: u32, handle_tmp: u32, action: impl Fn(u32) -> TStmt) -> TStmt {
     // Compare the original i64 local directly against every admitted cell.
     // Only the matching branch contains a load/store at a proven constant
     // offset. No dynamic pointer arithmetic, narrowing, or speculative write.
@@ -344,11 +357,7 @@ fn scalar_dispatch(len: usize, store: Option<i64>, message_tmp: u32, handle_tmp:
             Box::new(TE { e: TExpr::Local(1), ty: Type::Int }),
             Box::new(i64_const(index as i64))), ty: Type::Bool };
         let offset = ((index+1)*8) as u32;
-        let action = match store {
-            Some(value) => write(offset,i64_const(value)),
-            None => TStmt::Return(Some(cell(offset))),
-        };
-        (test, vec![action])
+        (test, vec![action(offset)])
     }).collect();
     TStmt::If(arms,Some(vec![scalar_bounds_throw(message_tmp, handle_tmp)]))
 }
@@ -732,6 +741,24 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         } else {
             let target=scalar_cell(p,len,index_name.as_deref())?;
             p.expect(Tok::Assign,"'=' in scalar cell write")?;
+            if matches!(p.peek(), Tok::Ident(w) if w == &owner) {
+                p.word(&owner)?;
+                let source = scalar_cell(p, len, index_name.as_deref())?;
+                p.expect(Tok::Semi, "';' after array copy")?;
+                // Both dynamic operands must refer to the single proven selector.
+                // Keep the load inside its checked arm, including for self-copy.
+                match (target, source) {
+                    (ScalarCell::Static(dst), ScalarCell::Static(src)) => body.push(write(dst, cell(src))),
+                    _ => {
+                        dynamic = true;
+                        body.push(dispatch_cell(len, 2, 3, |selected| {
+                            write(target.offset(selected), cell(source.offset(selected)))
+                        }));
+                    }
+                }
+                writes += 1;
+                continue;
+            }
             (target,scalar_literal(p)?)
         };
         p.expect(Tok::Semi, "';'")?;
