@@ -69,6 +69,7 @@ const UNITS: &[Unit] = &[
     Unit { layer: Layer::Std, name: "io", os: OsFilter::Any, source: include_str!("../stdlib/std/io.atto") },
     Unit { layer: Layer::Std, name: "fs_text_policy", os: OsFilter::Any, source: include_str!("../stdlib/std/fs_text_policy.atto") },
     Unit { layer: Layer::Std, name: "stream_watermarks", os: OsFilter::Any, source: include_str!("../stdlib/std/stream_watermarks.atto") },
+    Unit { layer: Layer::Std, name: "thread", os: OsFilter::Any, source: include_str!("../stdlib/std/thread.atto") },
     Unit { layer: Layer::Std, name: "path", os: OsFilter::Posix, source: include_str!("../stdlib/std/path_posix.atto") },
     Unit { layer: Layer::Std, name: "path", os: OsFilter::Windows, source: include_str!("../stdlib/std/path_windows.atto") },
 ];
