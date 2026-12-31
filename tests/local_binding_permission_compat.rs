@@ -70,7 +70,7 @@ fn local_alias_v2_scalar_wasm_and_parser_warning() {
         let src=program(decl);
         let mut parser=Parser::new(lex(&src).unwrap());
         parser.parse_program().unwrap_or_else(|e| panic!("{decl}: {e}"));
-        assert_eq!(parser.warnings().len(), usize::from(!cfg!(feature = "local-owner-permissions") && decl.starts_with("val mut")), "{decl}");
+        assert_eq!(parser.warnings().len(), usize::from(decl.starts_with("val mut")), "{decl}");
         if let Some(w)=parser.warnings().first() {
             assert_eq!(w.code,"redundant_mut");
             assert_eq!(w.pos.line,1);

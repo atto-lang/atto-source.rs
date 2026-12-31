@@ -87,7 +87,7 @@ fn mutable_options_require_authority_and_checked_payloads() {
 #[test]
 fn product_expansion_preserves_nominal_identity_and_slot_limit() {
     let guest = |n: usize, arg: &str| {
-        let fields = (0..n).map(|i| format!("int f{i};")).collect::<String>();
+        let fields = (0..n).map(|i| format!("int f{i};")).collect::<Vec<_>>().join("");
         let values = vec!["0"; n].join(",");
         format!(
             "define struct P {{{fields}}} define struct Q {{{fields}}}

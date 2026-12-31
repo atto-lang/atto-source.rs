@@ -102,7 +102,7 @@ pub enum Builtin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SpawnOwner { Binding(SupervisorSlot), Parameter(u32) }
+pub enum SpawnOwner { Default, Binding(SupervisorSlot), Parameter(u32) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Import {
@@ -112,6 +112,8 @@ pub enum Import {
     PrintNewline,
     /// `print_f64(f64)`: the host renders it like Java `Double.toString`
     PrintF64,
+    /// Legacy guest-v2 `"atto"."actor_spawn"` for unsupervised named actors.
+    ActorSpawnLegacy,
     /// Host-bound spawn_actor(type) returns a positive registered child reference.
     ActorSpawn(SupervisorSlot),
     SupervisorBinding(SupervisorSlot),
@@ -133,12 +135,13 @@ pub enum Import {
 
 impl Import {
     /// Fixed ABI entries only. Supervisor imports are specialized per binding.
-    pub const ALL: [Import; 17] = [
+    pub const ALL: [Import; 18] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
         Import::PrintNewline,
         Import::PrintF64,
+        Import::ActorSpawnLegacy,
         Import::SpawnUnder,
         Import::ActorSend,
         Import::ActorSendString,
@@ -159,6 +162,7 @@ impl Import {
             Import::PrintStr => "print_str",
             Import::PrintNewline => "print_newline",
             Import::PrintF64 => "print_f64",
+            Import::ActorSpawnLegacy => "actor_spawn",
             Import::ActorSpawn(_) => "spawn_actor",
             Import::SupervisorBinding(_) => "reference",
             Import::SpawnUnder => "spawn_under",
@@ -588,6 +592,8 @@ struct FieldInfo {
     /// Future referent-write authorization is independent of rebinding.
     #[allow(dead_code)]
     referent_mutable: bool,
+    /// Declared with explicit owned `String` spelling rather than scalar `string`.
+    owned_text: bool,
     /// byte offset (classes) or state global (actors)
     slot: u32,
 }
@@ -1431,7 +1437,7 @@ mod compiler_copy_descriptor_tests {
     fn field(ty: Type, referent_mutable: bool) -> FieldInfo {
         FieldInfo { name: "field".into(), ty, visibility: FieldVisibility::Public,
             mode: FieldMode::Final, binding: FieldBinding::Val,
-            deferred_final: false, referent_mutable, slot: 0 }
+            deferred_final: false, referent_mutable, owned_text: false, slot: 0 }
     }
     fn observe_copy(source: &str) -> Vec<CopyLocalObservation> {
         COPY_LOCAL_OBSERVATIONS.with(|r| { assert!(r.replace(Some(vec![])).is_none()); });
@@ -2104,6 +2110,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 binding: f.binding,
                 deferred_final: f.binding == FieldBinding::Final && f.init.is_none(),
                 referent_mutable: f.referent_mutable,
+                owned_text: f.owned_text,
                 slot: if actor { global_base + i as u32 } else { i as u32 * FIELD_BYTES },
             });
         }
@@ -2234,7 +2241,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 if let Type::Class(index) = t {
                     actor_loan_escape::reject(p, &a.name, &class_names[index as usize])?;
                 }
-                if !matches!(t, Type::Int | Type::Bool | Type::Str) && integer_mail_field(&classes, t).is_none() {
+                let allow_str = a.name.starts_with("$atto_anonymous_");
+                if !matches!(t, Type::Int | Type::Bool | Type::Str if t != Type::Str || allow_str)
+                    && integer_mail_field(&classes, t).is_none()
+                {
                     return Err(Diagnostic::new(
                         r.pos,
                         "E_UNSUPPORTED_TYPE",
@@ -2260,7 +2270,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
                     "void is not an outbound DATA payload"));
             }
-            if !matches!(declared, Type::Int | Type::Bool | Type::Str) && integer_mail_field(&classes, declared).is_none() {
+            let allow_str = a.name.starts_with("$atto_anonymous_");
+            if !matches!(declared, Type::Int | Type::Bool | Type::Str if declared != Type::Str || allow_str)
+                && integer_mail_field(&classes, declared).is_none()
+            {
                 return Err(Diagnostic::new(a.pos, "E_UNSUPPORTED_TYPE",
                     "unsupported outbound DATA payload"));
             }
@@ -5084,8 +5097,7 @@ impl<'a> FnCx<'a> {
                 // the normal class, loan and mutability checks for replacement.
                 let value = match &value.kind {
                     ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs)
-                        if cfg!(feature = "local-owner-permissions")
-                            && matches!(ty, Type::Class(_))
+                        if matches!(ty, Type::Class(_))
                             && matches!(rhs.kind, ExprKind::New(..)) => rhs.as_ref(),
                     _ => value,
                 };
@@ -5098,7 +5110,7 @@ impl<'a> FnCx<'a> {
                 }
                 // Replacing one fresh root with another preserves uniqueness.
                 // Never insert here: a prior join may already have lost it.
-                if !cfg!(feature = "local-owner-permissions") || !matches!(value.kind, ExprKind::New(..)) {
+                if !matches!(value.kind, ExprKind::New(..)) {
                     self.fresh_class_roots.remove(&slot);
                 }
                 // a reassigned object binding owns a value again
@@ -6847,9 +6859,50 @@ impl<'a> FnCx<'a> {
     // Inspect the source after typing, before scalar lowering erases the
     // difference between an observation and a detached string snapshot.
     // No operand is re-evaluated. Comparisons and explicit copies stop the walk.
+    fn field_is_owned_text(&self, base: &Expr, field: &str) -> bool {
+        let mut chain = Vec::new();
+        let mut cur = base;
+        loop {
+            match &cur.kind {
+                ExprKind::Ascribe(inner, _, _)
+                | ExprKind::Ownership(OwnershipOp::Borrow | OwnershipOp::Freeze, _, inner) => {
+                    cur = inner;
+                }
+                ExprKind::Member(parent, name) => {
+                    chain.push(name.as_str());
+                    cur = parent;
+                }
+                ExprKind::SelfRef => {
+                    let Owner::Class { c, is_static: false, .. } = self.owner else { return false };
+                    let mut ci = c;
+                    for step in chain.into_iter().rev() {
+                        let Some(f) = self.g.classes[ci as usize].fields.iter().find(|f| f.name == step) else { return false };
+                        let Type::Class(next) = f.ty else { return false };
+                        ci = next;
+                    }
+                    return self.g.classes[ci as usize].fields.iter().any(|f| f.name == field && f.owned_text);
+                }
+                ExprKind::Var(name) => {
+                    let Some(local) = self.lookup(name) else { return false };
+                    let Type::Class(mut ci) = local.ty else { return false };
+                    for step in chain.into_iter().rev() {
+                        let Some(f) = self.g.classes[ci as usize].fields.iter().find(|f| f.name == step) else { return false };
+                        let Type::Class(next) = f.ty else { return false };
+                        ci = next;
+                    }
+                    return self.g.classes[ci as usize].fields.iter().any(|f| f.name == field && f.owned_text);
+                }
+                _ => return false,
+            }
+        }
+    }
+
     fn borrowed_string_place(&self, expr: &Expr) -> Option<Pos> {
         match &expr.kind {
-            ExprKind::Member(base, _) => {
+            ExprKind::Member(base, field) => {
+                if !self.field_is_owned_text(base, field) {
+                    return None;
+                }
                 let mut root = base.as_ref();
                 while let ExprKind::Member(parent, _) | ExprKind::Ascribe(parent, _, _) = &root.kind {
                     root = parent;
@@ -7641,12 +7694,19 @@ impl<'a> FnCx<'a> {
                 })
             }
             ExprKind::New(class, args) => self.new_object(class, args, pos)?,
-            ExprKind::Spawn(ActorSpawn { actor, supervisor, qualified }) => {
-                let owner = match self.lookup(supervisor.name()).filter(|_| !qualified) {
-                    Some(l) if l.ty == Type::SupervisorRef => SpawnOwner::Parameter(l.slot),
-                    Some(_) => return Err(Diagnostic::new(pos, "E_SUPERVISOR_BINDING",
-                        "local DATA cannot supervise an actor")),
-                    None => SpawnOwner::Binding(*supervisor),
+            ExprKind::Spawn(ActorSpawn { actor, supervisor, empty_with }) => {
+                if *empty_with {
+                    return Err(Diagnostic::new(pos, "E_SUPERVISOR_REQUIRED",
+                        "expected with { supervisor = workers; } or under workers"));
+                }
+                let owner = match supervisor {
+                    None => SpawnOwner::Default,
+                    Some((supervisor, qualified)) => match self.lookup(supervisor.name()).filter(|_| !qualified) {
+                        Some(l) if l.ty == Type::SupervisorRef => SpawnOwner::Parameter(l.slot),
+                        Some(_) => return Err(Diagnostic::new(pos, "E_SUPERVISOR_BINDING",
+                            "local DATA cannot supervise an actor")),
+                        None => SpawnOwner::Binding(*supervisor),
+                    },
                 };
                 if let Some(me) = self.actor_name() {
                     return Err(Diagnostic::new(
@@ -7669,6 +7729,7 @@ impl<'a> FnCx<'a> {
                     None => return Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown actor '{actor}'"))),
                 };
                 self.imports.push(match owner {
+                    SpawnOwner::Default => Import::ActorSpawnLegacy,
                     SpawnOwner::Binding(slot) => Import::ActorSpawn(slot),
                     SpawnOwner::Parameter(_) => Import::SpawnUnder,
                 });
@@ -8643,7 +8704,7 @@ impl<'a> FnCx<'a> {
                     let Type::Class(id) = payload else {
                         return Err(type_err(pos, "trySendBuffer requires a nominal length descriptor"));
                     };
-                    if !integer_mail_field(&self.g.classes, payload).is_some_and(|f| f.name == "length") {
+                    if integer_mail_field(&self.g.classes, payload).is_none_or(|f| f.name != "length") {
                         return Err(type_err(pos, "buffer descriptor must contain only public int length"));
                     }
                     self.imports.push(Import::TrySendBuffer);

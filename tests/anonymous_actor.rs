@@ -155,7 +155,7 @@ fn anonymous_rejections_and_named_regression() {
         assert!(compile(&bad).is_err(), "{bad}");
     }
     let bare = "define actor Worker as receive(ActorMail<int> m): void {} end pub fnc main(): int { val w = spawn Worker(); return 0; }";
-    assert_eq!(compile(bare).unwrap_err().code, "E_SUPERVISOR_REQUIRED");
+    compile(bare).unwrap();
     compile("define actor Worker as receive(ActorMail<int> m): void {} end pub fnc main(): int { val w = spawn Worker() under supervisor.workers; w.send(1); return 0; }").unwrap();
 }
 

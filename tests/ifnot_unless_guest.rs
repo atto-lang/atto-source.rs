@@ -57,7 +57,7 @@ fn invalid_conditionals_fail_closed_before_any_guest() {
         ("return ifnot true then 7 else false fi;", "E_TYPE"),
         ("do unless 5 then return 7; fi return 42;", "E_TYPE"),
         ("ifnot 3 { return 7; } return 42;", "E_TYPE"),
-        ("return unless true then return 7 else 9 fi;", "E_SYNTAX"),
+        ("return unless true then return 7 else 9 fi;", "E_VALUE_ARM"),
         ("do unless true { return 7; }", "E_SYNTAX"),
         ("do ifnot false { return 7; }", "E_SYNTAX"),
         ("ifnot false { return 7; } fi return 42;", "E_SYNTAX"),

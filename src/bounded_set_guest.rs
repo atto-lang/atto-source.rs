@@ -73,7 +73,7 @@ fn storage(n: usize, pos: Pos) -> ClassDecl {
     for i in 0..n {
         fields.push(Field { name: format!("v{i}"), pos, ty: Type::Int,
             visibility: FieldVisibility::Private, mode: FieldMode::Final,
-            binding: FieldBinding::Final, referent_mutable: false, init: None });
+            binding: FieldBinding::Final, referent_mutable: false, owned_text: false, init: None });
         params.push(param(format!("p{i}"), pos));
         body.push(Stmt::FieldAssign { target: expr(ExprKind::SelfRef, pos),
             field: format!("v{i}"), value: var(&format!("p{i}"), pos), pos });

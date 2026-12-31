@@ -205,6 +205,7 @@ impl Unit {
         Ok(())
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, o: Unit) -> R<Unit> {
         self.validate()?;
         o.validate()?;
@@ -214,6 +215,7 @@ impl Unit {
         })
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn div(self, o: Unit) -> R<Unit> {
         self.validate()?;
         o.validate()?;

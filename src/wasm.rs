@@ -1247,30 +1247,43 @@ impl Emit<'_> {
                 self.call(self.l.helper(H_ALLOC));
             }
             TExpr::SupervisorBinding(slot) => self.call(self.l.import(Import::SupervisorBinding(*slot))),
-            TExpr::Spawn((a, owner)) => {
-                let import = match owner {
-                    crate::check::SpawnOwner::Binding(slot) => Import::ActorSpawn(*slot),
-                    crate::check::SpawnOwner::Parameter(local) => {
-                        self.get(*local);
-                        Import::SpawnUnder
-                    }
-                };
-                self.i32c(*a as i32);
-                self.call(self.l.import(import));
-                // Reuse the expression scratch local. Never retry admission
-                // or let a rejected reference reach a caller or DATA send.
-                self.shift_used = true;
-                self.op(0xAC); // i64.extend_i32_s
-                self.op(0x22); // local.tee
-                uleb(&mut self.code, self.shift_slot as u64);
-                self.i64c(0);
-                self.op(0x57); // i64.le_s
-                self.open(0x04, 0x40, Frame::Other);
-                panic(&mut self.code, PANIC_SPAWN_REJECTED);
-                self.close();
-                self.get(self.shift_slot);
-                self.op(0xA7); // i32.wrap_i64
-            }
+            TExpr::Spawn((a, owner)) => match owner {
+                crate::check::SpawnOwner::Default => {
+                    self.i32c(*a as i32);
+                    self.call(self.l.import(Import::ActorSpawnLegacy));
+                }
+                crate::check::SpawnOwner::Binding(slot) => {
+                    self.i32c(*a as i32);
+                    self.call(self.l.import(Import::ActorSpawn(*slot)));
+                    self.shift_used = true;
+                    self.op(0xAC); // i64.extend_i32_s
+                    self.op(0x22); // local.tee
+                    uleb(&mut self.code, self.shift_slot as u64);
+                    self.i64c(0);
+                    self.op(0x57); // i64.le_s
+                    self.open(0x04, 0x40, Frame::Other);
+                    panic(&mut self.code, PANIC_SPAWN_REJECTED);
+                    self.close();
+                    self.get(self.shift_slot);
+                    self.op(0xA7); // i32.wrap_i64
+                }
+                crate::check::SpawnOwner::Parameter(local) => {
+                    self.get(*local);
+                    self.i32c(*a as i32);
+                    self.call(self.l.import(Import::SpawnUnder));
+                    self.shift_used = true;
+                    self.op(0xAC); // i64.extend_i32_s
+                    self.op(0x22); // local.tee
+                    uleb(&mut self.code, self.shift_slot as u64);
+                    self.i64c(0);
+                    self.op(0x57); // i64.le_s
+                    self.open(0x04, 0x40, Frame::Other);
+                    panic(&mut self.code, PANIC_SPAWN_REJECTED);
+                    self.close();
+                    self.get(self.shift_slot);
+                    self.op(0xA7); // i32.wrap_i64
+                }
+            },
             TExpr::RemoteActor(slot) => {
                 // Negative refs are host-owned route slots, never local actors.
                 // A missing/revoked binding traps in the browser host.
@@ -2029,7 +2042,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::PrintF64 => Sig(vec![F64], vec![]),
             Import::SupervisorBinding(_) => Sig(vec![], vec![0x6f]),
             Import::SpawnUnder => Sig(vec![0x6f, I32], vec![I32]),
-            Import::ActorSpawn(_) => Sig(vec![I32], vec![I32]),
+            Import::ActorSpawnLegacy | Import::ActorSpawn(_) => Sig(vec![I32], vec![I32]),
             Import::ActorSend | Import::ActorSendString => Sig(vec![I32, I64], vec![]),
             Import::BufferByte => Sig(vec![I64, I64], vec![I64]),
             Import::BufferXor | Import::ForwardBuffer => Sig(vec![I64, I64], vec![]),

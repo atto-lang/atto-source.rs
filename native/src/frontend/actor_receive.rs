@@ -55,10 +55,7 @@ fn parse_profile(
     take!("actor");
     match tokens.next() {
         Some((name, _, Some(Kind::Identifier)))
-            if name.as_bytes()[0].is_ascii_uppercase() && name != "ActorMail" =>
-        {
-            ()
-        }
+            if name.as_bytes()[0].is_ascii_uppercase() && name != "ActorMail" => {}
         Some((_, at, _)) => return Err(invalid(at)),
         None => return Err(invalid(source.len())),
     }

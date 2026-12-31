@@ -8,7 +8,7 @@ const ALPHA: &str = "pub fnc alpha(): int { return 1; }\n";
 const BETA: &str = "pub fnc beta(): int { return 2; }\n";
 const MAIN: &str = "import fnc alpha from \"./alpha/alpha.atto\";\nimport fnc beta from \"./beta/beta.atto\";\npub fnc main(): int { return alpha() + beta(); }\n";
 
-fn units<'a>(alpha: &'a str) -> [LinkUnit<'a>; 3] {
+fn units(alpha: &str) -> [LinkUnit<'_>; 3] {
     [
         LinkUnit { path: "src/main.atto", package: "app@1.0.0", source: MAIN },
         LinkUnit { path: "src/alpha/alpha.atto", package: "app@1.0.0", source: alpha },

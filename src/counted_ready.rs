@@ -68,7 +68,11 @@ impl Parser{
  fn ty(&mut self)->R<&'static str>{
   if self.eat("int"){return Ok("int")}
   if self.eat("Channel"){self.need("<")?;self.need("int")?;self.need(">")?;return Ok("channel")}
-  if self.eat("Future"){if !self.eat("<"){return Ok("inferFuture")}if self.eat("Array"){self.need("<")?;self.need("int")?;self.need(">")?;self.need(">")?;return Ok("pending")}self.need("int")?;self.need(">")?;return Ok("future")}
+  if self.eat("Future"){
+   if !self.eat("<"){return Ok("inferFuture")}
+   if self.eat("Array"){self.need("<")?;self.need("int")?;self.need(">")?;self.need(">")?;return Ok("pending")}
+   self.need("int")?;self.need(">")?;return Ok("future")
+  }
   if self.eat("Array"){let bracket=self.eat("[");if !bracket{self.need("<")?}self.need("int")?;self.need(if bracket{"]"}else{">"})?;return Ok("array")}
   Err(bad("unsupported lexical type"))
  }

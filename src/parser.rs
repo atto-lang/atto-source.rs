@@ -513,6 +513,7 @@ pub struct Parser {
     return_clause_sites: Option<Vec<ReturnClauseSite>>,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct ReturnClauseSite {
     pub name: String,
@@ -691,6 +692,7 @@ impl StructWithTarget {
     /// The experimental attached-value guest profile admits only literal or
     /// immutable scalar parameter arguments. No nominal flattening, self reads,
     /// computed expressions or effects are admitted on a delegation edge.
+    #[allow(clippy::type_complexity)]
     pub(crate) fn delegation_plan(&self) -> R<Option<(Vec<Option<usize>>, Vec<u8>)>> {
         use crate::constructor_delegation_rank::{certify, validate, MAX_CONSTRUCTORS};
         let invalid = || Diagnostic::new(self.pos, "E_STRUCT_INIT", "invalid or cyclic scalar constructor delegation");
@@ -1832,7 +1834,7 @@ impl Parser {
                 pending.push((owner, pos, start, self.i));
                 continue;
             }
-            if !self.is_word("define") && !(self.is_word("type") && self.word_at(3) == Some("struct")) {
+            if !(self.is_word("define") || self.is_word("type") && self.word_at(3) == Some("struct")) {
                 break;
             }
             let start = self.i;
@@ -3072,6 +3074,7 @@ impl Parser {
     fn parse_named_field(&mut self, visibility: FieldVisibility, _actor: bool) -> R<Field> {
         let (name, pos) = self.ident("a field name")?;
         self.expect(Tok::Colon, "':'")?;
+        let owned_text = self.word_at(0) == Some("String") && *self.peek_at(1) != Tok::Question;
         let ty = self.parse_type()?;
         if !self.eat(&Tok::Assign) {
             return Err(unsupported(self.pos(), "fields without an initializer"));
@@ -3086,6 +3089,7 @@ impl Parser {
             mode: FieldMode::Final,
             binding: FieldBinding::Final,
             referent_mutable: false,
+            owned_text,
             init: Some(init),
         })
     }
@@ -3095,6 +3099,7 @@ impl Parser {
         &mut self, visibility: FieldVisibility, mode: FieldMode,
         binding: FieldBinding, referent_mutable: bool,
     ) -> R<TypeFirstField> {
+        let owned_text = self.word_at(0) == Some("String") && *self.peek_at(1) != Tok::Question;
         let ty = self.parse_type()?;
         let (name, pos) = self.ident("a field name")?;
         let init_was_colon = if self.eat(&Tok::Colon) {
@@ -3108,7 +3113,7 @@ impl Parser {
             return Ok(TypeFirstField {
                 field: Field {
                     name, pos, ty, visibility, mode, binding,
-                    referent_mutable, init: None,
+                    referent_mutable, owned_text, init: None,
                 },
                 init_was_colon: false,
             });
@@ -3127,6 +3132,7 @@ impl Parser {
                 mode,
                 binding,
                 referent_mutable,
+                owned_text,
                 init,
             },
             init_was_colon,
@@ -3311,7 +3317,7 @@ impl Parser {
     /// Every handler binds a runtime envelope, even for scalar payloads.
     // Parse a closed schema, not a record expression. Both spellings
     // select the same import and have no runtime options object.
-    fn parse_spawn_owner(&mut self) -> R<(SupervisorSlot, bool)> {
+    fn parse_spawn_owner(&mut self, is_anonymous: bool) -> R<(Option<(SupervisorSlot, bool)>, bool)> {
         let duplicate = |pos| Diagnostic::new(pos, "E_SUPERVISOR_DUPLICATE",
             "choose exactly one supervisor using either under or with");
         let required = |pos| Diagnostic::new(pos, "E_SUPERVISOR_REQUIRED",
@@ -3321,12 +3327,27 @@ impl Parser {
 
         let grouped = self.eat_word("with");
         if grouped {
-            self.expect(Tok::LBrace, "'{' after with")?;
-            if *self.peek() == Tok::RBrace { return Err(required(self.pos())); }
+            if *self.peek() != Tok::LBrace {
+                return Err(unsupported(self.pos()));
+            }
+            self.advance();
+            if *self.peek() == Tok::RBrace {
+                if is_anonymous {
+                    return Err(required(self.pos()));
+                }
+                self.advance();
+                if self.is_word("under") || self.is_word("with") {
+                    return Err(duplicate(self.pos()));
+                }
+                return Ok((None, true));
+            }
             if !self.eat_word("supervisor") { return Err(unsupported(self.pos())); }
             self.expect(Tok::Assign, "'=' after supervisor")?;
         } else if !self.eat_word("under") {
-            return Err(required(self.pos()));
+            if is_anonymous {
+                return Err(required(self.pos()));
+            }
+            return Ok((None, false));
         }
 
         let qualified = *self.peek_at(1) == Tok::Dot && self.eat_word("supervisor");
@@ -3343,7 +3364,7 @@ impl Parser {
         if self.is_word("under") || self.is_word("with") {
             return Err(duplicate(self.pos()));
         }
-        Ok((supervisor, qualified))
+        Ok((Some((supervisor, qualified)), false))
     }
 
     // Anonymous actors have a separate lexical scope. Reuse the named
@@ -3429,7 +3450,7 @@ impl Parser {
         let name = format!("$atto_anonymous_{}", self.anonymous_actors.len());
         let mut handler = Parser::new(tokens);
         let receive = handler.parse_receive(&name)?;
-        if handler.peek() != &Tok::Eof || !receive.envelope || !handler.type_names.is_empty()
+        if handler.peek() != &Tok::Eof || !handler.type_names.is_empty()
             || !handler.array_types.is_empty() || !handler.named_stage_helpers.is_empty() {
             return Err(unsupported_actor());
         }
@@ -5795,7 +5816,7 @@ impl Parser {
 
     fn finish_binding(&mut self, kind: BindKind, name: String, ty: Option<Type>,
                       init: Expr, pos: Pos, explicit_mut: bool) -> Stmt {
-        if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
+        if (matches!(kind, BindKind::Val | BindKind::ValMutOwner) || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() {
                 bindings.push(pos);
             }
@@ -5804,6 +5825,12 @@ impl Parser {
         // for every initializer; provenance is checked separately.
         let kind = if cfg!(feature = "local-owner-permissions") && explicit_mut && kind == BindKind::Let {
             BindKind::LetMutOwner
+        } else if !cfg!(feature = "local-owner-permissions")
+            && explicit_mut
+            && kind == BindKind::Val
+            && (matches!(ty, Some(Type::Named(_))) || matches!(init.kind, ExprKind::New(..)))
+        {
+            BindKind::ValMutOwner
         } else { kind };
         Stmt::Bind { kind, name, ty, init, pos }
     }
@@ -10037,10 +10064,11 @@ impl Parser {
                 }
                 "spawn" => {
                     self.advance();
-                    let actor = if self.is_word("actor")
+                    let is_anonymous = self.is_word("actor")
                         || (self.is_word("Actor") && *self.peek_at(1) == Tok::Dot && self.word_at(2) == Some("create"))
                         || (matches!(self.word_at(0), Some("serial" | "shared" | "isolated" | "untrusted" | "durable" | "persistent"))
-                            && *self.peek_at(1) != Tok::LParen) {
+                            && *self.peek_at(1) != Tok::LParen);
+                    let actor = if is_anonymous {
                         self.parse_anonymous_actor()?
                     } else {
                         let (actor, _) = self.ident("an actor name after 'spawn'")?;
@@ -10057,8 +10085,8 @@ impl Parser {
                         self.advance();
                         actor
                     };
-                    let (supervisor, qualified) = self.parse_spawn_owner()?;
-                    ExprKind::Spawn(ActorSpawn { actor, supervisor, qualified })
+                    let (supervisor, empty_with) = self.parse_spawn_owner(is_anonymous)?;
+                    ExprKind::Spawn(ActorSpawn { actor, supervisor, empty_with })
                 }
                 "task" if matches!(self.peek_at(1), Tok::Lt | Tok::LBrace) => {
                     return Err(unsupported(pos, "typed or inferred task expressions"));

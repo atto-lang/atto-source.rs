@@ -160,7 +160,12 @@ fn digest_hex(bytes: &[u8]) -> String {
         hash ^= b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    hash.to_be_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(16);
+    for b in hash.to_be_bytes() {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 fn valid_name(name: &str, max_name: usize) -> bool {

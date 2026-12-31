@@ -217,6 +217,8 @@ pub struct Field {
     pub binding: FieldBinding,
     /// Requests writes through the referent; does not grant name rebinding.
     pub referent_mutable: bool,
+    /// True when declared with nominal owned `String` rather than primitive `string`.
+    pub owned_text: bool,
     /// Initializer is optional only for a class `final` field whose exact
     /// once-only assignment is proved on every successful constructor path.
     /// Other fields, including actors, still require declaration initializers.
@@ -387,6 +389,8 @@ pub struct Param {
 pub enum BindKind {
     /// `let mut`, kept apart from `let` only when owner permissions are checked.
     LetMutOwner,
+    /// `val mut` / `const mut`, granting referent mutation without rebinding.
+    ValMutOwner,
     /// `val`
     Val,
     /// `const`: initializer must be a compile-time constant
@@ -642,9 +646,8 @@ impl SupervisorSlot {
 #[derive(Clone, Debug)]
 pub struct ActorSpawn {
     pub actor: String,
-    pub supervisor: SupervisorSlot,
-    /// An explicit supervisor.<slot> bypasses lexical DATA name ambiguity.
-    pub qualified: bool,
+    pub supervisor: Option<(SupervisorSlot, bool)>,
+    pub empty_with: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -56,7 +56,8 @@ fn reject_invalid_parameters_and_bound_expansion() {
     }
     let owners = (0..9)
         .map(|n| format!("define struct A{n}<T>{{T n;}}"))
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .join("");
     reject(&(owners + "fnc main():int{return 0;}"), "E_SOURCE_LIMIT");
 }
 

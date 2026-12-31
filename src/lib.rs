@@ -964,6 +964,7 @@ pub fn compile_with_diagnostics(source: &str, version: parser::LanguageVersion)
     Ok((wasm, warnings))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>,
     warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
@@ -1251,6 +1252,7 @@ enum CompilerInput<'a> {
     Local(Vec<lexer::Token>),
     Linked(Vec<lexer::Token>),
 }
+#[allow(clippy::too_many_arguments)]
 fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>,
@@ -1386,7 +1388,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             return Err(Diagnostic::new(original_tokens[0].pos, "E_OUTPUT_LIMIT",
                 "generated module exceeds 1 MiB"));
         }
-        return Ok(bytes);
+        Ok(bytes)
     };
     let word = |i: usize| match original_tokens.get(i).map(|t| &t.tok) {
         Some(lexer::Tok::Ident(s)) => Some(s.as_str()),
@@ -2193,6 +2195,7 @@ pub mod proxy_mailbox_ticket_v1;
 pub mod finite_ontology_v1;
 /// Fixed-capacity trusted native host ready queues; not guest lowering.
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::question_mark)]
 pub mod ready_lanes_host;
 
 /// Trusted host pending index; caller owns synchronization and admission.

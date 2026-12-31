@@ -168,7 +168,7 @@ fn structural_alias_rejects_malformed_and_recursive_types() {
     rejects("declare type A = Map<int,bool>; define map A <bool,int>;","E_SIGNATURE");
     // Field names must be ordinary identifiers: `f64` is a builtin type name and
     // would be rejected by name resolution before the 128-field limit is reached.
-    let fields=(0..129).map(|i|format!("int x{i};")).collect::<String>();
+    let fields=(0..129).map(|i|format!("int x{i};")).collect::<Vec<_>>().join("");
     rejects(&format!("define record R {{ {fields} }}"),"E_SOURCE_LIMIT");
     let items=vec!["int";129].join(",");
     rejects(&format!("define tuple R ({items});"),"E_SOURCE_LIMIT");

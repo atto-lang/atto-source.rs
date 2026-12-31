@@ -148,11 +148,15 @@ fn class_mail_diagnostic_requires_a_proven_local_loan() {
     assert_eq!(compile(&src).unwrap_err().code, "E_ACTOR_LOAN_ESCAPE");
     let direct = src.replace(VIEW, "").replace("view(item)", "borrow! item");
     assert_eq!(compile(&direct).unwrap_err().code, "E_ACTOR_LOAN_ESCAPE");
-    // A fresh owned value still needs a real class-mail ABI.
+    // Single-int nominal mail requires explicit move!/take!; general classes still fail closed.
     assert_eq!(
         compile(&direct.replace("send(alias)", "send(item)")).unwrap_err().code,
-        "E_UNSUPPORTED_TYPE"
+        "E_OWNERSHIP"
     );
+    let general = "define class TwoFields as pub let int a = 1; pub let int b = 2; end
+        define actor Sink as receive(ActorMail<TwoFields> mail): void { return; } end
+        pub fnc main(): int { val item = new TwoFields(); val sink = spawn Sink(); sink.send(take! item); return 0; }";
+    assert_eq!(compile(general).unwrap_err().code, "E_UNSUPPORTED_TYPE");
 }
 
 #[test]
@@ -186,12 +190,11 @@ fn embedded_child_loan_is_rooted_in_exactly_one_parent() {
 #[test]
 fn lowered_selector_does_not_grant_implicit_mutation() {
     let src = program(VIEW, "one.value = 42; return view(one).value;");
-    for binding in ["val", "let"] {
-        assert_eq!(
-            compile(&src.replace("let mut one", &format!("{binding} one"))).unwrap_err().code,
-            "E_IMMUTABLE"
-        );
-    }
+    assert_eq!(
+        compile(&src.replace("let mut one", "let one")).unwrap_err().code,
+        "E_IMMUTABLE"
+    );
+    assert!(compile(&src.replace("let mut one", "val one")).is_ok());
 }
 
 #[test]

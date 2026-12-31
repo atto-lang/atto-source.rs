@@ -90,7 +90,7 @@ impl Parser {
         if !allow_slim_arrow && end == Tok::RParen && params.len() > 1 && *self.peek() == Tok::LBrace {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE", "tuple result requires a supported tuple type"));
         }
-        if !self.eat(&Tok::FatArrow) && !(allow_slim_arrow && self.eat(&Tok::Arrow)) {
+        if !(self.eat(&Tok::FatArrow) || allow_slim_arrow && self.eat(&Tok::Arrow)) {
             return Err(self.expected("'=>' before callable result type"));
         }
         let result = self.parse_type()?;

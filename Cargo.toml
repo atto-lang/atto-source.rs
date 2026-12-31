@@ -57,7 +57,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))',
 [features]
 # Preserve the complete existing ABI by default. Reduced profiles are explicit
 # measurement candidates only, not compatible replacements for full artifacts.
-default = ["browser-strict-export", "browser-js-export", "browser-index-export", "local-owner-permissions"]
+default = ["browser-strict-export", "browser-js-export", "browser-index-export"]
 browser-strict-export = []
 browser-js-export = []
 browser-index-export = []

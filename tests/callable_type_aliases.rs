@@ -183,6 +183,7 @@ fn alias_limits_and_pattern_aliases() {
     assert_eq!(bad_parse(&nested), "E_NESTING");
     let aliases = (0..129)
         .map(|i| format!("type F{i}=(int)=>int;"))
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .join("");
     assert_eq!(bad_parse(&aliases), "E_SOURCE_LIMIT");
 }
