@@ -12,8 +12,10 @@
 //!   with classes it is a fixed, non-growable [`HEAP_PAGES`]-page memory
 //! * imports, only those used, from module `atto`:
 //!   `print_i64(i64)`, `print_bool(i32)`, `print_str(i32 offset, i32 len)`,
-//!   `print_newline()`, `actor_spawn(i32 type) -> i32 ref`,
+//!   `print_newline()`,
 //!   `actor_send(i32 ref, i64 value)`
+//! * each explicit owner imports atto.supervisor.<binding>.spawn_actor(i32 type)
+//!   returning a positive registered child ref. No ambient spawn fallback.
 //! * with actors, also export `actor_init(i32 type)` and
 //!   `actor_receive(i32 type, i64 value, i64 sequence)`, plus a custom section
 //!   `atto.actors` listing actor type names by type index. The host runs each
@@ -54,6 +56,7 @@ pub const PANIC_REFINEMENT: i32 = 7;
 pub const PANIC_SHIFT_DISTANCE: i32 = 8;
 /// Terminal ADT expectation failure; distinct from refinement and shift panics.
 pub const PANIC_EXPECT: i32 = 9;
+pub const PANIC_SPAWN_REJECTED: i32 = 10;
 /// Live recursive guest frames per receive invocation (or `main`). Same
 /// default quota as the Java backend, so a program overflows at the same
 /// source depth in every browser instead of at each engine's native limit.
@@ -103,7 +106,8 @@ pub(crate) fn section(out: &mut Vec<u8>, id: u8, body: Vec<u8>) {
 fn vt(t: Type) -> Option<u8> {
     match t {
         Type::Int | Type::Error => Some(I64),
-        Type::Bool => Some(I32),
+        Type::Bool | Type::IntMailbox | Type::BoolMailbox | Type::StringMailbox => Some(I32),
+        Type::SupervisorRef => Some(0x6f), // externref
         Type::Void => None,
         Type::Float => Some(F64),
         Type::Str => Some(I64),
@@ -1242,9 +1246,30 @@ impl Emit<'_> {
                 self.i32c(*n as i32);
                 self.call(self.l.helper(H_ALLOC));
             }
-            TExpr::Spawn(a) => {
+            TExpr::SupervisorBinding(slot) => self.call(self.l.import(Import::SupervisorBinding(*slot))),
+            TExpr::Spawn((a, owner)) => {
+                let import = match owner {
+                    crate::check::SpawnOwner::Binding(slot) => Import::ActorSpawn(*slot),
+                    crate::check::SpawnOwner::Parameter(local) => {
+                        self.get(*local);
+                        Import::SpawnUnder
+                    }
+                };
                 self.i32c(*a as i32);
-                self.call(self.l.import(Import::ActorSpawn));
+                self.call(self.l.import(import));
+                // Reuse the expression scratch local. Never retry admission
+                // or let a rejected reference reach a caller or DATA send.
+                self.shift_used = true;
+                self.op(0xAC); // i64.extend_i32_s
+                self.op(0x22); // local.tee
+                uleb(&mut self.code, self.shift_slot as u64);
+                self.i64c(0);
+                self.op(0x57); // i64.le_s
+                self.open(0x04, 0x40, Frame::Other);
+                panic(&mut self.code, PANIC_SPAWN_REJECTED);
+                self.close();
+                self.get(self.shift_slot);
+                self.op(0xA7); // i32.wrap_i64
             }
             TExpr::RemoteActor(slot) => {
                 // Negative refs are host-owned route slots, never local actors.
@@ -1257,7 +1282,9 @@ impl Emit<'_> {
                 if value.ty == Type::Bool {
                     self.op(0xAD); // i64.extend_i32_u
                 }
-                self.call(self.l.import(Import::ActorSend));
+                self.call(self.l.import(if value.ty == Type::Str {
+                    Import::ActorSendString
+                } else { Import::ActorSend }));
             }
             TExpr::PrintObj { obj, tmp, pieces, newline } => {
                 self.expr(obj);
@@ -2000,8 +2027,10 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::PrintStr => Sig(vec![I32, I32], vec![]),
             Import::PrintNewline => Sig(vec![], vec![]),
             Import::PrintF64 => Sig(vec![F64], vec![]),
-            Import::ActorSpawn => Sig(vec![I32], vec![I32]),
-            Import::ActorSend => Sig(vec![I32, I64], vec![]),
+            Import::SupervisorBinding(_) => Sig(vec![], vec![0x6f]),
+            Import::SpawnUnder => Sig(vec![0x6f, I32], vec![I32]),
+            Import::ActorSpawn(_) => Sig(vec![I32], vec![I32]),
+            Import::ActorSend | Import::ActorSendString => Sig(vec![I32, I64], vec![]),
             Import::BufferByte => Sig(vec![I64, I64], vec![I64]),
             Import::BufferXor | Import::ForwardBuffer => Sig(vec![I64, I64], vec![]),
             Import::TrySendBuffer => Sig(vec![I32, I64], vec![I32]),
@@ -2011,7 +2040,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::TraceSpanBegin => Sig(vec![I32, I32], vec![I64]),
             Import::TraceSpanEnd => Sig(vec![I64], vec![]),
         };
-        name(&mut import_sec, "atto");
+        if let Import::ActorSpawn(slot) | Import::SupervisorBinding(slot) = imp {
+            name(&mut import_sec, &format!("atto.supervisor.{}", slot.name()));
+        } else {
+            name(&mut import_sec, "atto");
+        }
         name(&mut import_sec, imp.name());
         import_sec.push(0x00);
         uleb(&mut import_sec, types.idx(sig) as u64);
@@ -2164,6 +2197,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
 
     // actor_init(type) / actor_receive(type, value, sequence) dispatchers
     let has_actors = !p.actors.is_empty();
+    let string_mail = p.actors.iter().any(|a| a.payload == Type::Str);
+    // One dedicated inbox page beyond all static data and the allocator limit.
+    let base_pages = if p.heap { HEAP_PAGES } else { 1 };
     let actor_init_idx = layout.func(p.funcs.len() as u32
         + if p.generators.is_empty() { 0 } else { 4 });
     if has_actors {
@@ -2220,6 +2256,16 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                 // The i64 mail transport is untagged. Only canonical 0/1
                 // encodes bool; treating any nonzero number as true would
                 // admit forged, ill-typed host messages.
+                if a.payload == Type::Str {
+                    // Packed (offset << 32) | byte length. Only the private
+                    // inbox base is legal, even for a zero-length message.
+                    c.extend_from_slice(&[0x20, 1, 0x42, 32, 0x88, 0x42]);
+                    sleb(&mut c, i64::from(base_pages) * 65536);
+                    c.extend_from_slice(&[0x52, 0x04, 0x40, 0x00, 0x0B]);
+                    c.extend_from_slice(&[0x20, 1, 0xA7, 0x41]);
+                    sleb(&mut c, 65536);
+                    c.extend_from_slice(&[0x4B, 0x04, 0x40, 0x00, 0x0B]);
+                }
                 if a.payload == Type::Bool {
                     // (value == 0 || value == 1) else unreachable.
                     c.extend_from_slice(&[
@@ -2353,7 +2399,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
-        let pages = if p.heap { HEAP_PAGES } else { 1 };
+        let pages = base_pages + u32::from(string_mail);
         let mut m = vec![1, 0x01];
         uleb(&mut m, pages as u64);
         uleb(&mut m, pages as u64);
@@ -2498,7 +2544,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     let mut all: Vec<String> = p
         .imports
         .iter()
-        .map(|i| format!("atto.{}", i.name()))
+        .map(|i| match i {
+            Import::SupervisorBinding(slot) => format!("atto.supervisor.{}.reference", slot.name()),
+            Import::ActorSpawn(slot) => format!("atto.supervisor.{}.spawn_actor", slot.name()),
+            _ => format!("atto.{}", i.name()),
+        })
         .chain(helper_names.into_iter().map(String::from))
         .chain(p.funcs.iter().map(|f| f.name.clone()))
         .collect();
@@ -2555,6 +2605,24 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             });
         }
         section(&mut out, 0, modes);
+
+        // The scalar ABI erases int versus bool. Give the host enough
+        // information to reject invalid sends before reserving queue space.
+        let mut protocols = Vec::new();
+        name(&mut protocols, "atto.mail_protocols.v1");
+        protocols.extend(p.actors.iter().map(|a| match (a.receive, a.payload) {
+            (Some(_), Type::Int) => 1u8,
+            (Some(_), Type::Bool) => 2,
+            (Some(_), Type::Str) => 3,
+            _ => 0,
+        }));
+        section(&mut out, 0, protocols);
+        if string_mail {
+            let mut flags = Vec::new();
+            name(&mut flags, "atto.string_mail.v1");
+            flags.extend(p.actors.iter().map(|a| u8::from(a.payload == Type::Str)));
+            section(&mut out, 0, flags);
+        }
     }
     if function_coverage {
         let mut map=Vec::new();

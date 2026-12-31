@@ -99,7 +99,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::Local(_) | TExpr::PrintStr { .. } | TExpr::EnumVal(_) |
                 TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
                 TExpr::GlobalGet(_) | TExpr::Alloc(_) | TExpr::CollectionAlloc(_) |
-                TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } => {}
+                TExpr::SupervisorBinding(_) | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } => {}
             }
         }
     }
