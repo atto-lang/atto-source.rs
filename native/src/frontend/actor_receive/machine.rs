@@ -67,7 +67,12 @@ impl Plan {
             {
                 return Err(deny());
             }
-            return Ok(Self { serial, delays, delta: 0, counter: true });
+            return Ok(Self {
+                serial,
+                delays,
+                delta: 0,
+                counter: true,
+            });
         }
         if reply.symbol != "atto_actor_reply_v1" || reply.params != ["payload"] {
             return Err(deny());
@@ -123,10 +128,10 @@ impl Plan {
             ]
         } else {
             [
-            ("atto_actor_serial_v2", Some(self.serial)),
-            ("atto_actor_reads_v2", Some(0)),
-            ("atto_actor_writes_v2", Some(0)),
-            ("atto_actor_step_v2", None),
+                ("atto_actor_serial_v2", Some(self.serial)),
+                ("atto_actor_reads_v2", Some(0)),
+                ("atto_actor_writes_v2", Some(0)),
+                ("atto_actor_step_v2", None),
             ]
         };
         for (name, constant) in functions {
@@ -213,17 +218,34 @@ impl Plan {
     pub(super) fn llvm(&self) -> String {
         let mut ir = String::new();
         if self.counter {
-            writeln!(ir, "define i64 @atto_counter_serial_v3() {{ ret i64 {} }}", self.serial).unwrap();
+            writeln!(
+                ir,
+                "define i64 @atto_counter_serial_v3() {{ ret i64 {} }}",
+                self.serial
+            )
+            .unwrap();
             writeln!(ir, "define i64 @atto_counter_initial_v3() {{ ret i64 0 }}").unwrap();
-            writeln!(ir, "define i64 @atto_counter_write_pc_v3() {{ ret i64 {} }}", self.delays.len()).unwrap();
+            writeln!(
+                ir,
+                "define i64 @atto_counter_write_pc_v3() {{ ret i64 {} }}",
+                self.delays.len()
+            )
+            .unwrap();
         } else {
-            writeln!(ir, "define i64 @atto_actor_serial_v2() {{ ret i64 {} }}", self.serial).unwrap();
+            writeln!(
+                ir,
+                "define i64 @atto_actor_serial_v2() {{ ret i64 {} }}",
+                self.serial
+            )
+            .unwrap();
             writeln!(ir, "define i64 @atto_actor_reads_v2() {{ ret i64 0 }}").unwrap();
             writeln!(ir, "define i64 @atto_actor_writes_v2() {{ ret i64 0 }}").unwrap();
         }
         ir.push_str("declare {i64,i1} @llvm.sadd.with.overflow.i64(i64,i64)\n");
         if self.counter {
-            ir.push_str("define i64 @atto_counter_step_v3(i64 %pc, i64 %payload, i64 %total, ptr %out) {\n");
+            ir.push_str(
+                "define i64 @atto_counter_step_v3(i64 %pc, i64 %payload, i64 %total, ptr %out) {\n",
+            );
         } else {
             ir.push_str("define i64 @atto_actor_step_v2(i64 %pc, i64 %payload, ptr %out) {\n");
         }
@@ -258,7 +280,11 @@ reply:
   store i64 %value, ptr %out, align 8
   ret i64 0
 }}",
-            if self.counter { "%total".into() } else { self.delta.to_string() }
+            if self.counter {
+                "%total".into()
+            } else {
+                self.delta.to_string()
+            }
         )
         .unwrap();
         ir

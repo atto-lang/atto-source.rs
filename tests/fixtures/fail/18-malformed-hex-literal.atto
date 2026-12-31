@@ -1,6 +1,6 @@
-// spec 16: decimal only
+// a separator must sit between two hexadecimal digits
 // expect-error: E_INTEGER_LITERAL
 // java: rejects
 pub fnc main(): int {
-  return 0x2A;
+  return 0x_2A;
 }

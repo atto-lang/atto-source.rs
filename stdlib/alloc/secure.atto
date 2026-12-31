@@ -48,7 +48,7 @@ define module secure as
       if self.closed; do
         return false;
       fi
-      for (let int index = 0; index < self.elements.size; index = index + 1) {
+      for (let int index = 0; index < self.elements.size; set index <- index + 1) {
         self.elements.set(index, 0);
       }
       self.closed = true;
@@ -63,7 +63,7 @@ define module secure as
       if !self.closed; do
         return false;
       fi
-      for (let int index = 0; index < self.elements.size; index = index + 1) {
+      for (let int index = 0; index < self.elements.size; set index <- index + 1) {
         if self.elements.get(index) != 0; do
           return false;
         fi

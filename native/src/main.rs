@@ -78,16 +78,29 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     Err("unable to allocate unique compiler artifact staging file".into())
 }
 
-#[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    feature = "native-session-v1",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod native_session;
 
 fn main() -> ExitCode {
-    #[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
-    if env::args_os().nth(1).is_some_and(|s| s == "--native-session-v1") {
+    #[cfg(all(
+        feature = "native-session-v1",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--native-session-v1")
+    {
         let args: Vec<_> = env::args_os().skip(1).collect();
         return match native_session::emit(&args).and_then(|bytes| {
             let mut out = std::io::stdout().lock();
-            out.write_all(&bytes).and_then(|_| out.flush()).map_err(|e| e.to_string())
+            out.write_all(&bytes)
+                .and_then(|_| out.flush())
+                .map_err(|e| e.to_string())
         }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -292,14 +305,27 @@ fn main() -> ExitCode {
                 "source too large: exceeds {MAX_SOURCE_BYTES}-byte admission budget"
             ));
         }
-        if matches!(mode, "actor" | "--checkpoint-v1" | "--checkpoint-llvm-v1" | "--actor-counter-v3" | "--actor-counter-llvm-v3" | "--actor-receive-v2" | "--actor-receive-llvm-v2") {
+        if matches!(
+            mode,
+            "actor"
+                | "--checkpoint-v1"
+                | "--checkpoint-llvm-v1"
+                | "--actor-counter-v3"
+                | "--actor-counter-llvm-v3"
+                | "--actor-receive-v2"
+                | "--actor-receive-llvm-v2"
+        ) {
             if profile_seen || freestanding || checked_i64 {
                 return Err("actor receive has a dedicated checked profile".into());
             }
             let object = match mode {
-                "--checkpoint-v1" | "--checkpoint-llvm-v1" => frontend::checkpoint::compile(&source, mode == "--checkpoint-llvm-v1")?,
+                "--checkpoint-v1" | "--checkpoint-llvm-v1" => {
+                    frontend::checkpoint::compile(&source, mode == "--checkpoint-llvm-v1")?
+                }
                 "--actor-counter-v3" => frontend::actor_receive::compile_counter(&source, false)?,
-                "--actor-counter-llvm-v3" => frontend::actor_receive::compile_counter(&source, true)?,
+                "--actor-counter-llvm-v3" => {
+                    frontend::actor_receive::compile_counter(&source, true)?
+                }
                 "--actor-receive-v2" => frontend::actor_receive::compile_v2(&source)?,
                 "--actor-receive-llvm-v2" => frontend::actor_receive::emit_llvm_v2(&source)?,
                 _ => frontend::actor_receive::compile(&source)?,

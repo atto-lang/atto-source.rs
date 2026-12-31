@@ -1,0 +1,14 @@
+// expect-exit: 42
+import module atomic from "atto.core/atomic";
+
+pub fnc main(): int {
+  if atomic.default_order() != 4 then return 1; fi
+  if atomic.valid_load_order(2) then return 2; fi
+  if atomic.valid_store_order(2) == false then return 3; fi
+  if atomic.valid_rmw_order(-1) then return 4; fi
+  if atomic.valid_fence_order(0) then return 5; fi
+  if atomic.valid_compare_exchange_orders(3, 1) == false then return 6; fi
+  if atomic.valid_compare_exchange_orders(3, 2) then return 7; fi
+  if atomic.valid_compare_exchange_orders(0, 1) then return 8; fi
+  return 42;
+}

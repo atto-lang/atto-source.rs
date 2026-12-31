@@ -353,8 +353,23 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
             if let Some(radix) = radix.filter(|_| digits == "0" && chars[i - 1] == '0') {
                 bump!();
                 let mut magnitude = String::new();
+                let mut previous_digit = false;
                 while i < chars.len() && (chars[i].is_digit(radix) || chars[i] == '_') {
-                    if chars[i] != '_' { magnitude.push(chars[i]); }
+                    if chars[i] == '_' {
+                        if !previous_digit
+                            || !chars.get(i + 1).is_some_and(|c| c.is_digit(radix))
+                        {
+                            return Err(Diagnostic::new(
+                                pos,
+                                "E_INTEGER_LITERAL",
+                                "radix-prefixed integer underscores must separate digits",
+                            ));
+                        }
+                        previous_digit = false;
+                    } else {
+                        magnitude.push(chars[i]);
+                        previous_digit = true;
+                    }
                     bump!();
                 }
                 if magnitude.is_empty() || i < chars.len() &&

@@ -1,0 +1,5 @@
+// hexadecimal literals are ordinary signed ints
+// expect-exit: 42
+pub fnc main(): int {
+  return 0x2A;
+}

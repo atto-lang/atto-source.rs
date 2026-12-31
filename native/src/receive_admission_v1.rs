@@ -17,81 +17,211 @@ fn next_gate(counter: &AtomicU64) -> Result<u64, Error> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Data, Method, Task }
+pub enum Kind {
+    Data,
+    Method,
+    Task,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode { Concurrent, Serial }
+pub enum Mode {
+    Concurrent,
+    Serial,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error { InvalidConfig, Fenced, Capacity, Exhausted, Stale, WrongPhase }
+pub enum Error {
+    InvalidConfig,
+    Fenced,
+    Capacity,
+    Exhausted,
+    Stale,
+    WrongPhase,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Invocation { gate: u64, actor: u64, incarnation: u64, id: u64, slot: usize }
+pub struct Invocation {
+    gate: u64,
+    actor: u64,
+    incarnation: u64,
+    id: u64,
+    slot: usize,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Turn { invocation: Invocation, sequence: u64 }
+pub struct Turn {
+    invocation: Invocation,
+    sequence: u64,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Wait { invocation: Invocation, sequence: u64 }
+pub struct Wait {
+    invocation: Invocation,
+    sequence: u64,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    Ready, Running(Turn), Parking(Turn, Wait, bool), Parked(Wait),
-    CleanupReady, Cleaning(Turn), Quarantined,
+    Ready,
+    Running(Turn),
+    Parking(Turn, Wait, bool),
+    Parked(Wait),
+    CleanupReady,
+    Cleaning(Turn),
+    Quarantined,
 }
 #[derive(Clone, Copy, Debug)]
-struct Entry { ticket: Invocation, kind: Kind, phase: Phase, cancelled: bool }
+struct Entry {
+    ticket: Invocation,
+    kind: Kind,
+    phase: Phase,
+    cancelled: bool,
+}
 
 /// A gate belongs to one authenticated local incarnation. The external owner
 /// must enforce unique durable incarnation authority across processes/restore.
 pub struct Admission<const N: usize> {
-    gate: u64, actor: u64, incarnation: u64, mode: Mode,
-    data_limit: usize, method_limit: usize, task_limit: usize, carriers: usize, next: u64, fenced: bool,
+    gate: u64,
+    actor: u64,
+    incarnation: u64,
+    mode: Mode,
+    data_limit: usize,
+    method_limit: usize,
+    task_limit: usize,
+    carriers: usize,
+    next: u64,
+    fenced: bool,
     slots: [Option<Entry>; N],
 }
 impl<const N: usize> Admission<N> {
-    pub fn new(actor: u64, incarnation: u64, mode: Mode, data_limit: usize,
-               method_limit: usize) -> Result<Self, Error> {
-        Self::with_limits(actor, incarnation, mode, data_limit, method_limit, 0,
-            if mode == Mode::Serial { 1 } else { N })
+    pub fn new(
+        actor: u64,
+        incarnation: u64,
+        mode: Mode,
+        data_limit: usize,
+        method_limit: usize,
+    ) -> Result<Self, Error> {
+        Self::with_limits(
+            actor,
+            incarnation,
+            mode,
+            data_limit,
+            method_limit,
+            0,
+            if mode == Mode::Serial { 1 } else { N },
+        )
     }
     /// Tasks use their own logical quota but share execution and cleanup capacity.
     /// The supervisor supplies parent linkage and authenticates task creation.
-    pub fn with_limits(actor: u64, incarnation: u64, mode: Mode, data_limit: usize,
-                       method_limit: usize, task_limit: usize, carriers: usize) -> Result<Self, Error> {
-        if carriers == 0 || carriers > N || (mode == Mode::Serial && carriers != 1)
-            || actor == 0 || incarnation == 0 || data_limit == 0
+    pub fn with_limits(
+        actor: u64,
+        incarnation: u64,
+        mode: Mode,
+        data_limit: usize,
+        method_limit: usize,
+        task_limit: usize,
+        carriers: usize,
+    ) -> Result<Self, Error> {
+        if carriers == 0
+            || carriers > N
+            || (mode == Mode::Serial && carriers != 1)
+            || actor == 0
+            || incarnation == 0
+            || data_limit == 0
             || (mode == Mode::Serial && data_limit != 1)
-            || data_limit.checked_add(method_limit).and_then(|n| n.checked_add(task_limit)).filter(|n| *n <= N).is_none() {
+            || data_limit
+                .checked_add(method_limit)
+                .and_then(|n| n.checked_add(task_limit))
+                .filter(|n| *n <= N)
+                .is_none()
+        {
             return Err(Error::InvalidConfig);
         }
         let gate = next_gate(&NEXT_GATE)?;
-        Ok(Self { gate, actor, incarnation, mode, data_limit, method_limit, task_limit, carriers,
-            next: 0, fenced: false, slots: [None; N] })
+        Ok(Self {
+            gate,
+            actor,
+            incarnation,
+            mode,
+            data_limit,
+            method_limit,
+            task_limit,
+            carriers,
+            next: 0,
+            fenced: false,
+            slots: [None; N],
+        })
     }
     fn issue(&mut self) -> Result<u64, Error> {
         self.next = self.next.checked_add(1).ok_or(Error::Exhausted)?;
         Ok(self.next)
     }
     fn entry(&self, t: Invocation) -> Result<Entry, Error> {
-        self.slots.get(t.slot).copied().flatten().filter(|e| e.ticket == t)
+        self.slots
+            .get(t.slot)
+            .copied()
+            .flatten()
+            .filter(|e| e.ticket == t)
             .ok_or(Error::Stale)
     }
-    fn set(&mut self, t: Invocation, e: Entry) { self.slots[t.slot] = Some(e); }
-    pub fn mode(&self) -> Mode { self.mode }
+    fn set(&mut self, t: Invocation, e: Entry) {
+        self.slots[t.slot] = Some(e);
+    }
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
     pub fn live(&self, kind: Kind) -> usize {
-        self.slots.iter().flatten().filter(|e| e.kind == kind).count()
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|e| e.kind == kind)
+            .count()
     }
     pub fn admit(&mut self, kind: Kind) -> Result<Invocation, Error> {
-        if self.fenced { return Err(Error::Fenced); }
-        let limit = match kind { Kind::Data => self.data_limit, Kind::Method => self.method_limit,
-            Kind::Task => self.task_limit };
-        if self.live(kind) >= limit { return Err(Error::Capacity); }
-        let slot = self.slots.iter().position(Option::is_none).ok_or(Error::Capacity)?;
-        let t = Invocation { gate: self.gate, actor: self.actor, incarnation: self.incarnation,
-            id: self.issue()?, slot };
-        self.set(t, Entry { ticket: t, kind, phase: Phase::Ready, cancelled: false });
+        if self.fenced {
+            return Err(Error::Fenced);
+        }
+        let limit = match kind {
+            Kind::Data => self.data_limit,
+            Kind::Method => self.method_limit,
+            Kind::Task => self.task_limit,
+        };
+        if self.live(kind) >= limit {
+            return Err(Error::Capacity);
+        }
+        let slot = self
+            .slots
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Error::Capacity)?;
+        let t = Invocation {
+            gate: self.gate,
+            actor: self.actor,
+            incarnation: self.incarnation,
+            id: self.issue()?,
+            slot,
+        };
+        self.set(
+            t,
+            Entry {
+                ticket: t,
+                kind,
+                phase: Phase::Ready,
+                cancelled: false,
+            },
+        );
         Ok(t)
     }
     // D4 counts physical execution across lanes, including the unwind
     // between wait publication and return. Suspended frames retain only quota.
     fn check_carrier(&self) -> Result<(), Error> {
-        if self.slots.iter().flatten().filter(|e|
-            matches!(e.phase, Phase::Running(_) | Phase::Parking(..) | Phase::Cleaning(_))).count() >= self.carriers {
+        if self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|e| {
+                matches!(
+                    e.phase,
+                    Phase::Running(_) | Phase::Parking(..) | Phase::Cleaning(_)
+                )
+            })
+            .count()
+            >= self.carriers
+        {
             return Err(Error::Capacity);
         }
         Ok(())
@@ -99,9 +229,14 @@ impl<const N: usize> Admission<N> {
     /// Caller separately acquires a physical worker and any required state loans.
     pub fn begin(&mut self, t: Invocation) -> Result<Turn, Error> {
         let mut e = self.entry(t)?;
-        if e.phase != Phase::Ready { return Err(Error::WrongPhase); }
+        if e.phase != Phase::Ready {
+            return Err(Error::WrongPhase);
+        }
         self.check_carrier()?;
-        let turn = Turn { invocation: t, sequence: self.issue()? };
+        let turn = Turn {
+            invocation: t,
+            sequence: self.issue()?,
+        };
         e.phase = Phase::Running(turn);
         self.set(t, e);
         Ok(turn)
@@ -110,8 +245,13 @@ impl<const N: usize> Admission<N> {
     pub fn prepare_wait(&mut self, turn: Turn) -> Result<Wait, Error> {
         let t = turn.invocation;
         let mut e = self.entry(t)?;
-        if e.phase != Phase::Running(turn) { return Err(Error::WrongPhase); }
-        let wait = Wait { invocation: t, sequence: self.issue()? };
+        if e.phase != Phase::Running(turn) {
+            return Err(Error::WrongPhase);
+        }
+        let wait = Wait {
+            invocation: t,
+            sequence: self.issue()?,
+        };
         e.phase = Phase::Parking(turn, wait, false);
         self.set(t, e);
         Ok(wait)
@@ -120,9 +260,13 @@ impl<const N: usize> Admission<N> {
     pub fn wake(&mut self, wait: Wait) -> Result<(), Error> {
         let t = wait.invocation;
         let mut e = self.entry(t)?;
-        if e.cancelled { return Err(Error::WrongPhase); }
+        if e.cancelled {
+            return Err(Error::WrongPhase);
+        }
         e.phase = match e.phase {
-            Phase::Parking(turn, pending, false) if pending == wait => Phase::Parking(turn, wait, true),
+            Phase::Parking(turn, pending, false) if pending == wait => {
+                Phase::Parking(turn, wait, true)
+            }
             Phase::Parked(pending) if pending == wait => Phase::Ready,
             _ => return Err(Error::WrongPhase),
         };
@@ -133,10 +277,19 @@ impl<const N: usize> Admission<N> {
     pub fn confirm_park_returned(&mut self, turn: Turn) -> Result<(), Error> {
         let t = turn.invocation;
         let mut e = self.entry(t)?;
-        let Phase::Parking(active, wait, woken) = e.phase else { return Err(Error::WrongPhase); };
-        if active != turn { return Err(Error::WrongPhase); }
-        e.phase = if e.cancelled { Phase::CleanupReady }
-            else if woken { Phase::Ready } else { Phase::Parked(wait) };
+        let Phase::Parking(active, wait, woken) = e.phase else {
+            return Err(Error::WrongPhase);
+        };
+        if active != turn {
+            return Err(Error::WrongPhase);
+        }
+        e.phase = if e.cancelled {
+            Phase::CleanupReady
+        } else if woken {
+            Phase::Ready
+        } else {
+            Phase::Parked(wait)
+        };
         self.set(t, e);
         Ok(())
     }
@@ -149,27 +302,38 @@ impl<const N: usize> Admission<N> {
     }
     fn mark_cancelled(e: &mut Entry) {
         e.cancelled = true;
-        if matches!(e.phase, Phase::Ready | Phase::Parked(_)) { e.phase = Phase::CleanupReady; }
+        if matches!(e.phase, Phase::Ready | Phase::Parked(_)) {
+            e.phase = Phase::CleanupReady;
+        }
     }
     /// STOP is idempotent. No slot is released by this transition.
     pub fn stop(&mut self) {
         self.fence();
-        for e in self.slots.iter_mut().flatten() { Self::mark_cancelled(e); }
+        for e in self.slots.iter_mut().flatten() {
+            Self::mark_cancelled(e);
+        }
     }
     /// Trusted terminal physical return, normal or cancelled. Cleanup remains owed.
     pub fn finish_turn(&mut self, turn: Turn) -> Result<(), Error> {
         let t = turn.invocation;
         let mut e = self.entry(t)?;
-        if e.phase != Phase::Running(turn) { return Err(Error::WrongPhase); }
+        if e.phase != Phase::Running(turn) {
+            return Err(Error::WrongPhase);
+        }
         e.phase = Phase::CleanupReady;
         self.set(t, e);
         Ok(())
     }
     pub fn begin_cleanup(&mut self, t: Invocation) -> Result<Turn, Error> {
         let mut e = self.entry(t)?;
-        if e.phase != Phase::CleanupReady { return Err(Error::WrongPhase); }
+        if e.phase != Phase::CleanupReady {
+            return Err(Error::WrongPhase);
+        }
         self.check_carrier()?;
-        let turn = Turn { invocation: t, sequence: self.issue()? };
+        let turn = Turn {
+            invocation: t,
+            sequence: self.issue()?,
+        };
         e.phase = Phase::Cleaning(turn);
         self.set(t, e);
         Ok(turn)
@@ -179,14 +343,22 @@ impl<const N: usize> Admission<N> {
     pub fn finish_cleanup(&mut self, turn: Turn, proven_retired: bool) -> Result<(), Error> {
         let t = turn.invocation;
         let mut e = self.entry(t)?;
-        if e.phase != Phase::Cleaning(turn) { return Err(Error::WrongPhase); }
-        if proven_retired { self.slots[t.slot] = None; }
-        else { e.phase = Phase::Quarantined; self.set(t, e); }
+        if e.phase != Phase::Cleaning(turn) {
+            return Err(Error::WrongPhase);
+        }
+        if proven_retired {
+            self.slots[t.slot] = None;
+        } else {
+            e.phase = Phase::Quarantined;
+            self.set(t, e);
+        }
         Ok(())
     }
     /// Fence new work; existing invocations may drain. STOP must separately cancel
     /// live work and revoke external ingress. This is not a durable fence.
-    pub fn fence(&mut self) { self.fenced = true; }
+    pub fn fence(&mut self) {
+        self.fenced = true;
+    }
     /// Necessary, never sufficient, condition for quiescent durable checkpoint.
     pub fn checkpoint_ready(&self) -> bool {
         self.fenced && self.slots.iter().all(Option::is_none)
@@ -229,7 +401,8 @@ mod tests {
         g.wake(w2).unwrap();
         let turn3 = g.begin(t).unwrap();
         assert_eq!(g.finish_turn(turn2), Err(Error::WrongPhase));
-        g.finish_turn(turn3).unwrap(); drain(&mut g, t);
+        g.finish_turn(turn3).unwrap();
+        drain(&mut g, t);
         assert!(g.admit(Kind::Data).is_ok());
     }
     #[test]
@@ -240,15 +413,19 @@ mod tests {
         let at = g.begin(a).unwrap();
         let bt = g.begin(b).unwrap();
         assert_eq!(g.live(Kind::Data), 2);
-        g.finish_turn(at).unwrap(); drain(&mut g, a);
+        g.finish_turn(at).unwrap();
+        drain(&mut g, a);
         let c = g.admit(Kind::Data).unwrap();
         assert_eq!(a.slot, c.slot);
         assert_eq!(g.cancel(a), Err(Error::Stale));
         assert_eq!(g.finish_turn(at), Err(Error::Stale));
         assert_eq!(g.live(Kind::Data), 2);
-        g.finish_turn(bt).unwrap(); drain(&mut g, b);
-        g.cancel(c).unwrap(); drain(&mut g, c);
-        g.fence(); assert!(g.checkpoint_ready());
+        g.finish_turn(bt).unwrap();
+        drain(&mut g, b);
+        g.cancel(c).unwrap();
+        drain(&mut g, c);
+        g.fence();
+        assert!(g.checkpoint_ready());
         let mut restored = Admission::<2>::new(1, 2, Mode::Concurrent, 2, 0).unwrap();
         let d = restored.admit(Kind::Data).unwrap();
         assert_eq!(restored.cancel(a), Err(Error::Stale));
@@ -265,7 +442,8 @@ mod tests {
         g.cancel(t).unwrap();
         assert_eq!(g.wake(w), Err(Error::WrongPhase));
         assert_eq!(g.begin_cleanup(t), Err(Error::WrongPhase));
-        g.fence(); assert!(!g.checkpoint_ready());
+        g.fence();
+        assert!(!g.checkpoint_ready());
         g.confirm_park_returned(turn).unwrap();
         let c = g.begin_cleanup(t).unwrap();
         assert_eq!(g.finish_cleanup(turn, true), Err(Error::WrongPhase));
@@ -320,7 +498,6 @@ mod tests {
     }
 }
 
-
 /// Upper bound on actor-state access across *all* turns and destruction.
 /// Each bit denotes a trusted alias group, including nested referents and
 /// shared invariants. Use Unknown for indirect or unrepresentable effects.
@@ -334,8 +511,16 @@ pub enum StateAccess {
 impl StateAccess {
     fn conflicts(self, other: Self) -> bool {
         match (self, other) {
-            (Self::Groups { reads: r, writes: w }, Self::Groups { reads: s, writes: v }) =>
-                w & (s | v) != 0 || v & r != 0,
+            (
+                Self::Groups {
+                    reads: r,
+                    writes: w,
+                },
+                Self::Groups {
+                    reads: s,
+                    writes: v,
+                },
+            ) => w & (s | v) != 0 || v & r != 0,
             _ => true,
         }
     }
@@ -359,8 +544,12 @@ impl<F, const N: usize> FrameState<F, N> {
     // Cleanup always uses the full summary, even for cancellation in the prefix.
     fn effective_access(&self, slot: usize, phase: Phase) -> StateAccess {
         if self.stateless_waits[slot] > 0
-            && matches!(phase, Phase::Ready | Phase::Running(_) | Phase::Parking(..)) {
-            StateAccess::Groups { reads: 0, writes: 0 }
+            && matches!(phase, Phase::Ready | Phase::Running(_) | Phase::Parking(..))
+        {
+            StateAccess::Groups {
+                reads: 0,
+                writes: 0,
+            }
         } else {
             self.access[slot]
         }
@@ -368,13 +557,20 @@ impl<F, const N: usize> FrameState<F, N> {
     // Called under the same mutex as begin/begin_cleanup. A cancellation
     // request alone never changes ownership of a running turn.
     fn check_access(&self, t: Invocation, phase: Phase) -> Result<(), Error> {
-        if self.drain.as_ref().is_some_and(|d| d.captured) { return Err(Error::Capacity); }
-        if self.gate.entry(t)?.phase != phase { return Err(Error::WrongPhase); }
+        if self.drain.as_ref().is_some_and(|d| d.captured) {
+            return Err(Error::Capacity);
+        }
+        if self.gate.entry(t)?.phase != phase {
+            return Err(Error::WrongPhase);
+        }
         for e in self.gate.slots.iter().flatten() {
-            if matches!(e.phase, Phase::Running(_) | Phase::Parking(..)
-                    | Phase::Cleaning(_) | Phase::Quarantined)
-                && self.effective_access(t.slot, phase)
-                    .conflicts(self.effective_access(e.ticket.slot, e.phase)) {
+            if matches!(
+                e.phase,
+                Phase::Running(_) | Phase::Parking(..) | Phase::Cleaning(_) | Phase::Quarantined
+            ) && self
+                .effective_access(t.slot, phase)
+                .conflicts(self.effective_access(e.ticket.slot, e.phase))
+            {
                 return Err(Error::Capacity);
             }
         }
@@ -387,20 +583,49 @@ pub enum Outcome {
     CleanupReady,
 }
 impl<F, const N: usize> FrameDispatcher<F, N> {
-    pub fn new(actor: u64, incarnation: u64, mode: Mode, data: usize, methods: usize)
-        -> Result<Self, Error> {
-        Self::with_limits(actor, incarnation, mode, data, methods, 0,
-            if mode == Mode::Serial { 1 } else { N })
+    pub fn new(
+        actor: u64,
+        incarnation: u64,
+        mode: Mode,
+        data: usize,
+        methods: usize,
+    ) -> Result<Self, Error> {
+        Self::with_limits(
+            actor,
+            incarnation,
+            mode,
+            data,
+            methods,
+            0,
+            if mode == Mode::Serial { 1 } else { N },
+        )
     }
-    pub fn with_limits(actor: u64, incarnation: u64, mode: Mode, data: usize,
-                       methods: usize, tasks: usize, carriers: usize) -> Result<Self, Error> {
-        Ok(Self { state: std::sync::Mutex::new(FrameState {
-            drain: None,
-            gate: Admission::with_limits(actor, incarnation, mode, data, methods, tasks, carriers)?,
-            frames: std::array::from_fn(|_| None),
-            access: [StateAccess::Unknown; N],
-            stateless_waits: [0; N],
-        }) })
+    pub fn with_limits(
+        actor: u64,
+        incarnation: u64,
+        mode: Mode,
+        data: usize,
+        methods: usize,
+        tasks: usize,
+        carriers: usize,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            state: std::sync::Mutex::new(FrameState {
+                drain: None,
+                gate: Admission::with_limits(
+                    actor,
+                    incarnation,
+                    mode,
+                    data,
+                    methods,
+                    tasks,
+                    carriers,
+                )?,
+                frames: std::array::from_fn(|_| None),
+                access: [StateAccess::Unknown; N],
+                stateless_waits: [0; N],
+            }),
+        })
     }
     /// On backpressure the caller retains ownership of the original frame.
     pub fn submit(&self, kind: Kind, frame: F) -> Result<Invocation, (Error, F)> {
@@ -409,21 +634,34 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
     /// Trusted runtime only. Never accept access summaries from a guest.
     /// Conflicts return Capacity on dispatch/retirement without consuming
     /// the invocation. Retry after the competing carrier returns.
-    pub fn submit_with_access(&self, kind: Kind, frame: F, access: StateAccess)
-        -> Result<Invocation, (Error, F)> {
+    pub fn submit_with_access(
+        &self,
+        kind: Kind,
+        frame: F,
+        access: StateAccess,
+    ) -> Result<Invocation, (Error, F)> {
         self.submit_after_stateless_waits(kind, frame, access, 0)
     }
     /// Trusted straight-line code only. The first count turns must touch no
     /// actor state and each must park once. The full summary covers every
     /// later turn and destruction. Never derive count from guest input.
-    pub fn submit_after_stateless_waits(&self, kind: Kind, frame: F, access: StateAccess, count: u8)
-        -> Result<Invocation, (Error, F)> {
+    pub fn submit_after_stateless_waits(
+        &self,
+        kind: Kind,
+        frame: F,
+        access: StateAccess,
+        count: u8,
+    ) -> Result<Invocation, (Error, F)> {
         if count > 32 || (count != 0 && access == StateAccess::Unknown) {
             return Err((Error::InvalidConfig, frame));
         }
         let mut s = self.state.lock().expect("frame ledger poisoned");
-        if s.gate.fenced { return Err((Error::Fenced, frame)); }
-        if s.drain.is_some() { return Err((Error::Capacity, frame)); }
+        if s.gate.fenced {
+            return Err((Error::Fenced, frame));
+        }
+        if s.drain.is_some() {
+            return Err((Error::Capacity, frame));
+        }
         match s.gate.admit(kind) {
             Err(e) => Err((e, frame)),
             Ok(t) => {
@@ -437,8 +675,11 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
     /// Return true to park. Publish the returned wait to a producer only
     /// after this function returns. Producer registration must observe readiness
     /// that predates registration (e.g. a settled future).
-    pub fn dispatch(&self, t: Invocation, run: impl FnOnce(&mut F) -> bool)
-        -> Result<Outcome, Error> {
+    pub fn dispatch(
+        &self,
+        t: Invocation,
+        run: impl FnOnce(&mut F) -> bool,
+    ) -> Result<Outcome, Error> {
         let (turn, mut frame) = {
             let mut s = self.state.lock().expect("frame ledger poisoned");
             s.check_access(t, Phase::Ready)?;
@@ -507,13 +748,31 @@ mod dispatch_tests {
     #[test]
     fn real_workers_overlap_with_distinct_frames() {
         let d = FrameDispatcher::<u32, 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
-        let a = d.submit_with_access(Kind::Data, 11, StateAccess::Groups { reads: 0, writes: 1 }).unwrap();
-        let b = d.submit_with_access(Kind::Data, 22, StateAccess::Groups { reads: 0, writes: 2 }).unwrap();
+        let a = d
+            .submit_with_access(
+                Kind::Data,
+                11,
+                StateAccess::Groups {
+                    reads: 0,
+                    writes: 1,
+                },
+            )
+            .unwrap();
+        let b = d
+            .submit_with_access(
+                Kind::Data,
+                22,
+                StateAccess::Groups {
+                    reads: 0,
+                    writes: 2,
+                },
+            )
+            .unwrap();
         let (tx1, rx1) = mpsc::channel();
         let (tx2, rx2) = mpsc::channel();
         std::thread::scope(|scope| {
             let d = &d;
-            for (ticket, expected, tx, rx) in [(a,11,tx1,rx2),(b,22,tx2,rx1)] {
+            for (ticket, expected, tx, rx) in [(a, 11, tx1, rx2), (b, 22, tx2, rx1)] {
                 scope.spawn(move || {
                     let result = d.dispatch(ticket, |frame| {
                         assert_eq!(*frame, expected);
@@ -533,18 +792,40 @@ mod dispatch_tests {
     fn parked_serial_frame_survives_method_and_stale_wake() {
         let d = FrameDispatcher::<u32, 2>::new(1, 1, Mode::Serial, 1, 1).unwrap();
         let a = d.submit(Kind::Data, 40).unwrap();
-        let Outcome::Suspended(first) = d.dispatch(a, |f| { *f += 1; true }).unwrap()
-            else { panic!() };
+        let Outcome::Suspended(first) = d
+            .dispatch(a, |f| {
+                *f += 1;
+                true
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(d.submit(Kind::Data, 99), Err((Error::Capacity, 99)));
         let m = d.submit(Kind::Method, 10).unwrap();
-        d.dispatch(m, |f| { assert_eq!(*f, 10); false }).unwrap();
+        d.dispatch(m, |f| {
+            assert_eq!(*f, 10);
+            false
+        })
+        .unwrap();
         d.retire(m).unwrap();
         d.wake(first).unwrap();
-        let Outcome::Suspended(second) = d.dispatch(a, |f| { *f += 1; true }).unwrap()
-            else { panic!() };
+        let Outcome::Suspended(second) = d
+            .dispatch(a, |f| {
+                *f += 1;
+                true
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(d.wake(first), Err(Error::WrongPhase));
         d.wake(second).unwrap();
-        d.dispatch(a, |f| { assert_eq!(*f, 42); false }).unwrap();
+        d.dispatch(a, |f| {
+            assert_eq!(*f, 42);
+            false
+        })
+        .unwrap();
         d.retire(a).unwrap();
         assert_eq!(d.retire(a), Err(Error::Stale));
     }
@@ -560,7 +841,9 @@ mod dispatch_tests {
         }
         impl Drop for Frame {
             fn drop(&mut self) {
-                if !std::thread::panicking() { self.rendezvous(); }
+                if !std::thread::panicking() {
+                    self.rendezvous();
+                }
             }
         }
         let (entered, observe) = mpsc::channel();
@@ -569,8 +852,13 @@ mod dispatch_tests {
         let a = d.submit(Kind::Data, Frame(entered, resume)).unwrap();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                assert_eq!(d.dispatch(a, |frame| { frame.rendezvous(); true }),
-                    Ok(Outcome::CleanupReady));
+                assert_eq!(
+                    d.dispatch(a, |frame| {
+                        frame.rendezvous();
+                        true
+                    }),
+                    Ok(Outcome::CleanupReady)
+                );
                 d.retire(a).unwrap();
             });
             for _ in 0..2 {
@@ -590,10 +878,15 @@ mod dispatch_tests {
         let b = d.submit(Kind::Data, 2).unwrap();
         let task = d.submit(Kind::Task, 3).unwrap();
         let method = d.submit(Kind::Method, 4).unwrap();
-        let Outcome::Suspended(wait) = d.dispatch(a, |_| {
-            assert_eq!(d.dispatch(b, |_| panic!()), Err(Error::Capacity));
-            true
-        }).unwrap() else { panic!() };
+        let Outcome::Suspended(wait) = d
+            .dispatch(a, |_| {
+                assert_eq!(d.dispatch(b, |_| panic!()), Err(Error::Capacity));
+                true
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
         d.dispatch(b, |_| false).unwrap();
         d.dispatch(task, |_| {
             assert_eq!(d.retire(b), Err(Error::Capacity));
@@ -601,7 +894,8 @@ mod dispatch_tests {
             assert_eq!(d.wake(wait), Err(Error::WrongPhase));
             assert_eq!(d.dispatch(method, |_| panic!()), Err(Error::WrongPhase));
             true
-        }).unwrap();
+        })
+        .unwrap();
         for t in [task, method, a, b] {
             assert!(!d.checkpoint_ready());
             d.retire(t).unwrap();
@@ -611,10 +905,12 @@ mod dispatch_tests {
     }
     #[test]
     fn serial_tasks_share_carrier_even_during_early_wake() {
-        for (tasks, carriers) in [(1,0), (1,2), (usize::MAX,1), (2,1)] {
-            assert!(Admission::<2>::with_limits(1,1,Mode::Serial,1,0,tasks,carriers).is_err());
+        for (tasks, carriers) in [(1, 0), (1, 2), (usize::MAX, 1), (2, 1)] {
+            assert!(
+                Admission::<2>::with_limits(1, 1, Mode::Serial, 1, 0, tasks, carriers).is_err()
+            );
         }
-        let mut g = Admission::<2>::with_limits(1,1,Mode::Serial,1,0,1,1).unwrap();
+        let mut g = Admission::<2>::with_limits(1, 1, Mode::Serial, 1, 0, 1, 1).unwrap();
         let a = g.admit(Kind::Data).unwrap();
         let b = g.admit(Kind::Task).unwrap();
         let turn = g.begin(a).unwrap();
@@ -626,7 +922,7 @@ mod dispatch_tests {
         assert_eq!(g.begin(a), Err(Error::Capacity));
         g.stop();
         g.finish_turn(task).unwrap();
-        for t in [a,b] {
+        for t in [a, b] {
             let c = g.begin_cleanup(t).unwrap();
             g.finish_cleanup(c, true).unwrap();
         }
@@ -636,25 +932,43 @@ mod dispatch_tests {
     #[test]
     fn alias_conflicts_cover_data_methods_tasks_and_cleanup() {
         use StateAccess::Groups;
-        let d = FrameDispatcher::<u8, 4>::with_limits(1,1,Mode::Concurrent,2,1,1,4).unwrap();
-        let reader = Groups { reads: 1, writes: 0 };
+        let d = FrameDispatcher::<u8, 4>::with_limits(1, 1, Mode::Concurrent, 2, 1, 1, 4).unwrap();
+        let reader = Groups {
+            reads: 1,
+            writes: 0,
+        };
         let a = d.submit_with_access(Kind::Data, 1, reader).unwrap();
         let b = d.submit_with_access(Kind::Method, 2, reader).unwrap();
-        let c = d.submit_with_access(Kind::Task, 3, Groups { reads: 0, writes: 1 }).unwrap();
+        let c = d
+            .submit_with_access(
+                Kind::Task,
+                3,
+                Groups {
+                    reads: 0,
+                    writes: 1,
+                },
+            )
+            .unwrap();
         let unknown = d.submit(Kind::Data, 4).unwrap();
-        let Outcome::Suspended(wait) = d.dispatch(a, |_| {
-            d.dispatch(b, |_| false).unwrap();
-            assert_eq!(d.dispatch(c, |_| panic!()), Err(Error::Capacity));
-            assert_eq!(d.dispatch(unknown, |_| panic!()), Err(Error::Capacity));
-            true
-        }).unwrap() else { panic!() };
+        let Outcome::Suspended(wait) = d
+            .dispatch(a, |_| {
+                d.dispatch(b, |_| false).unwrap();
+                assert_eq!(d.dispatch(c, |_| panic!()), Err(Error::Capacity));
+                assert_eq!(d.dispatch(unknown, |_| panic!()), Err(Error::Capacity));
+                true
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
         d.dispatch(c, |_| {
             d.wake(wait).unwrap();
             d.cancel(c).unwrap();
             assert_eq!(d.dispatch(a, |_| panic!()), Err(Error::Capacity));
             assert_eq!(d.retire(b), Err(Error::Capacity));
             true
-        }).unwrap();
+        })
+        .unwrap();
         d.retire(c).unwrap();
         d.retire(b).unwrap();
         d.dispatch(a, |_| false).unwrap();
@@ -669,10 +983,16 @@ mod dispatch_tests {
     fn access_check_matches_per_group_reference() {
         use StateAccess::Groups;
         for bits in 0u64..4096 {
-            let (r,w,s,v) = (bits & 7, (bits >> 3) & 7, (bits >> 6) & 7, bits >> 9);
-            let a = Groups { reads: r, writes: w };
-            let b = Groups { reads: s, writes: v };
-            let expected = [1,2,4].into_iter().any(|bit| {
+            let (r, w, s, v) = (bits & 7, (bits >> 3) & 7, (bits >> 6) & 7, bits >> 9);
+            let a = Groups {
+                reads: r,
+                writes: w,
+            };
+            let b = Groups {
+                reads: s,
+                writes: v,
+            };
+            let expected = [1, 2, 4].into_iter().any(|bit| {
                 let left = r & bit != 0 || w & bit != 0;
                 let right = s & bit != 0 || v & bit != 0;
                 left && right && (w & bit != 0 || v & bit != 0)
@@ -698,10 +1018,26 @@ mod dispatch_tests {
         let d = FrameDispatcher::<Frame, 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
         let (tx, entered) = mpsc::channel();
         let (release, rx) = mpsc::channel();
-        let writer = d.submit_with_access(Kind::Data, Frame(Some((tx, rx))),
-            StateAccess::Groups { reads: 0, writes: 1 << 63 }).unwrap();
-        let reader = d.submit_with_access(Kind::Data, Frame(None),
-            StateAccess::Groups { reads: 1 << 63, writes: 0 }).unwrap();
+        let writer = d
+            .submit_with_access(
+                Kind::Data,
+                Frame(Some((tx, rx))),
+                StateAccess::Groups {
+                    reads: 0,
+                    writes: 1 << 63,
+                },
+            )
+            .unwrap();
+        let reader = d
+            .submit_with_access(
+                Kind::Data,
+                Frame(None),
+                StateAccess::Groups {
+                    reads: 1 << 63,
+                    writes: 0,
+                },
+            )
+            .unwrap();
         d.cancel(writer).unwrap();
         std::thread::scope(|scope| {
             scope.spawn(|| d.retire(writer).unwrap());
@@ -735,7 +1071,13 @@ pub struct SnapshotWindow<'a, F, const N: usize> {
 
 impl<F, const N: usize> Drop for SnapshotWindow<'_, F, N> {
     fn drop(&mut self) {
-        let old = self.dispatcher.state.lock().expect("frame ledger poisoned").drain.take();
+        let old = self
+            .dispatcher
+            .state
+            .lock()
+            .expect("frame ledger poisoned")
+            .drain
+            .take();
         drop(old); // A custom waker may reenter the dispatcher.
     }
 }
@@ -747,8 +1089,12 @@ impl<F, const N: usize> SnapshotWindow<'_, F, N> {
     /// a parked self frame, even when the caller has cancelled it.
     pub fn seal_source(self) -> Result<(), Error> {
         let mut s = self.dispatcher.state.lock().expect("frame ledger poisoned");
-        if s.gate.fenced { return Err(Error::Fenced); }
-        if s.gate.slots.iter().any(Option::is_some) { return Err(Error::WrongPhase); }
+        if s.gate.fenced {
+            return Err(Error::Fenced);
+        }
+        if s.gate.slots.iter().any(Option::is_some) {
+            return Err(Error::WrongPhase);
+        }
         s.gate.fence();
         Ok(())
     }
@@ -756,14 +1102,22 @@ impl<F, const N: usize> SnapshotWindow<'_, F, N> {
 
 impl<F, const N: usize> FrameState<F, N> {
     fn drain_status(&self) -> Poll<Result<(), Error>> {
-        if self.gate.fenced { return Poll::Ready(Err(Error::Fenced)); }
+        if self.gate.fenced {
+            return Poll::Ready(Err(Error::Fenced));
+        }
         let requester = self.drain.as_ref().expect("active drain").requester;
         if let Some(w) = requester {
             if !matches!(self.gate.entry(w.invocation), Ok(e) if e.phase == Phase::Parked(w)) {
                 return Poll::Ready(Err(Error::Stale));
             }
         }
-        if self.gate.slots.iter().flatten().any(|e| Some(e.ticket) != requester.map(|w| w.invocation)) {
+        if self
+            .gate
+            .slots
+            .iter()
+            .flatten()
+            .any(|e| Some(e.ticket) != requester.map(|w| w.invocation))
+        {
             Poll::Pending
         } else {
             Poll::Ready(Ok(()))
@@ -784,18 +1138,28 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
     /// return at a verified, loan-free, committed state boundary. The caller
     /// must wake it after release or failure. No live frame is serialized.
     /// Do not call with None from a turn waiting for its own retirement.
-    pub async fn snapshot_window(&self, requester: Option<Wait>)
-        -> Result<SnapshotWindow<'_, F, N>, Error> {
+    pub async fn snapshot_window(
+        &self,
+        requester: Option<Wait>,
+    ) -> Result<SnapshotWindow<'_, F, N>, Error> {
         {
             let mut s = self.state.lock().expect("frame ledger poisoned");
-            if s.gate.fenced { return Err(Error::Fenced); }
-            if s.drain.is_some() { return Err(Error::Capacity); }
+            if s.gate.fenced {
+                return Err(Error::Fenced);
+            }
+            if s.drain.is_some() {
+                return Err(Error::Capacity);
+            }
             if let Some(w) = requester {
                 if s.gate.entry(w.invocation)?.phase != Phase::Parked(w) {
                     return Err(Error::Stale);
                 }
             }
-            s.drain = Some(Drain { requester, waiter: None, captured: false });
+            s.drain = Some(Drain {
+                requester,
+                waiter: None,
+                captured: false,
+            });
         }
         let window = SnapshotWindow { dispatcher: self };
         std::future::poll_fn(|cx| {
@@ -813,7 +1177,8 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
             drop(s);
             drop(old);
             status
-        }).await?;
+        })
+        .await?;
         Ok(window)
     }
     fn transition<T>(&self, change: impl FnOnce(&mut Admission<N>) -> T) -> T {
@@ -821,7 +1186,9 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
         let result = change(&mut s.gate);
         let waiter = s.notify_drain();
         drop(s);
-        if let Some(w) = waiter { w.wake(); }
+        if let Some(w) = waiter {
+            w.wake();
+        }
         result
     }
 }
@@ -836,32 +1203,46 @@ mod lifecycle_tests {
     #[derive(Default)]
     struct Signal(AtomicU64);
     impl Wake for Signal {
-        fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
-    fn poll<T: Future + ?Sized>(future: &mut std::pin::Pin<Box<T>>, signal: &Arc<Signal>)
-        -> Poll<T::Output> {
-        future.as_mut().poll(&mut Context::from_waker(&signal.clone().into()))
+    fn poll<T: Future + ?Sized>(
+        future: &mut std::pin::Pin<Box<T>>,
+        signal: &Arc<Signal>,
+    ) -> Poll<T::Output> {
+        future
+            .as_mut()
+            .poll(&mut Context::from_waker(&signal.clone().into()))
     }
 
     #[test]
     fn stateless_prefix_respects_capture_and_permanent_seal() {
         let d = FrameDispatcher::<u8, 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
-        let write = StateAccess::Groups { reads: 0, writes: 1 };
+        let write = StateAccess::Groups {
+            reads: 0,
+            writes: 1,
+        };
         let submit = |value| d.submit_after_stateless_waits(Kind::Data, value, write, 2);
         let a = submit(1).unwrap();
-        let Outcome::Suspended(wait) = d.dispatch(a, |_| true).unwrap() else { panic!() };
+        let Outcome::Suspended(wait) = d.dispatch(a, |_| true).unwrap() else {
+            panic!()
+        };
         let signal = Arc::<Signal>::default();
         let Poll::Ready(Ok(window)) = poll(&mut Box::pin(d.snapshot_window(Some(wait))), &signal)
-            else { panic!() };
+        else {
+            panic!()
+        };
         assert_eq!(submit(2), Err((Error::Capacity, 2)));
         d.wake(wait).unwrap();
         assert_eq!(d.dispatch(a, |_| panic!()), Err(Error::Capacity));
         drop(window);
         d.cancel(a).unwrap();
         d.retire(a).unwrap();
-        let Poll::Ready(Ok(window)) = poll(&mut Box::pin(d.snapshot_window(None)), &signal)
-            else { panic!() };
+        let Poll::Ready(Ok(window)) = poll(&mut Box::pin(d.snapshot_window(None)), &signal) else {
+            panic!()
+        };
         window.seal_source().unwrap();
         assert_eq!(submit(3), Err((Error::Fenced, 3)));
     }
@@ -874,16 +1255,23 @@ mod lifecycle_tests {
         let signal = Arc::<Signal>::default();
         let mut future = Box::pin(d.snapshot_window(None));
         assert!(poll(&mut future, &signal).is_pending());
-        for k in kinds { assert_eq!(d.submit(k, 8), Err((Error::Capacity, 8))); }
+        for k in kinds {
+            assert_eq!(d.submit(k, 8), Err((Error::Capacity, 8)));
+        }
         let mut competitor = Box::pin(d.snapshot_window(None));
-        assert!(matches!(poll(&mut competitor, &signal), Poll::Ready(Err(Error::Capacity))));
+        assert!(matches!(
+            poll(&mut competitor, &signal),
+            Poll::Ready(Err(Error::Capacity))
+        ));
         for job in jobs {
             d.dispatch(job, |_| false).unwrap();
             assert_eq!(signal.0.load(Ordering::SeqCst), 0);
             d.retire(job).unwrap();
         }
         assert_eq!(signal.0.load(Ordering::SeqCst), 1);
-        let Poll::Ready(Ok(window)) = poll(&mut future, &signal) else { panic!() };
+        let Poll::Ready(Ok(window)) = poll(&mut future, &signal) else {
+            panic!()
+        };
         assert_eq!(d.submit(Kind::Method, 7), Err((Error::Capacity, 7)));
         drop(window);
         assert!(d.submit(Kind::Data, 9).is_ok());
@@ -893,15 +1281,22 @@ mod lifecycle_tests {
     fn parked_self_is_excluded_but_never_transferred_or_dispatched_during_capture() {
         let d = FrameDispatcher::<(), 1>::new(1, 1, Mode::Serial, 1, 0).unwrap();
         let job = d.submit(Kind::Data, ()).unwrap();
-        let Outcome::Suspended(w) = d.dispatch(job, |_| true).unwrap() else { panic!() };
+        let Outcome::Suspended(w) = d.dispatch(job, |_| true).unwrap() else {
+            panic!()
+        };
         let signal = Arc::<Signal>::default();
         let mut future = Box::pin(d.snapshot_window(Some(w)));
-        let Poll::Ready(Ok(window)) = poll(&mut future, &signal) else { panic!() };
+        let Poll::Ready(Ok(window)) = poll(&mut future, &signal) else {
+            panic!()
+        };
         d.wake(w).unwrap();
         assert_eq!(d.dispatch(job, |_| panic!()), Err(Error::Capacity));
         assert_eq!(window.seal_source(), Err(Error::WrongPhase));
         let mut stale = Box::pin(d.snapshot_window(Some(w)));
-        assert!(matches!(poll(&mut stale, &signal), Poll::Ready(Err(Error::Stale))));
+        assert!(matches!(
+            poll(&mut stale, &signal),
+            Poll::Ready(Err(Error::Stale))
+        ));
         d.dispatch(job, |_| false).unwrap();
         d.retire(job).unwrap();
     }
@@ -919,8 +1314,13 @@ mod lifecycle_tests {
         assert!(poll(&mut second, &signal).is_pending());
         d.stop();
         assert_eq!(signal.0.load(Ordering::SeqCst), 1);
-        assert!(matches!(poll(&mut second, &signal), Poll::Ready(Err(Error::Fenced))));
-        for job in [a, b] { d.retire(job).unwrap(); }
+        assert!(matches!(
+            poll(&mut second, &signal),
+            Poll::Ready(Err(Error::Fenced))
+        ));
+        for job in [a, b] {
+            d.retire(job).unwrap();
+        }
         assert!(d.checkpoint_ready());
         assert_eq!(d.submit(Kind::Data, ()), Err((Error::Fenced, ())));
     }
@@ -929,9 +1329,13 @@ mod lifecycle_tests {
     fn stop_during_capture_defers_self_destruction() {
         let d = FrameDispatcher::<(), 1>::new(1, 1, Mode::Serial, 1, 0).unwrap();
         let a = d.submit(Kind::Data, ()).unwrap();
-        let Outcome::Suspended(w) = d.dispatch(a, |_| true).unwrap() else { panic!() };
+        let Outcome::Suspended(w) = d.dispatch(a, |_| true).unwrap() else {
+            panic!()
+        };
         let mut f = Box::pin(d.snapshot_window(Some(w)));
-        let Poll::Ready(Ok(window)) = poll(&mut f, &Arc::default()) else { panic!() };
+        let Poll::Ready(Ok(window)) = poll(&mut f, &Arc::default()) else {
+            panic!()
+        };
         d.stop();
         assert_eq!(d.retire(a), Err(Error::Capacity));
         assert_eq!(window.seal_source(), Err(Error::Fenced));
@@ -943,7 +1347,9 @@ mod lifecycle_tests {
     fn source_stays_sealed_after_handoff() {
         let d = FrameDispatcher::<(), 1>::new(1, 1, Mode::Serial, 1, 0).unwrap();
         let mut f = Box::pin(d.snapshot_window(None));
-        let Poll::Ready(Ok(window)) = poll(&mut f, &Arc::default()) else { panic!() };
+        let Poll::Ready(Ok(window)) = poll(&mut f, &Arc::default()) else {
+            panic!()
+        };
         window.seal_source().unwrap();
         assert!(d.checkpoint_ready());
         assert_eq!(d.submit(Kind::Data, ()), Err((Error::Fenced, ())));
@@ -954,13 +1360,18 @@ mod lifecycle_tests {
         let d = FrameDispatcher::<(), 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
         let job = d.submit(Kind::Data, ()).unwrap();
         let other = d.submit(Kind::Data, ()).unwrap();
-        let Outcome::Suspended(w) = d.dispatch(job, |_| true).unwrap() else { panic!() };
+        let Outcome::Suspended(w) = d.dispatch(job, |_| true).unwrap() else {
+            panic!()
+        };
         let signal = Arc::<Signal>::default();
         let mut f = Box::pin(d.snapshot_window(Some(w)));
         assert!(poll(&mut f, &signal).is_pending());
         d.cancel(job).unwrap();
         assert_eq!(signal.0.load(Ordering::SeqCst), 1);
-        assert!(matches!(poll(&mut f, &signal), Poll::Ready(Err(Error::Stale))));
+        assert!(matches!(
+            poll(&mut f, &signal),
+            Poll::Ready(Err(Error::Stale))
+        ));
         d.retire(job).unwrap();
         d.dispatch(other, |_| false).unwrap();
         d.retire(other).unwrap();
@@ -971,7 +1382,9 @@ mod lifecycle_tests {
         use std::sync::atomic::AtomicBool;
         struct Frame(Arc<AtomicBool>);
         impl Drop for Frame {
-            fn drop(&mut self) { self.0.store(true, Ordering::SeqCst); }
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
         }
         struct Reenter(Arc<FrameDispatcher<Frame, 1>>, Arc<AtomicBool>);
         impl Wake for Reenter {
@@ -983,10 +1396,16 @@ mod lifecycle_tests {
         }
         let d = Arc::new(FrameDispatcher::<Frame, 1>::new(1, 1, Mode::Serial, 1, 0).unwrap());
         let flag = Arc::new(AtomicBool::new(false));
-        let t = d.submit(Kind::Data, Frame(flag.clone())).map_err(|e| e.0).unwrap();
+        let t = d
+            .submit(Kind::Data, Frame(flag.clone()))
+            .map_err(|e| e.0)
+            .unwrap();
         let waker = Waker::from(Arc::new(Reenter(d.clone(), flag.clone())));
         let mut f = Box::pin(d.snapshot_window(None));
-        assert!(f.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+        assert!(f
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 d.dispatch(t, |_| false).unwrap();
@@ -1362,20 +1781,31 @@ mod prefix_tests {
     #[test]
     fn cancelled_prefix_cleanup_keeps_write_access_and_resets_on_reuse() {
         let d = FrameDispatcher::<u8, 3>::new(1, 1, Mode::Concurrent, 3, 0).unwrap();
-        let write = StateAccess::Groups { reads: 0, writes: 1 };
+        let write = StateAccess::Groups {
+            reads: 0,
+            writes: 1,
+        };
         let data = Kind::Data;
-        assert_eq!(d.submit_after_stateless_waits(data, 7, write, 33), Err((Error::InvalidConfig, 7)));
-        assert_eq!(d.submit_after_stateless_waits(data, 8, StateAccess::Unknown, 1),
-                   Err((Error::InvalidConfig, 8)));
+        assert_eq!(
+            d.submit_after_stateless_waits(data, 7, write, 33),
+            Err((Error::InvalidConfig, 7))
+        );
+        assert_eq!(
+            d.submit_after_stateless_waits(data, 8, StateAccess::Unknown, 1),
+            Err((Error::InvalidConfig, 8))
+        );
         let a = d.submit_with_access(data, 1, write).unwrap();
         let b = d.submit_after_stateless_waits(data, 2, write, 2).unwrap();
         d.dispatch(a, |_| {
-            let Outcome::Suspended(w) = d.dispatch(b, |_| true).unwrap() else { panic!() };
+            let Outcome::Suspended(w) = d.dispatch(b, |_| true).unwrap() else {
+                panic!()
+            };
             d.cancel(b).unwrap();
             assert_eq!(d.wake(w), Err(Error::WrongPhase));
             assert_eq!(d.retire(b), Err(Error::Capacity));
             false
-        }).unwrap();
+        })
+        .unwrap();
         d.retire(b).unwrap();
         let c = d.submit_with_access(data, 3, write).unwrap();
         assert_eq!(b.slot, c.slot);
@@ -1383,9 +1813,12 @@ mod prefix_tests {
         d.dispatch(e, |_| {
             assert_eq!(d.dispatch(c, |_| panic!()), Err(Error::Capacity));
             false
-        }).unwrap();
+        })
+        .unwrap();
         d.stop();
-        for t in [a, c, e] { d.retire(t).unwrap(); }
+        for t in [a, c, e] {
+            d.retire(t).unwrap();
+        }
         assert!(d.checkpoint_ready());
     }
 }

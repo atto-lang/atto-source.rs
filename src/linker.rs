@@ -207,6 +207,7 @@ fn header(source: &str, file: &str) -> R<Header> {
     // Normalize explicit/dotted and folder-derived namespace spellings using
     // the same production grammar as the single-file compiler.
     let raw = lexer::lex(source)?;
+    crate::std_buffer_gate::preflight(&raw)?;
     let t = crate::namespace::normalize(&raw, Some(std::path::Path::new(file)))?;
     // Hidden function edges are compiler-owned, never source authority.
     if let Some(token) = raw.iter().find(|t| matches!(&t.tok, Tok::Ident(s)

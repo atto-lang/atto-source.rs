@@ -178,7 +178,8 @@ fn reject_invalid_chain_before_emission() {
         assert!(compile_guarded_i32(&source).is_err(), "{body}");
         assert!(compile_static_checked_i32(&source).is_err(), "{body}");
     }
-    let unsafe_arm = "pub fnc main(i32 x): i32 { return if x < 0 then 0 elif x > 0 then x + 1 else 1 fi; }";
+    let unsafe_arm =
+        "pub fnc main(i32 x): i32 { return if x < 0 then 0 elif x > 0 then x + 1 else 1 fi; }";
     assert!(compile_static_checked_i32(unsafe_arm).is_err());
     let arms = "elif x eq 0 then 2 ".repeat(17);
     let long = format!("pub fnc main(i32 x): i32 {{ return if x < 0 then 1 {arms}else 3 fi; }}");

@@ -66,3 +66,30 @@ fn both_api_spellings_share_exact_results() {
         );
     }
 }
+
+#[test]
+fn static_preflight_preserves_checked_add_parentheses() {
+    for (expr, overflow) in [
+        ("(9223372036854775807+1)+(-1)", true),
+        ("9223372036854775807+(1+(-1))", false),
+        ("((-1)+1)+9223372036854775807", false),
+        ("(-1)+(1+9223372036854775807)", true),
+        ("(-9223372036854775808+(-1))+1", true),
+        ("-9223372036854775808+((-1)+1)", false),
+        ("(1+(-1))+(-9223372036854775808)", false),
+        ("1+((-1)+(-9223372036854775808))", true),
+    ] {
+        let source = format!("pub fnc main(): int {{ return {expr}; }}");
+        if overflow {
+            assert!(
+                compile_preflight_checked_i64(&source)
+                    .unwrap_err()
+                    .starts_with("checked_overflow:"),
+                "{source}"
+            );
+        } else {
+            assert!(!compile_preflight_checked_i64(&source).unwrap().is_empty());
+        }
+        assert!(!compile_checked_i64(&source).unwrap().is_empty());
+    }
+}

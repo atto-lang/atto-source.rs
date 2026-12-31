@@ -1199,7 +1199,7 @@ impl Emit<'_> {
                 self.close();
                 self.op(0x20);
                 uleb(&mut self.code, *tmp as u64);
-                field_op(&mut self.code, Type::Int, 8, false); // i64 Ok/Some payload
+                field_op(&mut self.code, v.ty, 8, false); // typed Ok/Some payload
             },
             TExpr::CollectionLoad { array, offset } => {
                 assert!(matches!(v.ty, Type::Int | Type::Float));
@@ -1241,6 +1241,11 @@ impl Emit<'_> {
             TExpr::Spawn(a) => {
                 self.i32c(*a as i32);
                 self.call(self.l.import(Import::ActorSpawn));
+            }
+            TExpr::RemoteActor(slot) => {
+                // Negative refs are host-owned route slots, never local actors.
+                // A missing/revoked binding traps in the browser host.
+                self.i32c(-(*slot as i32));
             }
             TExpr::Send { target, value } => {
                 self.expr(target);
@@ -2574,6 +2579,133 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
 }
 
 
+
+#[cfg(test)]
+mod generated_copy_wasm_tests {
+    use super::*;
+    use crate::check::{TFunc, FIELD_BYTES};
+
+    #[test]
+    fn exact_memory_opcodes_for_admitted_field_types() {
+        for (ty,load,store,align) in [
+            (Type::Int,0x29,0x37,3),(Type::Str,0x29,0x37,3),
+            (Type::Float,0x2b,0x39,3),(Type::Bool,0x28,0x36,2),
+            (Type::Enum(0),0x28,0x36,2),(Type::Class(1),0x28,0x36,2),
+        ] {
+            for (offset,encoded) in [
+                (0,&[0][..]),(8,&[8][..]),(120,&[120][..]),
+                (128,&[0x80,1][..]),(16384,&[0x80,0x80,1][..]),
+                (524280,&[0xf8,0xff,0x1f][..]),
+            ] {
+                for (write,opcode) in [(false,load),(true,store)] {
+                    let mut actual=vec![];
+                    field_op(&mut actual,ty,offset,write);
+                    let mut expected=vec![opcode,align];
+                    expected.extend_from_slice(encoded);
+                    assert_eq!(actual,expected);
+                }
+            }
+        }
+    }
+
+    fn u32_at(bytes:&[u8], at:&mut usize)->usize {
+        let mut result=0usize;
+        for shift in [0,7,14,21,28] {
+            let b=bytes[*at]; *at+=1;
+            result|=usize::from(b&0x7f)<<shift;
+            if b&0x80==0 { return result; }
+        }
+        panic!("invalid fixture section length");
+    }
+    fn body_at(bytes:&[u8], target:usize)->&[u8] {
+        assert_eq!(&bytes[..8],b"\0asm\x01\0\0\0");
+        let mut at=8;
+        while at<bytes.len() {
+            let kind=bytes[at]; at+=1;
+            let length=u32_at(bytes,&mut at);
+            let end=at+length;
+            assert!(end<=bytes.len());
+            if kind==10 {
+                let count=u32_at(bytes,&mut at);
+                assert!(target<count);
+                for i in 0..count {
+                    let n=u32_at(bytes,&mut at);
+                    assert!(at+n<=end);
+                    if i==target { return &bytes[at..at+n]; }
+                    at+=n;
+                }
+            }
+            at=end;
+        }
+        panic!("missing code body");
+    }
+
+    #[test]
+    fn mixed_copy_emitted_body_and_executable_fixture() {
+        // Deliberately constructed typed IR, not an Atto source compile.
+        // Exercise the real emitter rather than a second Wasm implementation.
+        let root=Type::Class(0);
+        let leaf=Type::Class(1);
+        let local=|slot,ty| TE { e:TExpr::Local(slot),ty };
+        let int=|v| TE { e:TExpr::I64(v),ty:Type::Int };
+        let alloc=|bytes,ty| TE { e:TExpr::Alloc(bytes),ty };
+        let get=|slot,offset,ty| TE {
+            e:TExpr::FieldGet {obj:Box::new(local(slot,root)),offset},ty
+        };
+        let vals=[
+            int(0x1234_5678_9abc_def0),
+            TE {e:TExpr::F64(-12.5),ty:Type::Float},
+            TE {e:TExpr::Bool(true),ty:Type::Bool},
+            TE {e:TExpr::EnumVal(7),ty:Type::Enum(0)},
+            local(2,leaf),
+        ];
+        let size=5*FIELD_BYTES;
+        let mut copy_body=vec![TStmt::Set(1,alloc(size,root))];
+        let mut main_body=vec![TStmt::Set(0,alloc(size,root)),TStmt::Set(2,alloc(FIELD_BYTES,leaf))];
+        for (i,value) in vals.iter().enumerate() {
+            let offset=i as u32*FIELD_BYTES;
+            main_body.push(TStmt::FieldSet {obj:local(0,root),offset,ty:value.ty,value:value.clone()});
+            copy_body.push(TStmt::FieldSet {obj:local(1,root),offset,ty:value.ty,value:get(0,offset,value.ty)});
+        }
+        copy_body.push(TStmt::Return(Some(local(1,root))));
+        main_body.push(TStmt::Set(1,TE {e:TExpr::Call(1,vec![local(0,root)]),ty:root}));
+        let reject_if=|op,a,b,code| TStmt::If(vec![(TE {
+            e:TExpr::Bin(op,Box::new(a),Box::new(b)),ty:Type::Bool
+        },vec![TStmt::Return(Some(int(code)))])],None);
+        main_body.push(reject_if(BinOp::Eq,local(0,root),local(1,root),-1));
+        // A write to the source must not alter the fresh destination root.
+        main_body.push(TStmt::FieldSet {obj:local(0,root),offset:0,ty:Type::Int,value:int(0)});
+        for (i,value) in vals.iter().enumerate() {
+            main_body.push(reject_if(BinOp::Ne,get(1,i as u32*FIELD_BYTES,value.ty),value.clone(),-2-i as i64));
+        }
+        main_body.push(TStmt::Return(Some(int(42))));
+        let p=TProgram {
+            funcs:vec![
+                TFunc {name:"main".into(),params:vec![],ret:Type::Int,locals:vec![root,root,leaf],body:main_body},
+                TFunc {name:"fixture.copy$generated".into(),params:vec![root],ret:root,locals:vec![root],body:copy_body},
+            ],
+            generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
+            heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false,
+        };
+        let wasm=emit(&p);
+        // Five runtime helpers, main, then the copy function. No imports,
+        // recursive calls, instrumentation or task/generator dispatch.
+        let copy=body_at(&wasm,6);
+        let mut expected=vec![1,1,0x7f,0x41,40,0x10,4,0x21,1];
+        for (offset,load,store,align) in [
+            (0,0x29,0x37,3),(8,0x2b,0x39,3),
+            (16,0x28,0x36,2),(24,0x28,0x36,2),(32,0x28,0x36,2),
+        ] {
+            expected.extend([0x20,1,0x20,0,load,align,offset,store,align,offset]);
+        }
+        expected.extend([0x20,1,0x0f,0x00,0x0b]);
+        assert_eq!(copy,expected.as_slice());
+        if let Some(path)=std::env::var_os("ATTO_COPY_WASM_FIXTURE") {
+            std::fs::write(path,wasm).expect("write exact actual emitter fixture");
+        }
+    }
+}
+
 #[cfg(test)]
 mod allocator_safety_tests {
     use super::{alloc_body, HEAP_PAGES};
@@ -2726,4 +2858,21 @@ assert.equal(read(a), 0xffffffff);
         let result = child.wait_with_output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     }
+}
+// Dedicated bounded guest profile. Reuse the production checked i64 helper
+// bodies; no imports, fixed private memory, no scheduler or worker ABI.
+pub(crate) fn emit_counted_ready(locals: u32, mut guest: Vec<u8>) -> Vec<u8> {
+    let mut out = vec![0,97,115,109,1,0,0,0];
+    section(&mut out,1,vec![3,0x60,2,I64,I64,1,I64,0x60,1,I64,1,I64,0x60,0,1,I64]);
+    section(&mut out,3,vec![5,0,0,0,1,2]);
+    section(&mut out,5,vec![1,1,1,1]); // fixed private 64KiB
+    section(&mut out,6,vec![1,I32,1,0x41,0,0x0b]);
+    let mut exports=vec![2];name(&mut exports,"main");exports.extend([0,4]);name(&mut exports,"panic_code");exports.extend([3,0]);
+    section(&mut out,7,exports);
+    let mut bodies=vec![5];
+    for (_,mut locals,code) in helper_bodies(){locals.extend(code);uleb(&mut bodies,locals.len() as u64);bodies.extend(locals);}
+    let mut body=vec![1];uleb(&mut body,locals as u64);body.push(I64);
+    body.extend([0x41,0,0x24,0]); // reset diagnostic per call
+    body.append(&mut guest);body.extend([0,0x0b]);
+    uleb(&mut bodies,body.len() as u64);bodies.extend(body);section(&mut out,10,bodies);out
 }

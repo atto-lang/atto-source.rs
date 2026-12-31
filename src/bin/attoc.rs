@@ -5,6 +5,7 @@
 //!   input.atto's own directory). The working directory only resolves a
 //!   relative input path; it is never used as the project root.
 //! Report-only bounded scalar arithmetic: attoc --verify-audit-scalar-v1 FILE UNIT CALLABLE
+//! Fixed array bounds: attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]
 //! Partial escape evidence: attoc --escape-new-seed-v1 FILE UNIT
 //! Explicit package linkage: --link=static (single linked guest); dynamic/hybrid unsupported.
 //! Syntax check: attoc --check input.atto
@@ -102,7 +103,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
     eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
@@ -204,8 +205,60 @@ fn closed_regex(source: &str) -> Option<Result<Vec<u8>, atto_compiler::Diagnosti
             it.any(|t| matches!(t, Tok::Ident(s) if s == "Regex"))))).then_some(result)
 }
 
+fn bounds_command(args: &[String]) -> ExitCode {
+    use atto_compiler::BoundsPolicy;
+    use std::io::Write;
+    let [mode, input, callable, rest @ ..] = args else { return usage(); };
+    let output = match rest {
+        [] => None,
+        [flag, path] if flag == "-o" && mode != "report" => Some(path),
+        _ => return usage(),
+    };
+    let policy = match mode.as_str() {
+        "report" => BoundsPolicy::Report,
+        "require" => BoundsPolicy::Require,
+        _ => return usage(),
+    };
+    let mut source = String::new();
+    if let Err(error) = std::fs::File::open(input).and_then(|file| {
+        file.take((atto_compiler::SOURCE_CAP + 1) as u64).read_to_string(&mut source)
+    }) {
+        eprintln!("{error}");
+        return ExitCode::from(2);
+    }
+    let (guest, sites) = match atto_compiler::compile_with_gradual_bounds(&source, callable, policy) {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(1);
+        }
+    };
+    let written = if mode == "report" {
+        let rows = sites.iter().map(|site| {
+            let result = if site.proved() { "proved" } else { "unresolved" };
+            format!(
+                r#"{{"line":{},"column":{},"index_min":"{}","index_max":"{}","length":{},"receiver":"{}","access":"get","result":"{}","runtime_check":"retained"}}"#,
+                site.pos.line, site.pos.col, site.index_lo, site.index_hi, site.length, site.receiver, result,
+            )
+        }).collect::<Vec<_>>().join(",");
+        writeln!(std::io::stdout().lock(), r#"{{"schema":"atto-gradual-bounds-v1","producer":"atto-source.rs","callable":"{}","source_sha256":"{}","obligations":[{}]}}"#,
+            callable, atto_compiler::sha256::hex_digest(source.as_bytes()), rows)
+    } else if let Some(path) = output {
+        std::fs::write(path, guest)
+    } else {
+        std::io::stdout().lock().write_all(&guest)
+    };
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => { eprintln!("{error}"); ExitCode::from(2) }
+    }
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().is_some_and(|arg| arg == "--verify-bounds-v1") {
+        return bounds_command(&raw[1..]);
+    }
     // Separate explicit ABI, no package/import lookup or borrow-report modes.
     if raw.first().is_some_and(|a| a == "--durable-scalar-v1" || a == "--durable-counter-actor-v1") {
         let [_, input, flag, output] = raw.as_slice() else { return usage(); };
@@ -239,6 +292,32 @@ fn main() -> ExitCode {
             else if raw[0] == "--diagnostics-v2" { atto_compiler::diag::report_v2(&source, &raw[2], &raw[3]) }
             else { atto_compiler::diag::report_v1(&source, &raw[2], &raw[3]) };
         return write_diagnostic_report(result);
+    }
+    if raw.first().is_some_and(|s|s=="--sqlite-mutation-guest-v1"){
+        let mut disk=false;let mut write=false;let mut i=1;
+        while i<raw.len(){
+            match raw[i].as_str(){
+                "--grant=SQLITE_DISK" if !disk=>disk=true,
+                "--grant=FILESYSTEM_WRITE" if !write=>write=true,
+                _=>break,
+            }
+            i+=1;
+        }
+        if raw.len()!=i+3||raw[i+1]!="-o"||raw[i].starts_with('-')||!raw[i+2].ends_with(".wasm"){return usage();}
+        if !std::fs::symlink_metadata(&raw[i]).is_ok_and(|m|m.is_file()){return ExitCode::from(2);}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[i]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
+        return match atto_compiler::sqlite_mutation_guest_v1::compile(&source,disk,write){
+            Ok(bytes)=>{
+                use std::io::Write;
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&raw[i+2]){
+                    Ok(mut f)=>if f.write_all(&bytes).and_then(|_|f.sync_all()).is_ok(){ExitCode::SUCCESS}else{drop(f);let _=std::fs::remove_file(&raw[i+2]);ExitCode::from(2)},
+                    Err(e)=>{eprintln!("{e}");ExitCode::from(2)}
+                }
+            },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
     }
     if raw.first().is_some_and(|s|s=="--diagnostic-format=jsonl"){return json_check(&raw);} 
     if raw.first().is_some_and(|s|s=="--mobile-counter-wasm-v1"){
@@ -400,6 +479,15 @@ fn main() -> ExitCode {
             Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
         }
     }
+    if matches!(raw.as_slice(), [flag, _] if flag == "--counted-ready-v1") {
+        let mut source = String::new();
+        let result = std::fs::File::open(&raw[1]).and_then(|f| f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source));
+        if result.is_err() { eprintln!("E_IO: cannot read bounded UTF-8 source"); return ExitCode::from(2); }
+        return match atto_compiler::compile_counted_ready_v1(&source) {
+            Ok(bytes) => { use std::io::Write; if std::io::stdout().write_all(&bytes).is_ok() { ExitCode::SUCCESS } else { ExitCode::from(2) } },
+            Err(d) => { eprintln!("{d}"); ExitCode::from(1) }
+        };
+    }
     let mut args = Vec::new();
     let mut strict = false;
     let mut javascript = false;
@@ -546,7 +634,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {

@@ -534,8 +534,7 @@ mod shared_interval_composition {
 
     #[test]
     fn java_matched_composed_interval_restrictions() {
-        let (mut configs, mut points, mut selected, mut bottom, mut conservative) =
-            (0, 0, 0, 0, 0);
+        let (mut configs, mut points, mut selected, mut bottom, mut conservative) = (0, 0, 0, 0, 0);
         for lo in -4..=4 {
             for hi in lo..=4 {
                 let env = Env::from([("x".into(), Range { lo, hi })]);
@@ -594,11 +593,15 @@ mod shared_interval_composition {
                     for (k, &bl) in values.iter().enumerate() {
                         for (l, &bh) in values.iter().enumerate().skip(k) {
                             for op in OPS {
-                                let expected = values[i..=j].iter().any(|&x| {
-                                    values[k..=l].iter().any(|&y| holds(x, y, op))
-                                });
+                                let expected = values[i..=j]
+                                    .iter()
+                                    .any(|&x| values[k..=l].iter().any(|&y| holds(x, y, op)));
                                 assert_eq!(
-                                    possible(Range { lo: al, hi: ah }, op, Range { lo: bl, hi: bh }),
+                                    possible(
+                                        Range { lo: al, hi: ah },
+                                        op,
+                                        Range { lo: bl, hi: bh }
+                                    ),
                                     expected
                                 );
                                 configurations += 1;

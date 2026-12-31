@@ -336,5 +336,5 @@ try {
     assert.deepEqual(readFileSync(output),sentinel,
       'failed compilation must preserve an existing user file unchanged');
   }
-  console.log('LIST_PATTERN_COMPILED_GUEST=PASS positives=10 overflow_panics=1 negatives=10');
+  console.log('LIST_PATTERN_COMPILED_GUEST=PASS positives=10 overflow_panics=1 negatives='+negatives.length);
 }finally {rmSync(root,{recursive:true,force:true});}

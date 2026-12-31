@@ -27,24 +27,24 @@ define module text_fmt as
       let int digit = 0;
       if remaining <= power; do
         if remaining <= power * 8; do
-          remaining = remaining - power * 8;
-          digit = digit + 8;
+          set remaining <- remaining - power * 8;
+          set digit <- digit + 8;
         fi
         if remaining <= power * 4; do
-          remaining = remaining - power * 4;
-          digit = digit + 4;
+          set remaining <- remaining - power * 4;
+          set digit <- digit + 4;
         fi
         if remaining <= power * 2; do
-          remaining = remaining - power * 2;
-          digit = digit + 2;
+          set remaining <- remaining - power * 2;
+          set digit <- digit + 2;
         fi
         if remaining <= power; do
-          remaining = remaining - power;
-          digit = digit + 1;
+          set remaining <- remaining - power;
+          set digit <- digit + 1;
         fi
       fi
       if digit > 0 || result != ""; do
-        result = result + digits.get(digit);
+        set result <- result + digits.get(digit);
       fi
     }
     if value < 0; do return "-" + result; fi

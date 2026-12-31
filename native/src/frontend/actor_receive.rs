@@ -15,7 +15,11 @@ fn parse_component(source: &str, max_waits: usize) -> Result<(Program, Vec<i64>)
     parse_profile(source, max_waits, false)
 }
 
-fn parse_profile(source: &str, max_waits: usize, counter: bool) -> Result<(Program, Vec<i64>), String> {
+fn parse_profile(
+    source: &str,
+    max_waits: usize,
+    counter: bool,
+) -> Result<(Program, Vec<i64>), String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(invalid(MAX_SOURCE_BYTES));
     }
@@ -27,7 +31,8 @@ fn parse_profile(source: &str, max_waits: usize, counter: bool) -> Result<(Progr
     for (kind, span) in Kind::lexer(&text).spanned() {
         let word = &text[span.clone()];
         // Dot is a member separator only in this component grammar.
-        if (kind.is_err() && word != "." && !(counter && word == "|")) || words.len() >= MAX_TOKENS {
+        if (kind.is_err() && word != "." && !(counter && word == "|")) || words.len() >= MAX_TOKENS
+        {
             return Err(invalid(span.start));
         }
         words.push((word, span.start, kind.ok()));
@@ -118,14 +123,49 @@ fn parse_profile(source: &str, max_waits: usize, counter: bool) -> Result<(Progr
     let (symbol, params, result) = if counter {
         // The only state operation is the final synchronous critical scope.
         // No pre-wait snapshot or borrowed reference is stored in the frame.
-        for w in ["self", ".", "handle_state", "(", "critical", "-", "write",
-                  "|", "s", "|", "->", "{", "self", ".", "total", "=", "self",
-                  ".", "total", "+", "mail", ".", "value", ";", "}", ")", ";",
-                  "return", ";", "}", "end"] {
+        for w in [
+            "self",
+            ".",
+            "handle_state",
+            "(",
+            "critical",
+            "-",
+            "write",
+            "|",
+            "s",
+            "|",
+            "->",
+            "{",
+            "self",
+            ".",
+            "total",
+            "=",
+            "self",
+            ".",
+            "total",
+            "+",
+            "mail",
+            ".",
+            "value",
+            ";",
+            "}",
+            ")",
+            ";",
+            "return",
+            ";",
+            "}",
+            "end",
+        ] {
             take!(w);
         }
-        ("atto_counter_update_v3", vec!["total".into(), "payload".into()],
-            Expr::Add(Box::new(Expr::Name("total".into())), Box::new(Expr::Name("payload".into()))))
+        (
+            "atto_counter_update_v3",
+            vec!["total".into(), "payload".into()],
+            Expr::Add(
+                Box::new(Expr::Name("total".into())),
+                Box::new(Expr::Name("payload".into())),
+            ),
+        )
     } else {
         for w in ["self", ".", "send", "(", "mail", ".", "value"] {
             take!(w);
@@ -205,7 +245,11 @@ pub fn compile_counter(source: &str, llvm: bool) -> Result<Vec<u8>, String> {
         .map_err(|e| e.replacen("E_ACTOR_RECEIVE_V1", "E_ACTOR_COUNTER_V3", 1))?;
     let module = mir::lower(program).map_err(|e| e.to_string())?;
     let plan = Plan::counter(&module, delays)?;
-    if llvm { Ok(plan.llvm().into_bytes()) } else { plan.object() }
+    if llvm {
+        Ok(plan.llvm().into_bytes())
+    } else {
+        plan.object()
+    }
 }
 
 #[cfg(test)]

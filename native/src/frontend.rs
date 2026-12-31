@@ -990,10 +990,16 @@ impl Parser {
                 });
             }
         }
-        let expression = if self.guarded && (self.word("do") || self.word("if") || self.word("ifnot") || self.word("unless")) {
+        let expression = if self.guarded
+            && (self.word("do") || self.word("if") || self.word("ifnot") || self.word("unless"))
+        {
             self.guarded_chain(false)?
-        } else if self.guarded && self.peek() == Some(Kind::Return)
-            && self.tokens.get(self.cursor + 1).is_some_and(|t| matches!(t.text.as_str(), "if" | "ifnot" | "unless"))
+        } else if self.guarded
+            && self.peek() == Some(Kind::Return)
+            && self
+                .tokens
+                .get(self.cursor + 1)
+                .is_some_and(|t| matches!(t.text.as_str(), "if" | "ifnot" | "unless"))
         {
             self.expect(Kind::Return)?;
             let value = self.guarded_chain(true)?;
@@ -1212,7 +1218,11 @@ impl Parser {
             self.require_word("do")?;
         }
         let invert_first = self.word("unless") || self.word("ifnot");
-        if invert_first { self.expect(Kind::Identifier)?; } else { self.require_word("if")?; }
+        if invert_first {
+            self.expect(Kind::Identifier)?;
+        } else {
+            self.require_word("if")?;
+        }
         let mut arms = Vec::new();
         loop {
             if arms.len() == 17 {
@@ -1220,7 +1230,11 @@ impl Parser {
             }
             let condition = self.condition_or()?;
             self.require_word(if prefix || value { "then" } else { "do" })?;
-            let yes = if value { self.expression()? } else { self.terminal_return()? };
+            let yes = if value {
+                self.expression()?
+            } else {
+                self.terminal_return()?
+            };
             arms.push((condition, yes));
             if !self.word("elif") {
                 break;
@@ -1562,6 +1576,6 @@ mod tests {
     }
 }
 
-pub mod actor_receive;
 pub mod actor_application;
+pub mod actor_receive;
 pub mod checkpoint;

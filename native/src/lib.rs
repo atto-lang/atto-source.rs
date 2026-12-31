@@ -60,6 +60,8 @@ pub fn compile_checked_i64(source: &str) -> Result<Vec<u8>, String> {
 
 /// Checked signed-i64 compilation with an explicit managed-reference layout.
 /// The same validated MIR and overflow-trapping emitter are used in both modes.
+/// Select an explicit managed-reference layout without changing checked arithmetic
+/// or publishing an effect certificate for unsupported overflow edges.
 pub fn compile_checked_i64_with_ref_layout(
     source: &str,
     managed_refs: ref_layout::ManagedRefLayout,

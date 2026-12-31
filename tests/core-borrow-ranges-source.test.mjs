@@ -53,9 +53,9 @@ function compileRestricted(src) {
     assert.deepEqual([...args.map(x=>x.type),"bool"],contract.api[name],
       "typed public signature "+name);
     const body=rawBody.replace(
-      /if\s+([\s\S]*?)\s+then\s+return\s+([^;]+);\s*fi/g,
+      /if\s+([\s\S]*?)\s+do\s+return\s+([^;]+);\s*fi/g,
       (_,condition,value)=>"if ("+condition.trim()+") return "+value.trim()+";");
-    assert.doesNotMatch(body,/\b(?:then|fi|let|val|while|for|await|class|rt|ffi|asm|import|new)\b|[{}]/,
+    assert.doesNotMatch(body,/\b(?:do|then|fi|let|val|while|for|await|class|rt|ffi|asm|import|new)\b|[{}]/,
       "unexpected Atto construct in source-only model: "+name);
     const allowed=new Set(["if","return","true","false",...args.map(x=>x.name),
       ...Object.keys(contract.api)]);
@@ -99,12 +99,12 @@ test("seven mutation negatives reject unsafe core loan decisions and host escape
   const edits=[
     ["return length_bytes <= region_bytes - start_bytes;",
      "return length_bytes < region_bytes - start_bytes;"],
-    ["if !range_fits(region_bytes, left_start, left_length) then return true; fi",
-     "if !range_fits(region_bytes, left_start, left_length) then return false; fi"],
+    ["if !range_fits(region_bytes, left_start, left_length) do return true; fi",
+     "if !range_fits(region_bytes, left_start, left_length) do return false; fi"],
     ["return !ranges_overlap(region_bytes, left_start, left_length, right_start, right_length);",
      "return ranges_overlap(region_bytes, left_start, left_length, right_start, right_length);"],
-    ["if writer_held || queued_writers != 0 then return false; fi",
-     "if writer_held && queued_writers != 0 then return false; fi"],
+    ["if writer_held || queued_writers != 0 do return false; fi",
+     "if writer_held && queued_writers != 0 do return false; fi"],
     ["return active_readers == 0 && !writer_held;",
      "return active_readers >= 0 && !writer_held;"],
     ["return owner_live && active_readers == 0 && !writer_held;",
