@@ -111,6 +111,8 @@ pub struct Program {
     /// Canonically interned parameterized Result types; each argument is a
     /// real AST Type and retains the source position for diagnostics.
     pub generic_results: Vec<GenericResultType>,
+    /// `import extension` bindings resolved by the file linker.
+    pub(crate) extension_imports: Vec<crate::extension_methods::Activation>,
 }
 
 /// Bounded opaque i64 newtype descriptor. Physical guest layout and an

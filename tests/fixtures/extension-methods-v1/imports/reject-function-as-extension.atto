@@ -1,0 +1,6 @@
+// expect-error: E_IMPORT_KIND:2
+import extension double from "./support/ints.atto";
+
+pub fnc main(): int {
+    return 0;
+}

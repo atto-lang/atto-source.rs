@@ -75,6 +75,10 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/testing-scalar-atto-guest.mjs
+      - name: Run extension method guests and fail-closed checks
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/extension_methods_guest.mjs
       - name: Verify pinned library sources and run Wasm library guests
         run: |
           node tests/atto_libraries.mjs target/release/attoc
@@ -164,6 +168,8 @@ jobs:
           node tests/sequence_callable_execution.mjs
           node tests/return_comma_guest_execution.mjs
           node tests/caret_spec_native_wasm.mjs
+      - name: Run extension import guests through native and wasm32 linkers
+        run: node tests/extension_imports_guest.mjs target/release/attoc target/wasm32-unknown-unknown/release/atto_compiler.wasm
       - name: Compare 21 imported testing guests across native and wasm32 compiler binaries
         env:
           ATTOC: target/release/attoc

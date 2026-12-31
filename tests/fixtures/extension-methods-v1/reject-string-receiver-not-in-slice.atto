@@ -1,0 +1,6 @@
+// expect-error: E_UNSUPPORTED:2
+extension mtd (string self) is_blank(): bool { return true; }
+
+pub fnc main(): int {
+    return 0;
+}

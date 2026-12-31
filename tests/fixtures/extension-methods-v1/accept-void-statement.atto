@@ -1,0 +1,13 @@
+// expect-exit: 0
+// expect-stdout: 20
+// expect-stdout: 40
+extension mtd (int self) show(): void {
+    stdio.println(self);
+}
+
+pub fnc main(): int {
+    val n = 20;
+    n.show();
+    (n * 2).show();
+    return 0;
+}

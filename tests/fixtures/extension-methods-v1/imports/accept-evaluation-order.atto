@@ -1,0 +1,13 @@
+// expect-exit: 42
+// expect-stdout: 20
+// expect-stdout: 11
+import extension add_twice from "./support/ints.atto";
+
+fnc trace(int n): int {
+    stdio.println(n);
+    return n;
+}
+
+pub fnc main(): int {
+    return trace(20).add_twice(trace(11));
+}

@@ -85,6 +85,7 @@ pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 /// Bounded single-root partial AttoIndex interchange.
 pub mod error_root_wire;
+mod extension_methods;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 /// Partial diagnostic graph of checked IR, never a proof receipt.
@@ -1276,6 +1277,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         return Err(Diagnostic::new(start, "E_UNSUPPORTED", "unsupported supervisor declaration"));
     }
     normalize_define_pub_class(&mut tokens)?;
+    let activations = extension_methods::take_activations(&mut tokens);
+    let extensions = extension_methods::lower(&mut tokens)?;
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
@@ -1796,6 +1799,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     } else {
         parse_selected(toks)?
     };
+    extension_methods::require_file_scope(&program, &extensions)?;
+    program.extension_imports = activations;
     let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.

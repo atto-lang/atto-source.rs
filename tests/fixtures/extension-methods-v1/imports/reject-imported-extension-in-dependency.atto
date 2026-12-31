@@ -1,0 +1,8 @@
+// expect-error: E_TYPE
+import fnc leak from "./support/uses_undeclared.atto";
+import extension is_even from "./support/ints.atto";
+
+pub fnc main(): int {
+    if leak(4) { return 1; }
+    return 0;
+}

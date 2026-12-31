@@ -1,0 +1,13 @@
+// expect-error: E_ISOLATION:7
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+define actor Worker as
+    receive(ActorMail<int> mail): void {
+        if 2.is_even() { stdio.println(1); }
+    }
+end
+
+pub fnc main(): int {
+    return 0;
+}

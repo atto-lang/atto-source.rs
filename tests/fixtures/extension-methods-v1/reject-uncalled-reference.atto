@@ -1,0 +1,10 @@
+// expect-error: E_UNSUPPORTED:8
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+
+pub fnc main(): int {
+    val n = 2;
+    val f = n.is_even;
+    return 0;
+}
