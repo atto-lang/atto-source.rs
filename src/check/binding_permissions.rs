@@ -22,6 +22,11 @@ impl BindingPermissions {
         }
     }
 
+    // A method may write through its receiver, never rebind self.
+    pub(super) const fn receiver(writable: bool) -> Self {
+        Self::new(false, writable)
+    }
+
     pub(super) const fn legacy(mutable: bool) -> Self {
         Self::new(mutable, mutable)
     }

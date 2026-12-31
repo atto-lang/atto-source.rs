@@ -1283,6 +1283,17 @@ fn compile_linked_impl(
             k += 1;
         }
     }
+    if hdr.imports.is_empty() && !borrow_export::enabled() && crate::typed_overflow_wasm_v1::division_handler(&pre) {
+        return crate::compile_inner(root.source, Some(std::path::Path::new(entry_path)));
+    }
+    // The discovery parse must see the same concrete functions as the
+    // compiler. Keep generated names out of cross-file visibility checks.
+    let pre = if hdr.imports.is_empty() { crate::scalar_generic::lower(pre)? } else { pre };
+    let pre = if hdr.imports.is_empty() && pre.windows(2)
+        .any(|tokens| word(tokens, 0, "mtd") && tokens[1].tok == Tok::LParen) {
+        let headers = crate::target_syntax::parse_target_declarations(&pre)?;
+        crate::target_syntax::lower_class_receivers(&pre, &headers)?
+    } else { pre };
     let root_parsed = parser::Parser::new(pre).parse_program()?;
     let mut root_funcs = BTreeMap::new();
     for function in root_parsed.funcs {

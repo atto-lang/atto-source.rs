@@ -164,6 +164,12 @@ pub fn compile_request_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnosti
 pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
     let (entry, files) = decode_request(input)?;
     let linked = crate::import_link::link_project_graph(entry,&files)?;
+    if files.len() == 1 && crate::typed_overflow_wasm_v1::division_handler(&linked.tokens) {
+        let (source, ordinal) = files.get(entry).ok_or_else(malformed)?;
+        return crate::compile_inner(source, Some(Path::new(entry))).map_err(|diagnostic| {
+            ProjectDiagnostic { diagnostic, file_index: Some(*ordinal) }
+        });
+    }
     let mut checked_origin = None;
     let result = crate::compile_prelexed_mode(linked.tokens,Some(Path::new(entry)),false,false,None,
         Some((&linked.bodies,&mut checked_origin)));

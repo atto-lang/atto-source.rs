@@ -684,6 +684,9 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     reject_unlowered_ensemble_publication(&lexical)?;
     parser::Parser::check_named_stage_profile(&lexical)?;
     reject_unlowered_protocol(&lexical)?;
+    if !borrow_export::enabled() && typed_overflow_wasm_v1::division_handler(&lexical) {
+        return typed_overflow_wasm_v1::compile_browser(source);
+    }
     *origin = None;
     if source_local_nominals(&lexical) && lexical.windows(2).any(|pair| matches!(
         (&pair[0].tok, &pair[1].tok), (lexer::Tok::Ident(a), lexer::Tok::Ident(b))
@@ -922,6 +925,11 @@ fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Pa
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
+    if !javascript && output == WasmOutput::Plain && capture.is_none() && direct.is_none()
+        && policy.is_none() && !borrow_export::enabled() && version == parser::LanguageVersion::Legacy
+        && typed_overflow_wasm_v1::division_handler(&tokens) {
+        return typed_overflow_wasm_v1::compile_browser(source);
+    }
     let measurement = measure_prelude::requested(source, &tokens);
     // A specialized entry must never bypass the callback contract.
     if policy.is_some() && (measurement || pair_local_lower::present(&tokens) || !source_local_nominals(&tokens)) {
@@ -1653,10 +1661,10 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     } else if target {
         let headers = target_syntax::parse_target_declarations_versioned(&toks, version)?;
         if !headers.classes.is_empty() {
-            // Out-of-line *immutable class* mtd is executable: translate the
+            // Out-of-line class mtd is executable: translate the
             // receiver headers into equivalent in-class method tokens, then
             // reuse the full production parser, checker and guest Wasm emitter.
-            // Namespace, imports, actor receivers and mutable-self are gated
+            // Namespace, imports and actor receivers are gated
             // inside the lowering helper, never silently compiled as classes.
             let lowered = target_syntax::lower_class_receivers(&toks, &headers)?;
             parse_selected(lowered)?
@@ -1698,6 +1706,9 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
     let queries = if visibility.exports.is_empty() {
+        if policy.is_none() && direct_expected.is_none() && capture.is_none() && !borrow_export::enabled() {
+            check::lower_forwarded_scalar_callback(&mut program);
+        }
         bounded_sequence_guest::lower(&mut program);
         bounded_set_guest::lower_queries(&mut program)
     } else { None };

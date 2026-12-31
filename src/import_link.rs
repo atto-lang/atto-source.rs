@@ -721,6 +721,26 @@ fn build_project_graph(
     }
     let (source,id) = files.get(entry).copied().ok_or_else(|| ProjectDiagnostic::from(
         diagnostic(Pos::default(),"E_PROJECT_FORMAT","entry not supplied")))?;
+    // A closed entry has no provider to discover or qualify. These
+    // declarations need the ordinary frontend before a direct-function
+    // scan can understand them. Never extend this path to dependencies.
+    if files.len() == 1 {
+        let tokens = lexer::lex(source).map_err(|d| located(id, d))?;
+        let special = tokens.iter().enumerate().any(|(i, t)| {
+            (word(Some(t), "fnc") && matches!(tokens.get(i + 2).map(|t| &t.tok), Some(Tok::Lt)))
+                || (word(Some(t), "mtd") && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::LParen)))
+                || ((word(Some(t), "susp") || word(Some(t), "suspends")) && word(tokens.get(i + 1), "fnc"))
+        }) || crate::typed_overflow_wasm_v1::division_handler(&tokens);
+        if special && crate::source_local_nominals(&tokens) && !crate::allocation_guarantees::present(&tokens) {
+            reject_forged_names(&tokens).map_err(|d| located(id, d))?;
+            if tokens.len() > MAX_TOKENS {
+                return Err(located(id, diagnostic(Pos::default(), "E_SOURCE_LIMIT", "linked project token budget exceeded")));
+            }
+            let graph = ProjectGraphPlan { entry: id, postorder: vec![id], edges: Vec::new() };
+            let linked = link.then(|| LinkedProject { tokens, bodies: Default::default() });
+            return Ok((graph, linked));
+        }
+    }
     let mut plan = Planner { files, units:BTreeMap::new(),states:BTreeMap::new(),postorder:vec![],edges:vec![] };
     plan.visit(entry,source,id)?;
     let linked = if link {

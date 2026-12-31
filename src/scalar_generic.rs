@@ -480,7 +480,14 @@ fn bind_types(
     } else if let (1, Some(0), Some(ty)) = (template.parameters.len(), template.result_slot, expected) {
         vec![ty.to_owned()]
     } else {
-        resolve_slots(template, literal_witnesses(template, args, pos)?, pos, "E_INFER")?
+        // A local has no literal witness. A sole declared default can still
+        // specialize the call. The checker validates the actual argument.
+        let witnesses = match args {
+            [Token { tok: Tok::Ident(name), .. }] if name != "true" && name != "false"
+                && matches!(template.defaults.as_slice(), [Some(_)]) => vec![None],
+            _ => literal_witnesses(template, args, pos)?,
+        };
+        resolve_slots(template, witnesses, pos, "E_INFER")?
     };
     if let (Some(slot), Some(want)) = (template.result_slot, expected) {
         if resolved[slot] != want {

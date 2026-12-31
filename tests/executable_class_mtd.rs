@@ -39,16 +39,31 @@ fn all_class_receiver_aliases_lower_to_real_checked_methods() {
 }
 
 #[test]
-fn mutable_class_receivers_require_verified_mutable_self_abi() {
-    let src = r#"
+fn mutable_class_receivers_require_an_exclusive_caller() {
+    let shape = r#"
         define class C as
           let int count = 0;
         end
-        mtd (mut self: C) increment() -> int :: 1 end
-        pub fnc main(): int { return 0; }
+        pub mtd (mut self: C) increment() -> int {
+            self.count = self.count + 1;
+            return self.count;
+        }
     "#;
-    let diagnostic = compile(src).unwrap_err();
-    assert_eq!(diagnostic.code, "E_UNSUPPORTED", "{diagnostic}");
+    let mutable = format!("{shape} pub fnc main(): int {{ let c = new C(); return c.increment(); }}");
+    let writable = if cfg!(feature = "local-owner-permissions") {
+        assert_eq!(compile(&mutable).unwrap_err().code, "E_OWNERSHIP");
+        compile(&mutable.replace("let c", "val mut c")).unwrap();
+        mutable.replace("let c", "let mut c")
+    } else { mutable.clone() };
+    compile(&writable).unwrap();
+    let borrowed = writable.replace("return c.increment();",
+        "val loan = borrow! c; val x = c.increment(); return x + loan.count;");
+    assert_eq!(compile(&borrowed).unwrap_err().code, "E_BORROW");
+    let fixed = writable.replace("let int count", "val int count");
+    assert_eq!(compile(&fixed).unwrap_err().code, "E_IMMUTABLE");
+    let readonly = mutable.replace("let c", "val c");
+    let diagnostic = compile(&readonly).unwrap_err();
+    assert_eq!(diagnostic.code, "E_OWNERSHIP", "{diagnostic}");
 }
 
 #[test]

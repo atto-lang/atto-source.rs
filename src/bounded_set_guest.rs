@@ -95,9 +95,9 @@ fn storage(n: usize, pos: Pos) -> ClassDecl {
     ClassDecl { bases: Vec::new(), implements: Vec::new(), name: CLASS.into(), pos, public: false, state_container: false,
         fields, ctor: Some(Constructor { pos, params, body }),
         methods: vec![
-            Method { override_member: false, name: "len".into(), pos, public: true, is_static: false,
+            Method { mutable_receiver: false, override_member: false, name: "len".into(), pos, public: true, is_static: false,
                 params: vec![], ret: Type::Int, body: query_body(0..n, count, pos) },
-            Method { override_member: false, name: "contains".into(), pos, public: true, is_static: false,
+            Method { mutable_receiver: false, override_member: false, name: "contains".into(), pos, public: true, is_static: false,
                 params: vec![param("needle".into(), pos)], ret: Type::Bool,
                 body: query_body(0..n, contains, pos) },
         ] }
@@ -211,12 +211,12 @@ fn map_storage(n: usize, pos: Pos) -> ClassDecl {
         lookup = choose(test, slot(2*i+1, pos), lookup, pos);
     }
     c.methods = vec![
-        Method { override_member: false, name: "len".into(), pos, public: true, is_static: false,
+        Method { mutable_receiver: false, override_member: false, name: "len".into(), pos, public: true, is_static: false,
             params: vec![], ret: Type::Int, body: vec![Stmt::Return(Some(int(n as u64, pos)), pos)] },
-        Method { override_member: false, name: "contains_key".into(), pos, public: true, is_static: false,
+        Method { mutable_receiver: false, override_member: false, name: "contains_key".into(), pos, public: true, is_static: false,
             params: vec![param("needle".into(), pos)], ret: Type::Bool,
             body: query_body((0..2*n).step_by(2), contains, pos) },
-        Method { override_member: false, name: "get_or".into(), pos, public: true, is_static: false,
+        Method { mutable_receiver: false, override_member: false, name: "get_or".into(), pos, public: true, is_static: false,
             params: vec![param("needle".into(), pos), param("fallback".into(), pos)], ret: Type::Int,
             body: query_body(0..2*n, lookup, pos) },
     ];

@@ -30,6 +30,7 @@ pub mod typed_cfg_census;
 pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
+pub(crate) use direct_lambda::lower_forwarded_scalar_callback;
 mod inline_factory;
 pub mod inline_factory_certificate;
 mod task_desugar;
@@ -563,6 +564,7 @@ struct MethodInfo {
     name: String,
     public: bool,
     is_static: bool,
+    mutable_receiver: bool,
     idx: u32,
     params: Vec<Type>,
     ret: Type,
@@ -1514,6 +1516,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 name: m.name.clone(),
                 public: m.public,
                 is_static: m.is_static,
+                mutable_receiver: m.mutable_receiver,
                 idx: 0,
                 params: m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
                 ret: res(m.ret)?,
@@ -1603,6 +1606,16 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
 
     let mut classes = Vec::new();
     for (ci, c) in p.classes.iter().enumerate() {
+        let scalar_receiver_value = |ty| matches!(ty, Type::Int | Type::Bool | Type::Float);
+        for method in c.methods.iter().filter(|method| method.mutable_receiver) {
+            if c.state_container || method.is_static || c.fields.is_empty()
+                || c.fields.iter().any(|field| !scalar_receiver_value(field.ty))
+                || method.params.iter().any(|param| !scalar_receiver_value(param.ty))
+                || !(method.ret == Type::Void || scalar_receiver_value(method.ret)) {
+                return Err(Diagnostic::new(method.pos, "E_UNSUPPORTED_TYPE",
+                    "mutable class methods require scalar fields, arguments and results"));
+            }
+        }
         // A caller can construct or rewrite the public AST without the parser.
         // Independently enforce the *current* restricted protected-state
         // schema before allocating ordinary class slots or copy witnesses.
@@ -2069,7 +2082,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             };
             let mut named = Vec::new();
             if !m.is_static {
-                named.push(("self", me, false));
+                named.push(("self", me, mi.mutable_receiver));
             }
             named.extend(m.params.iter().zip(&mi.params).map(|(q, t)| (q.name.as_str(), *t, q.mutable)));
             let label = format!("{}.{}", c.name, m.name);
@@ -3331,7 +3344,11 @@ fn body_check_with_return_origin(
                 name: n.to_string(),
                 slot: i as u32,
                 ty: *t,
-                permissions: BindingPermissions::legacy(*m),
+                permissions: if i == 0 && matches!(owner, Owner::Class { ctor: false, is_static: false, .. }) {
+                    BindingPermissions::receiver(*m)
+                } else {
+                    BindingPermissions::legacy(*m)
+                },
                 mail: None,
             });
         }
@@ -5706,7 +5723,8 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(pos, "E_STATE_BORROW",
                             "mutable state requires a checked critical-write scope"));
                     }
-                } else if !ctor {
+                } else if !ctor && !self.lookup("self").is_some_and(|local|
+                    local.slot == 0 && local.permissions.can_write_referent()) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         format!("cannot mutate field '{field}' through read-only binding 'self'")));
                 }
@@ -7167,6 +7185,24 @@ impl<'a> FnCx<'a> {
         Ok(())
     }
 
+    fn timer_suspend(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<(CheckedSuspension, Type)> {
+        self.arity(name, 1, args.len(), pos)?;
+        let duration = &args[0];
+        let ms = match &duration.kind {
+            ExprKind::Duration(ms) => TE { e: TExpr::I64(*ms as i64), ty: Type::Int },
+            _ if name == "sleeper" => {
+                let value = self.value(duration)?;
+                if value.ty != Type::Int {
+                    return Err(type_err(duration.pos, "sleeper expects a duration such as 100ms"));
+                }
+                value
+            }
+            _ => return Err(Diagnostic::new(duration.pos, "E_DURATION_TYPE",
+                "sleep expects a duration literal such as 100ms")),
+        };
+        Ok((CheckedSuspension::Pending(TSuspend::Sleep(ms)), Type::Void))
+    }
+
     fn suspend_op(&mut self, e: &Expr) -> R<(CheckedSuspension, Type)> {
         if !self.suspending || self.cleanup_depth > 0 || self.state_write_scope || self.state_read_scope {
             return Err(Diagnostic::new(e.pos, "E_SUSPEND",
@@ -7176,25 +7212,23 @@ impl<'a> FnCx<'a> {
         // cannot establish a pinned-frame/cancellation proof for an active
         // lexical loan. Preserve the entry state as well as the checked state.
         let live_at_entry = !self.loans.is_empty();
+        let timer_namespace = |base: &Expr| match &base.kind {
+            ExprKind::Var(name) => name == "time" && self.lookup(name).is_none(),
+            ExprKind::Member(root, name) if name == "time" =>
+                matches!(&root.kind, ExprKind::Var(root) if root == "std" && self.lookup(root).is_none()),
+            _ => false,
+        };
         let checked: R<(CheckedSuspension, Type)> = match &e.kind {
             ExprKind::Await(op) => match &op.kind {
                 ExprKind::Call(name, args) if name == "sleeper"
-                    && !self.g.sigs.contains_key(&(name.clone(), args.len())) => {
-                    if args.len() != 1 {
-                        return Err(Diagnostic::new(op.pos, "E_ARITY", "sleeper expects one duration"));
-                    }
-                    let ms = match &args[0].kind {
-                        ExprKind::Duration(ms) => TE { e: TExpr::I64(*ms as i64), ty: Type::Int },
-                        _ => {
-                            let v = self.value(&args[0])?;
-                            if v.ty != Type::Int {
-                                return Err(type_err(args[0].pos, "sleeper expects a duration such as 100ms"));
-                            }
-                            v
-                        }
-                    };
-                    Ok((CheckedSuspension::Pending(TSuspend::Sleep(ms)), Type::Void))
-                }
+                    && !self.g.sigs.contains_key(&(name.clone(), args.len())) =>
+                    self.timer_suspend(name, args, op.pos),
+                ExprKind::Call(name, args) if name == "sleep"
+                    && self.lookup(name).is_none()
+                    && !self.g.sigs.keys().any(|(candidate, _)| candidate == name) =>
+                    self.timer_suspend(name, args, op.pos),
+                ExprKind::MethodCall(base, name, args) if name == "sleep" && timer_namespace(base) =>
+                    self.timer_suspend(name, args, op.pos),
                 ExprKind::Call(name, args) if self.g.suspending.contains(&(name.clone(), args.len())) => {
                     let (idx, params, ret) = self.g.sigs[&(name.clone(), args.len())].clone();
                     let targs = self.args(name, args, &params)?;
@@ -7857,6 +7891,22 @@ impl<'a> FnCx<'a> {
         if live_receiver.is_some_and(|slot| self.moved.contains_key(&slot)) {
             return Err(Diagnostic::new(pos, "E_BORROW",
                 "cannot move a method receiver while evaluating its arguments"));
+        }
+        if m.mutable_receiver {
+            if live_receiver.is_some_and(|slot| self.loans.contains_key(&slot)
+                || self.loans.values().any(|loan| loan.owner == slot)) {
+                return Err(Diagnostic::new(pos, "E_BORROW",
+                    "mutable class method conflicts with an active receiver loan"));
+            }
+            let exclusive = live_receiver.is_some_and(|slot| {
+                self.fresh_class_roots.contains(&slot)
+                    && self.scopes.iter().flatten().any(|local|
+                        local.slot == slot && local.permissions.can_write_referent())
+            });
+            if !exclusive {
+                return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+                    "mutable class method requires a fresh mutable owner without an active loan"));
+            }
         }
         Ok(TE {
             e: TExpr::Call(m.idx, targs),

@@ -2252,7 +2252,7 @@ impl Parser {
                 defaults.rewrite(&params, &mut body)?;
                 if mutable_receiver { out.mutable_methods.push(out.methods.len()); }
                 out.method_defaults.push(defaults);
-                out.methods.push(Method { name: name.clone(), pos, public, is_static: false, override_member: false, params, ret, body });
+                out.methods.push(Method { name: name.clone(), pos, public, is_static: false, override_member: false, mutable_receiver: false, params, ret, body });
             }
             self.scalar_vars.truncate(scope);
         } else {
@@ -2318,7 +2318,7 @@ impl Parser {
                     format!("duplicate member '{method_name}' with arity {} in '{name}'", params.len())));
             }
             methods.push(Method { name: method_name, pos: mpos, public: true,
-                is_static: false, override_member: false, params, ret, body });
+                is_static: false, override_member: false, mutable_receiver: false, params, ret, body });
         }
         Ok(ContractDecl { name, pos, public, interface, methods })
     }
@@ -2961,6 +2961,12 @@ impl Parser {
                     let method = self.parse_method(public, false, override_member)?;
                     m.methods.push(method);
                 }
+                Some(crate::target_syntax::MUTABLE_CLASS_RECEIVER) if !actor => {
+                    self.advance();
+                    let mut method = self.parse_method(public, false, override_member)?;
+                    method.mutable_receiver = true;
+                    m.methods.push(method);
+                }
                 // No keyword: return-first class/actor method, e.g.
                 // int <- calculate(int x) { return x * 2; }
                 _ if self.is_return_first_header() => {
@@ -3265,6 +3271,7 @@ impl Parser {
             pos,
             public,
             is_static, override_member,
+            mutable_receiver: false,
             params,
             ret,
             body,
