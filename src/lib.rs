@@ -240,6 +240,8 @@ pub mod ready_slots;
 mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
+/// Opt-in native literal output qualification backend.
+pub mod ordered_output;
 pub mod target_syntax;
 pub mod mutex_fast_guest;
 pub mod mutex_using_preview_gate;

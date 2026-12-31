@@ -210,7 +210,19 @@ struct Generation {
     carrier_serial: u64,
     carrier: Option<u64>
 }
+/// A pressure miss never creates a wait, receipt, or deferred retry.
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImmediateWrite { Accepted, WouldBlock }
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ImmediateCounts {
+    pub accepted: u64,
+    pub would_block: u64,
+    pub failed: u64,
+}
 pub struct AuthorizedStdio {
+    immediate: ImmediateCounts,
     scheduler: StdioScheduler,
     generations: Vec<Generation>,
 }
@@ -218,7 +230,7 @@ impl AuthorizedStdio {
     pub fn new(executions: usize, records: usize, bytes: usize, waiters: usize,
                pending_bytes: usize) -> Result<Self, Error> {
         if !(1..=65_536).contains(&executions) { return Err(Error::Quota); }
-        Ok(Self { scheduler: StdioScheduler::new(records, bytes, waiters, pending_bytes)?,
+        Ok(Self { immediate: ImmediateCounts::default(), scheduler: StdioScheduler::new(records, bytes, waiters, pending_bytes)?,
                   generations: vec![Generation { epoch: 0, phase: 0, carrier_serial: 0, carrier: None }; executions] })
     }
     fn index(&self, execution: u64) -> Result<usize, Error> {
@@ -248,6 +260,30 @@ impl AuthorizedStdio {
             let g = self.generations[i];
             g.phase != 0 && g.epoch == owner.generation && g.carrier == Some(serial)
         })
+    }
+    pub fn immediate_counts(&self) -> ImmediateCounts { self.immediate }
+
+    /// One complete, already encoded record, including any line terminator.
+    /// Only authenticated live submissions count. Never fall back to write():
+    /// it could reserve a continuation on pressure.
+    pub fn try_write(&mut self, owner: Owner, serial: u64, text: &str) -> Result<ImmediateWrite, Error> {
+        if !self.live(owner) || !self.owns_carrier(owner, serial) { return Err(Error::Stale); }
+        if self.scheduler.has_wait(owner) { return Err(Error::Quota); }
+        let counts = &mut self.immediate;
+        match self.scheduler.channel.try_admit_immediate(owner, text) {
+            Ok(true) => {
+                counts.accepted = counts.accepted.saturating_add(1);
+                Ok(ImmediateWrite::Accepted)
+            }
+            Ok(false) => {
+                counts.would_block = counts.would_block.saturating_add(1);
+                Ok(ImmediateWrite::WouldBlock)
+            }
+            Err(error) => {
+                counts.failed = counts.failed.saturating_add(1);
+                Err(error)
+            }
+        }
     }
     pub fn write(&mut self, owner: Owner, serial: u64, text: &str) -> Result<Admission, Error> {
         if !self.live(owner) || !self.owns_carrier(owner, serial) { return Err(Error::Stale); }
@@ -353,6 +389,62 @@ impl AuthorizedStdio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn immediate_never_barges_or_registers_waits() {
+        use ImmediateWrite::*;
+        let mut s = AuthorizedStdio::new(2, 3, 5, 1, 5).unwrap();
+        let a = s.start(1).unwrap();
+        let b = s.start(2).unwrap();
+        let x = s.enter_carrier(a).unwrap();
+        let y = s.enter_carrier(b).unwrap();
+        assert_eq!(s.write(a, x, "A\n"), Ok(Admission::Accepted));
+        let (first, line) = s.take_sink().unwrap();
+        assert_eq!(line, "A\n");
+        let wait = pending(s.write(b, y, "BBB\n").unwrap());
+        assert_eq!(s.try_write(b, y, ""), Err(Error::Quota));
+        assert!(s.retire_carrier(b, y, wait));
+        let before = s.scheduler.accounting();
+        for _ in 0..1024 {
+            assert_eq!(s.try_write(a, x, "C\n"), Ok(WouldBlock));
+        }
+        assert_eq!(s.scheduler.accounting(), before);
+        assert_eq!(s.scheduler.live_waits(), 1);
+        assert_eq!(s.dispatch(), Ok(None));
+        s.finish_sink(first, true).unwrap();
+        let (resume, next) = s.dispatch().unwrap().unwrap();
+        assert_eq!(resume.ticket, wait);
+        assert_eq!(resume.outcome, Outcome::Admitted);
+        assert_eq!(s.try_write(b, y, ""), Err(Error::Stale));
+        assert_eq!(s.try_write(b, next, "\n"), Ok(Accepted));
+        assert_eq!(s.try_write(a, x, "D"), Ok(WouldBlock));
+        for expected in ["BBB\n", "\n"] {
+            let (t, line) = s.take_sink().unwrap();
+            assert_eq!(line, expected);
+            s.finish_sink(t, true).unwrap();
+        }
+        assert!(s.drained());
+        assert_eq!(s.immediate_counts(), ImmediateCounts { accepted: 1, would_block: 1025, failed: 0 });
+    }
+
+    #[test]
+    fn immediate_terminal_errors_and_authority_are_distinct_from_pressure() {
+        let mut s = AuthorizedStdio::new(1, 1, 3, 1, 3).unwrap();
+        let a = s.start(1).unwrap();
+        let x = s.enter_carrier(a).unwrap();
+        assert_eq!(s.try_write(a, x, "€\n"), Err(Error::Oversize));
+        assert_eq!(s.try_write(a, x, "é\n"), Ok(ImmediateWrite::Accepted));
+        let (t, _) = s.take_sink().unwrap();
+        assert_eq!(s.try_write(a, x, ""), Ok(ImmediateWrite::WouldBlock));
+        s.seal();
+        assert_eq!(s.try_write(a, x, ""), Err(Error::Closed));
+        assert_eq!(s.finish_sink(t, false), Err(Error::SinkFailed));
+        assert_eq!(s.try_write(a, x, ""), Err(Error::SinkFailed));
+        assert!(s.revoke(a));
+        assert_eq!(s.try_write(a, x, ""), Err(Error::Stale));
+        assert_eq!(s.immediate_counts(), ImmediateCounts { accepted: 1, would_block: 1, failed: 3 });
+        assert_eq!(s.scheduler.live_waits(), 0);
+    }
+
     const A: Owner = Owner { execution: 1, generation: 1 };
     const B: Owner = Owner { execution: 2, generation: 1 };
     const C: Owner = Owner { execution: 3, generation: 1 };

@@ -1,7 +1,7 @@
 name: Actual buffered stdio owner-lane adapter
 on:
   pull_request:
-    paths: ['src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/locality_budget.rs', 'src/ready_slots.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', 'verification/stdio_generation_authority_model.mjs', 'verification/stdio_bounded_locality_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml', 'verification/stdio_carrier_handoff_model.mjs']
+    paths: ['src/ordered_output.rs', 'src/runtime_parking_effects.rs', 'src/lexer.rs', 'src/diag.rs', 'verification/ordered_*', 'src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/locality_budget.rs', 'src/ready_slots.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', 'verification/stdio_generation_authority_model.mjs', 'verification/stdio_carrier_handoff_model.mjs', 'verification/stdio_bounded_locality_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,6 +36,7 @@ jobs:
             rustc --edition=2021 -D warnings --test -C opt-level="$opt" src/ready_slots.rs -o "$RUNNER_TEMP/ready-slots-$opt"
             "$RUNNER_TEMP/ready-slots-$opt"
           done
+          bash verification/ordered_output.sh
           cargo test --locked --lib stdio_scheduler::tests -- --nocapture
           # Strict lint of the actual adapter and its module dependencies.
           # The full compiler has independently confirmed pre-existing lint debt.

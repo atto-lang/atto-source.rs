@@ -1,0 +1,4 @@
+pub fnc main(): Result<ImmediateWrite, IoError> {
+    let admission = nb stdio.println("Z");
+    return admission;
+}
