@@ -4950,7 +4950,7 @@ impl Parser {
             Some("defer") => self.parse_defer(pos),
             Some("recover") => self.parse_recover(pos),
             Some("if" | "ifnot" | "unless") => self.parse_if(false),
-            Some("do") if matches!(self.word_at(1), Some("if" | "unless" | "ifnot")) => {
+            Some("do") if matches!(self.word_at(1), Some("if" | "ifnot" | "unless")) => {
                 self.advance();
                 self.parse_if(true)
             }
@@ -5964,12 +5964,30 @@ impl Parser {
         false
     }
 
+    fn parse_if_head(&mut self) -> R<bool> {
+        if self.eat_word("ifnot") || self.eat_word("unless") {
+            return Ok(true);
+        }
+        self.expect_word("if")?;
+        Ok(false)
+    }
+
+    // Wrap the entire predicate once. Later elif arms keep their own polarity.
+    fn parse_if_predicate(&mut self, negated: bool) -> R<Expr> {
+        if !negated {
+            return self.parse_cond_head();
+        }
+        let pos = self.pos();
+        self.grow(1)?;
+        let predicate = self.parse_cond_head();
+        self.height -= 1;
+        Ok(Expr { kind: ExprKind::Unary(UnOp::Not, Box::new(predicate?)), pos })
+    }
+
     fn parse_if(&mut self, prefix_do: bool) -> R<Stmt> {
         let pos = self.pos();
-        let invert = self.eat_word("unless") || self.eat_word("ifnot");
-        if !invert { self.expect_word("if")?; }
-        let mut cond = self.parse_cond_head()?;
-        if invert { cond = Expr { kind: ExprKind::Unary(UnOp::Not, Box::new(cond)), pos }; }
+        let negated = self.parse_if_head()?;
+        let cond = self.parse_if_predicate(negated)?;
         let mut arms = Vec::new();
         let mut otherwise = None;
         let braced = !prefix_do && *self.peek() == Tok::LBrace;
@@ -6005,6 +6023,8 @@ impl Parser {
                 false
             } else if self.eat_word("do") {
                 true
+            } else if negated {
+                return Err(self.expected("'do' or '{' after a negated condition"));
             } else {
                 self.expect_word("then")?; // migration statement form
                 false
@@ -6053,7 +6073,7 @@ impl Parser {
         // accepted only if the nearest enclosing keyword arm does not own fi.
         if braced {
             // Two adjacent 'fi' tokens explicitly close inner and outer ifs.
-            if self.is_word("fi") && (!self.keyword_if_arm || self.word_at(1) == Some("fi")) {
+            if !negated && self.is_word("fi") && (!self.keyword_if_arm || self.word_at(1) == Some("fi")) {
                 self.advance();
             }
         } else if !self.eat_word("fi") {
@@ -9611,8 +9631,7 @@ impl Parser {
 
     fn parse_value_if(&mut self) -> R<Expr> {
         let pos = self.pos();
-        let invert = self.eat_word("unless") || self.eat_word("ifnot");
-        if !invert { self.expect_word("if")?; }
+        let negated = self.parse_if_head()?;
         let mut arms = Vec::new();
         loop {
             if arms.len() >= 127 {
@@ -9620,10 +9639,7 @@ impl Parser {
                     "value if exceeds 128 total arms"));
             }
             self.grow(1)?;
-            let mut cond = self.parse_cond_head()?;
-            if invert && arms.is_empty() {
-                cond = Expr { kind: ExprKind::Unary(UnOp::Not, Box::new(cond)), pos };
-            }
+            let cond = self.parse_if_predicate(negated && arms.is_empty())?;
             self.expect_word("then")?;
             let value = self.parse_value_arm()?;
             arms.push((cond, value));
