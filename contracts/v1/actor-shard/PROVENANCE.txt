@@ -1,0 +1,4 @@
+Byte-for-byte copies from atto-lang/atto-common-source main 16dd394f37b151f84bafa9feb04887ba790a22a4:
+a3c844321de3071292576f927db1c680f0e3287e9b2eed183e3490f3cc68e8f9  stdlib/core/shard_route.atto
+f67062a5c35f230aae42750acfcf5f264fec131d8fd160b05bab2a7ae9e926fd  contracts/v1/actor-shard/shard-index-vectors-v1.json
+tests/actor_shard_route_guest.mjs pins both digests. Re-vendor when the shared copies change.
