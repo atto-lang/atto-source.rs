@@ -95,6 +95,9 @@ pub enum Builtin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SpawnOwner { Binding(SupervisorSlot), Parameter(u32) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Import {
     PrintI64,
     PrintBool,
@@ -102,10 +105,13 @@ pub enum Import {
     PrintNewline,
     /// `print_f64(f64)`: the host renders it like Java `Double.toString`
     PrintF64,
-    /// `actor_spawn(type: i32) -> i32`: start one actor, return its reference
-    ActorSpawn,
+    /// Host-bound spawn_actor(type) returns a positive registered child reference.
+    ActorSpawn(SupervisorSlot),
+    SupervisorBinding(SupervisorSlot),
+    SpawnUnder,
     /// `actor_send(ref: i32, value: i64)`: enqueue one message
     ActorSend,
+    ActorSendString,
     /// Private Worker-owned state-container creation/lexical admission hooks.
     StateRegister,
     StateEnter,
@@ -115,14 +121,16 @@ pub enum Import {
 }
 
 impl Import {
-    pub const ALL: [Import; 12] = [
+    /// Fixed ABI entries only. Supervisor imports are specialized per binding.
+    pub const ALL: [Import; 13] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
         Import::PrintNewline,
         Import::PrintF64,
-        Import::ActorSpawn,
+        Import::SpawnUnder,
         Import::ActorSend,
+        Import::ActorSendString,
         Import::StateRegister,
         Import::StateEnter,
         Import::StateLeave,
@@ -136,8 +144,11 @@ impl Import {
             Import::PrintStr => "print_str",
             Import::PrintNewline => "print_newline",
             Import::PrintF64 => "print_f64",
-            Import::ActorSpawn => "actor_spawn",
+            Import::ActorSpawn(_) => "spawn_actor",
+            Import::SupervisorBinding(_) => "reference",
+            Import::SpawnUnder => "spawn_under",
             Import::ActorSend => "actor_send",
+            Import::ActorSendString => "actor_send_string",
             Import::StateRegister => "state_register",
             Import::StateEnter => "state_enter",
             Import::StateLeave => "state_leave",
@@ -299,7 +310,8 @@ pub enum TExpr {
     /// bump-allocate a zeroed object of `n` bytes; panics when the heap is full
     Alloc(u32),
     /// start an actor of the given type
-    Spawn(u32),
+    SupervisorBinding(SupervisorSlot),
+    Spawn((u32, SpawnOwner)),
     /// enqueue `value` (int, or bool widened to i64) on an actor's mailbox
     Send {
         target: Box<TE>,
@@ -1432,6 +1444,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let key = (f.name.clone(), f.params.len());
         let params = f.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
         let ret = res(f.ret)?;
+        if params.contains(&Type::SupervisorRef) &&
+            (f.is_suspending || f.is_generator || f.params.iter().any(|q| q.omittable ||
+                (q.ty == Type::SupervisorRef && q.mutable))) {
+            return Err(type_err(f.pos, "SupervisorRef requires immutable parameters on a synchronous function"));
+        }
         if let Some(first) = sigs.get(&key) {
             // This bounded profile only admits exact, concrete Copy-like
             // caller types. Never select a generator or nominal owner by guess.
@@ -1509,6 +1526,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     "E_DUPLICATE",
                     format!("'{owner}' already declares a member named '{}'", m.name),
                 ));
+            }
+            if m.params.iter().any(|q| q.ty == Type::SupervisorRef) {
+                return Err(type_err(m.pos, "SupervisorRef is restricted to free functions"));
             }
             out.push(MethodInfo {
                 name: m.name.clone(),
@@ -1712,12 +1732,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
-                if !matches!(t, Type::Int | Type::Bool) {
+                if !matches!(t, Type::Int | Type::Bool | Type::Str) {
                     return Err(Diagnostic::new(
                         r.pos,
                         "E_UNSUPPORTED_TYPE",
                         format!(
-                            "ActorMail<{}> is not supported by the browser compiler yet; mail payloads may be int or bool",
+                            "ActorMail<{}> is not supported by the browser compiler yet; mail payloads may be int, bool or string",
                             tn_plain(t, tn, &class_names, &p.enums, &actor_names)
                         ),
                     ));
@@ -1742,9 +1762,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
                     "void is not an outbound DATA payload"));
             }
-            if !matches!(declared, Type::Int | Type::Bool) {
+            if !matches!(declared, Type::Int | Type::Bool | Type::Str) {
                 return Err(Diagnostic::new(a.pos, "E_UNSUPPORTED_TYPE",
-                    "outbound DATA payload requires the verified int/bool mailbox profile"));
+                    "outbound DATA payload requires the verified int/bool/string mailbox profile"));
             }
         }
         actors.push(ActorInfo {
@@ -1934,6 +1954,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         funcs[i] = Some(tfunc);
     }
     let task_main = p.funcs[main as usize].is_suspending;
+    if task_main && p.actors.iter().any(|a| a.receive.as_ref().is_some_and(|r| r.payload == Type::Str)) {
+        return Err(Diagnostic::new(p.funcs[main as usize].pos, "E_UNSUPPORTED",
+            "string mailboxes need private guest memory and synchronous entry"));
+    }
     if !tasks.is_empty() && !task_main {
         return Err(Diagnostic::new(p.funcs[main as usize].pos, "E_SUSPEND",
             "susp callables run on the task scheduler: declare 'pub susp fnc main()'"));
@@ -2566,7 +2590,7 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         | TExpr::EnumVal(_) | TExpr::GlobalGet(_) | TExpr::Alloc(_)
         | TExpr::CollectionAlloc(_)
         | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. }
-        | TExpr::Spawn(_) | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
+        | TExpr::SupervisorBinding(_) | TExpr::Spawn(_) | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
         | TExpr::ErrorSameIdentity(_, _) => EscapeEffects::default(),
         TExpr::RefinementCheck(v, _, _, _) | TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v)
         | TExpr::Not(v) | TExpr::Print { value: v, .. }
@@ -2785,6 +2809,8 @@ fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     match t {
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
         Type::Enum(i) => Err(isolation(pos, actor, "sibling enum", &g.enums[i as usize].name)),
+        Type::BoolMailbox | Type::IntMailbox | Type::StringMailbox | Type::SupervisorRef =>
+            Err(type_err(pos, "mailbox and supervisor capabilities cannot enter actor state")),
         Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
         _ => Ok(()),
     }
@@ -3556,7 +3582,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::PrintStrVal { .. } | TExpr::PrintObj { .. } |
         TExpr::FieldGet { .. } | TExpr::StateFieldRead { .. } | TExpr::GlobalGet(_) |
         TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) |
-        TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::Send { .. } |
+        TExpr::Alloc(_) | TExpr::SupervisorBinding(_) | TExpr::Spawn(_) | TExpr::Send { .. } |
         TExpr::AdtNew { .. } | TExpr::Trap { .. } |
         TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) |
         TExpr::ErrorSameIdentity(_, _) |
@@ -3651,7 +3677,7 @@ pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
         TExpr::Local(_) | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } |
         TExpr::PrintStr { .. } | TExpr::EnumVal(_) | TExpr::CollectionAlloc(_) |
-        TExpr::GlobalGet(_) | TExpr::Alloc(_) | TExpr::Spawn(_) => false,
+        TExpr::GlobalGet(_) | TExpr::Alloc(_) | TExpr::SupervisorBinding(_) | TExpr::Spawn(_) => false,
     }
 }
 
@@ -5775,7 +5801,16 @@ impl<'a> FnCx<'a> {
                 (name.as_str(), Some(&args[0]))
             }
             ExprKind::Var(name) if name == "None" => ("None", None),
-            _ => return self.consume(e),
+            _ => {
+                let mut value = self.consume(e)?;
+                if let Type::ActorRef(index) = value.ty {
+                    if matches!((want, self.g.actors[index as usize].payload),
+                        (Type::IntMailbox, Type::Int) | (Type::BoolMailbox, Type::Bool) | (Type::StringMailbox, Type::Str)) {
+                        value.ty = want;
+                    }
+                }
+                return Ok(value);
+            }
         };
         let (tag, payload_type) = match (want, variant) {
             (Type::ResultIntStr, "Ok") => (0, Some(Type::Int)),
@@ -6876,6 +6911,8 @@ impl<'a> FnCx<'a> {
                 return Err(type_err(pos, "None requires a contextual Option<int> type"))
             }
             ExprKind::Var(name) => match self.lookup(name) {
+                Some(l) if l.ty == Type::SupervisorRef => return Err(type_err(pos,
+                    "SupervisorRef may only be used for supervision or passed to a factory")),
                 Some(l) if l.ty == Type::Error => {
                     self.reject_moved_error(name, pos)?;
                     return Err(Diagnostic::new(pos, "E_ERROR_ESCAPE",
@@ -6968,7 +7005,13 @@ impl<'a> FnCx<'a> {
                 })
             }
             ExprKind::New(class, args) => self.new_object(class, args, pos)?,
-            ExprKind::Spawn(actor) => {
+            ExprKind::Spawn(ActorSpawn { actor, supervisor, qualified }) => {
+                let owner = match self.lookup(supervisor.name()).filter(|_| !qualified) {
+                    Some(l) if l.ty == Type::SupervisorRef => SpawnOwner::Parameter(l.slot),
+                    Some(_) => return Err(Diagnostic::new(pos, "E_SUPERVISOR_BINDING",
+                        "local DATA cannot supervise an actor")),
+                    None => SpawnOwner::Binding(*supervisor),
+                };
                 if let Some(me) = self.actor_name() {
                     return Err(Diagnostic::new(
                         pos,
@@ -6989,9 +7032,12 @@ impl<'a> FnCx<'a> {
                     }
                     None => return Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown actor '{actor}'"))),
                 };
-                self.imports.push(Import::ActorSpawn);
+                self.imports.push(match owner {
+                    SpawnOwner::Binding(slot) => Import::ActorSpawn(slot),
+                    SpawnOwner::Parameter(_) => Import::SpawnUnder,
+                });
                 TE {
-                    e: TExpr::Spawn(a),
+                    e: TExpr::Spawn((a, owner)),
                     ty: Type::ActorRef(a),
                 }
             }
@@ -7260,6 +7306,24 @@ impl<'a> FnCx<'a> {
             // (their active payload types are themselves Copy). Their normal
             // consume path therefore preserves a reusable local. This is
             // deliberately not generic borrowing or affine ownership.
+            if *want == Type::SupervisorRef {
+                if self.owner != Owner::TopLevel {
+                    return Err(type_err(a.pos, "supervisor authority requires a free function"));
+                }
+                let e = match &a.kind {
+                    ExprKind::Member(base, name) if matches!(&base.kind, ExprKind::Var(n)
+                        if n == "supervisor" && self.lookup(n).is_none()) => {
+                        let slot = SupervisorSlot::new(name).ok_or_else(|| type_err(a.pos, "invalid supervisor binding"))?;
+                        self.imports.push(Import::SupervisorBinding(slot));
+                        TExpr::SupervisorBinding(slot)
+                    }
+                    ExprKind::Var(n) if self.lookup(n).is_some_and(|l| l.ty == Type::SupervisorRef) =>
+                        TExpr::Local(self.lookup(n).unwrap().slot),
+                    _ => return Err(type_err(a.pos, "expected a SupervisorRef parameter or supervisor.<binding>")),
+                };
+                out.push(TE { e, ty: *want });
+                continue;
+            }
             let v = self.consume_expected(a, *want)?;
             if v.ty != *want {
                 return Err(type_err(
@@ -7335,7 +7399,7 @@ impl<'a> FnCx<'a> {
                         }),
                         "value" => Ok(TE {
                             e: TExpr::Local(0),
-                            ty: Type::Int,
+                            ty: payload,
                         }),
                         "sequence" => Ok(TE {
                             e: TExpr::Local(1),
@@ -7764,6 +7828,19 @@ impl<'a> FnCx<'a> {
                 }
                 self.instance_call(recv, c, name, args, pos)
             }
+            Type::IntMailbox | Type::BoolMailbox | Type::StringMailbox => {
+                if name != "send" { return Err(type_err(pos, "a mailbox exposes only send")); }
+                let payload = match recv.ty {
+                    Type::IntMailbox => Type::Int,
+                    Type::BoolMailbox => Type::Bool,
+                    _ => Type::Str,
+                };
+                self.arity("ActorRef.send", 1, args.len(), pos)?;
+                let value = self.value(&args[0])?;
+                if value.ty != payload { return Err(type_err(args[0].pos, "wrong mailbox payload")); }
+                self.imports.push(if payload == Type::Str { Import::ActorSendString } else { Import::ActorSend });
+                Ok(TE { e: TExpr::Send { target: Box::new(recv), value: Box::new(value) }, ty: Type::Void })
+            }
             Type::ActorRef(a) => {
                 let actor = &self.g.actors[a as usize];
                 if name != "send" {
@@ -7798,7 +7875,7 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
-                self.imports.push(Import::ActorSend);
+                self.imports.push(if payload == Type::Str { Import::ActorSendString } else { Import::ActorSend });
                 Ok(TE {
                     e: TExpr::Send {
                         target: Box::new(recv),
@@ -8461,8 +8538,8 @@ impl FnCx<'_> {
         let actor = |a: u32| self.g.actors.get(a as usize).map(|x| x.name.clone());
         Some(match (&e.kind, &te.e) {
             (ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::New(..), TExpr::Call(i, _)) => Callee::Func(*i),
-            (ExprKind::Spawn(_), TExpr::Spawn(a)) => Callee::Spawn(actor(*a)?),
-            (ExprKind::Spawn(n), _) => Callee::Spawn(n.clone()),
+            (ExprKind::Spawn(_), TExpr::Spawn((a, _))) => Callee::Spawn(actor(*a)?),
+            (ExprKind::Spawn(n), _) => Callee::Spawn(n.actor.clone()),
             (ExprKind::MethodCall(..), TExpr::Send { target, .. }) => Callee::Send(match target.ty {
                 Type::ActorRef(a) => actor(a),
                 _ => None,
