@@ -2,6 +2,8 @@
 name = "atto-compiler-browser"
 version = "0.2.0"
 edition = "2021"
+# Release receipts pin rustc 1.85.1. Declaring it keeps Clippy from suggesting newer APIs.
+rust-version = "1.85"
 # Only the browser compiler CLI is an executable target in this crate.
 # Legacy src/main.rs and src/bin/ci_verify.rs belong to a separate host
 # program and must not be auto-built without their own dependencies.
