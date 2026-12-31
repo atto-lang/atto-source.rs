@@ -466,6 +466,19 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
             let mut s = String::new();
             loop {
                 if i >= chars.len() || chars[i] == '\n' {
+                    // A Rust-style apostrophe in a generic declaration
+                    // is an invalid binder, not an unterminated string.
+                    if quote == '\'' && matches!(out.last().map(|t: &Token| &t.tok), Some(Tok::Lt | Tok::Comma)) {
+                        let mut j = out.len();
+                        while j > 0 && matches!(out[j - 1].tok, Tok::Ident(_) | Tok::Comma | Tok::Bang) {
+                            j -= 1;
+                        }
+                        if j >= 3 && out[j - 1].tok == Tok::Lt && matches!(out[j - 2].tok, Tok::Ident(_))
+                            && matches!(&out[j - 3].tok, Tok::Ident(name) if name == "fnc")
+                        {
+                            return Err(Diagnostic::new(pos, "E_SYNTAX", "use lt! a for a lifetime binder"));
+                        }
+                    }
                     return Err(Diagnostic::new(pos, "E_STRING", "unterminated string literal"));
                 }
                 let ch = chars[i];

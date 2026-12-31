@@ -19,6 +19,7 @@ use crate::diag::{Diagnostic, Pos};
 use crate::checked_const_i64::{self, Scalar as ConstScalar};
 
 mod generator_lower;
+mod actor_loan_escape;
 mod binding_permissions;
 use binding_permissions::BindingPermissions;
 
@@ -562,6 +563,7 @@ struct FieldInfo {
 
 #[derive(Clone)]
 struct MethodInfo {
+    projection_reader: bool,
     name: String,
     public: bool,
     is_static: bool,
@@ -626,6 +628,7 @@ fn constant_default(value: &DefaultLiteral, ty: Type, tmp: u32, pos: Pos, data: 
 type OverloadTable = BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>>;
 
 struct Globals<'a> {
+    projection_readers: BTreeSet<u32>,
     pure_indices: BTreeSet<u32>,
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     /// (name, arity) of top-level `susp`/`suspends` callables.
@@ -1422,6 +1425,23 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let actor_names: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
     let res = |t: Type| resolve(t, tn, &class_names, &p.enums, &actor_names);
 
+    // Only synchronous, scalar field projections can use the shared
+    // argument path. Calls, writes and escaping class results stay out.
+    fn projection(e: &Expr, params: &[Param]) -> bool {
+        match &e.kind {
+            ExprKind::Member(base, _) => matches!(&base.kind,
+                ExprKind::Var(name) if params.iter().any(|p| p.name == *name)),
+            ExprKind::Binary(_, left, right) => projection(left, params) && projection(right, params),
+            _ => false,
+        }
+    }
+    fn is_reader(ret: Type, types: &[Type], params: &[Param], body: &[Stmt]) -> bool {
+        ret == Type::Int && !types.is_empty()
+            && types.iter().all(|t| matches!(t, Type::Class(_)))
+            && params.iter().all(|p| !p.mutable && !p.omittable)
+            && matches!(body, [Stmt::Return(Some(e), _)] if projection(e, params))
+    }
+    let mut projection_readers = BTreeSet::new();
     // ---- top-level signatures keep indices 0..funcs.len()
     let mut sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)> = BTreeMap::new();
     let mut overloads: OverloadTable = BTreeMap::new();
@@ -1437,6 +1457,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let key = (f.name.clone(), f.params.len());
         let params = f.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
         let ret = res(f.ret)?;
+        if !f.is_suspending && !f.is_generator
+            && is_reader(ret, &params, &f.params, &f.body)
+        {
+            projection_readers.insert(i as u32);
+        }
         if let Some(first) = sigs.get(&key) {
             // This bounded profile only admits exact, concrete Copy-like
             // caller types. Never select a generator or nominal owner by guess.
@@ -1515,14 +1540,17 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     format!("'{owner}' already declares a member named '{}'", m.name),
                 ));
             }
+            let params = m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?;
+            let ret = res(m.ret)?;
             out.push(MethodInfo {
+                projection_reader: is_reader(ret, &params, &m.params, &m.body),
                 name: m.name.clone(),
                 public: m.public,
                 is_static: m.is_static,
                 mutable_receiver: m.mutable_receiver,
                 idx: 0,
-                params: m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
-                ret: res(m.ret)?,
+                params,
+                ret,
             });
         }
         Ok(out)
@@ -1728,6 +1756,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
+                if let Type::Class(index) = t {
+                    actor_loan_escape::reject(p, &a.name, &class_names[index as usize])?;
+                }
                 if !matches!(t, Type::Int | Type::Bool) {
                     return Err(Diagnostic::new(
                         r.pos,
@@ -1783,6 +1814,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
     }
     let g = Globals {
+        projection_readers,
         pure_indices,
         sigs,
         overloads,
@@ -4663,6 +4695,7 @@ impl<'a> FnCx<'a> {
                         None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND",
                             format!("unknown name '{name}'"))),
                     };
+                    self.require_transfer_authority(slot, ty, e.pos)?;
                     if let Some(tr) = self.trace.as_mut() { tr.dropped(slot, e.pos); }
                     if self.moved.contains_key(&slot) {
                         return Err(Diagnostic::new(e.pos, "E_MOVED",
@@ -5611,7 +5644,7 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
-                if cfg!(feature = "local-owner-permissions") && !writable_referent {
+                if cfg!(feature = "local-owner-permissions") && !writable_referent && self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                         "direct class field writes require a 'val', 'const mut' or 'let mut' binding"));
                 }
@@ -5947,12 +5980,6 @@ impl<'a> FnCx<'a> {
         if self.borrowed_slots.contains(&owner) {
             return Err(Diagnostic::new(pos, "E_BORROW", "reborrowing a borrowed handle requires a verified lifetime contract"));
         }
-        if cfg!(feature = "local-owner-permissions") && mutable && owner >= self.nparams
-            && matches!(owner_ty, Type::Class(_)) && !writable
-        {
-            return Err(Diagnostic::new(pos, "E_IMMUTABLE",
-                "a mutable class loan requires a writable owner"));
-        }
         // A field offset is a declaration-checked projection, not an index
         // or caller-supplied alias root. For now, only direct-new class roots
         // and immutable snapshots of scalar fields have a guest representation.
@@ -6022,6 +6049,12 @@ impl<'a> FnCx<'a> {
                         "mutable borrowing of a tuple root is not supported; use explicit element binding modes"));
                 }
             }
+        }
+        if cfg!(feature = "local-owner-permissions") && mutable && owner >= self.nparams
+            && matches!(owner_ty, Type::Class(_)) && !writable
+        {
+            return Err(Diagnostic::new(pos, "E_IMMUTABLE",
+                "a mutable class loan requires a writable owner"));
         }
         if !matches!(owner_ty, Type::Class(_)) {
             if mutable {
@@ -6213,6 +6246,7 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a local, not a computed value"));
                 };
                 let slot = *slot_ref;
+                self.require_transfer_authority(slot, value.ty, pos)?;
                 if self.shared_handles.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_SHARE",
                         "take! of a shared class handle requires verified unique-owner recovery"));
@@ -6232,12 +6266,29 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    // A source class formal supplies call-scoped access. It is not a
+    // caller-owned local which the callee may move, even via an alias.
+    // Internal tuple storage follows the value-type rules of its lowering.
+    fn require_transfer_authority(&self, slot: u32, ty: Type, pos: Pos) -> R<()> {
+        if self.owner == Owner::TopLevel && slot < self.nparams {
+            if let Type::Class(index) = ty {
+                let class = &self.g.classes[index as usize];
+                if !class.name.starts_with("__atto_tuple_private_") && !class.state_container {
+                    return Err(Diagnostic::new(pos, "E_BORROW",
+                        "a class parameter is borrowed; returning or transferring ownership requires an owned value"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A value in an ownership-transferring position (binding initializer,
     /// assignment, argument, return): naming an object local moves it.
     fn consume(&mut self, e: &Expr) -> R<TE> {
         let v = self.value(e)?;
         if let (ExprKind::Var(name), TExpr::Local(slot), Type::Class(_)) = (&e.kind, &v.e, v.ty) {
             let slot = *slot;
+            self.require_transfer_authority(slot, v.ty, e.pos)?;
             self.check_owner_change(e.pos)?;
             if self.shared_handles.contains(&slot) {
                 return Err(Diagnostic::new(e.pos, "E_SHARE",
@@ -7290,6 +7341,52 @@ impl<'a> FnCx<'a> {
         Ok(checked)
     }
 
+    fn reader_args(&mut self, name: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
+        // Require named places when another operand could interfere.
+        // A single fresh allocation has no earlier or later argument
+        // and lives through the synchronous, non-escaping read.
+        let mut values = Vec::with_capacity(args.len());
+        for (arg, expected) in args.iter().zip(params) {
+            if args.len() == 1 && matches!(&arg.kind, ExprKind::New(..)
+                | ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, false, _))
+            {
+                return self.args(name, args, params);
+            }
+            let place = match &arg.kind {
+                ExprKind::Ownership(OwnershipOp::Borrow, false, inner) => inner.as_ref(),
+                ExprKind::Ownership(..) => return Err(Diagnostic::new(arg.pos, "E_BORROW",
+                    "a shared reader cannot consume or exclusively borrow its argument")),
+                _ => arg,
+            };
+            if !matches!(place.kind, ExprKind::Var(_)) {
+                return Err(Diagnostic::new(place.pos, "E_BORROW_AMBIGUOUS",
+                    "bind the computed owner before lending it to a reader"));
+            }
+            let value = self.value(place)?;
+            if value.ty != *expected {
+                return Err(type_err(place.pos, format!("expected {} for '{name}'", self.tn(*expected))));
+            }
+            let TExpr::Local(slot) = value.e else {
+                return Err(Diagnostic::new(place.pos, "E_BORROW_AMBIGUOUS",
+                    "a shared reader needs a local root"));
+            };
+            if self.shared_handles.contains(&slot) {
+                return Err(Diagnostic::new(place.pos, "E_SHARE",
+                    "a frozen handle requires a verified shared formal"));
+            }
+            if self.borrowed_slots.contains(&slot) {
+                return Err(Diagnostic::new(place.pos, "E_BORROW",
+                    "forwarding a local loan needs a verified reborrow lifetime"));
+            }
+            if self.loans.values().any(|loan| loan.owner == slot && loan.mutable) {
+                return Err(Diagnostic::new(place.pos, "E_BORROW",
+                    "cannot lend an owner while an exclusive loan is live"));
+            }
+            values.push(value);
+        }
+        Ok(values)
+    }
+
     fn args(&mut self, callee: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
         let mut out = Vec::new();
         for (i, (a, want)) in args.iter().zip(params).enumerate() {
@@ -7890,7 +7987,11 @@ impl<'a> FnCx<'a> {
             _ => None,
         };
         let mut targs = vec![recv];
-        targs.extend(self.args(&label, args, &m.params)?);
+        targs.extend(if m.projection_reader {
+            self.reader_args(&label, args, &m.params)?
+        } else {
+            self.args(&label, args, &m.params)?
+        });
         if live_receiver.is_some_and(|slot| self.moved.contains_key(&slot)) {
             return Err(Diagnostic::new(pos, "E_BORROW",
                 "cannot move a method receiver while evaluating its arguments"));
@@ -8283,7 +8384,11 @@ impl<'a> FnCx<'a> {
                 })
             }
         };
-        let targs = self.args(name, args, &params)?;
+        let targs = if self.g.projection_readers.contains(&idx) {
+            self.reader_args(name, args, &params)?
+        } else {
+            self.args(name, args, &params)?
+        };
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: ret,

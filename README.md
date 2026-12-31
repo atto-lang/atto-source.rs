@@ -2,6 +2,19 @@
 
 # atto-source.rs: AttoLang Rust compiler
 
+## Local class ownership
+
+The default build enables `local-owner-permissions`. For a fresh local class
+owner, `let` allows rebinding the name and `mut` permits writing through it.
+Use `val mut` for a fixed name with writable fields, or `let mut` when both
+operations are needed. A live loan, a moved owner or a final field still
+blocks writes. Use `cargo build --locked --no-default-features --bin attoc`
+to check legacy binding behavior during migration.
+
+The shared-return workflow checks both profiles and runs the borrowing
+corpus on the default release compiler. From the pinned platform checkout,
+run `node tests/implicit-borrow-rust-wasm.mjs /path/to/attoc` to reproduce it.
+
 ## Guest execution requirements
 
 [Atto execution policy](https://github.com/atto-lang/atto-spec/pull/951) requires **full guest AOT** even during development and debugging. OresVM dispatches compiled entries. No Atto interpreter, first-use compilation or fallback is permitted. Reject unsupported paths before emitting executable code.

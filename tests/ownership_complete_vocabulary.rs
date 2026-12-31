@@ -80,7 +80,7 @@ define class Item as
 end
 fnc read_item(Item item): int { return item.value; }
 "#;
-    for argument in ["read_item(item)", "read_item(take! item)"] {
+    for argument in ["read_item(take! item)", "read_item(move! item)"] {
         let source = format!(
             "{prefix} pub fnc main(): int {{ let item = new Item(); return item.plus({argument}); }}"
         );
@@ -88,6 +88,7 @@ fnc read_item(Item item): int { return item.value; }
     }
     for expression in [
         "item.plus(item.value)",
+        "item.plus(read_item(item))",
         "item.plus(read_item(copy!! item))",
         "(take! item).plus(21)",
     ] {

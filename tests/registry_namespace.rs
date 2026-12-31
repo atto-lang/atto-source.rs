@@ -778,8 +778,8 @@ fn external_class_exclusive_lexical_loan_checks_receiver_effects_and_conflicts()
     let p=verify(&manifest,&inputs).unwrap();
     let prefix="import pkg '@org/project/package' as p; import class p.model.Item as Data; ";
     for (i,body) in [
-        "const mut a: Data = new Data(); val b: Data = borrow! mut a; return b.adjust(22);",
-        "const mut a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(1)+b.answer(1);",
+        "val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.adjust(22);",
+        "val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(1)+b.answer(1);",
     ].iter().enumerate(){
         let source=format!("{prefix}pub fnc main(): int {{ {body} }}");
         let wasm=compile_registry_guest(&source,&[&p]).unwrap_or_else(|d|panic!("{source}: {d}"));
@@ -788,12 +788,12 @@ fn external_class_exclusive_lexical_loan_checks_receiver_effects_and_conflicts()
         }
     }
     for body in [
-        "const mut a: Data = new Data(); val b: Data = borrow! mut a; return a.answer(22);",
-        "const mut a: Data = new Data(); val b: Data = borrow! mut a; val c: Data = borrow! a; return c.answer(22);",
-        "const mut a: Data = new Data(); val b: Data = borrow! a; val c: Data = borrow! mut a; return c.answer(22);",
-        "const mut a: Data = new Data(); val b: Data = borrow! mut a; val c: Data = borrow! mut a; return c.answer(22);",
-        "const mut a: Data = new Data(); val b: Data = borrow! mut a; return b.opaque();",
-        "const mut a: Data = new Data(); val b: Data = borrow! mut a; val c: Data = borrow! b; return c.answer(22);",
+        "val mut a: Data = new Data(); val b: Data = borrow! mut a; return a.answer(22);",
+        "val mut a: Data = new Data(); val b: Data = borrow! mut a; val c: Data = borrow! a; return c.answer(22);",
+        "val mut a: Data = new Data(); val b: Data = borrow! a; val c: Data = borrow! mut a; return c.answer(22);",
+        "val mut a: Data = new Data(); val b: Data = borrow! mut a; val c: Data = borrow! mut a; return c.answer(22);",
+        "val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.opaque();",
+        "val mut a: Data = new Data(); val b: Data = borrow! mut a; val c: Data = borrow! b; return c.answer(22);",
         "const a: Data = new Data(); val b: Data = borrow! mut a; return b.adjust(22);",
     ] {
         let source=format!("{prefix}pub fnc main(): int {{ {body} }}");
@@ -811,11 +811,13 @@ fn exclusive_external_loan_never_confers_transfer_or_binding_authority() {
     let p=verify(&manifest,&inputs).unwrap();
     let prefix="import pkg '@org/project/package' as p; import class p.model.Item as Data; ";
     for arg in ["a","b"] {
-        let source=format!("{prefix}fnc read(item: Data): int {{ return item.answer(); }} pub fnc main(): int {{ const mut a: Data = new Data(); val b: Data = borrow! mut a; return read({arg}); }}");
+        let source=format!("{prefix}fnc read(item: Data): int {{ return item.answer(); }} pub fnc main(): int {{ val mut a: Data = new Data(); val b: Data = borrow! mut a; return read({arg}); }}");
         assert_eq!(compile_registry_guest(&source,&[&p]).unwrap_err().code,"E_BORROW");
     }
-    let bad=format!("{prefix}pub fnc main(): int {{ val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(); }}");
-    assert_eq!(compile_registry_guest(&bad,&[&p]).unwrap_err().code,"E_SYNTAX");
+    let fixed=format!("{prefix}pub fnc main(): int {{ val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(); }}");
+    assert!(compile_registry_guest(&fixed,&[&p]).is_ok());
+    #[cfg(feature = "local-owner-permissions")]
+    assert_eq!(compile_registry_guest(&fixed.replace("val mut a", "const mut a"), &[&p]).unwrap_err().code,"E_IMMUTABLE");
 }
 
 #[test]

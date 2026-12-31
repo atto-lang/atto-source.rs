@@ -8742,7 +8742,7 @@ impl Parser {
             {
                 // Lifetime binders are type-level. Do not emit guest values.
                 return Err(Diagnostic::new(pos, "E_LIFETIME_CONTEXT",
-                    "lt! a / lifetime! a binds a lifetime, not an expression; lifetime generic lowering is unavailable in this browser subset"));
+                    "declare lt! a in the generic parameter list and use lt=a on borrowed types"));
             }
             Tok::Ident(s) if s == "trap!" => {
                 // Canonical trap! is a typed Result<T,E> boundary. Existing

@@ -13,6 +13,7 @@ fn check(body: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
 // The opt-in profile makes plain `let` owners read-only; see local_owner_permissions.rs.
 #[cfg(not(feature = "local-owner-permissions"))]
 #[test]
+#[cfg(not(feature = "local-owner-permissions"))]
 fn existing_legacy_binding_behavior_is_preserved() {
     assert!(check("let c = new Cell(); c.value = 42; return c.value;").is_ok());
     assert!(check("let c = new Cell(); c = new Cell(); return c.value;").is_ok());
@@ -69,7 +70,7 @@ fn local_alias_v2_scalar_wasm_and_parser_warning() {
         let src=program(decl);
         let mut parser=Parser::new(lex(&src).unwrap());
         parser.parse_program().unwrap_or_else(|e| panic!("{decl}: {e}"));
-        assert_eq!(parser.warnings().len(), usize::from(decl.starts_with("val mut")), "{decl}");
+        assert_eq!(parser.warnings().len(), usize::from(!cfg!(feature = "local-owner-permissions") && decl.starts_with("val mut")), "{decl}");
         if let Some(w)=parser.warnings().first() {
             assert_eq!(w.code,"redundant_mut");
             assert_eq!(w.pos.line,1);
