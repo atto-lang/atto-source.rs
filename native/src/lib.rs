@@ -1,4 +1,5 @@
 //! Independent Rust Oreslang frontend, validated MIR and Cranelift backend.
+mod checked_i32_admission;
 pub mod cfg;
 mod checked_i32_admission;
 mod checked_i64_admission;
