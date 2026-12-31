@@ -323,3 +323,30 @@ fn bounded_project_v1_rejects_unsupported_metadata_and_source_authority() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("E_MANIFEST"));
     assert!(!out.exists());
 }
+
+/// macOS and Windows open `Lib.atto` for `lib.atto`; Linux does not. The same
+/// source must be rejected everywhere, whether the disk finds the file or not.
+#[test]
+fn file_imports_are_portable_and_stay_in_their_package() {
+    let ws = Workspace::new();
+    let library = "pub fnc twice(int x): int { return x + x; }\n";
+    for folder in ["src/deep", "src/dep"] {
+        fs::create_dir_all(ws.root.join(folder)).unwrap();
+        fs::write(ws.root.join(folder).join("lib.atto"), library).unwrap();
+    }
+    fs::write(ws.root.join("src/lib.atto"), library).unwrap();
+    fs::write(ws.root.join("src/dep/.atto.pkg.toml"),
+        "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n").unwrap();
+    let entry = ws.root.join("src/portable.atto");
+    let out = ws.root.join("portable.wasm");
+    for (source, accepted) in [("./lib.atto", true), ("./deep/lib.atto", true),
+        ("./Lib.atto", false), ("./Deep/lib.atto", false), ("./dep/lib.atto", false)] {
+        let _ = fs::remove_file(&out);
+        fs::write(&entry, format!(
+            "import fnc twice from \"{source}\";\npub fnc main(): int {{ return twice(21); }}\n")).unwrap();
+        let result = cli(&[entry.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+        assert_eq!(result.status.success(), accepted, "{source}: {}",
+            String::from_utf8_lossy(&result.stderr));
+        assert_eq!(out.exists(), accepted, "{source}: artifact");
+    }
+}
