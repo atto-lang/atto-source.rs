@@ -24,8 +24,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/sequence_index_guest.rs)" = 9a38fa7b5e831b3dfc6f2c6408cb2348741afcbb
-          test "$(git hash-object src/lib.rs)" = 362956e6997658cb63da5d96299c03431cd725fc
-          test "$(git hash-object src/bin/attoc.rs)" = 16085b9991ab48be3f1001e475221a7a73231d63
+          test "$(git hash-object src/lib.rs)" = 6967df6b7002968f3ad3c1c646435ed6bc424132
+          test "$(git hash-object src/bin/attoc.rs)" = 4d37ad1092ce437bf0a7766ca099c32d3a00e841
           cargo test --locked --test growing_array_host_backed_guest --test growing_array_heap32_guest -- --nocapture | tee "$RUNNER_TEMP/guest.log"
           grep -Fx 'HOST_BACKED_GUEST_PASS runs=48' "$RUNNER_TEMP/guest.log"
           grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/guest.log"

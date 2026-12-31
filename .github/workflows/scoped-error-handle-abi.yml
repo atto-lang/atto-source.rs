@@ -32,14 +32,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = 6e36a2d48495d3a3ed6680f30dcb78fc4718f56e
-          test "$(git hash-object src/wasm.rs)" = cd2b645c55fe274e9694bded6e1833edc2446c52
+          test "$(git hash-object src/check.rs)" = 7aecea4631b6eabbb402407e98e4fb25e10441db
+          test "$(git hash-object src/wasm.rs)" = 36b18598f0be7e519b6fedbbe396eed58d46589b
           test "$(git hash-object tests/preview_defer_recover.rs)" = bd0a7e0dc01454e1cefad723bc7486bab1e29a54
           test "$(git hash-object tests/defer_recover_guest.mjs)" = bd0e4454b9b5de12640e4fa0c2dac7f13a7c7477
-          test "$(git hash-object src/ast.rs)" = 11c2f844bc0a3a5bf752f05917cca03dfec8938c
+          test "$(git hash-object src/ast.rs)" = cd5442d089a75817229bf432ce1acb871ee71dcf
           test "$(git hash-object src/check/task_plan.rs)" = 4c05027fecf3112b72ed94fe2399b5536bce7ef2
           test "$(git hash-object src/check/task_plan/cleanup_slots.rs)" = d9feb08bd1996e52da86a2c229683b461fe275e3
-          test "$(git hash-object src/collection_layout_guest.rs)" = 1bd1d95d03794db31cbd7271bc06f511be52f5c1
+          test "$(git hash-object src/collection_layout_guest.rs)" = 3b0d728a7a4bd972a78f27858cf6231591daa60c
           test "$(git hash-object tests/bounded_scalar_array_dynamic.rs)" = 25a925c04b68d4a04af1aa5b315db57beb57c337
           test "$(git hash-object tests/bounded_scalar_array_recovery.rs)" = a398c317d17506f08f6885095347393c79bcd21b
           test "$(git hash-object formal/error-lifetime-reference.mjs)" = 6b5f7a1bda82135e726a437388c228a29ccf6b69
@@ -64,7 +64,7 @@ jobs:
           cat "$RUNNER_TEMP/error-owned-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
           test "$(git hash-object src/error_root_arena_v1.rs)" = a9a250a3f6a5163f7cb9eee2f66eed0de55fbcab
-          test "$(git hash-object src/lib.rs)" = 362956e6997658cb63da5d96299c03431cd725fc
+          test "$(git hash-object src/lib.rs)" = 6967df6b7002968f3ad3c1c646435ed6bc424132
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-error-build"
           cargo +1.85.1 test --locked --offline --lib error_root_arena_v1::tests:: -- --nocapture | tee "$RUNNER_TEMP/error-arena.log"
           grep -F '7 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"
