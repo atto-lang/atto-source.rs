@@ -1,10 +1,41 @@
 name: Restored browser checked index ABI
 on:
   pull_request:
+    paths:
+      - 'Cargo.*'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'build.rs'
+      - 'src/**'
+      - 'tests/**'
+      - 'fixtures/**'
+      - 'stdlib/**'
+      - 'verification/**'
+      - 'lib/**'
+      - 'crates/**'
+      - 'package.json'
+      - '.github/workflows/restored-browser-index-abi.yml'
   push:
+    paths:
+      - 'Cargo.*'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'build.rs'
+      - 'src/**'
+      - 'tests/**'
+      - 'fixtures/**'
+      - 'stdlib/**'
+      - 'verification/**'
+      - 'lib/**'
+      - 'crates/**'
+      - 'package.json'
+      - '.github/workflows/restored-browser-index-abi.yml'
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: restored-browser-index-abi-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   restored-index:
     runs-on: ubuntu-24.04

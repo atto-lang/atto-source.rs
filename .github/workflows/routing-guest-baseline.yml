@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: routing-guest-baseline-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   routing-guest-scalar:
     runs-on: ubuntu-24.04

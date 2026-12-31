@@ -11,6 +11,9 @@ on:
       - '.github/workflows/trap-compat-mul.yml'
 permissions:
   contents: read
+concurrency:
+  group: trap-compat-mul-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   compatibility:
     if: github.event.pull_request.head.repo.full_name == github.repository

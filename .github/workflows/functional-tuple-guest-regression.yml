@@ -1,11 +1,42 @@
 name: Functional tuple guest regression
 on:
   pull_request:
+    paths:
+      - 'Cargo.*'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'build.rs'
+      - 'src/**'
+      - 'tests/**'
+      - 'fixtures/**'
+      - 'stdlib/**'
+      - 'verification/**'
+      - 'lib/**'
+      - 'crates/**'
+      - 'package.json'
+      - '.github/workflows/functional-tuple-guest-regression.yml'
   push:
+    paths:
+      - 'Cargo.*'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'build.rs'
+      - 'src/**'
+      - 'tests/**'
+      - 'fixtures/**'
+      - 'stdlib/**'
+      - 'verification/**'
+      - 'lib/**'
+      - 'crates/**'
+      - 'package.json'
+      - '.github/workflows/functional-tuple-guest-regression.yml'
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: functional-tuple-guest-regression-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   guest:
     runs-on: ubuntu-24.04
