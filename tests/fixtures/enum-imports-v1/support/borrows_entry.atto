@@ -1,0 +1,1 @@
+pub fnc guess(): int { val c = Shade.Dark; return 1; }

@@ -1654,11 +1654,12 @@ impl Parser {
                     self.i += at + 2;
                     prog.newtypes.push(self.parse_newtype(public)?);
                 }
+                (Some("define"), Some("pub")) if !public && self.word_at(2) == Some("enum") => {
+                    self.i += 3;
+                    prog.enums.push(self.parse_enum()?);
+                }
                 (Some("define"), Some("enum")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' enums"));
-                    }
-                    self.i += 2;
+                    self.i += at + 2;
                     prog.enums.push(self.parse_enum()?);
                 }
                 (Some("define"), _) if Self::return_first_header_tokens(

@@ -1,0 +1,6 @@
+// expect-exit: 9
+import enum Color, type Dot from "./support/paint.atto";
+pub fnc main(): int {
+  val d = Dot{color: Color.Green, size: 9};
+  return d.color eq Color.Green ? d.size : 0;
+}

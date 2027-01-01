@@ -1,0 +1,2 @@
+define pub enum Color as Green Red end
+pub fnc first(): Color { return Color.Green; }

@@ -1,0 +1,2 @@
+define pub enum Paint as Shade Light end
+pub fnc paint(): int { val p = Paint.Shade; return p eq Paint.Shade ? 5 : 0; }

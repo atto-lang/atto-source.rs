@@ -1,0 +1,9 @@
+// expect-exit: 1
+import class Wall, fnc blue_wall from "./support/wall.atto";
+import enum Color, fnc score from "./support/paint.atto";
+pub fnc main(): int {
+  let wall = blue_wall();
+  wall.repaint();
+  val Color now = wall.shown();
+  return now eq Color.Red ? score(now) : 0;
+}
