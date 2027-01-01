@@ -105,47 +105,49 @@ for (const mark of ['internal']) use(`${mark} function`, 'E_', 'import fnc near'
 // pub[pkg]: every file of its own package, and no other package (atto-spec
 // decisions/2026-12-31-module-import-visibility.md).
 const marked = `pub[pkg] fnc near(): int { return 5; }
-define pub[pkg] class Box as pub let int n = 6; end
-define pub[pkg] module shut as pub fnc f(): int { return 7; } end
-pub fnc far(): int { return near() + shut.f() + half.two(); }
-define pub module half as
-  pub fnc one(): int { return 1; }
-  pub[pkg] fnc two(): int { return 2; }
-end
+define pub[pkg] class Parcel as pub let int n = 6; end
+pub fnc far(): int { return near() + new Parcel().n; }
 `;
 const lib = { 'baz/src/lib.atto': marked };
-use('a function that uses names for its package only', 14, 'import fnc far', 'far()', lib);
-for (const [id, clause, value] of [
+// A file holds one module, or functions and classes.
+const shut = { 'baz/src/lib.atto': 'define pub[pkg] module shut as pub fnc f(): int { return 7; } end\n' };
+const half = { 'baz/src/lib.atto': `define pub module half as
+  pub fnc one(): int { return two() - 1; }
+  pub[pkg] fnc two(): int { return 2; }
+end
+` };
+use('a function that uses names for its package only', 11, 'import fnc far', 'far()', lib);
+for (const [id, clause, value, files = lib] of [
   ['function', 'import fnc near', 'near()'],
   ['function with an alias', 'import fnc near as x', 'x()'],
   ['function through the namespace', 'import default as baz', 'baz.near()'],
-  ['class', 'import class Box', 'new Box().n'],
-  ['module', 'import module shut', 'shut.f()'],
-  ['member of a module', 'import module half', 'half.two()'],
+  ['class', 'import class Parcel', 'new Parcel().n'],
+  ['module', 'import module shut', 'shut.f()', shut],
+  ['member of a module', 'import module half', 'half.two()', half],
 ]) {
-  use(`a package's own ${id}`, 'E_PRIVATE', clause, value, lib);
+  use(`a package's own ${id}`, 'E_PRIVATE', clause, value, files);
 }
-use('a public member beside one for the package', 1, 'import module half', 'half.one()', lib);
+use('a public member beside one for the package', 1, 'import module half', 'half.one()', half);
 // A file with one module, and a file of functions and classes, in a folder of their own.
 const inside = (id, want, line, value, source) => add(`inside the package: ${id}`, want, {
   'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }),
   'app/src/main.atto': `${line} from "./net/lib.atto";\npub fnc main(): int { return ${value}; }\n`, 'app/src/net/lib.atto': source });
-const open = 'pub[pkg] fnc near(): int { return 5; }\ndefine pub[pkg] class Box as pub let int n = 6; end\n';
+const open = 'pub[pkg] fnc near(): int { return 5; }\ndefine pub[pkg] class Parcel as pub let int n = 6; end\n';
 inside('a function', 5, 'import fnc near', 'near()', open);
-inside('functions in braces', 5, 'import {near as x}', 'x()', open);
+inside('functions in braces', 5, 'import fnc {near}', 'near()', open);
 inside('a function through the file', 5, 'import * as lib', 'lib.near()', open);
 inside('an unmarked function', 'E_PRIVATE', 'import fnc near', 'near()', open.replace('pub[pkg] fnc', 'fnc'));
 inside('a module', 9, 'import module m', 'm.f() + m.g()',
   'define pub[pkg] module m as\n  pub fnc f(): int { return 4; }\n  pub[pkg] fnc g(): int { return 5; }\nend\n');
 inside('a function after a class in a module', 5, 'import module m', 'm.g()',
-  'define pub module m as\n  define pub[pkg] class Box as pub let int n = 6; end\n  pub[pkg] fnc g(): int { return 5; }\nend\n');
+  'define pub module m as\n  define pub[pkg] class Parcel as pub let int n = 6; end\n  pub[pkg] fnc g(): int { return 5; }\nend\n');
 inside('an unmarked member of a module', 'E_', 'import module m', 'm.g()', 'define pub module m as\n  pub fnc f(): int { return 4; }\n  fnc g(): int { return 5; }\nend\n');
 add('inside the package: a class', 6, {
   'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }),
-  'app/src/main.atto': 'import class Box from "./net/lib.atto";\npub fnc main(): int { val b = new Box(); return b.n; }\n', 'app/src/net/lib.atto': open });
+  'app/src/main.atto': 'import class Parcel from "./net/lib.atto";\npub fnc main(): int { val b = new Parcel(); return b.n; }\n', 'app/src/net/lib.atto': open });
 add('inside the package: the program itself', 11, {
   'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }),
-  'app/src/main.atto': `pub[pkg] fnc own(): int { return near(); }\n${open}pub fnc main(): int { return own() + new Box().n; }\n` });
+  'app/src/main.atto': `pub[pkg] fnc own(): int { return near(); }\n${open}pub fnc main(): int { return own() + new Parcel().n; }\n` });
 use('a kind that is not linked', 'E_UNSUPPORTED', 'import actor Worker', '1');
 add('subpath', 81, app("import fnc port from pkg '@acme.bar.baz/net/http';\npub fnc main(): int { return port(); }\n"));
 add('a function import inside an imported file', 6, {
