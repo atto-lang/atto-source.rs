@@ -1,15 +1,18 @@
 name: Rust dynamic checked multiplication (exact-head native compiler to Wasm)
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/dynamic-mul.mjs'
-      - 'tests/dynamic-mul-controls.mjs'
-      - '.github/workflows/dynamic-checked-i64-mul.yml'
+      - tests/dynamic-mul.mjs
+      - tests/dynamic-mul-controls.mjs
+      - .github/workflows/dynamic-checked-i64-mul.yml
+  schedule:
+    - cron: 5 6 * * *
+  workflow_dispatch:
   merge_group:
-    types: [checks_requested]
+    types:
+      - checks_requested
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

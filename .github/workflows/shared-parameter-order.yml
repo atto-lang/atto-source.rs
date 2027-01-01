@@ -1,23 +1,22 @@
 name: Shared parameter order cases
 # `int a` and `a: int` must both work in fnc, routine and mtd. The twelve
 # programs are shared by every compiler, see atto-platform-conformance.
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - scripts/run-guest-main.mjs
+      - .github/workflows/shared-parameter-order.yml
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'scripts/run-guest-main.mjs'
-      - '.github/workflows/shared-parameter-order.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'scripts/run-guest-main.mjs'
-      - '.github/workflows/shared-parameter-order.yml'
+      - scripts/run-guest-main.mjs
+      - .github/workflows/shared-parameter-order.yml
+  schedule:
+    - cron: 49 8 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
