@@ -900,7 +900,7 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
-        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
+        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(..) |
         ExprKind::Lambda { .. } | ExprKind::Task { .. } | ExprKind::Duration(_) |
         ExprKind::SuspLambda { .. } => {}
     }
@@ -1101,7 +1101,7 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
-        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
+        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(..) |
         ExprKind::Lambda { .. } | ExprKind::Task { .. } | ExprKind::Duration(_) |
         ExprKind::SuspLambda { .. } => {}
     }

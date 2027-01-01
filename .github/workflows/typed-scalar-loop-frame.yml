@@ -1,10 +1,14 @@
 name: Actual checked cyclic scalar frame graph extraction
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/typed_scalar_loop_frame.rs'
-      - '.github/workflows/typed-scalar-loop-frame.yml'
+      - tests/typed_scalar_loop_frame.rs
+      - .github/workflows/typed-scalar-loop-frame.yml
+  schedule:
+    - cron: 9 11 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

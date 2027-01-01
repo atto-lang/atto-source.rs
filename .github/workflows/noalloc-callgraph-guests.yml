@@ -1,18 +1,18 @@
 name: Noalloc generated callgraph guests
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'tests/noalloc_callgraph_refinement.rs'
-      - 'tests/noalloc-scalar-switch-guest.mjs'
-      - 'tests/noalloc-mask-membership-guest.mjs'
-      - 'tests/mask_membership_typed_ir.rs'
-      - 'verification/formal/scalar-switch-absolute-mask.smt2'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'rust-toolchain*'
-      - '.github/workflows/noalloc-callgraph-guests.yml'
+      - tests/noalloc_callgraph_refinement.rs
+      - tests/noalloc-scalar-switch-guest.mjs
+      - tests/noalloc-mask-membership-guest.mjs
+      - tests/mask_membership_typed_ir.rs
+      - verification/formal/scalar-switch-absolute-mask.smt2
+      - .github/workflows/noalloc-callgraph-guests.yml
+  schedule:
+    - cron: 29 7 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -27,11 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Exact source and real guest execution
         env:
-          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"

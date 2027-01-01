@@ -717,7 +717,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
         // require a compiler review of its lexical binding behaviour.
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) |
         ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::SelfRef |
-        ExprKind::Spawn(_) => Ok(()),
+        ExprKind::Spawn(..) => Ok(()),
     }
 }
 
@@ -780,7 +780,7 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
         // eligible for independent direct-lambda lowering.
         ExprKind::Lambda { .. } => return Ok(true),
         ExprKind::StateRead(_) |
-        ExprKind::SelfRef | ExprKind::Spawn(_) |
+        ExprKind::SelfRef | ExprKind::Spawn(..) |
         ExprKind::Int(_) | ExprKind::Float(_) |
         ExprKind::Bool(_) | ExprKind::Str(_) => {},
         // A local callable used as a value or intrinsic receiver is also
@@ -963,7 +963,7 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
             "explicit ownership inside a direct lambda requires verified capture lifetimes")),
         ExprKind::StateRead(_) => return Err(error(e.pos, "E_UNSUPPORTED",
             "protected state projection inside a direct lambda is not lifetime-verified")),
-        ExprKind::SelfRef | ExprKind::Spawn(_) | ExprKind::Lambda { .. } => {},
+        ExprKind::SelfRef | ExprKind::Spawn(..) | ExprKind::Lambda { .. } => {},
     }
     Ok(())
 }
