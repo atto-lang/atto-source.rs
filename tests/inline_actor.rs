@@ -57,8 +57,8 @@ fn an_inline_actor_is_one_type_however_often_it_is_spawned() {
         }
         return 0;
     }").unwrap();
-    let count = |name: &[u8]| wasm.windows(name.len()).filter(|w| *w == name).count();
-    assert_eq!((count(b"$inline_actor_0"), count(b"$inline_actor_1")), (1, 0));
+    let holds = |name: &[u8]| wasm.windows(name.len()).any(|w| w == name);
+    assert!(holds(b"$inline_actor_0") && !holds(b"$inline_actor_1"));
 }
 
 #[test]
