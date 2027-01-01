@@ -32,7 +32,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/wasm.rs)" = 1207936be586274c752a4b10c8717ac5f0b82742
+          test "$(git hash-object src/wasm.rs)" = d37ec05626e87e71d3c05e1a4742e4f15af79822
           test "$(git hash-object tests/defer_recover_guest.mjs)" = c9a5135c4fb919dea128e4821f75e197646e345f
           rustup toolchain install 1.85.1 --profile minimal
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-unwind-build"
