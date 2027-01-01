@@ -1,0 +1,27 @@
+// expect-exit: 7
+// expect-stdout: 5
+// expect-stdout: id must be nonnegative
+// java: not-tested
+// Ok and Err both pass through trap unchanged.
+fnc checked_id(int id): Result<int, Error> {
+  if id < 0 then
+    return Err(new Error("id must be nonnegative"));
+  fi
+  return Ok(id);
+}
+
+fnc show(Result<int, Error> outcome): void {
+  match outcome over
+    on Ok(id) -> { stdio.println(id); }
+    on Err(problem) -> { stdio.println(problem.message); }
+  end
+  return;
+}
+
+pub fnc main(): int {
+  val Result<int, Error> success = trap checked_id(5);
+  val Result<int, Error> invalid = trap checked_id(-1);
+  show(success);
+  show(invalid);
+  return 7;
+}

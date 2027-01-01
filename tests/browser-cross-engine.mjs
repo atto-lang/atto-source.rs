@@ -42,19 +42,19 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const url = 'http://127.0.0.1:' + server.address().port + '/index.html';
 
 const fixture = await readFile(new URL('./fixtures/pass/107-playground-trap-expression.atto', import.meta.url), 'utf8');
-const previewStart = fixture.indexOf('// SYNTAX PREVIEW');
+const previewStart = fixture.indexOf('// LANGUAGE PREVIEW');
 assert.ok(previewStart > 0, 'the exact public preview was not included');
 const program = fixture.slice(previewStart);
 const sourceBlob = createHash('sha1')
   .update('blob ' + Buffer.byteLength(program, 'utf8') + '\0')
   .update(program).digest('hex');
-assert.equal(sourceBlob, '71d22c2365c687fbce044cea7d7d2927c3fb6e86');
+assert.equal(sourceBlob, '6b60d6e293fa630ad476d7553c866c491facaa99');
 
 const tests = [
   ['actual public trap preview', program,
-    'main() -> 7', /^5\nid must be nonnegative\nan ordinary throw was caught\nmain\(\) -> 7$/],
-  ['trap turns overflow into None',
-    'pub fnc main(): int { val n: int = 9223372036854775807; match trap (n + 1) over on Some(v) -> { return v; } on None -> { return 0; } end }',
+    'main() -> 3', /^5\nid must not be negative\nid 13 is reserved\n8\nno ids left\nmain\(\) -> 3$/],
+  ['trap turns overflow into Err',
+    'pub fnc main(): int { val n: int = 9223372036854775807; match trap (n + 1) over on Ok(v) -> { return v; } on Err(problem) -> { return 0; } end }',
     'main() -> 0', /^main\(\) -> 0$/],
   ['raw non-Error throw fails compilation',
     'pub fnc main(): int { throw "bad"; }',

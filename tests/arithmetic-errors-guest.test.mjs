@@ -108,12 +108,12 @@ pub fnc main(): int {
   return caught;
 }`, `9223372036854775806\n${MAX}\n`, 1n));
 
-test('trap yields None, then Some', () => returns(`${OPS}
+test('trap gives Err, then Ok', () => returns(`${OPS}
 fnc safe(int a): int {
-  val Option<int> r = trap add(a, 1);
+  val Result<int, Error> r = trap add(a, 1);
   match r over
-    on Some(v) -> { return v; }
-    on None -> { return -1; }
+    on Ok(v) -> { return v; }
+    on Err(problem) -> { return -1; }
   end
 }
 pub fnc main(): int { stdio.println(safe(${MAX})); stdio.println(safe(1)); return 0; }`, '-1\n2\n'));

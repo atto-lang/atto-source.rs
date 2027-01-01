@@ -133,59 +133,56 @@ try{
   // Real Chromium: compiler-produced Wasm guest tag catches only ordinary
   // Error(message), preserving all successful Result values and fatal traps.
   const callerTrap =
-    'fnc checked_id(int id): Result<int,string> {\n' +
-    '  if id < 0 then return Err("bad id"); fi\n' +
+    'fnc checked_id(int id): Result<int, Error> {\n' +
+    '  if id < 0 then return Err(new Error("bad id")); fi\n' +
     '  return Ok(id);\n' +
     '}\n' +
     'pub fnc main(): int {\n' +
-    '  val Option<Result<int,string>> x = trap checked_id(-1);\n' +
+    '  val Result<int, Error> x = trap checked_id(-1);\n' +
     '  match x over\n' +
-    '    on Some(result) -> { match result over\n' +
-    '      on Ok(n) -> { return n; }\n' +
-    '      on Err(msg) -> { stdio.println(msg); return 7; }\n' +
-    '    end }\n' +
-    '    on None -> { return 0; }\n' +
+    '    on Ok(n) -> { return n; }\n' +
+    '    on Err(problem) -> { stdio.println(problem.message); return 7; }\n' +
     '  end\n' +
     '}';
   assert.match(await run(callerTrap, 'main() -> 7'), /^bad id\nmain\(\) -> 7$/);
-  console.log('PASS browser: trap Some(Err) remains Result data');
+  console.log('PASS browser: trap passes a returned Err through');
 
   // Execute the *exact* playground PR #128 program in a real browser Worker.
   // Only conformance metadata (// expect-...) is removed from the fixture.
   const playgroundFixture = await readFile(new URL('./fixtures/pass/107-playground-trap-expression.atto', import.meta.url), 'utf8');
-  const previewStart = playgroundFixture.indexOf('// SYNTAX PREVIEW');
+  const previewStart = playgroundFixture.indexOf('// LANGUAGE PREVIEW');
   assert.ok(previewStart > 0, 'missing exact public playground source');
   const playgroundSource = playgroundFixture.slice(previewStart);
   const gitBlob = createHash('sha1')
     .update('blob ' + Buffer.byteLength(playgroundSource, 'utf8') + '\0')
     .update(playgroundSource).digest('hex');
-  assert.equal(gitBlob, '71d22c2365c687fbce044cea7d7d2927c3fb6e86', 'public trap example source mismatch');
-  assert.match(await run(playgroundSource, 'main() -> 7'),
-    /^5\nid must be nonnegative\nan ordinary throw was caught\nmain\(\) -> 7$/);
-  console.log('PASS browser: exact public trap preview Some(Ok), Some(Err), thrown None');
+  assert.equal(gitBlob, '6b60d6e293fa630ad476d7553c866c491facaa99', 'public trap example source mismatch');
+  assert.match(await run(playgroundSource, 'main() -> 3'),
+    /^5\nid must not be negative\nid 13 is reserved\n8\nno ids left\nmain\(\) -> 3$/);
+  console.log('PASS browser: exact public trap preview with Ok, a returned Err and a thrown Err');
 
   const ordinaryThrow =
     'fnc leaf(): int { throw Error("failure"); }\n' +
     'fnc wrapper(): int { return leaf(); }\n' +
     'pub fnc main(): int {\n' +
     '  match trap wrapper() over\n' +
-    '    on Some(v) -> { return v; }\n' +
-    '    on None -> { return 9; }\n' +
+    '    on Ok(v) -> { return v; }\n' +
+    '    on Err(problem) -> { return 9; }\n' +
     '  end\n' +
     '}';
   assert.match(await run(ordinaryThrow, 'main() -> 9'), /main\(\) -> 9$/);
-  console.log('PASS browser: private guest Error unwinds across calls to None');
+  console.log('PASS browser: private guest Error unwinds across calls to Err');
 
   const trappedOverflow =
     'pub fnc main(): int {\n' +
     '  val n: int = 9223372036854775807;\n' +
     '  match trap (n + 1) over\n' +
-    '    on Some(v) -> { return v; }\n' +
-    '    on None -> { return 0; }\n' +
+    '    on Ok(v) -> { return v; }\n' +
+    '    on Err(problem) -> { return 0; }\n' +
     '  end\n' +
     '}';
   assert.match(await run(trappedOverflow, 'main() -> 0'), /main\(\) -> 0$/);
-  console.log('PASS browser: trap turns checked arithmetic overflow into None');
+  console.log('PASS browser: trap turns checked arithmetic overflow into Err');
 
   assert.match(await run('pub fnc main(): int { return 6 * 7; }','main() -> 42'),/42/);
   console.log('PASS browser: error recovery restores valid execution');

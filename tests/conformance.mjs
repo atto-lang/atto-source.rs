@@ -500,8 +500,8 @@ check('trap/host-exceptions-and-foreign-wasm-tag-bypass-catch', () => {
     '}',
     'pub fnc main(): int {',
     '  match trap emit() over',
-    '    on Some(v) -> { return v; }',
-    '    on None -> { return 99; }',
+    '    on Ok(v) -> { return v; }',
+    '    on Err(problem) -> { return 99; }',
     '  end',
     '}',
   ].join('\n');
@@ -535,7 +535,7 @@ check('trap/host-exceptions-and-foreign-wasm-tag-bypass-catch', () => {
     }
     const instance = new WebAssembly.Instance(guest, { atto });
     assert.throws(() => instance.exports.main(), error => error === thrown,
-      name + ': trap must not convert host/foreign exception to None');
+      name + ': trap must not convert a host or foreign exception to Err');
     assert.equal(called, 1, name + ': failing import called exactly once');
   }
 });
