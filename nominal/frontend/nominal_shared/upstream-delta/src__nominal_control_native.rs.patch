@@ -2,6 +2,6 @@
 +++ b/src/nominal_control_native.rs
 @@ -7,3 +7,3 @@
  use super::*;
--use crate::nominal_frontend::{ERROR_HAS_FIELDS, TrapLayers};
-+use crate::nominal_frontend::{TrapLayers, ERROR_HAS_FIELDS};
+-use crate::nominal_frontend::{CliOp, ERROR_HAS_FIELDS, TrapLayers};
++use crate::nominal_frontend::{CliOp, TrapLayers, ERROR_HAS_FIELDS};
  

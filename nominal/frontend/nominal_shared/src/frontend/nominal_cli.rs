@@ -73,6 +73,9 @@ pub enum CliOp {
     TaskAwait,
     TaskCancel,
     TaskDiscard,
+    TaskScopeOpen,
+    /// The scope and how its body ended. Only the last cleanup of a scope.
+    TaskScopeClose,
     ActorStateGet(usize, i64, bool),
     ActorStateSet(usize, i64),
     ActorScalarStateSet(usize),

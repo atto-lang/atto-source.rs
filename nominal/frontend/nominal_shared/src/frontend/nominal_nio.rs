@@ -199,6 +199,11 @@ impl Checker<'_> {
         if consume && receiver.access != Access::Own {
             return Err(error("close or split requires a live owned capability"));
         }
+        if matches!(op, CliOp::Nio(NioOp::Read | NioOp::Write)) && !receiver.writable {
+            return Err(error(
+                "E_MUTABILITY: reading from or writing to a socket parameter requires `mut`",
+            ));
+        }
         if matches!(ty, Ty::NioFuture(_)) && !self.can_suspend() {
             return Err(error("TCP operation requires a suspendable callable"));
         }
