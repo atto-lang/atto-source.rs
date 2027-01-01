@@ -26,7 +26,9 @@ fn checked(source: &str) -> Result<Update, String> {
         return Err(deny.into());
     }
     let text = without_block_comments(source).map_err(|e| e.to_string())?;
-    let mut words = Kind::lexer(&text).spanned().map(|(_, span)| canonical(&text[span]));
+    let mut words = Kind::lexer(&text)
+        .spanned()
+        .map(|(_, span)| canonical(&text[span]));
     let mut take = |expected: &str| -> Result<(), String> {
         for w in expected.split_ascii_whitespace() {
             if words.next() != Some(w) {
