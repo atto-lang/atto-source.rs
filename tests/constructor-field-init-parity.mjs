@@ -19,6 +19,22 @@ pub fnc main(): int {
   return ${value};
 }
 `;
+// The JavaScript target has no 'throw' yet and must refuse it.
+const WASM_ONLY = /E_JS_UNSUPPORTED/;
+const limited = body => `define class Limit as
+  pub let int seen;
+  pub val int n;
+  constructor(int n) {
+    self.seen = 1;
+    if n < 0 then throw! new Error("negative"); fi
+    self.n = n;
+  }
+end
+fnc make(int n): int { val l = new Limit(n); return l.n; }
+pub fnc main(): int {
+  ${body}
+}
+`;
 const one = '  pub final int a;';
 const two = one + '\n  pub final int b;';
 const cases = [
@@ -43,21 +59,44 @@ const cases = [
   // This is currently an unsupported runtime operation in the browser frontend;
   // its rejection is not evidence of full typed constructor effect checking.
   ['effect', program(one, '    self.a = x;\n    rt cooperate();', 'p.a'), /E_UNSUPPORTED/],
+  // A constructor may refuse its arguments with 'throw', also after it has
+  // assigned some fields. The caller handles it like any other throw.
+  ['throw-not-taken', limited('return new Limit(41).n + 1;'), null, WASM_ONLY],
+  ['throw-caught', limited('try { return new Limit(0 - 1).n; } catch (e) { return 42; }'), null, WASM_ONLY],
+  ['throw-through-call', limited('try { return make(0 - 1); } catch (e) { return 42; }'), null, WASM_ONLY],
+  ['throw-runs-finally', limited(`let int x = 2;
+  try {
+    try { x = make(0 - 1); } finally { x = x + 30; }
+  } catch (e) { x = x + 10; }
+  return x;`), null, WASM_ONLY],
+  ['throw-to-trap', limited(`match trap make(0 - 1) over
+    on Ok(value) -> { return value; }
+    on Err(problem) -> { return 42; }
+  end`), null, WASM_ONLY],
+  // Each failed construction leaves the next one unaffected.
+  ['throw-in-loop', limited(`let int total = 0;
+  for (let i = 0 - 2; i < 3; i++) {
+    try { total = total + make(i) + 1; } catch (e) { total = total + 18; }
+  }
+  return total;`), null, WASM_ONLY],
+  ['throw-leaves-gap', program(one, '    if x < 0 then throw! new Error("negative"); fi', 'p.a'), /E_INIT:/],
+  ['raise', program(one, '    self.a = x;\n    raise! new Error("escalate");', 'p.a'), /E_UNSUPPORTED/],
 ];
 try {
-  for (const [name, source, expectedError] of cases) {
+  for (const [name, source, expectedError, jsRefusal] of cases) {
     const input = join(dir, name + '.atto');
     writeFileSync(input, source);
     const diagnostics = [];
     for (const [mode, args, extension] of [['wasm', [], 'wasm'], ['js', ['--emit=js'], 'mjs']]) {
       const out = join(dir, name + '.' + extension);
-      if (expectedError) {
+      const refusal = expectedError ?? (mode === 'js' ? jsRefusal : null);
+      if (refusal) {
         const result = spawnSync(compiler, [...args, input, '-o', out], { encoding: 'utf8' });
         assert.ifError(result.error);
         assert.equal(result.signal, null);
         assert.notEqual(result.status, 0, name + ' ' + mode);
         assert.equal(existsSync(out), false, name + ' ' + mode);
-        assert.match(result.stderr, expectedError, name + ' ' + mode);
+        assert.match(result.stderr, refusal, name + ' ' + mode);
         diagnostics.push(result.stderr);
         continue;
       }

@@ -582,3 +582,73 @@ fn a_val_field_or_one_without_a_binding_word_is_assigned_exactly_once() {
     }
     assert_eq!(rejected("pub const int a;", "self.a = x;"), "E_UNSUPPORTED");
 }
+
+#[test]
+fn a_constructor_may_throw_but_not_raise_or_handle_errors() {
+    const VAL: &str = "pub val int a;";
+    for body in [
+        "if x < 0 then throw! new Error(\"negative\"); fi self.a = x;",
+        "self.a = x; if x < 0 then throw! new Error(\"negative\"); fi",
+        "throw! new Error(\"never\");",
+    ] {
+        compile(&class_p(VAL, body)).unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+    for (body, code) in [
+        // A throw on one path does not initialize the field on the others.
+        ("if x < 0 then throw! new Error(\"negative\"); fi", "E_INIT"),
+        ("throw! new Error(self.a);", "E_INIT_READ"),
+        ("self.a = x; raise! new Error(\"escalate\");", "E_UNSUPPORTED"),
+        ("self.a = x; try { throw! new Error(\"x\"); } catch (e) { }", "E_UNSUPPORTED"),
+    ] {
+        assert_eq!(rejected(VAL, body), code, "{body}");
+    }
+    let method = r#"
+        define class P as
+            pub get(): int { throw! new Error("x"); }
+        end
+        pub fnc main(): int { val p = new P(); return p.get(); }
+    "#;
+    assert_eq!(compile(method).unwrap_err().code, "E_UNSUPPORTED");
+}
+
+#[test]
+fn an_actor_cannot_reach_a_constructor_that_throws() {
+    for (helper, body) in [
+        ("", "val l = new Limit(mail.value); stdio.println(l.n);"),
+        ("fnc limit(int n): int { val l = new Limit(n); return l.n; }", "stdio.println(limit(mail.value));"),
+    ] {
+        let source = format!(r#"
+            define class Limit as
+                pub val int n;
+                constructor(int n) {{ if n < 0 then throw! new Error("negative"); fi self.n = n; }}
+            end
+            {helper}
+            define actor Worker as
+                receive(ActorMail<int> mail): void {{ {body} }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(); w.send(1); return 0; }}
+        "#);
+        assert_eq!(compile(&source).unwrap_err().code, "E_ISOLATION", "{body}");
+    }
+}
+
+#[test]
+fn callers_see_the_throw_of_a_constructor() {
+    const LIMIT: &str = r#"
+        define class Limit as
+            pub val int n;
+            constructor(int n) { if n < 0 then throw! new Error("negative"); fi self.n = n; }
+        end
+    "#;
+    let run = |rest: &str| compile(&format!("{LIMIT}{rest}")).map(|_| ()).map_err(|e| e.code);
+    let main = "pub fnc main(): int { return make(1); }";
+    for (signature, expected) in [
+        ("fnc make(int n): int throws(Error)", Ok(())),
+        ("fnc make(int n): int raises(Error)", Err("E_EFFECT")),
+    ] {
+        let source = format!("{signature} {{ val l = new Limit(n); return l.n; }} {main}");
+        assert_eq!(run(&source), expected, "{signature}");
+    }
+    let cleanup = "pub fnc main(): int { try { stdio.println(1); } finally { val l = new Limit(1); } return 1; }";
+    assert_eq!(run(cleanup), Err("E_UNWIND_EFFECT"));
+}

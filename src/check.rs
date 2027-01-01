@@ -4737,7 +4737,10 @@ impl<'a> FnCx<'a> {
     /// Construction and lexical throw are admitted; general value transfer
     /// remains gated until deterministic lifetime management is available.
     fn guest_error_handle(&mut self, error: &Expr, what: &str, pos: Pos) -> R<CheckedErrorOperand> {
-        if self.owner != Owner::TopLevel {
+        // A constructor may refuse its arguments. Nothing else can reach the
+        // object yet, no field needs cleanup, and an actor cannot name a class.
+        let constructor_throw = what == "throw" && matches!(self.owner, Owner::Class { ctor: true, .. });
+        if self.owner != Owner::TopLevel && !constructor_throw {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 format!("ordinary {what} in class and actor methods needs supervisor/cleanup integration")));
         }
