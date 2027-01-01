@@ -3044,10 +3044,13 @@ impl Parser {
                     let method = self.parse_method(public, false, override_member)?;
                     m.methods.push(method);
                 }
-                Some(crate::target_syntax::MUTABLE_CLASS_RECEIVER) if !actor => {
+                Some(marker @ (crate::target_syntax::MUTABLE_CLASS_RECEIVER
+                    | crate::target_syntax::READONLY_CLASS_RECEIVER)) if !actor => {
+                    let mutable = marker == crate::target_syntax::MUTABLE_CLASS_RECEIVER;
                     self.advance();
                     let mut method = self.parse_method(public, false, override_member)?;
-                    method.mutable_receiver = true;
+                    method.mutable_receiver = mutable;
+                    method.readonly_receiver = !mutable;
                     m.methods.push(method);
                 }
                 // No keyword: return-first class/actor method, e.g.
