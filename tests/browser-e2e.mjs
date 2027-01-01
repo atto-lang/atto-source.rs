@@ -121,7 +121,7 @@ try{
 
 
 
-  assert.match(await run('pub fnc main(): int {\n  val x = 7;\n  x = 8;\n  return x;\n}','E_IMMUTABLE'),/E_IMMUTABLE/);
+  assert.match(await run('pub fnc main(): int {\n  val x = 7;\n  set x <- 8;\n  return x;\n}','E_IMMUTABLE'),/E_IMMUTABLE/);
   console.log('PASS browser: val reassignment fails closed');
   assert.match(await run('pub fnc main(): int { return 6 * 8; }','main() -> 48'),/48/);
   console.log('PASS browser: different source produces independent Wasm guest result 48');
@@ -156,7 +156,7 @@ try{
   const gitBlob = createHash('sha1')
     .update('blob ' + Buffer.byteLength(playgroundSource, 'utf8') + '\0')
     .update(playgroundSource).digest('hex');
-  assert.equal(gitBlob, '6b60d6e293fa630ad476d7553c866c491facaa99', 'public trap example source mismatch');
+  assert.equal(gitBlob, '7f75b2769b2e94b22b1ba1892a67b737297b6a80', 'public trap example source mismatch');
   assert.match(await run(playgroundSource, 'main() -> 3'),
     /^5\nid must not be negative\nid 13 is reserved\n8\nno ids left\nmain\(\) -> 3$/);
   console.log('PASS browser: exact public trap preview with Ok, a returned Err and a thrown Err');

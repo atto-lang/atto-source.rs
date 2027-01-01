@@ -30,7 +30,7 @@ define actor Careful as
     defer to.send(new Told("deferred"));
     let int got = 0;
     try {
-      got = risky(mail.value.how, mail.value.number);
+      set got <- risky(mail.value.how, mail.value.number);
     } catch (e) {
       do match mail.value.how over
         on Uncaught -> { throw! new Error("again"); }

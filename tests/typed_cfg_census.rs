@@ -9,7 +9,7 @@ fn checked(source: &str) -> check::TProgram {
 
 #[test]
 fn actual_typed_branch_has_two_arms_and_shared_return() {
-    let program = checked("pub fnc main(): int { let x = 40; if x eq 40 then x = x + 2; else x = 1; fi return x; }");
+    let program = checked("pub fnc main(): int { let x = 40; if x eq 40 then set x <- x + 2; else set x <- 1; fi return x; }");
     let census = from_checked_program(&program).unwrap();
     let main = census.iter().find(|f| f.name == "main").unwrap();
     assert_eq!(main.points[main.entry].kind, PointKind::Set(0));
@@ -71,7 +71,7 @@ fn checked_unconditional_loop_break_targets_following_return() {
 
 #[test]
 fn nested_loop_transfers_bind_to_nearest_loop() {
-    let program = checked("pub fnc main(): int { let x = 0; loop { loop { x = x + 1; break; } if x eq 42 then break; fi continue; } return x; }");
+    let program = checked("pub fnc main(): int { let x = 0; loop { loop { set x <- x + 1; break; } if x eq 42 then break; fi continue; } return x; }");
     let graph = from_checked_program(&program).unwrap();
     let main = graph.iter().find(|f| f.name == "main").unwrap();
     let breaks: Vec<_> = main.points.iter().filter(|p| p.kind == PointKind::Break).collect();
@@ -111,7 +111,7 @@ fn scalar_worklist_converges_on_actual_compiler_cycles() {
 #[test]
 fn overwritten_slots_do_not_extend_liveness_before_definition() {
     use check::typed_cfg_census::scalar_liveness;
-    let program = checked("pub fnc main(): int { let x = 1; x = 42; return x; }");
+    let program = checked("pub fnc main(): int { let x = 1; set x <- 42; return x; }");
     let graphs = from_checked_program(&program).unwrap();
     let facts = scalar_liveness(&program).unwrap();
     let graph = &graphs[0];
@@ -160,11 +160,11 @@ fn actual_typed_liveness_matches_independent_path_witness() {
         false
     }
     let sources = [
-        "pub fnc main(): int { let x = 1; x = 42; return x; }",
-        "pub fnc main(): int { let x = 40; if x eq 40 then x = x + 2; else x = 1; fi return x; }",
+        "pub fnc main(): int { let x = 1; set x <- 42; return x; }",
+        "pub fnc main(): int { let x = 40; if x eq 40 then set x <- x + 2; else set x <- 1; fi return x; }",
         include_str!("fixtures/pass/18-continue-in-for.atto"),
         include_str!("fixtures/pass/16-loop-break.atto"),
-        "pub fnc main(): int { let x = 0; loop { loop { x = x + 1; break; } if x eq 42 then break; fi continue; } return x; }",
+        "pub fnc main(): int { let x = 0; loop { loop { set x <- x + 1; break; } if x eq 42 then break; fi continue; } return x; }",
         "fnc repeat(int a, int b): int { return a + b * a; } pub fnc main(): int { return 42; }",
     ];
     let mut checked_pairs = 0;

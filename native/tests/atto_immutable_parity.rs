@@ -175,7 +175,7 @@ fn mutable_scalar_violations_fail_closed() {
         assert!(error.starts_with(class), "{body}: {error}");
         assert!(compile(&source).is_err(), "{body}: no native artifact");
     }
-    let arg_write = "pub fnc f(int x): int { x = 2; return x; }";
+    let arg_write = "pub fnc f(int x): int { set x <- 2; return x; }";
     assert!(checked(arg_write)
         .unwrap_err()
         .starts_with("immutable_binding"));

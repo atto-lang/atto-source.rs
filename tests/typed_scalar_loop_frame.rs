@@ -1,10 +1,10 @@
 use atto_compiler::{compile,compile_with_scalar_loop_frame};
 use atto_compiler::check::scalar_frame_events::{FrameGraph,Op};
 use std::collections::BTreeSet;
-const WHILE:&str="pub fnc main(): int { let flag=true; let x=0; while flag { val y=42; x=y; flag=false; } return x; }";
-const BREAK:&str="pub fnc main(): int { let x=0; loop { x=42; break; } return x; }";
-const CONTINUE:&str="pub fnc main(): int { let flag=true; let x=0; while flag { x=42; flag=false; continue; } return x; }";
-const FOR:&str="pub fnc main(): int { let x=0; for (let flag=true; flag; flag=false) do x=42; continue; done return x; }";
+const WHILE:&str="pub fnc main(): int { let flag=true; let x=0; while flag { val y=42; set x <- y; set flag <- false; } return x; }";
+const BREAK:&str="pub fnc main(): int { let x=0; loop { set x <- 42; break; } return x; }";
+const CONTINUE:&str="pub fnc main(): int { let flag=true; let x=0; while flag { set x <- 42; set flag <- false; continue; } return x; }";
+const FOR:&str="pub fnc main(): int { let x=0; for (let flag=true; flag; set flag <- false) do set x <- 42; continue; done return x; }";
 fn replay(g:&FrameGraph,offsets:Option<&[u64]>)->usize{
  let mut pending=vec![(0usize,0u32)];let mut seen=BTreeSet::new();let mut exits=0;
  while let Some((id,mut live))=pending.pop(){

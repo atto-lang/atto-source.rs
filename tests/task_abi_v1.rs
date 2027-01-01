@@ -328,7 +328,7 @@ assert.notEqual(d,a);
 fn interleaved_task_frames_are_disjoint_and_scrubbed_on_recycle() {
     // Scalar continuation-frame baseline only: this does not run deferred
     // handlers or qualify close/cancel semantics for suspended cleanup.
-    let wasm = compile("pub susp fnc main(): int { let int n = 40; await sleeper(1ms); set n = 41; await sleeper(2ms); return n + 1; }").expect("compile pending scalar task");
+    let wasm = compile("pub susp fnc main(): int { let int n = 40; await sleeper(1ms); set n <- 41; await sleeper(2ms); return n + 1; }").expect("compile pending scalar task");
     let driver = r#"
 const assert = require('node:assert/strict');
 const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
@@ -438,7 +438,7 @@ fn ordinary_task_loops_spend_fuel_and_preserve_locals_across_cooperation() {
         let n = 0;
         if true then
             while n < 10000 do
-                n = n + 1;
+                set n <- n + 1;
             done
         fi
         return n;
@@ -472,7 +472,7 @@ fn implicit_cooperation_cannot_carry_an_enclosing_lexical_loan() {
     for loop_src in [
         "while n < 10000 do n = n + 1; done",
         "loop { n = n + 1; if n eq 10000 then break; fi }",
-        "for (let i = 0; i < 10000; i++) { n = n + 1; }",
+        "for (let i = 0; i < 10000; i++) { set n <- n + 1; }",
     ] {
         let src=format!("{prefix} pub susp fnc main(): int {{ val payload = new Payload(); val view = borrow! payload; let n = 0; {loop_src} return view.value; }}");
         let err=compile(&src).expect_err("implicit cooperation must reject live lexical loan");
@@ -481,9 +481,9 @@ fn implicit_cooperation_cannot_carry_an_enclosing_lexical_loan() {
         let sync=src.replace("pub susp fnc","pub fnc");
         assert!(compile(&sync).is_ok(),"ordinary loop with same lexical loan");
     }
-    let closed=format!("{prefix} pub susp fnc main(): int {{ val payload = new Payload(); let n = 0; block {{ val view = borrow! payload; n = view.value; }} while n < 10000 do n = n + 1; done return n; }}");
+    let closed=format!("{prefix} pub susp fnc main(): int {{ val payload = new Payload(); let n = 0; block {{ val view = borrow! payload; set n <- view.value; }} while n < 10000 do set n <- n + 1; done return n; }}");
     assert_eq!(run(&closed),r#"{"value":"10000","stdout":"","now":0}"#);
-    let local=format!("{prefix} pub susp fnc main(): int {{ val payload = new Payload(); let n = 0; while n < 10000 do block {{ val view = borrow! payload; n = n + view.value; }} done return n; }}");
+    let local=format!("{prefix} pub susp fnc main(): int {{ val payload = new Payload(); let n = 0; while n < 10000 do block {{ val view = borrow! payload; set n <- n + view.value; }} done return n; }}");
     assert_eq!(run(&local),r#"{"value":"10038","stdout":"","now":0}"#);
 }
 
@@ -891,7 +891,7 @@ fn ready_select_nested_effect_cannot_disappear_into_closed_literal() {
 }
 #[test]
 fn plain_scalar_task_loop_cooperates_on_existing_fuel_boundaries() {
-    let src = "pub susp fnc main(): int { let n=0; while n < 10000 do n=n+1; done return n; }";
+    let src = "pub susp fnc main(): int { let n=0; while n < 10000 do set n <- n+1; done return n; }";
     let (wasm, bounds) = atto_compiler::compile_with_task_turn_bound(src)
         .expect("bounded scalar loop");
     assert_eq!(wasm, compile(src).unwrap());
@@ -928,7 +928,7 @@ fn an_ordinary_function_starts_a_task_and_returns_its_future() {
         ("val a = start(20); val b = start(1); val y = await b; return y + await a;", "42"),
         ("return await start(20) + await start(1);", "42"),
         ("return await start(await start(10) + 1);", "42"),
-        ("let int sum = 0; for (let int i = 0; i < 7; i = i + 1) { val f = start(i); sum = sum + await f; } return sum;", "42"),
+        ("let int sum = 0; for (let int i = 0; i < 7; set i <- i + 1) { val f = start(i); set sum <- sum + await f; } return sum;", "42"),
         ("val t = task { return await start(21); }; return await t;", "42"),
         ("val f = start(1); return 42;", "42"),
         // The body of a task may wait, also inside an ordinary function.

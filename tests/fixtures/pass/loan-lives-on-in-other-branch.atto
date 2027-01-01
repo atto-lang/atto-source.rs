@@ -10,7 +10,7 @@ pub fnc main(): int {
     let int k = 0;
     for (let i = 0; i < 2; i++) {
         val v = borrow! c;
-        if i == 0 { c.x = 9; } else { k = v.x + v.y; }
+        if i == 0 { c.x = 9; } else { set k <- v.x + v.y; }
     }
     return k;
 }

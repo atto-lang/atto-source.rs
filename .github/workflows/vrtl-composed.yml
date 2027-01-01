@@ -30,7 +30,7 @@ jobs:
           test "$(git hash-object tests/vrtl-composed/timeline.atto)" = "2979c95674e4d38140cf5650ab6af0dda5167245"
           test "$(git hash-object tests/vrtl-composed/restart.atto)" = "f96f2c2bd384794e0125dc3c91ff2c56e5978695"
           test "$(git hash-object tests/vrtl-composed/dsp.atto)" = "dbe285868ae48cd9dd7ab210de6f6feb6bfc3683"
-          test "$(git hash-object tests/vrtl-composed/scalar.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          test "$(git hash-object tests/vrtl-composed/scalar.atto)" = "37e9eee288527be38f750eae26ee46d1224131bd"
           rustup toolchain install 1.85.1 --profile minimal
           rustup default 1.85.1
       - name: Compile and execute mixed actor guest

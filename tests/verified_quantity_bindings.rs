@@ -37,7 +37,7 @@ fn rejects_quantity_boundary_laundering_and_unsupported_forms() {
         assert_eq!(compile(&src(body)).unwrap_err().code,code,"{body}");
     }
     for body in [
-        "pub fnc main() -> int { val Duration a = 1<Millis>; a = 2<Millis>; return 42; }",
+        "pub fnc main() -> int { val Duration a = 1<Millis>; set a <- 2<Millis>; return 42; }",
         "pub fnc main() -> int { val Duration a = 1<Millis>; return a.to_unit<Second>() / 1<Second>; }",
         "pub fnc main() -> int { return 42; } pub fnc other() -> int { return 42; }",
     ] { assert!(compile(&src(body)).is_err(),"{body}"); }

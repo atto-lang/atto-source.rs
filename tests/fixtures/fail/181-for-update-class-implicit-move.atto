@@ -6,7 +6,7 @@ define class Parcel as
 end
 pub fnc main(): int {
   let parcel = new Parcel();
-  for (let scratch = new Parcel(); true; scratch = parcel) {
+  for (let scratch = new Parcel(); true; set scratch <- parcel) {
     break;
   }
   return 1;

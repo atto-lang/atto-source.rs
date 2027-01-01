@@ -18,10 +18,10 @@ pub fnc main(): int {
       c.x = 8;
       throw new Error("again");
     } finally {
-      k = k + v.x;
+      set k <- k + v.x;
     }
   } catch (Error e) {
-    k = k + 1;
+    set k <- k + 1;
   }
   return k;
 }
