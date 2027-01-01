@@ -24,6 +24,21 @@
 //! new module, and leaves out the turn of length 0, so that the start hook does not run again. Both modules must have the
 //! same `state` line for the actor, and the same messages.
 //!
+//! If the `state` lines differ, the block has to be rewritten first. For kind `n` the module exports
+//!
+//! ```text
+//! atto_migrate_n(input, length)
+//! ```
+//!
+//! which the host calls after `atto_restore`, in an instance that it uses for nothing else. Afterwards the block is what
+//! the other version reads. The first byte of the input is the way: 0 carries the fields over by name and gives new ones
+//! their literals, and `w` runs the `w`-th block of the actor, in source order. Then come 3 bytes for each cell of the
+//! module that does not run the code: its form (`I`, `B` or `S`), and its number in the code's own count, low byte first.
+//! For `upgrade from` and way 0 those are the cells of the block that is read, in its order. For `downgrade to`, which the
+//! old module runs, they are the cells of the block to write. The host gets the fields of both from the section: a `field`
+//! line has the name and type, the forms of its cells, and whether it has a literal. `upgrade` and `downgrade` start a
+//! block, and its `other` lines are the other version's fields and their numbers of cells, in the order of the code.
+//!
 //! Receivers never see bytes that are not a whole valid message of a type they take: the turn returns -2.
 use crate::asm::{Function, Import, Kind, Module, Signature};
 use crate::codec::{Codec, Shape, Wire, hex};
@@ -31,7 +46,9 @@ use crate::runtime::{self, function};
 use crate::sha256::sha256;
 use crate::{Lower, Needs, Output, function_name, output, settled, unsupported, written};
 use Kind::{I32, I64};
-use atto_nominal_source::{ActorInterface, ActorKind, CliOp, MAIL_SCHEMA, Program, SEND_ERROR_SCHEMA, Value};
+use atto_nominal_source::{
+    ActorInterface, ActorKind, CliOp, MAIL_SCHEMA, MailActorProgram, MailDefault, Program, SEND_ERROR_SCHEMA, Value,
+};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -56,6 +73,8 @@ struct Actor {
     state: Vec<Shape>,
     /// The state's fields with their types, all by name. None if a type has no name that means the same in every build.
     keeps: Option<String>,
+    /// Index into the program's general actors if its state can be rewritten for another version.
+    migrates: Option<usize>,
 }
 
 /// What the code of every function in the module refers to.
@@ -66,6 +85,10 @@ pub struct Guest {
     codec: Codec,
     /// 8 bytes each: how many turns were no message, a reply given with `respond_with`, then the actor's state.
     cells: u32,
+    /// The state that a migration block builds, in the same form.
+    next_cells: u32,
+    /// The hooks of those blocks.
+    migrations: BTreeSet<usize>,
     state_at: u32,
     state_bytes: u32,
 }
@@ -73,6 +96,9 @@ pub struct Guest {
 impl Guest {
     fn cell(&self, index: usize) -> usize {
         self.cells as usize + 16 + 8 * index
+    }
+    pub fn migrates(&self, function: usize) -> bool {
+        self.migrations.contains(&function)
     }
 }
 
@@ -83,7 +109,7 @@ impl Actor {
             return unsupported(&format!("tear_down of actor {}", interface.name));
         }
         let wires = |types: &[_]| types.iter().map(Wire::of).collect::<Result<Vec<_>, _>>();
-        let state = match interface.kind {
+        let state: Vec<Shape> = match interface.kind {
             ActorKind::Mail(mail) => (program.mail_actors[mail].state_kinds.iter())
                 .map(|kind| match *kind {
                     ARRAY_CELL => Shape::Array(Box::new(Shape::Int)),
@@ -98,7 +124,7 @@ impl Actor {
                 .collect::<Result<_, _>>()?,
         };
         let init = wires(&interface.init)?;
-        let keeps = match interface.kind {
+        let keeps: String = match interface.kind {
             ActorKind::Mail(mail) => program.mail_actors[mail].contract.state.clone(),
             ActorKind::Request => (interface.state.iter().zip(&signature.fields))
                 .map(|(ty, field)| {
@@ -119,6 +145,10 @@ impl Actor {
             }),
             messages: wires(&interface.messages)?,
             replies: wires(&interface.replies)?,
+            migrates: match interface.kind {
+                ActorKind::Mail(mail) if !keeps.contains('?') && state.iter().all(|cell| form(cell).is_some()) => Some(mail),
+                _ => None,
+            },
             state,
             keeps: (!keeps.contains('?')).then_some(keeps),
         })
@@ -132,6 +162,16 @@ impl Actor {
         let shape = Shape::Record(0, self.state.clone()).descriptor();
         let text = format!("atto.tenant.state.v1/{}/{shape}", self.keeps.as_ref()?);
         Some(format!("atto.state.v1.{}", hex(&sha256(text.as_bytes()))))
+    }
+}
+
+/// The letter of a cell that a migration can move. Blocks do not take arrays either.
+fn form(cell: &Shape) -> Option<char> {
+    match cell {
+        Shape::Int => Some('I'),
+        Shape::Bool => Some('B'),
+        Shape::Text => Some('S'),
+        _ => None,
     }
 }
 
@@ -179,8 +219,13 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
         .iter()
         .map(|actor| Actor::of(program, actor))
         .collect::<Result<Vec<_>, _>>()?;
-    let most = actors.iter().map(|actor| actor.state.len()).max().unwrap_or(0);
+    let blocks = || (program.mail_actors.iter()).flat_map(|actor| &actor.migrations);
+    let others = blocks().map(|block| block.fields.iter().map(|field| field.cells).sum());
+    let most = actors.iter().map(|actor| actor.state.len()).chain(others).max().unwrap_or(0);
     let cells = output.reserve(16 + 8 * most as u32);
+    let next_cells = output.reserve(8 * most as u32);
+    let migrations: BTreeSet<usize> = blocks().map(|block| program.functions.len() + block.task).collect();
+    output.wanted.extend(&migrations);
     let state_at = output.reserve(state_bytes);
     output.tenant = Some(Guest {
         actors,
@@ -189,6 +234,8 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
             .collect(),
         codec: Codec::default(),
         cells,
+        next_cells,
+        migrations,
         state_at,
         state_bytes,
     });
@@ -220,10 +267,17 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
         let (start, receive) = hooks[kind];
         functions.extend(actor_functions(&mut output, kind, interface, start, receive, &throwing));
         exports.push((format!("turn{kind}"), format!("atto_turn_{kind}")));
+        if let Some(migrate) = migrate(&mut output, kind, most, &throwing) {
+            functions.push(migrate);
+            exports.push((format!("migrate{kind}"), format!("atto_migrate_{kind}")));
+        }
         let actor = &output.tenant.as_ref().expect("a guest").actors[kind];
         let _ = writeln!(note, "actor\t{}", actor.name);
         if let Some(state) = actor.state_name() {
             let _ = writeln!(note, "state\t{state}");
+        }
+        if let Some(mail) = actor.migrates {
+            note += &migration_lines(actor, &program.mail_actors[mail]);
         }
         let mut line = |what: &str, wire: &Wire| {
             let _ = writeln!(note, "{what}\t{}\t{}\t{}", wire.name, wire.schema(), wire.shape.descriptor());
@@ -557,6 +611,129 @@ fn actor_functions(
     ]
 }
 
+/// What another version has to know to read this actor's state, or to have it written in its own form.
+fn migration_lines(actor: &Actor, program: &MailActorProgram) -> String {
+    let mut lines = String::new();
+    let mut cells = actor.state.iter().map(|cell| form(cell).expect("checked"));
+    for field in &program.fields {
+        let forms: String = cells.by_ref().take(field.cells).collect();
+        let _ = writeln!(lines, "field\t{}\t{forms}\t{}", field.text, u8::from(field.default.is_some()));
+    }
+    for block in &program.migrations {
+        lines += if block.reverse { "downgrade\n" } else { "upgrade\n" };
+        for field in &block.fields {
+            let _ = writeln!(lines, "other\t{}\t{}", field.text, field.cells);
+        }
+    }
+    lines
+}
+
+/// `atto_migrate_n`, as described at the top. `most` is how many cells there is room for.
+fn migrate(output: &mut Output, kind: usize, most: usize, throwing: &BTreeSet<usize>) -> Option<Function> {
+    let mut guest = output.tenant.take().expect("a guest");
+    let found = guest.actors[kind].migrates.map(|mail| &output.program.mail_actors[mail]);
+    let Some(actor) = found else {
+        output.tenant = Some(guest);
+        return None;
+    };
+    let (cells, next, state_at) = (guest.cells, guest.next_cells, guest.state_at);
+    let state_end = state_at + guest.state_bytes;
+    let [flag, text] = [Shape::Bool, Shape::Text].map(|shape| guest.codec.of(&shape));
+    output.tenant = Some(guest);
+    let first_cell = cells + 16;
+    let after_arguments = format!("i32.const {} i32.const {state_at} i32.load i32.add", state_at + 4);
+
+    // For each cell of the other version: `form` and the address of the cell, `base` being where the code has them.
+    let each = |base: u32, body: &str| {
+        format!(
+            "block done loop cells
+               local.get entry local.get end i32.ge_u br_if done
+               local.get entry i32.load8_u local.set form
+               local.get entry i32.load8_u offset=1 local.get entry i32.load8_u offset=2 i32.const 8 i32.shl i32.or local.tee cell
+               i32.const {most} i32.ge_u if wrong unreachable end
+               local.get cell i32.const 3 i32.shl i32.const {base} i32.add local.set cell
+               {body}
+               local.get entry i32.const 3 i32.add local.set entry br cells
+             end end "
+        )
+    };
+    let by_form = |int: &str, flag: &str, text: &str| {
+        format!(
+            "local.get form i32.const 73 i32.eq if int {int} else
+             local.get form i32.const 66 i32.eq if flag {flag} else
+             local.get form i32.const 83 i32.eq if text {text} else unreachable end end end"
+        )
+    };
+    let read = |function: &str| format!("local.get cell call {function} i64.store");
+    let write = |function: &str| format!("local.get cell i64.load call {function}");
+    let read = format!(
+        "{after_arguments} local.tee at i32.const {state_at} global.get state_length i32.add local.get at i32.sub call open
+         i32.const {cells} call get_int i64.store {} call finished i32.eqz if wrong unreachable end ",
+        each(
+            first_cell,
+            &by_form(&read("get_int"), &read(&format!("read{flag}")), &read(&format!("read{text}")))
+        )
+    );
+    let write = format!(
+        "{after_arguments} local.tee at i32.const {state_end} local.get at i32.sub call open
+         i32.const {cells} i64.load call put_int {}
+         global.get refused if full unreachable end global.get cursor i32.const {state_at} i32.sub global.set state_length ",
+        each(
+            next,
+            &by_form(&write("put_int"), &write(&format!("write{flag}")), &write(&format!("write{text}")))
+        )
+    );
+
+    let mut defaults = String::new();
+    let mut at = 0;
+    for field in &actor.fields {
+        let value = match &field.default {
+            Some(MailDefault::Word(word)) => Some(*word),
+            Some(MailDefault::Text(text)) => Some(i64::from(output.text(text))),
+            None => None,
+        };
+        if let Some(value) = value {
+            let _ = write!(defaults, "i32.const {} i64.const {value} i64.store ", first_cell as usize + 8 * at);
+        }
+        at += field.cells;
+    }
+    let mut body = format!(
+        "call reset local.get input local.get length i32.add local.set end
+         local.get length i32.eqz if empty unreachable end
+         local.get length i32.const 1 i32.sub i32.const 3 i32.rem_u if uneven unreachable end
+         local.get input i32.const 1 i32.add local.set entry local.get input i32.load8_u local.set way
+         local.get way i32.eqz if carried {defaults} {read} call save{kind} return end "
+    );
+    for (way, block) in (1..).zip(&actor.migrations) {
+        let hook = run(output.program.functions.len() + block.task, throwing);
+        let _ = write!(body, "local.get way i32.const {way} i32.eq if block{way} ");
+        let _ = match block.reverse {
+            true => write!(body, "call load{kind} {hook} drop {write} return end "),
+            false => write!(
+                body,
+                "{read} {hook} drop i32.const {first_cell} i32.const {next} i32.const {} call copy call save{kind} return end ",
+                8 * at
+            ),
+        };
+    }
+    body += "unreachable";
+    let locals = [
+        ("at", I32),
+        ("end", I32),
+        ("entry", I32),
+        ("way", I32),
+        ("form", I32),
+        ("cell", I32),
+    ];
+    Some(function(
+        &format!("migrate{kind}"),
+        &[("input", I32), ("length", I32)],
+        None,
+        &locals,
+        &body,
+    ))
+}
+
 impl Lower<'_, '_> {
     fn guest(&mut self) -> Result<&mut Guest, String> {
         self.output
@@ -593,13 +770,13 @@ impl Lower<'_, '_> {
             CliOp::MailStateSet(index) | CliOp::ActorStateSet(index, _) | CliOp::ActorScalarStateSet(index) => *index,
             _ => 0,
         };
-        let (reply, cell) = (guest.cells + 8, guest.cell(index));
+        let (reply, cell, next) = (guest.cells + 8, guest.cell(index), guest.next_cells as usize + 8 * index);
         match op {
             CliOp::MailStateGet(_) | CliOp::ActorStateGet(..) | CliOp::MailStateArray(..) => {
                 put!(self, "i32.const {cell} i64.load");
             }
             CliOp::MailStateSet(_) | CliOp::ActorStateSet(..) | CliOp::ActorScalarStateSet(_) | CliOp::MailStateAssign(_) => {
-                put!(self, "i32.const {cell}");
+                put!(self, "i32.const {}", if self.migrates { next } else { cell });
                 self.all(arguments)?;
                 put!(self, "i64.store i64.const 0");
             }
