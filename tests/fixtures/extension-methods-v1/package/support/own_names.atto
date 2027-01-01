@@ -1,0 +1,12 @@
+use namespace own_names;
+
+define struct Extra as
+    int n;
+end
+
+define pub struct Keeper as
+    int Plain;
+end
+
+fnc own(Extra e): int { return e.n; }
+pub fnc from_own(): int { return own(Extra{n: 20}); }
