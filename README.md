@@ -468,9 +468,7 @@ returning `int` or a different ADT cannot use it. The source is evaluated
 once, the failure path reuses its original tagged allocation, and the
 compiler does not convert `Err` or `None` into a panic. Ternary `? :`
 remains a distinct expression operator. This does not yet support
-generic ADTs, conversions, or `trap` exception capture: no throwable
-function effects are executable in this browser subset, so caller-side
-`trap checked_id(5)` still rejects instead of being simulated.
+generic ADTs or conversions.
 
 Constructors are contextual: a typed function return, local binding,
 assignment, or argument supplies the exact declared ADT type. For example,
@@ -498,7 +496,7 @@ and executed by both native and wasm32 compiler paths in CI. This work
 does not update the pinned public playground compiler or lift the
 syntax-preview labels.
 
-### `trap!` gives a `Result<T, Error>`
+### `trap!` and `trap` give a `Result<T, Error>`
 
 `trap! expr` runs the operand once. A value or `Some(value)` becomes
 `Ok(value)`, `None` becomes `Err` with the message "value is None", and a
@@ -507,40 +505,19 @@ thrown `Error` becomes `Err` with that same `Error`. An existing
 `T` is `int`, `bool`, `float`, `string` or `void`. `trap!?` and
 `trap!` of a `Result<int, string>` are refused.
 
-Plain `trap`, described next, still gives an `Option`.
+Plain `trap` means the same (atto-spec chapter 07). It gave an `Option` in
+older versions, so a program with `val Option<int> r = trap f();` needs
+`Result<int, Error>` now. New code writes `trap!`.
 
-### First executable caller-side `trap expr` and ordinary guest throws
+The compiler emits one private WebAssembly exception tag for ordinary throws.
+The module neither imports nor exports it, and `trap` catches only that tag.
+Exceptions of the host, unknown tags, memory exhaustion, cancellation and fatal
+engine traps pass through. A module without throws or traps has no exception
+section. Running a guest that has one needs an engine with WebAssembly
+exception handling.
 
-The Rust/Wasm browser subset admits synchronous `trap expr` for the two
-**concrete** operand profiles `int` and `Result<int,string>`. The result
-is `Option<int>` or `Option<Result<int,string>>` respectively, without
-flattening `Some(Err(...))`. The operand is evaluated once, before the
-Some allocation. The only ordinary throwable currently admitted is a
-source-level `throw Error(message)` statement in a **top-level free
-function**, where `message: string` can be computed dynamically.
-A raw `throw "text"`, forged `Error` constructor, or non-string Error
-payload fails static checking.
-
-The compiler emits one **private WebAssembly exception tag** whose sole
-payload is the guest Error's i64 string view. It neither imports nor
-exports that tag. The `trap` catch handles only that tag and materializes
-`None`; throws automatically unwind through ordinary Wasm function calls.
-Host exceptions, unknown tags, checked-arithmetic panic, heap exhaustion,
-forced cancellation, and fatal engine traps **bypass** this catch.
-
-This is deliberately **not full language exception parity**: arbitrary
-Error subclasses, first-class Error values, `try/catch`, `recover`,
-`defer` cleanup, async/resumable traps, actor/supervisor exception routing,
-`Option<void>`, `Option<Option<T>>`, and general `Option<T>` remain gated
-by explicit unsupported diagnostics. No existing guest imports/exports or
-`panic_code` meanings change; modules without throws/traps emit no EH
-section. The generated guest needs an engine with WebAssembly exception
-handling enabled.
-
-The checked-in `tests/fixtures/pass/107-playground-trap-expression.atto`
-compiles the actual public playground preview body under the candidate
-compiler and executes it in Wasm CI. The **public playground binary** is
-pinned separately and has not been replaced or relabeled by this change.
+`tests/fixtures/pass/107-playground-trap-expression.atto` is the `trap` example
+of the public playground. CI compiles and runs it.
 
 ## Where the syntax comes from
 

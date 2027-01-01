@@ -1,0 +1,12 @@
+// expect-exit: 0
+// expect-stdout: before
+// Overflow is an ordinary error, so trap gives Err (atto-spec decisions/2026-12-22-arithmetic.md).
+pub fnc main(): int {
+  stdio.println("before");
+  val x: int = 9223372036854775807;
+  val Result<int, Error> maybe_value = trap (x + 1);
+  match maybe_value over
+    on Ok(v) -> { return v; }
+    on Err(problem) -> { return 0; }
+  end
+}

@@ -1,0 +1,8 @@
+{
+  "name": "atto-browser-optimizer",
+  "description": "Pins the wasm-opt that optimizes the browser compiler. Keep the version equal to the one the Play site builds with.",
+  "private": true,
+  "dependencies": {
+    "binaryen": "134.0.0"
+  }
+}

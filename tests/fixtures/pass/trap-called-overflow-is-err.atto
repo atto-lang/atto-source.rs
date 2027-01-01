@@ -1,0 +1,13 @@
+// expect-exit: 0
+// Overflow in a called function is an ordinary error too, so trap gives Err.
+fnc overflow(): int {
+  return 9223372036854775807 + 1;
+}
+
+pub fnc main(): int {
+  val Result<int, Error> result = trap overflow();
+  match result over
+    on Ok(value) -> { return value; }
+    on Err(problem) -> { return 0; }
+  end
+}

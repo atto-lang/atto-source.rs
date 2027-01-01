@@ -9274,7 +9274,7 @@ impl Parser {
             Tok::Ident(s) if s == "trap!" => {
                 self.advance();
                 let inner = self.parse_unary()?;
-                return Ok(Expr { kind: ExprKind::Trap(TrapKind::Result, Box::new(inner)), pos });
+                return Ok(Expr { kind: ExprKind::Trap(Box::new(inner)), pos });
             }
             Tok::Ident(s) if s == "trap" => {
                 self.advance();
@@ -9287,7 +9287,7 @@ impl Parser {
                         "trap!? is not supported by the browser compiler yet; trap! turns a missing value into Err"));
                 }
                 let inner = self.parse_unary()?;
-                return Ok(Expr { kind: ExprKind::Trap(TrapKind::LegacyOption, Box::new(inner)), pos });
+                return Ok(Expr { kind: ExprKind::Trap(Box::new(inner)), pos });
             }
             _ => return self.parse_postfix(),
         };
@@ -10582,29 +10582,16 @@ fn describe(t: &Tok) -> String {
 }
 
 #[cfg(test)]
-mod canonical_trap_bang_result_tests {
+mod trap_tests {
     use super::*;
     use crate::lexer::lex;
 
     #[test]
-    fn canonical_trap_bang_is_a_result_and_never_the_legacy_option() {
-        for source in [
-            "trap! 7",
-            "trap! Some(7)",
-            "trap! parse_id(\"42\")",
-        ] {
-            let tokens = lex(source).expect("canonical lexer must admit trap! spelling");
-            let mut parser = Parser::new(tokens);
-            let expression = parser.parse_unary().expect("trap! takes one operand");
-            assert!(matches!(expression.kind, ExprKind::Trap(TrapKind::Result, _)), "{source}");
+    fn both_trap_spellings_take_one_operand() {
+        for source in ["trap! 7", "trap 7", "trap! Some(7)", "trap Some(7)", "trap! parse_id(\"42\")", "trap parse_id(\"42\")"] {
+            let expression = Parser::new(lex(source).unwrap()).parse_unary().expect(source);
+            assert!(matches!(expression.kind, ExprKind::Trap(_)), "{source}");
         }
-    }
-
-    #[test]
-    fn bare_trap_retains_separate_legacy_option_lowering() {
-        let tokens = lex("trap 7").expect("legacy lexical spelling");
-        let expression = Parser::new(tokens).parse_unary().expect("legacy unary trap");
-        assert!(matches!(expression.kind, ExprKind::Trap(TrapKind::LegacyOption, _)));
     }
 }
 

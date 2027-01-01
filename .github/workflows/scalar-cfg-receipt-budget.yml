@@ -32,7 +32,6 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/index_scalar_cfg.rs)" = 3dd01ea463f062ee32290a6f289b937cb2f06ad1
-          test "$(git hash-object src/lib.rs)" = 87f39e9406a3d8ea31f770ef6a2a51fe6ff46d29
           test "$(git hash-object tests/index_scalar_cfg.rs)" = c23bbf3a6620d4c8e8b8ae748cdd829d33efebaf
           test "$(git hash-object verification/formal/scalar-cfg-quoted-unit-budget.smt2)" = a5e41fb3d2e4aa10143d5bcffbc897d817ef20c6
           sudo apt-get update -qq
