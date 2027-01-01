@@ -370,7 +370,7 @@ define pub struct Point as
 end
 define class Hidden as end
 pub fnc corner(): Point { return Point{x: 3, y: 4}; }`];
-  const area = ['tools/area.atto', 'define pub module area as pub fnc of(int a, int b): int { return a * b; } end'];
+  const area = ['tools/area.atto', 'define pub module area as pub fnc size(int a, int b): int { return a * b; } end'];
   const main = ['main.atto', `import class Counter, type Point, fnc corner from "./shapes.atto";
 import module area from "./tools/area.atto";
 define enum Mode as Up Down end
@@ -379,7 +379,7 @@ pub fnc main(): int {
   val Point p = corner();
   val own = Point{x: 2, y: 1};
   val mode = Mode.Up;
-  return counter.add(area.of(p.x, p.y)) + (mode eq Mode.Up ? 10 : 0) + own.x - own.y - 1;
+  return counter.add(area.size(p.x, p.y)) + (mode eq Mode.Up ? 10 : 0) + own.x - own.y - 1;
 }`];
   const bytes = await runProject([main, shapes, area], 42n);
   assert.deepEqual(transitive([area, shapes, main], 2), bytes);
