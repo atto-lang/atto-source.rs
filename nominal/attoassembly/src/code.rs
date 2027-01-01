@@ -20,6 +20,7 @@ impl Type {
 
 pub const XOR: u8 = 0x07;
 pub const AND: u8 = 0x05;
+pub const OR: u8 = 0x06;
 pub const MUL: u8 = 0x04;
 pub const EQ: u8 = 0x11;
 pub const NE: u8 = 0x12;
@@ -208,6 +209,7 @@ pub fn listing(module: &[u8]) -> String {
                 0x61..=0x71 => format!("i64.{}", NAMES64[op as usize - 0x61]),
                 MUL => "i32.mul".into(),
                 AND => "i32.and".into(),
+                OR => "i32.or".into(),
                 XOR => "i32.xor".into(),
                 EQ => "i32.eq".into(),
                 NE => "i32.ne".into(),

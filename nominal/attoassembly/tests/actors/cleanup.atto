@@ -1,0 +1,27 @@
+// Cleanups run on every way out of a turn that replies. A turn that fails leaves nothing of them.
+define class N implements UnaryRequest<Seen> as
+  pub val int n;
+end
+define class Seen as
+  pub val int seen;
+end
+define serial actor Closing receives N sends Seen as
+  state { let int closed = 0; }
+  // Replies with the cleanups of the turns before, and counts its own after that: 1 for the turn, 10 for each round.
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    val int n = mail.value.n;
+    defer self.handle_state(critical-write |s| -> { s.closed += 1; });
+    for (let int i = 0; i < 4; i++) {
+      try {
+        if i == n { mail.respond_with(new Seen(self.handle_state(critical-read |s| -> s.closed))); return; }
+        if n == 9 { throw! new Error("nine"); }
+        if n == 8 { break; }
+      } finally {
+        self.handle_state(critical-write |s| -> { s.closed += 10; });
+      }
+    }
+    mail.respond_with(new Seen(0 - self.handle_state(critical-read |s| -> s.closed)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }

@@ -1,0 +1,7 @@
+// expect-exit: 32
+// A library name has dots, with or without quotes (atto-spec language/static-imports-v2.md).
+import module num from "core.num";
+import module cmp from core.cmp;
+pub fnc main(): int {
+  return num.max(1, 2) + cmp.max3(10, 20, 30);
+}

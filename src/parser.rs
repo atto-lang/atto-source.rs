@@ -5990,7 +5990,7 @@ impl Parser {
             return Ok(self.finish_binding(kind, name, None, init, pos, explicit_mut));
         }
         let directional = incoming.is_some() || self.double_angle(&Tok::Lt);
-        let transfer = !directional && kind == BindKind::Let && !explicit_mut && self.eat(&Tok::LeftArrow);
+        let transfer = !directional && kind == BindKind::Let && self.eat(&Tok::LeftArrow);
         let mut init = if let Some(value) = incoming {
             value
         } else if directional {
