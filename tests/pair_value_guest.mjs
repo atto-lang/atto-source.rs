@@ -19,6 +19,8 @@ const cases = [
   ['factory', main('const x = Pair.of("x", 5); const Pair<int> p = x; return p.key == "x" ? p.value : 99;'), 5n],
   ['other key', main('const x = y := 5; return x.key == "y" ? x.value : 99;'), 5n],
   ['string key', main('const x = "not a name" := 5; return x.key == "not a name" ? x.value : 99;'), 5n],
+  // The older names of the two fields still read them.
+  ['older names', main('const x = y := 5; return x.first == "y" ? x.second : 99;'), 5n],
   // The key is the name as written, even when a variable has that name.
   ['key is no read', main('val y = 7; val x = y := 5; return x.key == "y" ? x.value + y : 99;'), 12n],
   ['typed alias', main('const Pair<string, int> p = a := 5; return p.value;'), 5n],
