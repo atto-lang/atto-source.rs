@@ -1,0 +1,35 @@
+// `Poll.Pending with <T=int>`, and arrays, Option and Result of objects.
+// Each case answers with a number; the exit status is the first wrong case.
+define enum Poll<T> { Ready { value: T }, Pending }
+define enum Either<L, R> { Left { value: L }, Right { value: R } }
+define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }
+define class Box as pub let int value; pub constructor(int value) { self.value = value; } end
+fnc or_else<T>(Poll<T> poll, T other): T { return match poll over on Ready { value } -> value, on Pending -> other end; }
+fnc identity<T>(T value): T { return value; }
+fnc total(Tree<int> t): int { return match t over on Leaf -> 0, on Node { left, value, right } -> total(left) + value + total(right) end; }
+fnc two(Poll<int> a, int b): int { return or_else(a, b); }
+fnc case_1(): int { val p = Poll.Pending with <T=int>; return or_else(p, 3); }
+fnc case_2(): int { val f = Either.Left { value: 7 } with <R=String>; return match f over on Left { value } -> value, on Right { value } -> value.length end; }
+fnc case_3(): int { return or_else(Poll.Ready { value: 4 } with <int>, 9); }
+fnc case_4(): int { val a = Poll<int>.Pending; return a eq Poll.Pending with <T=int> ? 1 : 0; }
+fnc case_5(): int { return two(Poll.Pending with <T=int>, 5); }
+fnc case_6(): int { val e = Either.Right { value: 6 } with <L=Array<int>, R=int>; return match e over on Left { value } -> value.size, on Right { value } -> value end; }
+fnc case_7(): int { let Poll<T=int> p = Poll<T=int>.Ready { value: 1 }; return or_else(p, 2); }
+fnc case_9(): int { val Array<Tree<int>> a = [Tree.Leaf, Tree<int>.Node { left: Tree.Leaf, value: 12, right: Tree.Leaf }]; return total(a[0]) + total(a[1]); }
+fnc case_10(): int { let Option<Box> o = Some(new Box(3)); val int a = match o over on Some(b) -> b.value, on None -> 0 end; val b = match take! o over on Some(b) -> take! b, on None -> new Box(0) end; return a + b.value - 3; }
+fnc case_11(): int { let Result<Box, int> r = Ok(new Box(4)); return match r over on Ok(b) -> b.value, on Err(e) -> e end; }
+fnc case_12(): int { val Tree<int> t = Tree.Node { left: Tree.Leaf, value: 4, right: Tree.Leaf }; let int n = 0; while n < 2 do match t over on Node { value } -> { set n <- n + 1; } on Leaf -> { } end done return total(t) + n + total(Tree.Node { left: Tree.Leaf, value: 4, right: Tree.Leaf }); }
+pub fnc main(): int {
+  if case_1() != 3 do return 1; fi
+  if case_2() != 7 do return 2; fi
+  if case_3() != 4 do return 3; fi
+  if case_4() != 1 do return 4; fi
+  if case_5() != 5 do return 5; fi
+  if case_6() != 6 do return 6; fi
+  if case_7() != 1 do return 7; fi
+  if case_9() != 12 do return 9; fi
+  if case_10() != 3 do return 10; fi
+  if case_11() != 4 do return 11; fi
+  if case_12() != 10 do return 12; fi
+  return 0;
+}

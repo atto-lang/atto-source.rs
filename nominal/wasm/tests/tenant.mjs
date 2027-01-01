@@ -108,8 +108,11 @@ class Tenant {
       const [what, ...rest] = line.split('\t');
       const kind = this.kinds.at(-1);
       if (what === 'state_bytes') this.stateBytes = Number(rest[0]);
-      else if (what === 'actor') this.kinds.push({ name: rest[0], messages: [], replies: [], export: `atto_turn_${this.kinds.length}` });
+      else if (what === 'actor') this.kinds.push({ name: rest[0], messages: [], replies: [], fields: [], blocks: [], export: `atto_turn_${this.kinds.length}` });
       else if (what === 'state') { ok(!kind.init && !kind.messages.length); kind.state = rest[0]; }
+      else if (what === 'field') kind.fields.push({ text: rest[0], forms: rest[1], literal: rest[2] === '1' });
+      else if (what === 'upgrade' || what === 'downgrade') kind.blocks.push({ back: what === 'downgrade', others: [] });
+      else if (what === 'other') kind.blocks.at(-1).others.push({ text: rest[0], cells: Number(rest[1]) });
       else if (what === 'init') kind.init = new Type(rest);
       else if (what === 'message') kind.messages.push(new Type(rest));
       else if (what === 'reply') kind.replies.push(new Type(rest));
@@ -205,7 +208,46 @@ class Tenant {
     });
   }
 }
+// How the state of an actor gets from one version of its kind to another: who does it, which way, and where each cell of
+// the other version is for that code. Null if there is no way.
+function plan(had, has) {
+  // One entry for each cell of `stored`, numbered as in `list`.
+  const cells = (stored, list) => stored.flatMap(field => {
+    const before = list.slice(0, list.findIndex(each => each.text === field.text));
+    const first = before.reduce((sum, each) => sum + (each.cells ?? each.forms.length), 0);
+    return [...field.forms].map((form, at) => [form.charCodeAt(0), first + at & 255, first + at >> 8]).flat();
+  });
+  const names = list => list.map(field => field.text).sort().join('\n');
+  const block = (kind, back, other) => kind.blocks.findIndex(each => each.back === back && names(each.others) === names(other.fields));
+  let at = block(has, false, had);
+  if (at >= 0) return { old: false, input: [at + 1, ...cells(had.fields, has.blocks[at].others)] };
+  at = block(had, true, has);
+  if (at >= 0) return { old: true, input: [at + 1, ...cells(has.fields, had.blocks[at].others)] };
+  const known = (list, field) => list.some(each => each.text === field.text);
+  if (!had.fields.every(field => known(has.fields, field)) || !has.fields.every(field => field.literal || known(had.fields, field))) return null;
+  return { old: false, input: [0, ...cells(had.fields, has.fields)] };
+}
+// The state block of the actor for `to`. Runs in an instance of its own, so a failure changes nothing.
+function migrated(from, to, kind, kept) {
+  const { old, input } = plan(from.kinds[kind], to.kinds[kind]);
+  const { code, memory, read } = (old ? from : to).instance({ kept });
+  new Uint8Array(memory.buffer).set(input, 2 * PAGE);
+  code[`atto_migrate_${kind}`](2 * PAGE, input.length);
+  return read(code.atto_state_at(), code.atto_state_length());
+}
+function upgrade(vm, next, reference) {
+  const actor = vm.actors[reference - 1];
+  actor.kept = migrated(vm, next, actor.kind, actor.kept);
+  Object.assign(vm, { module: next.module, kinds: next.kinds });
+  actor.live = vm.instance(actor);
+}
 const same_start = (prefix, bytes) => prefix.every((byte, at) => bytes[at] === byte);
+
+// A `Step` as the messages of store.atto have it: its number, and then the fields of every case.
+function step_of(vm, name, ...values) {
+  same(vm.kinds[1].messages[0].shape, ['T', 'I', 'I', 'S']);
+  return { Add: by => [0, by, ''], Label: text => [1, 0, text], Raise: (by, why) => [2, by, why] }[name](...values);
+}
 
 const folder = process.argv[2];
 const checks = {
@@ -390,6 +432,63 @@ const checks = {
     same(vm.ask(cart, 0, ['milk', 3]), [3, 1105, 'teamilk']); // the new code adds 1000 more
     same(vm.ask(cart, 0, ['jam', -1]), 'failed');
     same(vm.ask(cart, 0, ['', 0]), [4, 2105, 'teamilk']);     // and a restart is one on the new code
+  },
+
+  'a block builds the state of the next version, and one the way back'() {
+    const [vm, v1, v2] = ['store', 'store', 'store_blocks'].map(name => new Tenant(join(folder, `${name}.wasm`)));
+    const log = vm.start('Log'), store = vm.start('Store', log);
+    const said = (...step) => { vm.ask(store, 0, step_of(vm, ...step)); return vm.sent('Log').at(-1); };
+    said('Label', 'tea'), said('Raise', 7, 'why');
+    same(said('Add', 5), ['1 tea why7 open', 5]);
+    upgrade(vm, v2, store);
+    same(said('Add', 1), ['2 tea+ open new41 why7', 51]);
+    upgrade(vm, v1, store); // the old code's `downgrade to`
+    same(said('Add', -2), ['1 tea+ why7 shut', 3]);
+    upgrade(vm, v2, store);
+    same(said('Label', 'milk'), ['2 milk shut new40 why7', 30]);
+    same(vm.actors[store - 1].restarts, 0);
+  },
+
+  'fields are carried by name, and new ones start from their literals'() {
+    const [vm, v3] = ['store', 'store_more'].map(name => new Tenant(join(folder, `${name}.wasm`)));
+    const log = vm.start('Log'), store = vm.start('Store', log);
+    vm.ask(store, 0, step_of(vm, 'Label', 'ü'));
+    vm.ask(store, 0, step_of(vm, 'Raise', -1, 'x'));
+    upgrade(vm, v3, store);
+    vm.ask(store, 0, step_of(vm, 'Add', 4));
+    same(vm.sent('Log').at(-1), ['3 hé-3ü x-1 open', 4]);
+    same(plan(v3.kinds[1], new Tenant(join(folder, 'store.wasm')).kinds[1]), null); // it would lose a field
+  },
+
+  'a block that fails leaves the state as it was'() {
+    const [vm, v1, v2] = ['store', 'store', 'store_blocks'].map(name => new Tenant(join(folder, `${name}.wasm`)));
+    const log = vm.start('Log'), store = vm.start('Store', log), actor = vm.actors[store - 1];
+    vm.ask(store, 0, step_of(vm, 'Add', 13));
+    const kept = [...actor.kept];
+    throws(() => migrated(vm, v2, 1, actor.kept), WebAssembly.RuntimeError);
+    same(actor.kept, kept);
+    vm.ask(store, 0, step_of(vm, 'Add', 1));
+    same(vm.sent('Log').at(-1), ['1  low open', 14]);
+    upgrade(vm, v2, store);
+    vm.ask(store, 0, step_of(vm, 'Add', -63));
+    throws(() => migrated(vm, v1, 1, actor.kept), WebAssembly.RuntimeError);
+    vm.ask(store, 0, step_of(vm, 'Add', 3));
+    same(vm.sent('Log').at(-1), ['2 + open new42 low', 80]);
+  },
+
+  'a migration takes no wrong description of the cells'() {
+    const [vm, v2] = ['store', 'store_blocks'].map(name => new Tenant(join(folder, `${name}.wasm`)));
+    const store = vm.start('Store', vm.start('Log')), { kept } = vm.actors[store - 1];
+    const { input } = plan(vm.kinds[1], v2.kinds[1]);
+    const run = input => {
+      const { code, memory } = v2.instance({ kept });
+      new Uint8Array(memory.buffer).set(input, 2 * PAGE);
+      code.atto_migrate_1(2 * PAGE, input.length);
+    };
+    run(input);
+    const other = (at, byte) => input.map((each, index) => index === at ? byte : each);
+    for (const wrong of [[], input.slice(0, -1), input.slice(0, -3), [...input, 73, 0, 0], other(0, 3), other(0, 9), other(1, 83), other(1, 65), other(3, 255)])
+      throws(() => run(wrong), WebAssembly.RuntimeError, String(wrong));
   },
 
   'main runs once, as an actor of its own'() {

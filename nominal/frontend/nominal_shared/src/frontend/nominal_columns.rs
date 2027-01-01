@@ -1019,7 +1019,7 @@ mod tests {
 
     #[test]
     fn loops_over_an_array_look_it_up_once() {
-        let source = "fnc bump(borrow! mut Array<int> xs, int by): void {
+        let source = "fnc bump(mut Array<int> xs, int by): void {
                for (let int i = 0; i < xs.size; i++) { xs.set(i, xs[i] + by); }
                return;
              }
