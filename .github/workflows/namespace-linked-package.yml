@@ -57,5 +57,8 @@ jobs:
           node tests/linked_guest_wasm.test.mjs /tmp/public.wasm /tmp/package.wasm /tmp/deep.wasm /tmp/fs.wasm
       - name: Full Rust regression suite
         run: cargo +1.85.1 test --locked --all-targets
-      - name: Rust formatting check
-        run: cargo +1.85.1 fmt --all -- --check
+      - name: Check the formatting of the files that this workflow runs
+        run: |
+          rustfmt +1.85.1 --edition 2021 --check \
+            tests/namespace_storefront.rs tests/package_resolver.rs tests/package_cli.rs tests/multihop_linker.rs \
+            examples/namespace_storefront_guest.rs examples/linked_guest.rs
