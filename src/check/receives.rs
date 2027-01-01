@@ -340,8 +340,7 @@ impl FnCx<'_> {
             let writable = self.scopes.iter().flatten().any(|local|
                 local.slot == slot && local.permissions.can_write_referent());
             let receiver = slot == 0 && matches!(self.owner, Owner::Class { is_static: false, .. });
-            if !writable && (receiver || cfg!(feature = "local-owner-permissions")
-                && slot >= self.nparams && !self.borrowed_slots.contains(&slot)) {
+            if !writable && (receiver || slot >= self.nparams && !self.borrowed_slots.contains(&slot)) {
                 return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                     "a mutable class loan requires a writable owner"));
             }

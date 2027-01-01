@@ -7294,7 +7294,7 @@ impl<'a> FnCx<'a> {
         if mutable && self.read_only_params.contains(&owner) {
             return Err(receives::read_only_param(pos));
         }
-        if cfg!(feature = "local-owner-permissions") && mutable && owner >= self.nparams
+        if mutable && owner >= self.nparams
             && matches!(owner_ty, Type::Class(_)) && !writable
         {
             return Err(Diagnostic::new(pos, "E_IMMUTABLE",
