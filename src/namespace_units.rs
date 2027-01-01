@@ -279,6 +279,28 @@ pub(crate) fn check_names(files: &BTreeMap<String, String>, graph: &PackageGraph
     Ok(())
 }
 
+/// An extension may not target a type of its own namespace, also when the type
+/// comes from another file by an import (atto-spec extension-methods-v1, D2).
+pub(crate) fn check_extension_owners(files: &BTreeMap<String, String>, graph: &PackageGraph) -> R<()> {
+    for (path, source) in files {
+        // Every other step reports a file that cannot be read.
+        let Ok(file) = File::read(path, source, graph) else { continue };
+        if file.scope.is_none() { continue; }
+        for import in &file.header.imports {
+            let Some(target) = files.get(&import.path) else { continue };
+            if scope(&import.path, target, graph).ok() != Some(file.scope.clone()) { continue; }
+            for (at, count) in qualified(&file.tokens, &import.local) {
+                if !crate::extension_methods::is_receiver(&file.tokens, at) { continue; }
+                let name = text(&file.tokens, at + count + 1).unwrap_or_default();
+                return Err(err(file.tokens[at].pos, "E_EXTENSION_OWNED", format!(
+                    "'{name}' is declared in '{}', which is in the same namespace; declare an ordinary 'mtd ({name} self)' method",
+                    import.path)).in_file(path));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The program with one unit for the files of each namespace.
 pub(crate) struct Joined {
     pub(crate) files: BTreeMap<String, String>,
@@ -384,11 +406,11 @@ fn check_imports(path: &str, files: &BTreeMap<&str, File>) -> R<()> {
     let allowed = |target: &str, name: &str, kind: Option<Kind>, pos: Pos| -> R<()> {
         let Some(other) = files.get(target) else { return Ok(()) };
         let same = other.scope.is_some() && other.scope == file.scope;
-        let what = match kind { Some(Kind::Class) => "class", Some(Kind::Fnc) => "function", _ => "declaration" };
+        let what = match kind { Some(Kind::Class) => "class", Some(Kind::Type) => "struct", Some(Kind::Fnc) => "function", _ => "declaration" };
         let Some(decl) = other.decls.iter().find(|d| d.name == name) else {
             return Err(err(pos, "E_UNBOUND", format!("'{target}' declares no {what} '{name}'")));
         };
-        let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
+        let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Type) => decl.kind == "struct", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
         if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not a {what}"))); }
         match decl.access {
             Access::Internal => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' is internal to '{target}'"))),
@@ -416,6 +438,9 @@ fn check_imports(path: &str, files: &BTreeMap<&str, File>) -> R<()> {
         }
         for (at, count) in qualified(&file.tokens, &import.local) {
             let name = text(&file.tokens, at + count + 1).unwrap_or_default();
+            // `ints.is_even(n)`: the linker checks who may call an extension.
+            if (0..other.tokens.len()).any(|i| text(&other.tokens, i) == Some(name)
+                && crate::extension_methods::is_header_name(&other.tokens, i)) { continue; }
             allowed(&import.path, name, None, file.tokens[at].pos)?;
         }
     }

@@ -1,0 +1,6 @@
+use namespace dots;
+import type Dot from "./figures.atto";
+
+pub extension mtd (Dot self) sum(): int { return self.x + self.y; }
+pub extension mtd (mut self: Dot) move_by(int n): void { self.x = self.x + n; }
+pub extension mtd (Dot self) moved(int n): Dot { return Dot{x: self.x + n, y: self.y}; }

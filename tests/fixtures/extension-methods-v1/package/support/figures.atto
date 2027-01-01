@@ -1,0 +1,18 @@
+use namespace figures;
+
+define pub struct Dot as
+    int x;
+    int y;
+end
+
+pub define struct User as
+    string name;
+    bool active;
+    int points;
+end
+
+define struct Hidden as
+    int x;
+end
+
+pub fnc make_dot(int x): Dot { return Dot{x: x, y: 2}; }
