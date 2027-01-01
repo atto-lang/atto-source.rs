@@ -68,6 +68,16 @@ pub fnc main(): int {
 `;
 const one = '  pub final int a;';
 const two = one + '\n  pub final int b;';
+// Programs in which an unwrap() is the only thing that can throw.
+const only_unwrap = (members, call) => `define class Reader as
+  pub val int base;
+${members}
+end
+pub fnc main(): int {
+  ${call}
+}
+`;
+const set_base = '  constructor(int base) { self.base = base; }\n';
 const cases = [
   ['positive', program(two, '    self.b = y;\n    self.a = x;\n    return;', 'p.a + p.b'), null],
   ['duplicate', program(one, '    self.a = x;\n    self.a = y;', 'p.a'), /E_INIT_ONCE/],
@@ -134,6 +144,14 @@ const cases = [
   return failed * 16 + a.balance;`), null, WASM_ONLY],
   ['method-unwrap', account('return a.first(Some(42));'), null, WASM_ONLY],
   ['method-unwrap-none', account('try { return a.first(None); } catch (e) { return 42; }'), null, WASM_ONLY],
+  ['only-unwrap-in-function', 'fnc first(Option<int> n): int { return n.unwrap(); }\npub fnc main(): int { return first(Some(42)); }\n', null, WASM_ONLY],
+  ['only-unwrap-in-method', only_unwrap(set_base + '  pub first(self, Option<int> n): int { return n.unwrap() + self.base; }',
+    'let r = new Reader(2); return r.first(Some(40));'), null, WASM_ONLY],
+  ['only-unwrap-in-static-method', only_unwrap(set_base + '  pub static fnc first(Option<int> n): int { return n.unwrap(); }',
+    'return Reader.first(Some(42));'), null, WASM_ONLY],
+  ['only-unwrap-in-constructor', only_unwrap('  constructor(Option<int> n) { self.base = n.unwrap(); }',
+    'let r = new Reader(Some(42)); return r.base;'), null, WASM_ONLY],
+  ['only-unwrap-in-loop-condition', 'pub fnc main(): int {\n  val Option<int> n = Some(42);\n  let int t = 0;\n  while t < n.unwrap() do t = t + 1; done\n  return t;\n}\n', null, WASM_ONLY],
   ['throw-leaves-gap', program(one, '    if x < 0 then throw! new Error("negative"); fi', 'p.a'), /E_INIT:/],
   ['raise', program(one, '    self.a = x;\n    raise! new Error("escalate");', 'p.a'), /E_UNSUPPORTED/],
 ];
