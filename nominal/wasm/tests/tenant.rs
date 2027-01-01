@@ -103,6 +103,79 @@ fn refusal(name: &str, source: &str) -> String {
     compile(&path).expect_err("must be refused")
 }
 
+/// An actor may use an enum of plain data from its own file as state, mail and an argument of `init`. Such an
+/// enum is a value: a copy stays usable, `take!` ends a name, and a state guard gives out copies only.
+#[test]
+fn an_enum_of_the_file_is_a_value_that_one_name_can_give_away() {
+    let program = |body: &str| {
+        format!(
+            "define enum Level {{ Low, High {{ by: int, note: String, to: ActorRef<Meter> }} }}\n\
+             define enum Held {{ Empty, Full {{ it: Array<int> }} }}\n\
+             fnc look(Level l): int {{ return match l over on Level.Low -> 0, on Level.High {{ by }} -> by end; }}\n\
+             define actor Meter as\n  let Level level = Level.Low;\n  let int n = 0;\n\
+             \x20 init(Level first): void using state.write {{ self.handle_state(critical-write |s| -> {{ s.level = first; }}); }}\n\
+             \x20 receive(ActorMail<Level> mail): void using state.read, state.write {{\n    val now = mail.value;\n    {body}\n  }}\nend\n\
+             pub fnc main(): int {{ return 0; }}\n"
+        )
+    };
+    let accepted = [
+        (
+            "keep",
+            "self.handle_state(critical-write |s| -> { s.level = now; s.n = look(now); });",
+        ),
+        (
+            "read",
+            "val kept = self.handle_state(critical-read |s| -> s.level); val n = look(kept) + look(kept);",
+        ),
+        (
+            "send",
+            "do match now over on Level.High { to } -> { to.send(now); to.send(take! now); } on _ -> { } end",
+        ),
+        ("take", "val mine = take! now; val n = look(mine) + look(mine);"),
+    ];
+    for (name, body) in accepted {
+        compile_text(name, &program(body));
+    }
+    let refused = [
+        ("used", "val mine = take! now; val n = look(now);", "E_MOVED"),
+        (
+            "sent",
+            "do match now over on Level.High { to } -> { to.send(take! now); to.send(now); } on _ -> { } end",
+            "E_MOVED",
+        ),
+        (
+            "lent",
+            "val kept = self.handle_state(critical-read |s| -> borrow! s.level);",
+            "critical state arm cannot leak borrowed state",
+        ),
+        (
+            "lent_in_an_arm",
+            "val kept = self.handle_state(critical-read |s| -> s.n > 1 ? s.level : borrow! s.level);",
+            "critical state arm cannot leak borrowed state",
+        ),
+        (
+            "taken",
+            "val kept = self.handle_state(critical-write |s| -> take! s.level);",
+            "state take requires exclusive owned field",
+        ),
+    ];
+    for (name, body, expected) in refused {
+        let error = refusal(&format!("{name}.atto"), &program(body));
+        assert!(error.contains(expected), "{name}: {error}");
+    }
+    let owning = program("val n = 1;");
+    for (name, from, to) in [
+        ("state", "let int n = 0;", "let Held n = Held.Empty;"),
+        ("mail", "ActorMail<Level>", "ActorMail<Held>"),
+        (
+            "init",
+            "init(Level first): void using state.write { self.handle_state(critical-write |s| -> { s.level = first; }); }",
+            "init(Held first): void { }",
+        ),
+    ] {
+        refusal(&format!("owning_{name}.atto"), &changed(&owning, from, to));
+    }
+}
 #[test]
 fn what_a_tenant_vm_cannot_do_is_refused_by_name() {
     let actor = |body: &str, more: &str| {
