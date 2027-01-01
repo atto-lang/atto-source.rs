@@ -365,8 +365,8 @@ define pub class Counter as
   pub add(mut self, int by): int { self.count = self.count + by; return self.count; }
 end
 define pub struct Point as
-  pub int x;
-  pub int y;
+  int x;
+  int y;
 end
 define class Hidden as end
 pub fnc corner(): Point { return Point{x: 3, y: 4}; }`];
