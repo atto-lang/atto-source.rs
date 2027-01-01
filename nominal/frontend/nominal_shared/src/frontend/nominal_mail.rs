@@ -170,10 +170,13 @@ impl Parser {
         params: Vec<Parameter>,
     ) -> Result<OutsideMethod, String> {
         let targets = self.targets.len();
+        let entry = self.cover_outside(&owner, &name, params.len());
         if !self.eat(":") {
             self.need("->")?;
         }
         let result = self.ty(0)?;
+        self.cover_signature(Some(&receiver), &params, Some(&result));
+        self.cover_type(None);
         // Without a clause the receiver decides: `mut self` may write.
         let effects = if self.peek() == "using" {
             Some(self.actor_effects()?)
@@ -184,8 +187,10 @@ impl Parser {
             return Err(error("E_STATE: `using state.write` requires `mut self`"));
         }
         self.need("{")?;
-        let body = self.statements(&["}"], 0)?;
+        let mut body = self.statements(&["}"], 0)?;
         self.need("}")?;
+        self.cover_end();
+        body.splice(0..0, entry);
         if !(type_parameters.is_empty() && own_parameters.is_empty()) {
             self.no_targets_since(targets)?;
         }
@@ -873,18 +878,21 @@ impl Checker<'_> {
         vec![Instruction::If(restarted, vec![], code)]
     }
     /// `mail.value` and `mail.sequence`; the token itself is not a value.
+    /// A receive owns its message, so `take! mail.value` moves it out.
     pub(super) fn mail_member(
         &mut self,
-        scope: &Scope,
+        scope: &mut Scope,
         receiver: &Expr,
         name: &str,
+        take: bool,
     ) -> Result<Option<TypedValue>, String> {
         let Expr::Name(local) = receiver else {
             return Ok(None);
         };
-        if scope.get(local).is_none_or(|b| b.ty != Ty::MailToken) {
+        let Some(binding) = scope.get(local).filter(|b| b.ty == Ty::MailToken) else {
             return Ok(None);
-        }
+        };
+        let moved = binding.moved_fields.contains(&0);
         let mail = self.mail_actor().expect("mail token outside its actor");
         match name {
             "value" => {
@@ -892,6 +900,26 @@ impl Checker<'_> {
                     [message] => *message,
                     members => self.union_type(members),
                 };
+                if moved {
+                    return Err(error("use after move: mail.value was taken"));
+                }
+                if take {
+                    if !ty.owner() || matches!(ty, Ty::Union(_)) {
+                        return Err(error("take! mail.value requires one message class"));
+                    }
+                    if self.capture_limit.is_some() {
+                        return Err(error("a task cannot take the mail of its receive"));
+                    }
+                    if self.temporary_loans.contains(&0) || scope.values().any(|b| b.borrows(0)) {
+                        return Err(error(
+                            "E_BORROW: take requires an owner without any active loans",
+                        ));
+                    }
+                    let binding = scope.get_mut(local).expect("checked mail");
+                    binding.moved_fields.insert(0);
+                    self.record_exceptional_ownership(scope);
+                    return Ok(Some(TypedValue::owned(ty, Value::Local(0))));
+                }
                 let mut value = TypedValue::borrowed(ty, Value::Local(0));
                 if ty.owner() {
                     self.temporary_loans.insert(0);
@@ -1030,8 +1058,24 @@ impl Checker<'_> {
         let mut chain = vec![Instruction::Panic(Value::Text("invalid match tag".into()))];
         let mut all_return = true;
         let mut continuing: Option<Scope> = None;
-        let mut moved = scope.clone();
+        let mut ends = Vec::new();
+        let (mut left, mut audit_ends) = (arms.len(), Vec::new());
+        if let Some(audit) = &mut self.audit {
+            audit.statement_end();
+        }
         for (condition, bindings, body) in arms.into_iter().rev() {
+            left -= 1;
+            // One of the arms runs, so the last one needs no branch of its own.
+            let other = self.audit.as_mut().filter(|_| left > 0).map(|audit| {
+                let (arm, other) = audit.split();
+                audit.enter(arm);
+                other
+            });
+            if let Some(audit) = &mut self.audit
+                && bindings.iter().any(|(ty, _, _)| ty.owner())
+            {
+                audit.unsupported("match on an owned part outside bounded ownership observation");
+            }
             let mut arm_scope = scope.clone();
             let mut selected = Vec::new();
             let payload = self.locals;
@@ -1059,13 +1103,19 @@ impl Checker<'_> {
                 selected.push(Instruction::Let(index, value));
             }
             let taken = self.state_taken.clone();
-            let (body, returned) = self.statements(&mut arm_scope, body)?;
+            let (body, returned) = self.arm(&mut arm_scope, body)?;
             if !returned && self.state_taken != taken {
                 return Err(error(
                     "critical state take must agree on every continuing branch",
                 ));
             }
             self.state_taken = taken;
+            if let Some(audit) = &mut self.audit {
+                audit_ends.push(audit.leave_branch(&arm_scope, scope));
+                if let Some(other) = other {
+                    audit.enter(other);
+                }
+            }
             selected.extend(body);
             all_return &= returned;
             if !returned {
@@ -1073,12 +1123,15 @@ impl Checker<'_> {
                 if let Some(previous) = &continuing {
                     self.check_request_join(scope, previous, &arm_scope)?;
                 }
-                Self::merge_moves(&mut moved, &arm_scope);
+                ends.push(arm_scope.clone());
                 continuing = Some(arm_scope);
             }
             chain = vec![Instruction::If(condition, selected, chain)];
         }
-        Self::merge_moves(scope, &moved);
+        if let Some(audit) = &mut self.audit {
+            audit.join_all(&audit_ends);
+        }
+        Self::join_arms(scope, ends.into_iter());
         code.extend(chain);
         Ok((code, all_return))
     }

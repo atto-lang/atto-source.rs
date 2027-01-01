@@ -20,13 +20,17 @@ node nominal/run.mjs program.wasm
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `87288a8c206f0eb67b7db3bf67ed76d3ec749c14`. Fix the checker there, not here.
+come from atto-source.llvm at `daa364c893997e7d77a26b0a58df242d4b1bffba`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
 diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shared
 cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
 ```
+
+`diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
+copy is one folder deeper. That library is smaller here than in atto-source.llvm, so importing one of the
+files it lacks is refused here.
 
 ## Actors for a tenant VM
 
@@ -69,13 +73,16 @@ cargo run --manifest-path nominal/attoassembly/Cargo.toml -- actors.atto -o fold
 lists them. Use `--text` instead of `-o folder` to read the code. An AttoAssembly backend compiles the modules to native code for a
 tenant VM. This is experimental: no Atto host accepts AttoAssembly from strangers yet.
 
-- It takes actors with `int` and `bool` messages, replies and state, or classes with one such field. They may use functions, loops and
-  conditions, and start, message and stop general actors.
-- A message is eight little-endian bytes for an `int` and four for a `bool`, without the frame the WebAssembly modules use.
+- It takes actors with `int`, `bool` and plain enum messages, replies and state, or classes with one such
+  field. They may use functions, loops, conditions, errors and cleanups, and start, message and stop general actors.
+- `catch` takes what is thrown and every fault of arithmetic, here or in a function that is called. The handler cannot look at
+  the error yet, and an error that something may catch has to be made of constants.
+- A message is eight little-endian bytes for an `int` or an enum and four for a `bool`, without the frame
+  the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
-- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, enums, `double`, other objects,
-  `try`, `finally`, `defer`, `init`, `on_start`, `tear_down`, `await`, references in messages, and recursion, unless a function returns
-  the call of itself. `main` is not compiled.
+- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, enums with fields, `double`,
+  other objects, `trap!`, `init`, `on_start`, `tear_down`, `await`, references in messages, and recursion, unless a function returns
+  the call of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 16 values at a time in one function, 16 functions, and 4,096 steps with all calls expanded. A program that
   needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
 

@@ -1,4 +1,6 @@
 fnc div(int a, int b): int { return Integer.div_trunc(a, b); }
+fnc rest(int a, int b): int { return Integer.rem(a, b); }
+fnc modulus(int a, int b): int { return Integer.mod(a, b); }
 fnc message((fnc() => int) f): string { try { return "ok " + to_string(f()); } catch (e) { return e.message + " " + to_string(e.code); } }
 pub fnc main(): int {
   val int big = 9223372036854775807; val int low = -big - 1;
@@ -12,5 +14,10 @@ pub fnc main(): int {
   stdio.println(message(|| -> -low));
   stdio.println(message(|| -> 1 <<< far));
   stdio.println(message(|| -> 1 <<< 62));
+  stdio.println(message(|| -> rest(7, 4)));
+  stdio.println(message(|| -> rest(7, zero)));
+  stdio.println(message(|| -> Integer.rem(low, zero - 1)));
+  stdio.println(message(|| -> modulus(-7, 4)));
+  stdio.println(message(|| -> modulus(-7, zero)));
   return 3;
 }

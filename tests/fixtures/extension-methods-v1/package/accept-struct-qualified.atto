@@ -1,0 +1,9 @@
+// expect-exit: 10
+import type Dot from "./support/figures.atto";
+import namespace dots from "./support/dots.atto";
+
+pub fnc main(): int {
+    let mut p = Dot{x: 5, y: 2};
+    dots.move_by(borrow! p, 3);
+    return dots.sum(p);
+}

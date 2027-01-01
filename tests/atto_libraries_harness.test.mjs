@@ -1,12 +1,17 @@
 // Host-only harness controls. These never certify an Atto compiler or guest.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 
-const names = ["core_num","core_cmp","core_option_result","core_mem","alloc_arena","std_io","std_path_posix","std_path_windows","aliases","neg_unknown_core","neg_unknown_std","neg_traversal","neg_nested","neg_private","neg_dotted_selector","neg_ores_selector"];
+// The required cases, read from the runner. The one that the first test leaves out comes last.
+const runner = readFileSync(new URL('./atto_libraries.mjs', import.meta.url), 'utf8');
+const required = [...runner.matchAll(/"(\w+)\.atto"/g)].map(found => found[1]);
+const names = [...required.filter(name => name !== 'neg_ores_selector'), 'neg_ores_selector'];
+const rejected = names.filter(name => name.startsWith('neg_')).length;
+const passed = count => new RegExp(`\\b${count}/${names.length} passed`);
 test('missing baseline corpus cannot be reported as a pass', () => {
   const root = mkdtempSync(join(tmpdir(), 'atto-library-runner-test-'));
   try {
@@ -27,7 +32,7 @@ test('missing baseline corpus cannot be reported as a pass', () => {
     assert.equal(absent.status, 1);
     assert.match(absent.stdout, /unexpected fixture polarity/);
     assert.match(absent.stdout, /compiler process did not complete normally/);
-    assert.match(absent.stdout, /0\/16 passed/);
+    assert.match(absent.stdout, passed(0));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -47,7 +52,7 @@ test('signal-style exits from compiler wrappers are not successful rejections', 
       writeFileSync(compiler,'#!/bin/sh\nprintf "type error\\n" >&2\nexit '+status+'\n',{mode:0o700});
       const result=spawnSync(process.execPath,[script,compiler],{encoding:'utf8',timeout:10000});
       assert.equal(result.status,1);
-      assert.match(result.stdout,status===1?/7\/16 passed/:/0\/16 passed/);
+      assert.match(result.stdout,passed(status===1?rejected:0));
       if(status!==1) assert.match(result.stdout,/abnormal compiler exit/);
     }
   } finally {rmSync(root,{recursive:true,force:true});}

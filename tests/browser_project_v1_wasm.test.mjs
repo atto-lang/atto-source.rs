@@ -60,7 +60,7 @@ test('editable package manifest selects the source provider and retires invalid 
   assert.equal(api.project_error_file_v1(), 2);
 });
 
-test('entry-owned records link in packages and stay private to the entry', async () => {
+test('entry-owned records link in packages, and `internal` keeps them to the entry', async () => {
   const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
   const header = Buffer.alloc(6);
   header.write('ATM1');
@@ -85,9 +85,10 @@ test('entry-owned records link in packages and stay private to the entry', async
   assert.deepEqual(packageBuild([...records].reverse(), 1), expected);
   const capture = "import fnc amount from './provider.atto'; " + record +
     ' pub fnc main(): int { return 42; }';
-  assert.equal(packageBuild([
-    ['main.atto', capture], ['provider.atto', 'pub fnc amount(Reading item): int { return item.value; }'],
-  ]), null);
+  // Files of one folder share their names (atto-spec 2026-12-31-same-namespace-access).
+  const user = ['provider.atto', 'pub fnc amount(Reading item): int { return item.value; }'];
+  await execute(packageBuild([['main.atto', capture], user]));
+  assert.equal(packageBuild([['main.atto', capture.replace('define record', 'internal define record')], user]), null);
   await execute(packageBuild(records));
 });
 
@@ -139,12 +140,15 @@ test('package entry can combine builtin and local imports without sharing its bu
   const builtin = 'import core.num.{fnc clamp as bound};';
   const body = 'pub fnc main(): int { return bound(answer(), 0, 100); }';
   const publicProvider = 'pub fnc answer(): int { return 42; }';
-  for (const root of [
-    `${builtin} ${local} ${body}`,
-    `${local} ${builtin} ${body}`,
-    `${local} import namespace num from core.num; pub fnc main(): int { return num.clamp(answer(), 0, 100); }`,
+  const shared = 'fnc answer(): int { return 42; }';
+  for (const [root, provider] of [
+    [`${builtin} ${local} ${body}`, publicProvider],
+    [`${local} ${builtin} ${body}`, publicProvider],
+    [`${local} import namespace num from core.num; pub fnc main(): int { return num.clamp(answer(), 0, 100); }`, publicProvider],
+    // A file of the same folder may import a name without `pub`.
+    [`${builtin} ${local} ${body}`, shared],
   ]) {
-    const bytes = build(root, publicProvider);
+    const bytes = build(root, provider);
     assert.ok(bytes, root);
     const {instance, module} = await WebAssembly.instantiate(bytes, {});
     assert.deepEqual(WebAssembly.Module.imports(module), []);
@@ -153,7 +157,7 @@ test('package entry can combine builtin and local imports without sharing its bu
   assert.equal(build(`${builtin} ${local} ${body}`,
     'pub fnc answer(): int { return num.clamp(42, 0, 100); }'), null);
   assert.equal(build(`${builtin} import fnc (answer as bound) from "./math.atto"; ${body}`, publicProvider), null);
-  assert.equal(build(`${builtin} ${local} ${body}`, 'fnc answer(): int { return 42; }'), null);
+  assert.equal(build(`${builtin} ${local} ${body}`, `internal ${shared}`), null);
 });
 
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{

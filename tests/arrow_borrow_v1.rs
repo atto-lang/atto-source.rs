@@ -337,6 +337,24 @@ pub fnc main(): int {
 ];
 
 const MORE: &[Case] = &[
+    ("let-mut-borrows-then-owns", Runs(47), r#"define class Parcel as
+  pub let int value = 42;
+end
+pub fnc main(): int {
+  let mut b = new Parcel(); let mut Parcel a <- b; let int n = a.value; set a <- new Parcel(); set a.value <- 5; set b.value <- 42; return n + a.value;
+}"#),
+    ("let-mut-write-through-borrow", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+pub fnc main(): int {
+  let b = new Parcel(); let mut Parcel a <- b; set a.value <- 1; return b.value;
+}"#),
+    ("let-mut-takes", Runs(1), r#"define class Parcel as
+  pub let int value = 42;
+end
+pub fnc main(): int {
+  let b = new Parcel(); let mut a <- take! b; set a.value <- 1; return a.value;
+}"#),
     ("f-str", Runs(42), r#"define class Shelf as
   pub let string label = "a";
   pub let int count = 0;
