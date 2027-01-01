@@ -1390,6 +1390,12 @@ fn preflight_file_authority(
             return Err(err(import.pos, "E_DUPLICATE", "import conflicts with a module owned by this file"));
         }
     }
+    // `let counter = …` beside a file counter.atto: a name that also stands
+    // without a dot or a call after it is a variable of this file. Linked
+    // files have internal names, so it cannot reach one of them.
+    let variable = |name: &str| (0..tokens.len()).any(|at| word(&tokens, at, name)
+        && (at == 0 || tokens[at - 1].tok != Tok::Dot)
+        && !matches!(tokens.get(at + 1).map(|t| &t.tok), Some(Tok::Dot | Tok::LParen)));
     for (i, token) in tokens.iter().enumerate() {
         let Tok::Ident(ref name) = token.tok else { continue };
         if name.starts_with(MODULE_ID) {
@@ -1432,6 +1438,7 @@ fn preflight_file_authority(
             && matches!(tokens.get(i + 2).map(|t| &t.tok), Some(Tok::Ident(_)))
             && !owned.contains(name.as_str())
             && !imported.contains(name.as_str())
+            && (entry_module_reference || !variable(name))
         {
             return Err(err(
                 token.pos,
