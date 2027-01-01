@@ -90,11 +90,13 @@ pub(super) fn is_dispatcher(name: &str) -> bool {
     name.starts_with("$call_")
 }
 
-pub(super) fn lower(input: &Program) -> R<Program> {
+pub(super) fn lower(input: &Program, starters: &super::task_desugar::Starters) -> R<Program> {
     let mut program = input.clone();
     let mut functions = BTreeMap::<String, Vec<Target>>::new();
     for f in &program.funcs {
-        let refusal = if f.is_suspending {
+        let refusal = if starters.contains(&(f.name.clone(), f.params.len())) {
+            Some("a function that starts a task")
+        } else if f.is_suspending {
             Some("a suspending function")
         } else if f.is_generator {
             Some("a generator")

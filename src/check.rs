@@ -700,6 +700,8 @@ struct Globals<'a> {
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     /// (name, arity) of top-level `susp`/`suspends` callables.
     suspending: BTreeSet<(String, usize)>,
+    /// Those of them that are ordinary callables which start a task.
+    starters: &'a task_desugar::Starters,
     overloads: OverloadTable,
     presence_families: BTreeMap<String, Vec<(u32, Vec<crate::call_presence_v2::Formal>, Type)>>,
     omission_defaults: Vec<Vec<Option<DefaultLiteral>>>,
@@ -1826,7 +1828,7 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
     // Strict complete source-shape admission, then production typed checking.
     // Unsupported forms follow the unchanged checker path.
     if let Some(inline) = inline_factory::inline_scalar_returns(p) {
-        if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None, None) {
+        if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None, None, &Default::default()) {
             if inline_factory_certificate::derive(&candidate).is_some() {
                 if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&inline,&candidate)?;}
                 return Ok(candidate);
@@ -1835,17 +1837,18 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
     }
     let specialized = static_callback::specialize(p);
     let p = specialized.as_ref().unwrap_or(p);
-    let desugared = task_desugar::desugar(p)?;
-    let valued = function_values::lower(&desugared)?;
+    let (desugared, starters) = task_desugar::desugar(p)?;
+    let valued = function_values::lower(&desugared, &starters)?;
     let lowered = direct_lambda::lower(&valued)?;
-    let checked=check_lowered(&lowered,bodies,origin,queries)?;
+    let checked=check_lowered(&lowered,bodies,origin,queries,&starters)?;
     if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&lowered,&checked)?;}
     Ok(checked)
 }
 
 fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>,
-    queries: Option<crate::bounded_set_guest::GeneratedQueries>) -> R<TProgram> {
+    queries: Option<crate::bounded_set_guest::GeneratedQueries>,
+    starters: &task_desugar::Starters) -> R<TProgram> {
     let installed = crate::scalar_array::install(p, p.scalar_arrays | scalar_arrays::literal_types(p));
     let p = &*installed;
     // Validate the bounded CFG and integer-only suspension/lifetime profile
@@ -2355,6 +2358,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         extension_imports: &p.extension_imports,
         suspending: p.funcs.iter().filter(|f| f.is_suspending)
             .map(|f| (f.name.clone(), f.params.len())).collect(),
+        starters,
     };
 
     check_extension_members(p, &g)?;
@@ -2512,7 +2516,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             body: body.0,
         };
         if f.is_suspending {
-            if !matches!(ret, Type::Int | Type::Void | Type::Bool) {
+            // task_desugar lets only task starters return a Future.
+            if !matches!(ret, Type::Int | Type::Void | Type::Bool | Type::FutureInt) {
                 return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED",
                     "susp callables currently return int, bool or void"));
             }
@@ -5834,7 +5839,11 @@ impl<'a> FnCx<'a> {
                 }
                 (Some(e), Type::Void) => return Err(type_err(e.pos, "a void fnc cannot return a value")),
                 (Some(e), t) => {
-                    let v = self.consume_expected(e, t)?;
+                    self.consuming_future = t == Type::FutureInt && matches!(e.kind, ExprKind::Var(_));
+                    let v = self.consume_expected(e, t);
+                    self.consuming_future = false;
+                    let v = v?;
+                    if let (Type::FutureInt, TExpr::Local(slot)) = (v.ty, &v.e) { self.moved.insert(*slot, Some(e.pos)); }
                     if v.ty != t {
                         if matches!(&e.kind, ExprKind::Bool(_) | ExprKind::Int(Some(_)) | ExprKind::Float(_) | ExprKind::Str(_)) {
                             self.project_return_mismatch = Some(e.pos);
@@ -8360,8 +8369,9 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'")).moved_value_access().with_checked_move_origin(self.moved.get(&slot).copied().flatten()));
                     }
                     if l.ty == Type::FutureInt && !self.consuming_future {
+                        let what = if name.starts_with("__await") { "this Future".into() } else { format!("Future '{name}'") };
                         return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
-                            "Future '{name}' is affine: its only use is 'await {name}'")));
+                            "{what} is affine: it can only be awaited or returned")));
                     }
                     if self.mutable_field_aliases.contains(&slot) {
                         let (obj, offset) = self.live_field_alias(slot, pos)?;
@@ -9637,6 +9647,10 @@ impl<'a> FnCx<'a> {
                 let receiver = Expr { kind: ExprKind::SelfRef, pos };
                 return self.method_call(&receiver, name, args, pos);
             }
+        }
+        if self.g.starters.contains(&(name.to_string(), args.len())) {
+            return Err(Diagnostic::new(pos, "E_SUSPEND", format!(
+                "'{name}' starts a task: for now it can only be called from a susp fnc, or from an ordinary top-level fnc other than main")));
         }
         if self.g.suspending.contains(&(name.to_string(), args.len())) {
             return Err(Diagnostic::new(pos, "E_SUSPEND", format!(

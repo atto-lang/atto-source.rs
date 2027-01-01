@@ -235,3 +235,30 @@ pub fnc main(): int { val a = spawn A(); return 0; }
     assert_eq!(error.code, "E_UNSUPPORTED", "{error}");
     assert!(error.message.contains("trap cannot catch"), "{error}");
 }
+
+/// Its task could outlive the message, whose memory is reclaimed.
+#[test]
+fn a_receive_cannot_call_a_function_that_starts_a_task() {
+    for (statement, code) in [
+        ("val n = await start(1);", "E_UNSUPPORTED"),
+        ("val n = await ready(); fire(n);", "E_UNSUPPORTED"),
+        ("val n = await ready(); if n > 0 { outer(n); }", "E_UNSUPPORTED"),
+        // Without an await the receive runs in one turn.
+        ("fire(1);", "E_SUSPEND"),
+    ] {
+        let source = format!(r#"
+fnc start(int n): Future<int> {{ return task {{ return n; }}; }}
+fnc fire(int n): void {{ do task {{ stdio.println(n); }}; }}
+fnc outer(int n): void {{ fire(n); }}
+susp fnc ready(): int {{ return 1; }}
+define actor A as
+  let int total = 0;
+  susp receive(ActorMail<int> mail): void {{ {statement} }}
+end
+pub susp fnc main(): int {{ val a = spawn A(); return 0; }}
+"#);
+        let error = atto_compiler::compile(&source).expect_err(statement);
+        assert_eq!(error.code, code, "{statement}: {error}");
+        assert!(error.message.contains("starts a task"), "{statement}: {error}");
+    }
+}

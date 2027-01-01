@@ -5197,12 +5197,12 @@ impl Parser {
                 self.advance();
                 self.parse_scalar_colon_switch(true)
             }
-            Some("do") if self.in_suspending && self.word_at(1) == Some("task")
+            Some("do") if self.word_at(1) == Some("task")
                 && self.word_at(2) == Some("with") && *self.peek_at(3) == Tok::LBrace
                 && *self.peek_at(4) == Tok::RBrace => {
                 // Empty options evaluate nothing and preserve existing scope policy.
                 for _ in 0..5 { self.advance(); }
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 self.eat(&Tok::Semi);
                 Ok(Stmt::Expr(Expr { kind: ExprKind::Task { body, detached: true }, pos }))
             }
@@ -5210,11 +5210,11 @@ impl Parser {
                 Err(Diagnostic::new(pos, "E_TASK_OPTIONS_UNSUPPORTED",
                     "detached task scheduling options require typed admission and runtime lowering"))
             }
-            // `do task { }` is a detached atto.task.v1 task inside a susp callable.
-            Some("do") if self.in_suspending && self.word_at(1) == Some("task") && *self.peek_at(2) == Tok::LBrace => {
+            // `do task { }` is a detached atto.task.v1 task.
+            Some("do") if self.word_at(1) == Some("task") && *self.peek_at(2) == Tok::LBrace => {
                 self.advance();
                 self.advance();
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 self.eat(&Tok::Semi);
                 Ok(Stmt::Expr(Expr { kind: ExprKind::Task { body, detached: true }, pos }))
             }
@@ -6057,6 +6057,14 @@ impl Parser {
             }
         };
         Ok(Stmt::FieldAssign { target, field, value, arrow, pos })
+    }
+
+    /// A task body may wait, also when the callable that starts it may not.
+    fn parse_task_body(&mut self) -> R<Vec<Stmt>> {
+        let outer = std::mem::replace(&mut self.in_suspending, true);
+        let body = self.parse_block();
+        self.in_suspending = outer;
+        body
     }
 
     fn parse_scalar_set(&mut self) -> R<(String, Option<BinOp>, Expr, bool, Pos)> {
@@ -9195,7 +9203,7 @@ impl Parser {
                 && *self.peek_at(2) == Tok::LBrace && *self.peek_at(3) == Tok::RBrace => {
                 // Exactly empty options: no request, no expression or new authority.
                 for _ in 0..4 { self.advance(); }
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 return Ok(Expr { kind: ExprKind::Task { body, detached: false }, pos });
             }
             Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with") => {
@@ -9204,7 +9212,7 @@ impl Parser {
             }
             Tok::Ident(s) if s == "task" && *self.peek_at(1) == Tok::LBrace => {
                 self.advance();
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 return Ok(Expr { kind: ExprKind::Task { body, detached: false }, pos });
             }
             // Ownership is a prefix unary expression, like trap. Its operand
