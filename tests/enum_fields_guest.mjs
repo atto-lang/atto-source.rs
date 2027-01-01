@@ -26,6 +26,25 @@ define enum Either<L, R> { Left { value: L }, Right { value: R } }
 define enum Reply<T, E = String> { Good { value: T }, Bad { error: E } }
 fnc got(Poll<int> p): int { return match p over on Ready { value } -> value, on Pending -> -1 end; }
 `;
+const TREE = `define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }
+fnc total(Tree<int> tree): int {
+  return match tree over on Leaf -> 0, on Node { left, value, right } -> total(left) + value + total(right) end;
+}
+fnc insert(mut Tree<int> tree, int key): Tree<int> {
+  do match take! tree over
+    on Leaf -> { return Tree.Node { left: Tree.Leaf, value: key, right: Tree.Leaf }; }
+    on Node { left, value, right } -> {
+      if key < value { return Tree.Node { left: insert(take! left, key), value: value, right: right }; }
+      return Tree.Node { left: left, value: value, right: insert(take! right, key) };
+    }
+  end
+}
+`;
+const CRATE = `define class Crate as pub let int v; pub constructor(int n) { self.v = n; } pub get(): int { return self.v; } pub grow(mut self)(): void { self.v = self.v + 1; } end
+define enum Shape { Empty, One { crate: Crate, n: int } }
+fnc peek(Shape s): int { return match s over on Empty -> 0, on One { crate, n } -> crate.get() * 10 + n end; }
+fnc open(mut Shape s): Crate { do match take! s over on One { crate } -> { return crate; } on Empty -> { return new Crate(0); } end }
+`;
 const main = body => `pub fnc main(): int { ${body} }`;
 
 const RUNS = [
@@ -86,6 +105,32 @@ const RUNS = [
   // The first value of a class field.
   [POLL + LEVEL + 'define class C as pub let Level level = Level.High { by: 3, note: "a" }; pub let Poll<int> poll = Poll.Pending; pub let int n = 5; end\n'
     + main('let c = new C(); val l = c.level; set c.poll <- Poll.Ready { value: 40 }; return c.n + got(c.poll) + (c.n - 5) * got(c.poll) + match_by(l);') + '\nfnc match_by(Level l): int { return match l over on High { by } -> by * 100, on Low -> 0 end; }', 345],
+  // An enum that contains itself: lend it, take it apart, build it again.
+  [TREE + main('val a = insert(insert(insert(Tree<int>.Leaf, 5), 3), 9); return total(a) * 100 + total(a);'), 1717],
+  [TREE + main('let Tree<int> t = Tree.Leaf; val b = Tree.Node { left: take! t, value: 4, right: Tree.Leaf }; return total(b);'), 4],
+  // Objects as fields: lent twice, then taken.
+  [CRATE + main('val s = Shape.One { crate: new Crate(4), n: 2 }; val a = peek(s) + peek(s); val c = open(take! s); return a * 10 + c.get();'), 844],
+  [CRATE + main('val c = new Crate(4); val s = Shape.One { crate: take! c, n: 2 }; do match take! s over on One { crate, n } -> { return crate.get() + n; } on Empty -> { return 0; } end'), 6],
+  [CRATE + 'fnc make(int n): Shape { val c = new Crate(n); return Shape.One { crate: c, n: n }; }\n' + main('return match make(3) over on One { crate } -> crate.get(), on Empty -> 0 end;'), 3],
+  // An arm that binds only values holds nothing.
+  [CRATE + main('let s = Shape.One { crate: new Crate(4), n: 2 }; do match s over on One { n } -> { val c = open(take! s); return c.get() * 10 + n; } on Empty -> { return 0; } end'), 42],
+  // A type argument that is an object, also when only the field says so.
+  [CRATE + POLL + main('val p = Poll.Ready { value: new Crate(8) }; return match p over on Ready { value } -> value.get(), on Pending -> 0 end;'), 8],
+  [CRATE + POLL + main('let Poll<Crate> p = Poll.Pending; return match p over on Ready { value } -> value.get(), on Pending -> 1 end;'), 1],
+  // Two enums that contain each other, and one inside another generic one.
+  ['define enum A { X, Y { b: B } }\ndefine enum B { Z { a: A, n: int } }\nfnc fa(A a): int { return match a over on X -> 1, on Y { b } -> fb(b) end; }\nfnc fb(B b): int { return match b over on Z { a, n } -> fa(a) + n end; }\n'
+    + main('return fa(A.Y { b: B.Z { a: A.Y { b: B.Z { a: A.X, n: 10 } }, n: 100 } });'), 111],
+  [POLL + 'define enum Chain { Link { next: Poll<Chain>, n: int } }\nfnc sum(Chain c): int { return match c over on Link { next, n } -> n + rest(next) end; }\nfnc rest(Poll<Chain> p): int { return match p over on Ready { value } -> sum(value), on Pending -> 0 end; }\n'
+    + main('return sum(Chain.Link { next: Poll.Ready { value: Chain.Link { next: Poll.Pending, n: 2 } }, n: 40 });'), 42],
+  // Arrays as fields.
+  ['define enum Bag { Empty, Full { items: Array<int> } }\nfnc count(Bag b): int { return match b over on Full { items } -> items.size + items[0], on Empty -> 0 end; }\n'
+    + main('val b = Bag.Full { items: [7, 8, 9] }; return count(b) * 10 + count(b);'), 110],
+  // Lent fields stay lent through a nested match; a loop lends again every time.
+  [TREE + main('val t = insert(insert(Tree<int>.Leaf, 5), 3); let int r = 0; for (let int i = 0; i < 3; i++) { do match t over on Node { left } -> { do match left over on Node { value } -> { set r <- r + value; } on Leaf -> { } end } on Leaf -> { } end } return r;'), 9],
+  // Take a tree apart, then a part of it; the other part stays usable.
+  [TREE + main('val t = insert(insert(Tree<int>.Leaf, 5), 3); do match take! t over on Node { left, right } -> { do match take! left over on Node { value } -> { return value + total(right); } on Leaf -> { } end } on Leaf -> { } end return 0;'), 3],
+  // A binding for the whole value owns it after `match take!`.
+  [CRATE + main('val s = Shape.One { crate: new Crate(1), n: 4 }; do match take! s over on Empty -> { return 0; } on other -> { return peek(other); } end'), 14],
 ];
 
 const REFUSED = [
@@ -106,7 +151,6 @@ const REFUSED = [
   ['define enum Two<T, T> { A }\n' + main('return 0;'), 'declared twice'],
   ['define enum Two<T> { A { x: U } }\n' + main('return 0;'), "unknown type 'U'"],
   ['define enum Deep<T> { Leaf, Node { next: Deep<Deep<T>> } }\n' + main('return 0;'), 'Deep'],
-  [POLL + 'define class Crate as pub let int v = 0; end\n' + main('val p = Poll<Crate>.Pending; return 0;'), 'has type Crate'],
   [LEVEL + main('val x = Level.High { by: 4 }; return 0;'), 'needs its fields: note'],
   [LEVEL + main('val x = Level.High; return 0;'), 'needs its fields: by, note'],
   [LEVEL + main('val x = Level.High { by: 4, note: "", by: 5 }; return 0;'), "'by' is given twice"],
@@ -124,14 +168,36 @@ const REFUSED = [
   [LEVEL + main('val x = Level.High { by: 1, note: "" }; return x.by;'), 'by'],
   [LEVEL + main('val x = Level.Low; return x < Level.Low ? 1 : 0;'), 'Level'],
   [LEVEL + INNER + main('return Level.Low eq Paint.Clear ? 1 : 0;'), 'same type'],
-  ['define enum T { Leaf, Node { left: T } }\n' + main('return 0;'), "enum 'T' contains itself"],
-  ['define enum A { X, Y { b: B } }\ndefine enum B { Z { a: A } }\n' + main('return 0;'), 'contains itself'],
-  ['define class Crate as pub let int v = 0; end\ndefine enum S { One { box: Crate } }\n' + main('return 0;'), "field 'box' of S.One has type Crate"],
+  ['define enum T { Node { left: T } }\n' + main('return 0;'), "no value of enum 'T' can exist"],
+  ['define enum A { Y { b: B } }\ndefine enum B { Z { a: A } }\n' + main('return 0;'), 'can exist'],
+  // Ownership (the table of atto-spec decisions/2027-01-01-enums-own-their-fields.md).
+  [CRATE + main('val b = new Crate(1); val s = Shape.One { crate: b, n: 1 }; return 0;'), 'take! b or copy! b'],
+  [CRATE + main('val b = new Crate(1); val s = Shape.One { crate: borrow! b, n: 1 }; return 0;'), 'E_'],
+  [CRATE + main('val b = new Crate(1); val s = Shape.One { crate: take! b, n: 1 }; return b.get();'), 'E_MOVED'],
+  [CRATE + main('val s = Shape.One { crate: new Crate(1), n: 1 }; do match s over on One { crate } -> { val c = take! crate; } on Empty -> { } end return 0;'), 'E_BORROW'],
+  [CRATE + main('val s = Shape.One { crate: new Crate(1), n: 1 }; do match s over on One { crate } -> { val c = open(take! s); return crate.get(); } on Empty -> { } end return 0;'), 'E_BORROW'],
+  [CRATE + main('let s = Shape.One { crate: new Crate(1), n: 1 }; do match s over on One { crate } -> { set s <- Shape.Empty; return crate.get(); } on Empty -> { } end return 0;'), 'E_'],
+  [CRATE + main('val s = Shape.One { crate: new Crate(1), n: 1 }; do match s over on One { crate } -> { crate.grow(); } on Empty -> { } end return 0;'), 'E_'],
+  [CRATE + 'fnc leak(Shape s): Crate { do match s over on One { crate } -> { return crate; } on Empty -> { return new Crate(0); } end }\n' + main('return 0;'), 'E_'],
+  [CRATE + 'fnc leak(Shape s): Shape { do match s over on One { crate } -> { return Shape.One { crate: crate, n: 1 }; } on Empty -> { return Shape.Empty; } end }\n' + main('return 0;'), 'E_'],
+  [CRATE + main('val s = Shape.One { crate: new Crate(1), n: 1 }; val c = open(take! s); return peek(s);'), 'E_MOVED'],
+  [CRATE + main('val s = Shape.One { crate: new Crate(1), n: 1 }; for (let int i = 0; i < 2; i++) { do match take! s over on One { crate } -> { } on Empty -> { } end } return 0;'), 'E_MOVED'],
+  [CRATE + 'fnc keep(mut Crate c): bool { val d = take! c; return true; }\n' + main('val s = Shape.One { crate: new Crate(1), n: 1 }; do match take! s over on One { crate } when keep(take! crate) -> { } on _ -> { } end return 0;'), 'E_'],
+  [CRATE + main('val s = Shape.One { crate: new Crate(1), n: 1 }; let Crate kept = new Crate(2); do match s over on One { crate } -> { set kept <- crate; } on Empty -> { } end val t = take! s; return kept.get();'), 'E_'],
+  [CRATE + main('val s = Shape.Empty; val t = Shape.Empty; return s eq t ? 1 : 0;'), 'E_'],
+  [CRATE + main('val s = Shape.Empty; val t = copy! s; return 0;'), 'E_'],
+  [CRATE + main('val s = Shape.Empty; val t = share! s; return 0;'), 'E_'],
+  [CRATE + main('val s = Shape.Empty; stdio.println(s); return 0;'), 'printing a Shape value'],
+  [CRATE + main('val s = new Shape(); return 0;'), 'E_'],
   ['define enum S { One { a: int, a: int } }\n' + main('return 0;'), "duplicate field 'a'"],
   ['define enum S { One, One }\n' + main('return 0;'), "duplicate variant 'One'"],
   ['define enum S { One, is_one(): bool { return true; } }\n' + main('return 0;'), 'a method in an enum is not supported'],
   ['define enum S { One(int) }\n' + main('return 0;'), 'write { name: type }'],
   [LEVEL + 'define actor A as\n receive(ActorMail<Level> mail): void { }\nend\n' + main('return 0;'), 'Level'],
+  [CRATE + main('val s = Shape.One { crate: new Crate(1), n: 1 }; do match s over on Empty -> { return 0; } on other -> { val k = take! other; return 1; } end'), 'E_BORROW'],
+  [CRATE + 'fnc grow_it(mut Crate c): void { c.grow(); }\n' + main('val s = Shape.One { crate: new Crate(1), n: 1 }; do match s over on One { crate } -> { grow_it(borrow! crate); } on Empty -> { } end return peek(s);'), 'E_BORROW'],
+  [TREE + main('val a = insert(Tree<int>.Leaf, 5); val b = Tree.Node { left: take! a, value: 1, right: take! a }; return 0;'), 'E_MOVED'],
+  [TREE + 'fnc two(Tree<int> a, mut Tree<int> b): int { val c = take! b; return total(a) + total(c); }\n' + main('val t = insert(Tree<int>.Leaf, 5); return two(t, take! t);'), 'E_BORROW'],
   ['define enum S { One { a: Nope } }\n' + main('return 0;'), "unknown type 'Nope'"],
 ];
 

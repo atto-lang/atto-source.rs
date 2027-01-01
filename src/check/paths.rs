@@ -40,7 +40,7 @@ impl Loans {
 
     /// The borrower may also refer to what `loan` lends. False if one borrower
     /// cannot have both loans.
-    fn add(&mut self, borrower: u32, loan: ScopedLoan) -> bool {
+    pub(super) fn add(&mut self, borrower: u32, loan: ScopedLoan) -> bool {
         match self.held.get(&borrower) {
             None => { self.held.insert(borrower, loan); }
             Some(have) if *have == loan => {}
@@ -50,7 +50,7 @@ impl Loans {
         true
     }
 
-    fn of(&self, borrower: u32) -> impl Iterator<Item = ScopedLoan> + '_ {
+    pub(super) fn of(&self, borrower: u32) -> impl Iterator<Item = ScopedLoan> + '_ {
         self.held.get(&borrower).copied().into_iter().chain(self.also.get(&borrower).into_iter().flatten()
             .map(|&owner| ScopedLoan { owner, field: None, mutable: false }))
     }

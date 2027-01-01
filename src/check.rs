@@ -928,6 +928,8 @@ struct FnCx<'a> {
     /// The type that the next variant or ternary must have, when it is an enum
     /// with a record. `consume_as` sets it for one expression.
     expected_data: Option<Type>,
+    /// The next variant is returned, so a plain local in it is given up.
+    returned_variant: bool,
     /// Only a checked literal Boolean may prove a ternary arm unreachable.
     dead_division_arm: bool,
     declared_pure: bool,
@@ -981,7 +983,7 @@ fn type_err(pos: Pos, msg: impl Into<String>) -> Diagnostic {
 impl Globals<'_> {
     fn tn(&self, t: Type) -> String {
         match t {
-            Type::Class(i) => self.classes[i as usize].name.clone(),
+            Type::Class(i) => data_enums::shown(&self.classes[i as usize].name).to_owned(),
             Type::Enum(i) => self.enums[i as usize].name.clone(),
             Type::Data(i) => self.data.get(i).name.clone(),
             Type::EnumOf(i) => self.data.uses[i as usize].name.clone(),
@@ -1515,10 +1517,9 @@ pub(crate) fn resolve_machine_event_class(p: &Program, event: &str, pos: Pos) ->
     let classes: Vec<String> = p.classes.iter().map(|c| c.name.clone()).collect();
     let actors: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
     let names = [(event.to_owned(), pos)];
-    match resolve(Type::Named(0), &names, &classes, &EnumTable::new(&p.enums, &p.enum_types), &actors)? {
+    match resolve(Type::Named(0), &names, &classes, &EnumTable::new(p), &actors)? {
         Type::Class(id) => {
-            let class = &p.classes[id as usize];
-            if !class.machine_event_eligible() {
+            if !p.classes.get(id as usize).is_some_and(ClassDecl::machine_event_eligible) {
                 return Err(Diagnostic::new(pos, "E_MACHINE_EVENT_TYPE", "restricted event requires an empty ordinary class"));
             }
             Ok(id)
@@ -1896,7 +1897,13 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     starters: &task_desugar::Starters) -> R<TProgram> {
     let installed = crate::scalar_array::install(p, p.scalar_arrays | scalar_arrays::literal_types(p));
     let installed = crate::pair_value::install(installed, p.pairs);
-    let p = &*installed;
+    EnumTable::with_classes(&installed, |p, enums| check_installed(p, enums, bodies, origin, queries, starters))
+}
+
+fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_origin::Bodies,
+    origin: &mut Option<(String, Pos, bool)>,
+    queries: Option<crate::bounded_set_guest::GeneratedQueries>,
+    starters: &task_desugar::Starters) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -2010,9 +2017,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     validate_nominal_declarations(p)?;
     let class_names: Vec<String> = p.classes.iter().map(|c| c.name.clone()).collect();
     let actor_names: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
-    let enums = EnumTable::new(&p.enums, &p.enum_types);
-    let res = |t: Type| resolve(t, tn, &class_names, &enums, &actor_names);
-    enums.check_declarations(&TypeScope { type_names: tn, classes: &class_names, enums: &enums, actors: &actor_names })?;
+    let res = |t: Type| resolve(t, tn, &class_names, enums, &actor_names);
 
     crate::extension_methods::check_declarations(&p.funcs)?;
 
@@ -2129,7 +2134,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     // inject aliases or mutate this leaf. The source declaration, including
     // private fields, supplies the entire closed-world witness.
     let immutable_copy_leaves: Vec<bool> = p.classes.iter().map(|c| {
-        !c.state_container && !c.name.starts_with("__atto_tuple_private_") &&
+        !c.state_container && !c.name.starts_with("__atto_tuple_private_") && !data_enums::is_owning_class(&c.name) &&
             c.ctor.is_none() && c.methods.is_empty() && c.fields.iter().all(|f|
                 !f.referent_mutable && !f.binding.rebindable() &&
                 f.mode == FieldMode::Final && f.init.as_ref().is_some_and(const_init) &&
@@ -2181,7 +2186,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     format!(
                         "field '{owner}.{}' has type {}; {} fields may be int, bool, float{} in the browser compiler",
                         f.name,
-                        tn_plain(ty, tn, &class_names, &enums, &actor_names),
+                        tn_plain(ty, tn, &class_names, enums, &actor_names),
                         if actor { "actor" } else { "class" },
                         if actor { " or string" } else { ", string or an enum" }
                     ),
@@ -2279,7 +2284,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         // leaves only. Mutable class/actor/ADT handles require further proof,
         // and protected actor-state objects cannot bypass their sealed leases.
         // Custom copy_deep overrides need separate proof/hook chaining.
-        let flat = !c.state_container && fields.iter().all(|f| match f.ty {
+        let flat = !c.state_container && !data_enums::is_owning_class(&c.name) && fields.iter().all(|f| match f.ty {
             Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_) => true,
             Type::Class(child) => !f.referent_mutable && immutable_copy_leaves[child as usize],
             _ => false,
@@ -2341,7 +2346,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                         "E_UNSUPPORTED_TYPE",
                         format!(
                             "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool or a plain single-public-int class",
-                            tn_plain(t, tn, &class_names, &enums, &actor_names)
+                            tn_plain(t, tn, &class_names, enums, &actor_names)
                         ),
                     ));
                 }
@@ -2405,7 +2410,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         names,
         classes,
         enums: &p.enums,
-        data: &enums,
+        data: enums,
         actors,
         type_names: tn,
         extension_imports: &p.extension_imports,
@@ -3525,7 +3530,7 @@ fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &EnumTable
     match t {
         Type::Data(i) => enums.get(i).name.clone(),
         Type::EnumOf(i) => enums.uses[i as usize].name.clone(),
-        Type::Class(i) => classes[i as usize].clone(),
+        Type::Class(i) => enums.of(t).map_or_else(|| classes[i as usize].clone(), |made| made.name.clone()),
         Type::Enum(i) => enums.decls[i as usize].name.clone(),
         Type::ActorRef(i) => format!("ActorRef<{}>", actors[i as usize]),
         Type::Named(i) | Type::NamedRef(i) | Type::Callable(i) => tn[i as usize].0.clone(),
@@ -4665,6 +4670,7 @@ impl<'a> FnCx<'a> {
             unwind: None,
             cleanup_depth: 0,
             expected_data: None,
+            returned_variant: false,
             dead_division_arm: false,
             declared_pure: false,
             value_region: false,
@@ -5964,7 +5970,9 @@ impl<'a> FnCx<'a> {
                 (Some(e), Type::Void) => return Err(type_err(e.pos, "a void fnc cannot return a value")),
                 (Some(e), t) => {
                     self.consuming_future = t == Type::FutureInt && matches!(e.kind, ExprKind::Var(_));
+                    self.returned_variant = matches!(e.kind, ExprKind::New(..));
                     let v = self.consume_expected(e, t);
+                    self.returned_variant = false;
                     self.consuming_future = false;
                     let v = v?;
                     if let (Type::FutureInt, TExpr::Local(slot)) = (v.ty, &v.e) { self.moved.insert(*slot, Some(e.pos)); }
@@ -6230,7 +6238,11 @@ impl<'a> FnCx<'a> {
             lowered.as_slice()
         } else { arms };
         if matches!(sty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr | Type::Data(_)) {
-            return self.match_adt(subj, arms, arm_loans, pos);
+            return self.match_adt(subj, None, arms, arm_loans, pos);
+        }
+        if self.g.data.of(sty).is_some() {
+            let lender = self.match_lender(subject, &subj)?;
+            return self.match_adt(subj, lender, arms, arm_loans, pos);
         }
         if !matches!(sty, Type::Int | Type::Bool | Type::Enum(_) | Type::Float | Type::Str) {
             return Err(Diagnostic::new(
@@ -6580,11 +6592,11 @@ impl<'a> FnCx<'a> {
     /// Check a concrete tagged ADT match. Only v1 profiles are admitted:
     /// Option<int> and Result<int,string>. Each variant has a unique tag;
     /// the payload read occurs only inside its matching guarded arm.
-    fn match_adt(&mut self, subj: TE, arms: &[MatchArm], arm_loans: &[(u32, String)], pos: Pos) -> R<TStmt> {
+    fn match_adt(&mut self, subj: TE, lender: Option<u32>, arms: &[MatchArm], arm_loans: &[(u32, String)], pos: Pos) -> R<TStmt> {
         let sty = subj.ty;
         let tmp = self.temp(sty, pos)?;
         let get = || TE { e: TExpr::Local(tmp), ty: sty };
-        let variants = match sty { Type::Data(e) => self.g.data.get(e).fields.len(), _ => 2 };
+        let variants = self.g.data.of(sty).map_or(2, |made| made.fields().len());
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
         // A value-returning exhaustive match is a definite function exit.
@@ -6616,7 +6628,7 @@ impl<'a> FnCx<'a> {
             let (key, payload_name, payload_ty) = match &arm.pattern {
                 Pattern::Wild => (None, None, None),
                 Pattern::Bind(n) => (None, Some(n.as_str()), Some(sty)),
-                Pattern::Variant(..) | Pattern::Fields { .. } if matches!(sty, Type::Data(_)) => {
+                Pattern::Variant(..) | Pattern::Fields { .. } if self.g.data.of(sty).is_some() => {
                     let (tag, bound) = self.variant_fields(&arm.pattern, sty, arm.pos)?;
                     fields = bound;
                     (Some(tag), None, None)
@@ -6674,15 +6686,21 @@ impl<'a> FnCx<'a> {
                     // and its variant was confirmed by the outer If. Guarded
                     // values must be available *before* the guard is called.
                     candidate_body.push(TStmt::Set(slot, value));
+                    if matches!(ty, Type::Class(_)) { self.bind_owned_field(slot, lender); }
                 }
                 for (name, ty, index) in &fields {
                     let slot = self.declare(name, *ty, false, arm.pos)?;
                     candidate_body.push(TStmt::Set(slot, TE { e: TExpr::DataField(Box::new(get()), *index), ty: *ty }));
+                    if matches!(ty, Type::Class(_)) { self.bind_owned_field(slot, lender); }
                 }
+                let before_guard = self.moved.clone();
                 let guard = match &arm.guard {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
+                if matches!(sty, Type::Class(_)) && self.moved != before_guard {
+                    return Err(Diagnostic::new(arm.pos, "E_OWNERSHIP", "'when' cannot take a value, because a later arm may need it"));
+                }
                 let at_arm = self.ownership();
                 let checked_body = self.arm_stmts(&arm.body, arm_loans)?;
                 let exits = returns(&checked_body);
@@ -7158,7 +7176,7 @@ impl<'a> FnCx<'a> {
         // No reachable nested mutable graph or external method that could
         // manufacture/retain a writable alias. Scalars, enums and immutable
         // strings can be safely read from the frozen object.
-        if class.state_container || !class.methods.is_empty()
+        if class.state_container || !class.methods.is_empty() || data_enums::is_owning_class(&class.name)
             || class.fields.iter().any(|f| !matches!(f.ty,
                 Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_)))
         {
@@ -8019,7 +8037,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Member(base, name) if matches!(&base.kind,
                 ExprKind::Member(root, _) if matches!(&root.kind, ExprKind::Var(_))) => {
                 let projected = self.member(base, name, e.pos)?;
-                if matches!(projected.ty, Type::Class(_)) {
+                if matches!(projected.ty, Type::Class(_)) && !matches!(projected.e, TExpr::DataNew { .. }) {
                     return Err(Diagnostic::new(e.pos, "E_BORROW",
                         "nested leaf reference is projection-only; owned extraction requires a lifetime witness"));
                 }
@@ -8609,7 +8627,7 @@ impl<'a> FnCx<'a> {
             }
             ExprKind::Member(base, name) => {
                 let projected = self.member(base, name, pos)?;
-                if matches!(projected.ty, Type::Class(_)) {
+                if matches!(projected.ty, Type::Class(_)) && !matches!(projected.e, TExpr::DataNew { .. }) {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "nested leaf reference is projection-only; owned extraction requires a lifetime witness"));
                 }
@@ -9044,7 +9062,7 @@ impl<'a> FnCx<'a> {
                     "nested projection requires a named root"));
             }
             let projected = self.member(root, field, base.pos)?;
-            if matches!(projected.ty, Type::Class(_)) {
+            if matches!(projected.ty, Type::Class(_)) && !matches!(projected.e, TExpr::DataNew { .. }) {
                 if let Some(tr) = self.trace.as_mut() {
                     tr.unavailable("nested immutable field projection not represented in L3");
                 }
@@ -10146,6 +10164,10 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "printing a whole array is not supported yet; print its elements in a loop"));
         }
         let class = &self.g.classes[c as usize];
+        if data_enums::is_owning_class(&class.name) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", format!(
+                "printing a {} value is not supported by the browser compiler yet", self.tn(v.ty))));
+        }
         // Internal scalar products retain real guest-heap field storage but
         // display their documented positional notation, not the compiler's
         // private synthesized class name. User code cannot spell the reserved
