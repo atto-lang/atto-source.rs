@@ -2,9 +2,9 @@ use namespace support.paint;
 define pub enum Color as Red Green Blue end
 define pub enum Mood as Calm Color end
 define enum Hidden as Only end
-define pub struct Dot as
-  pub Color color;
-  pub int size;
+define pub class Dot as
+  pub let Color color = Color.Green;
+  pub let int size = 9;
 end
 pub fnc next(Color c): Color {
   match c over
