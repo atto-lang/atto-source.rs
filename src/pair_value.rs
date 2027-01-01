@@ -57,10 +57,17 @@ pub fn separator(tokens: &[Token], i: usize) -> bool {
         && a.pos.line == b.pos.line && a.pos.col.checked_add(1) == Some(b.pos.col)
 }
 
-/// Whether the source declares its own type called `Pair`. That name then
-/// means the declaration, and only `:=` still makes a built-in pair.
+/// Whether the source gives the name `Pair` to a type, a variable or an
+/// import. The name then means that, and only `:=` still makes a built-in pair.
 pub fn shadowed(tokens: &[Token]) -> bool {
-    tokens.windows(2).any(|w| matches!((&w[0].tok, &w[1].tok), (Tok::Ident(word), Tok::Ident(name))
+    let is_pair = |t: &Token| matches!(&t.tok, Tok::Ident(name) if name == "Pair");
+    // A use of the built-in name goes on with `.`, `(` or `<`.
+    let named = (0..tokens.len().saturating_sub(1)).any(|i| is_pair(&tokens[i])
+        && matches!(tokens[i + 1].tok, Tok::Assign | Tok::Colon | Tok::Comma | Tok::RParen | Tok::RBrace)
+        // In `f(Pair := 5)` the name is only a key.
+        && (!separator(tokens, i + 1) || i > 0 && matches!(&tokens[i - 1].tok,
+            Tok::Ident(word) if matches!(word.as_str(), "const" | "val" | "let" | "mut"))));
+    named || tokens.windows(2).any(|w| matches!((&w[0].tok, &w[1].tok), (Tok::Ident(word), Tok::Ident(name))
         if name == "Pair" && matches!(word.as_str(),
             "class" | "struct" | "record" | "enum" | "actor" | "interface" | "trait" | "type" | "newtype" | "denote")))
 }

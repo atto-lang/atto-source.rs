@@ -4823,10 +4823,11 @@ impl<'a> FnCx<'a> {
         if let Some(previous) = self.scopes.last().unwrap().iter().rev().find(|l| l.name == name) {
             // A repeated ordinary scalar let gets a fresh lexical slot.
             // Keep parameters, capabilities, owned aggregates and live loans excluded.
+            // A pair is two values that never change, so it follows the scalar rule.
+            let repeatable = |ty: Type| matches!(ty, Type::Int | Type::Bool) || pairs::is_pair(self.g, ty).is_some();
             let can_shadow = allow_scalar_let_shadow && mutable && previous.permissions.can_rebind()
                 && previous.slot >= self.nparams && previous.mail.is_none()
-                && matches!(ty, Type::Int | Type::Bool)
-                && matches!(previous.ty, Type::Int | Type::Bool)
+                && repeatable(ty) && repeatable(previous.ty)
                 && !self.borrowed_slots.contains(&previous.slot)
                 && !self.loans.values().any(|loan| loan.owner == previous.slot);
             if !can_shadow {

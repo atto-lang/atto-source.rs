@@ -19,6 +19,11 @@ const cases = [
   ['factory', main('const x = Pair.of("x", 5); const Pair<int> p = x; return p.key == "x" ? p.value : 99;'), 5n],
   ['other key', main('const x = y := 5; return x.key == "y" ? x.value : 99;'), 5n],
   ['string key', main('const x = "not a name" := 5; return x.key == "not a name" ? x.value : 99;'), 5n],
+  // A second let makes a new binding, as for integers.
+  ['let again', main('let x := 5; let x := x.value + 1; let x = x.value * 2; return x;'), 12n],
+  ['let again, other value', main('let x := "ab"; let x := x.key == "x" ? 7 : 99; return x.value;'), 7n],
+  ['let over a parameter', 'fnc f(Pair<int> p): int { let p := 1; return p.value; }\n' + main('return f(a := 5);'), 1n],
+  ['key called Pair', 'fnc f(Pair<int> p): int { return p.key == "Pair" ? p.value : 99; }\n' + main('return f(Pair := 5);'), 5n],
   // The older names of the two fields still read them.
   ['older names', main('const x = y := 5; return x.first == "y" ? x.second : 99;'), 5n],
   // The key is the name as written, even when a variable has that name.
@@ -65,6 +70,8 @@ const cases = [
 
 // [name, source, diagnostic, line]
 const refused = [
+  ['variable called Pair', main('val Pair = 42; val p = Pair.of("a", 5); return 0;'), 'E_[A-Z_]+'],
+  ['const twice', main('const x := 5; const x := 6; return x.value;'), 'E_DUPLICATE'],
   ['payload is not implied', main('const x := 5; const int n = x; return n;'), 'E_TYPE'],
   ['pair is not its value', main('const x := 5; return x;'), 'E_TYPE'],
   ['pair in arithmetic', main('const x := 5; return x + 1;'), 'E_TYPE'],
