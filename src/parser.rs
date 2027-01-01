@@ -10206,12 +10206,12 @@ impl Parser {
         let mut steps = Vec::new();
         loop {
             if steps.len() > 32 || matches!(self.word_at(0),
-                Some("fi" | "else" | "elif" | "return" | "do" | "set" | "let" | "val")) {
+                Some("fi" | "else" | "elif" | "return" | "do" | "set" | "let")) {
                 return Err(Diagnostic::new(self.pos(), "E_VALUE_ARM", "expected final value in bounded arm"));
             }
-            if self.is_word("const") {
+            if matches!(self.word_at(0), Some("const" | "val")) {
                 let binding = self.parse_binding()?;
-                if !matches!(binding, Stmt::Bind { kind: BindKind::Const, .. }) {
+                if !matches!(binding, Stmt::Bind { kind: BindKind::Const | BindKind::Val, .. }) {
                     return Err(Diagnostic::new(pos, "E_IF_EFFECT", "immutable arm binding required"));
                 }
                 self.expect(Tok::Semi, "';' after arm local")?;
