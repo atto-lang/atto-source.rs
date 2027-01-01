@@ -30,6 +30,9 @@ pub enum Type {
     Class(u32),
     /// Value of `Program::enums[i]`.
     Enum(u32),
+    /// Value of `Program::enums[i]` when a variant of it has fields: a handle
+    /// to one immutable tagged record, so copying the handle copies the value.
+    Data(u32),
     /// `ActorRef<A>` for `Program::actors[i]`: a copyable mailbox capability.
     ActorRef(u32),
     /// First executable ADT profiles; their payloads use the checked module heap.
@@ -326,6 +329,26 @@ pub struct EnumDecl {
     pub name: String,
     pub pos: Pos,
     pub variants: Vec<(String, Pos)>,
+    /// The named fields of each variant, in the order of `variants`.
+    pub fields: Vec<Vec<(String, Type, Pos)>>,
+}
+
+impl EnumDecl {
+    pub fn has_fields(&self) -> bool { self.fields.iter().any(|fields| !fields.is_empty()) }
+}
+
+/// `Level.High { by: 2 }` is an `ExprKind::New` whose name holds the variant and
+/// the labels as written. No class can have such a name, and every pass that
+/// walks the arguments of `new` also walks the values of the fields.
+pub fn variant_name(owner: &str, variant: &str, labels: &[String]) -> String {
+    format!("{owner}.{variant}{{{}", labels.join(","))
+}
+
+/// The owner, the variant and the labels of a name from `variant_name`.
+pub fn variant_parts(name: &str) -> Option<(&str, &str, Vec<&str>)> {
+    let (path, labels) = name.split_once('{')?;
+    let (owner, variant) = path.rsplit_once('.')?;
+    Some((owner, variant, labels.split(',').filter(|label| !label.is_empty()).collect()))
 }
 
 /// One sealed actor ingress. Its single parameter is always ActorMail<T>.
@@ -607,6 +630,20 @@ pub enum Pattern {
     Variant(String, String),
     /// Tagged built-in ADT variant, optionally binding the payload.
     Adt(String, Option<String>),
+    /// `Level.High { by }` or `High { by }`: the named fields, in any order.
+    /// `High` alone has no owner and no fields; the subject tells its enum.
+    Fields { owner: Option<String>, variant: String, names: Vec<(String, Pos)> },
+}
+
+impl Pattern {
+    /// The names that an arm with this pattern declares.
+    pub fn names(&self) -> Vec<&String> {
+        match self {
+            Pattern::Bind(name) | Pattern::Adt(_, Some(name)) | Pattern::Approval { binding: name, .. } => vec![name],
+            Pattern::Fields { names, .. } => names.iter().map(|(name, _)| name).collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

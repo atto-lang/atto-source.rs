@@ -129,6 +129,10 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/pair_value_guest.mjs
+      - name: Execute enums with fields and reject wrong programs
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/enum_fields_guest.mjs
       - name: Execute integer membership match guests and reject invalid lists
         env:
           ATTOC: target/release/attoc

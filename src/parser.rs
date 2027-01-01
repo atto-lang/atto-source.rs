@@ -2623,9 +2623,12 @@ impl Parser {
         let (name, pos) = self.ident("an enum name")?;
         reject_intrinsic_type_name(&name, pos)?;
         self.decl_head("enum")?;
-        self.expect_word("as")?;
+        // `Name { A, B { x: int } }`, or `Name as A B end` without fields.
+        let braced = self.eat(&Tok::LBrace);
+        if !braced { self.expect_word("as")?; }
         let mut variants: Vec<(String, Pos)> = Vec::new();
-        while !self.eat_word("end") {
+        let mut fields = Vec::new();
+        while !(if braced { self.eat(&Tok::RBrace) } else { self.eat_word("end") }) {
             if variants.len() >= MAX_MEMBERS {
                 return Err(Diagnostic::new(
                     self.pos(),
@@ -2635,10 +2638,21 @@ impl Parser {
             }
             let (v, vpos) = self.ident("an enum variant or 'end'")?;
             match self.peek() {
-                Tok::LParen => return Err(unsupported(self.pos(), "enum variants with payloads")),
+                Tok::LParen => {
+                    let close = (self.i..self.toks.len()).find(|&at| self.toks[at].tok == Tok::RParen);
+                    let method = close.and_then(|at| self.toks.get(at + 1)).is_some_and(|t|
+                        matches!(t.tok, Tok::Colon | Tok::LBrace));
+                    return Err(unsupported(self.pos(), if method { "a method in an enum" }
+                        else { "a variant field in parentheses (write { name: type })" }));
+                }
                 Tok::Assign => return Err(unsupported(self.pos(), "enum variants with explicit values")),
-                Tok::Comma => return Err(self.expected("an enum variant on its own line")),
+                Tok::Comma if !braced => return Err(self.expected("an enum variant on its own line")),
                 _ => {}
+            }
+            let has_fields = self.eat(&Tok::LBrace);
+            fields.push(if has_fields { self.parse_variant_fields(&name, &v)? } else { Vec::new() });
+            if braced && !self.eat(&Tok::Comma) && *self.peek() != Tok::RBrace {
+                return Err(self.expected("',' or '}' after an enum variant"));
             }
             if variants.iter().any(|(w, _)| *w == v) {
                 return Err(Diagnostic::new(
@@ -2656,7 +2670,96 @@ impl Parser {
                 format!("enum '{name}' needs at least one variant"),
             ));
         }
-        Ok(EnumDecl { name, pos, variants })
+        Ok(EnumDecl { name, pos, variants, fields })
+    }
+
+    /// After `High {`: `by: int, note: String }`. `int by` is the same as `by: int`.
+    fn parse_variant_fields(&mut self, name: &str, variant: &str) -> R<Vec<(String, Type, Pos)>> {
+        let mut fields: Vec<(String, Type, Pos)> = Vec::new();
+        while !self.eat(&Tok::RBrace) {
+            if fields.len() >= MAX_MEMBERS {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", format!("more than {MAX_MEMBERS} fields in {name}.{variant}")));
+            }
+            let (field, ty, pos) = if *self.peek_at(1) == Tok::Colon {
+                let (field, pos) = self.ident("a field name")?;
+                self.advance();
+                (field, self.parse_type()?, pos)
+            } else {
+                let ty = self.parse_type()?;
+                let (field, pos) = self.ident("a field name")?;
+                (field, ty, pos)
+            };
+            if fields.iter().any(|(other, ..)| *other == field) {
+                return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate field '{field}' in {name}.{variant}")));
+            }
+            fields.push((field, ty, pos));
+            if !self.eat(&Tok::Comma) && *self.peek() != Tok::RBrace {
+                return Err(self.expected("',' or '}' after a field"));
+            }
+        }
+        Ok(fields)
+    }
+
+    /// `{ a, b }` and then `->` or `when`: the fields of a pattern. A block that
+    /// starts here instead is the body of the arm.
+    fn pattern_fields_ahead(&self) -> bool {
+        if *self.peek() != Tok::LBrace { return false; }
+        let mut at = 1;
+        while matches!(self.peek_at(at), Tok::Ident(_)) {
+            at += 1;
+            if *self.peek_at(at) != Tok::Comma { break; }
+            at += 1;
+        }
+        *self.peek_at(at) == Tok::RBrace && (*self.peek_at(at + 1) == Tok::Arrow
+            || matches!(self.peek_at(at + 1), Tok::Ident(word) if word == "when" || word == "as"))
+    }
+
+    /// The rest of `Level.High { by }` or `High { by }`, after the variant.
+    fn variant_pattern(&mut self, owner: Option<String>, variant: String) -> R<Pattern> {
+        let named = self.pattern_fields_ahead();
+        let mut names = Vec::new();
+        if named {
+            self.advance();
+            while !self.eat(&Tok::RBrace) {
+                names.push(self.ident("a field name")?);
+                self.eat(&Tok::Comma);
+            }
+        }
+        if self.is_word("as") || *self.peek() == Tok::Dot {
+            return Err(unsupported(self.pos(), "naming the whole variant with 'as'; name its fields in braces"));
+        }
+        Ok(match owner {
+            Some(owner) if !named => Pattern::Variant(owner, variant),
+            owner => Pattern::Fields { owner, variant, names },
+        })
+    }
+
+    /// `{ name: value, ... }` after `Level.High`. A block cannot start like this,
+    /// except with the label of a loop.
+    fn variant_value_ahead(&self, owner: &Expr, variant: &str) -> bool {
+        let upper = |name: &str| name.chars().next().is_some_and(|c| c.is_uppercase());
+        *self.peek() == Tok::LBrace && upper(variant)
+            && matches!(&owner.kind, ExprKind::Var(name) if upper(name))
+            && matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Colon
+            && !matches!(self.peek_at(3), Tok::Ident(word) if matches!(word.as_str(), "for" | "while" | "loop" | "do"))
+    }
+
+    /// The fields of `Level.High { by: 2 }`, from `{`.
+    fn parse_variant_value(&mut self, owner: &str, variant: &str) -> R<ExprKind> {
+        self.advance();
+        let (mut labels, mut values) = (Vec::new(), Vec::new());
+        while !self.eat(&Tok::RBrace) {
+            if labels.len() >= MAX_MEMBERS {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", format!("more than {MAX_MEMBERS} fields in {owner}.{variant}")));
+            }
+            labels.push(self.ident("a field name")?.0);
+            self.expect(Tok::Colon, "':' after a field name")?;
+            values.push(self.parse_expr()?);
+            if !self.eat(&Tok::Comma) && *self.peek() != Tok::RBrace {
+                return Err(self.expected("',' or '}' after a field"));
+            }
+        }
+        Ok(ExprKind::New(crate::ast::variant_name(owner, variant, &labels), values))
     }
 
     fn at_close(&self, close: &str) -> bool {
@@ -8095,10 +8198,7 @@ impl Parser {
                             return Err(unsupported(pos, "structural sequence patterns"));
                         }
                         let (variant, _) = self.ident("an enum variant")?;
-                        if self.is_word("as") || *self.peek() == Tok::Dot {
-                            return Err(unsupported(self.pos(), "variant payload patterns"));
-                        }
-                        return Ok(Pattern::Variant(w, variant));
+                        return self.variant_pattern(Some(w), variant);
                     }
                     if *self.peek() == Tok::LParen {
                         return Err(unsupported(pos, "constructor patterns"));
@@ -8109,7 +8209,7 @@ impl Parser {
                         }
                     }
                     if w.chars().next().is_some_and(|c| c.is_uppercase()) {
-                        return Err(unsupported(pos, "constructor patterns"));
+                        return self.variant_pattern(None, w);
                     }
                     if is_reserved(&w) {
                         return Err(Diagnostic::new(pos, "E_RESERVED", format!("'{w}' is a reserved word")));
@@ -9848,6 +9948,9 @@ impl Parser {
                             kind: ExprKind::MethodCall(Box::new(e), member, args),
                             pos: dot,
                         };
+                    } else if self.variant_value_ahead(&e, &member) {
+                        let ExprKind::Var(owner) = &e.kind else { unreachable!("checked above") };
+                        e = Expr { kind: self.parse_variant_value(owner, &member)?, pos };
                     } else {
                         e = Expr {
                             kind: ExprKind::Member(Box::new(e), member),

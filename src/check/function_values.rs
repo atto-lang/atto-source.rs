@@ -347,7 +347,7 @@ impl Lower {
                 self.expr(subject, None, scope)?;
                 for arm in arms {
                     scope.frames.push(BTreeMap::new());
-                    if let Some(name) = pattern_name(&arm.pattern) {
+                    for name in arm.pattern.names() {
                         scope.define(name, None);
                     }
                     if let Some(guard) = &mut arm.guard {
@@ -717,7 +717,7 @@ impl Lower {
                 self.generated.push(function(dispatcher(index), params, want.result, body, pure, pos));
             }
             let variants = members.keys().map(|variant| (variant.clone(), pos)).collect();
-            program.enums.push(EnumDecl { name, pos, variants });
+            program.enums.push(EnumDecl { name, pos, fields: vec![Vec::new(); members.len()], variants });
         }
         program.type_names = self.type_names;
         if program.funcs.len().saturating_add(self.generated.len()) > crate::parser::MAX_FUNCS {
@@ -757,13 +757,6 @@ fn parameter(name: String, ty: Type, pos: Pos) -> Param {
 
 fn function(name: String, params: Vec<Param>, ret: Type, body: Vec<Stmt>, is_pure: bool, pos: Pos) -> Func {
     Func { name, pos, is_generator: false, is_suspending: false, is_pure, declared_effects: None, params, ret, body }
-}
-
-fn pattern_name(pattern: &Pattern) -> Option<&String> {
-    match pattern {
-        Pattern::Bind(name) | Pattern::Adt(_, Some(name)) | Pattern::Approval { binding: name, .. } => Some(name),
-        _ => None,
-    }
 }
 
 /// The direct operands of an expression, without statements inside it.

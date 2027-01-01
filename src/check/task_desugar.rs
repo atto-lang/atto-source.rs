@@ -919,11 +919,8 @@ fn special_capture_binders(s: &Stmt) -> Vec<&str> {
             names.extend([err.as_str(), cursor.as_str()]);
             names
         }
-        Stmt::Match { arms, .. } => arms.iter().filter_map(|arm| match &arm.pattern {
-            Pattern::Bind(name) | Pattern::Adt(_, Some(name)) |
-            Pattern::Approval { binding: name, .. } => Some(name.as_str()),
-            _ => None,
-        }).collect(),
+        Stmt::Match { arms, .. } => arms.iter()
+            .flat_map(|arm| arm.pattern.names()).map(String::as_str).collect(),
         _ => Vec::new(),
     }
 }
