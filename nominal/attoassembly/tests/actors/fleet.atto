@@ -1,0 +1,48 @@
+// Ordered and Listener fail unless they see 1, 2, 3... Boss starts two Listeners and sends to them in order.
+define class N implements UnaryRequest<Seen> as
+  pub val int n;
+end
+define class Seen as
+  pub val int seen;
+end
+fnc next_in_order(int seen, int n): int {
+  if n == seen + 1 do return n; fi
+  return 9223372036854775807 + n;
+}
+define serial actor Ordered receives N sends Seen as
+  state { let int seen = 0; }
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    val int n = mail.value.n;
+    self.handle_state(critical-write |s| -> { set s.seen <- next_in_order(s.seen, n); });
+    mail.respond_with(new Seen(self.handle_state(critical-read |s| -> s.seen)));
+    return;
+  }
+end
+define serial actor Summer receives N sends Seen as
+  state { let int total = 0; }
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    val int n = mail.value.n;
+    self.handle_state(critical-write |s| -> { set s.total <- s.total + n; });
+    mail.respond_with(new Seen(self.handle_state(critical-read |s| -> s.total)));
+    return;
+  }
+end
+define actor Listener as
+  let int seen = 0;
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { set s.seen <- next_in_order(s.seen, mail.value); });
+  }
+end
+define actor Boss as
+  let int sent = 7;
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val a = spawn Listener();
+    val b = spawn Listener();
+    for (let int i = 1; i <= mail.value; i++) { a.send(i); b.send(i); self.handle_state(critical-write |s| -> { s.sent += 1; }); }
+    stop! a;
+    stop! b;
+    // Nothing that this turn did may remain.
+    if mail.value == 13 do panic! new Error("unlucky"); fi
+  }
+end
+pub fnc main(): int { return 43; }

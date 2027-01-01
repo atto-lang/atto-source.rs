@@ -1,0 +1,20 @@
+// Bool messages, replies and fields, and values that are found only when they are needed.
+define class Knock implements UnaryRequest<Open> as
+  pub val bool loud;
+end
+define class Open as
+  pub val bool open;
+end
+fnc fails(int n): bool { return Integer.div_trunc(n, n - n) == 0; }
+define serial actor Gate receives Knock sends Open as
+  state { let bool closed = true; let int knocks = 0; }
+  receive(ActorMail<Knock> mail): void using state.read, state.write {
+    val bool loud = mail.value.loud;
+    val int before = self.handle_state(critical-write |s| -> { val int was = s.knocks; s.knocks += 1; return was; });
+    if loud && (before == 0 || fails(before)) { mail.respond_with(new Open(false)); return; }
+    self.handle_state(critical-write |s| -> { set s.closed <- !s.closed; });
+    mail.respond_with(new Open(!self.handle_state(critical-read |s| -> s.closed)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }
