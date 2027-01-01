@@ -110,7 +110,7 @@ impl Parser {
         let title = block.title();
         self.need("(")?;
         while !self.eat(")") {
-            let (ty, name) = self.typed_name(false)?;
+            let (ty, name) = self.typed_name()?;
             if block.header.iter().any(|field| field.name == name) {
                 return Err(error(format!("{title}: duplicate field '{name}'")));
             }
