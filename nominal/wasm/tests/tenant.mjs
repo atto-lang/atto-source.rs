@@ -265,12 +265,12 @@ class Waits {
     this.actor = this.vm.actors[this.reader - 1];
     const kind = this.vm.kinds[this.actor.kind];
     this.answer = kind.messages.at(-1);
-    same([this.answer.name, this.answer.shape], ['std.fs.FileAnswer', ['T', 'I', ['R', 'S', 'S']]]);
+    same([this.answer.name, this.answer.shape], ['class std.fs.FileAnswer{val id:int;val outcome:Result<String,String>;}', ['T', 'I', ['R', 'S', 'S']]]);
     this.vm.files = (service, message) => {
       same(service, this.service);
       if (this.refuses) return -1;
       const type = this.vm.kinds[service].messages.find(type => same_start(type.prefix, message));
-      this.asked.push({ name: type.name, value: type.value(message) });
+      this.asked.push({ name: /std\.fs\.(\w+)/.exec(type.name)[1], value: type.value(message) });
       return 1;
     };
   }
@@ -278,8 +278,8 @@ class Waits {
   // Answers the request at this place, and returns its path.
   next(at = 0) {
     const [{ name, value: [id, path, text] }] = this.asked.splice(at, 1);
-    if (name === 'std.fs.WriteText') this.files[path] = text;
-    const outcome = path in this.files ? { ok: name === 'std.fs.ReadText' ? this.files[path] : '' } : { err: 'not_found' };
+    if (name === 'WriteText') this.files[path] = text;
+    const outcome = path in this.files ? { ok: name === 'ReadText' ? this.files[path] : '' } : { err: 'not_found' };
     this.last = [id, outcome];
     same(this.give(id, outcome), []);
     return path;

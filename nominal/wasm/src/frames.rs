@@ -26,16 +26,19 @@ const RESOURCE_LIMIT: &str = "resource_limit";
 
 pub fn file_requests() -> [Wire; 2] {
     let wire = |name: &str, texts| Wire {
-        name: format!("std.fs.{name}"),
+        name: name.into(),
         shape: Shape::Record(0, [vec![Shape::Int], vec![Shape::Text; texts]].concat()),
     };
-    [wire("ReadText", 1), wire("WriteText", 2)]
+    [
+        wire("class std.fs.ReadText{val id:int;val path:String;}", 1),
+        wire("class std.fs.WriteText{val id:int;val path:String;val text:String;}", 2),
+    ]
 }
 
 /// What an actor gets back: the number of its request, and the text or the name of an `FsErrorKind`.
 pub fn file_answer() -> Wire {
     Wire {
-        name: "std.fs.FileAnswer".into(),
+        name: "class std.fs.FileAnswer{val id:int;val outcome:Result<String,String>;}".into(),
         shape: Shape::Record(0, vec![Shape::Int, Shape::Result(0, Box::new((Shape::Text, Shape::Text)))]),
     }
 }
