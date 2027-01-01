@@ -91,4 +91,75 @@ jobs:
           "$RUNNER_TEMP/workflow-replay" run --plan "$RUNNER_TEMP/plan.json" --source . \
             --repository "$GITHUB_REPOSITORY" --sha "$HEAD" --shard "$((PART - 1))/8" \
             --strict --fresh-target --step-minutes 90 --budget-minutes 100 \
-            --summary "$GITHUB_STEP_SUMMARY"
+            --summary "$GITHUB_STEP_SUMMARY" | tee "$RUNNER_TEMP/part-$PART.log"
+      - name: Hand the results to the report
+        if: always() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nightly-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/part-${{ matrix.part }}.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Keeps one open issue with the checks that fail on main. An entry stays until the
+  # same check passes, because a nightly run covers only what changed.
+  report:
+    name: Report failed nightly checks
+    needs: linux
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TITLE: Nightly checks are failing on main
+      TOOL_COMMIT: cac8b9e3c91931d56ad84f619a3c1c37db81b25c
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: nightly-part-*
+          path: ${{ runner.temp }}/logs
+          merge-multiple: true
+      - name: Build the tool that writes the report
+        shell: bash
+        run: |
+          git init -q "$RUNNER_TEMP/tool" && cd "$RUNNER_TEMP/tool"
+          git fetch -q --depth 1 https://github.com/atto-lang/atto-automated-jobs.git "$TOOL_COMMIT"
+          git checkout -q FETCH_HEAD
+          cargo build --release --locked --manifest-path tools/workflow-replay/Cargo.toml
+          cp tools/workflow-replay/target/release/workflow-replay "$RUNNER_TEMP/workflow-replay"
+      - name: Update the issue
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          issue="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // \"\"")"
+          : > "$RUNNER_TEMP/issue.md"
+          if [ -n "$issue" ]; then
+            gh api "repos/$GH_REPO/issues/$issue" --jq '.body // ""' > "$RUNNER_TEMP/issue.md"
+          fi
+          "$RUNNER_TEMP/workflow-replay" report --source . --logs "$RUNNER_TEMP/logs" --parts 8 \
+            --issue "$RUNNER_TEMP/issue.md" --run "$RUN_URL" --date "$(date -u +%F)" \
+            --comment "$RUNNER_TEMP/comment.md"
+          cat "$RUNNER_TEMP/issue.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$issue" ]; then
+            if [ -s "$RUNNER_TEMP/issue.md" ]; then
+              gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/issue.md"
+            fi
+            exit
+          fi
+          if [ -s "$RUNNER_TEMP/comment.md" ]; then
+            gh issue comment "$issue" --body-file "$RUNNER_TEMP/comment.md"
+          fi
+          if [ -s "$RUNNER_TEMP/issue.md" ]; then
+            gh issue edit "$issue" --body-file "$RUNNER_TEMP/issue.md"
+          else
+            gh issue close "$issue" --comment "No nightly check is known to fail any more."
+          fi
