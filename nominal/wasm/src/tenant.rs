@@ -333,6 +333,8 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
     }
     if output.waiting().is_some() {
         let _ = writeln!(note, "actor\t{}", frames::FILES);
+        // A host replaces code only if it knows what each kind keeps. This one never keeps anything.
+        let _ = writeln!(note, "state\tatto.state.v1.{}", hex(&sha256(b"atto.tenant.service.v1")));
         for request in frames::file_requests() {
             let _ = writeln!(
                 note,
