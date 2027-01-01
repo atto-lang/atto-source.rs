@@ -35,6 +35,37 @@ pub fnc main(): int {
   ${body}
 }
 `;
+// A method may refuse a call with 'throw', before or after it changed the object.
+const account = body => `define class Account as
+  pub let int balance;
+  constructor(int start) { self.balance = start; }
+  pub take_out(mut self, int n): int {
+    if n > self.balance then throw! new Error("short"); fi
+    self.balance = self.balance - n;
+    return n;
+  }
+  pub check(self, int n): void {
+    if n < 0 then throw! new Error("negative"); fi
+  }
+  pub spend(mut self, int n): int {
+    self.check(n);
+    return self.take_out(n);
+  }
+  pub change_then_throw(mut self, int n): void {
+    self.balance = n;
+    throw! new Error("changed");
+  }
+  pub first(self, Option<int> n): int { return n.unwrap(); }
+  pub static fnc positive(int n): int {
+    if n < 1 then throw! new Error("not positive"); fi
+    return n;
+  }
+end
+pub fnc main(): int {
+  let mut Account a = new Account(50);
+  ${body}
+}
+`;
 const one = '  pub final int a;';
 const two = one + '\n  pub final int b;';
 const cases = [
@@ -79,6 +110,30 @@ const cases = [
     try { total = total + make(i) + 1; } catch (e) { total = total + 18; }
   }
   return total;`), null, WASM_ONLY],
+  ['method-throw-not-taken', account('return a.take_out(8) + a.balance - 8;'), null, WASM_ONLY],
+  ['method-throw-caught', account('try { return a.take_out(51); } catch (e) { return a.balance - 8; }'), null, WASM_ONLY],
+  ['method-throw-void', account('try { a.check(0 - 1); return 1; } catch (e) { return 42; }'), null, WASM_ONLY],
+  // The error passes through the calling method, which does not go on.
+  ['method-throw-through-method', account('try { return a.spend(0 - 1); } catch (e) { return a.balance - 8; }'), null, WASM_ONLY],
+  // A change made before the throw stays, as in a function.
+  ['method-throw-keeps-changes', account('try { a.change_then_throw(42); } catch (e) { return a.balance; } return 1;'), null, WASM_ONLY],
+  ['method-throw-static', account('try { return Account.positive(0); } catch (e) { return Account.positive(42); }'), null, WASM_ONLY],
+  ['method-throw-runs-finally', account(`let int x = 2;
+  try {
+    try { x = a.take_out(51); } finally { x = x + 30; }
+  } catch (e) { x = x + 10; }
+  return x;`), null, WASM_ONLY],
+  ['method-throw-to-trap', account(`match trap a.take_out(51) over
+    on Ok(value) -> { return value; }
+    on Err(problem) -> { return 42; }
+  end`), null, WASM_ONLY],
+  ['method-throw-in-loop', account(`let int failed = 0;
+  for (let i = 0; i < 4; i++) {
+    try { a.take_out(20); } catch (e) { failed = failed + 1; }
+  }
+  return failed * 16 + a.balance;`), null, WASM_ONLY],
+  ['method-unwrap', account('return a.first(Some(42));'), null, WASM_ONLY],
+  ['method-unwrap-none', account('try { return a.first(None); } catch (e) { return 42; }'), null, WASM_ONLY],
   ['throw-leaves-gap', program(one, '    if x < 0 then throw! new Error("negative"); fi', 'p.a'), /E_INIT:/],
   ['raise', program(one, '    self.a = x;\n    raise! new Error("escalate");', 'p.a'), /E_UNSUPPORTED/],
 ];
