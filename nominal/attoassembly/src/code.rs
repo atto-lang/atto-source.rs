@@ -1,0 +1,236 @@
+//! AttoAssembly instructions as bytes, and what the validator counts about them.
+
+/// Type of a value on the stack or in a local.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Type {
+    /// A bool, an actor slot, or nothing at all.
+    I32,
+    /// An int.
+    I64,
+}
+
+impl Type {
+    pub fn tag(self) -> u8 {
+        match self {
+            Type::I32 => 1,
+            Type::I64 => 2,
+        }
+    }
+}
+
+pub const XOR: u8 = 0x07;
+pub const AND: u8 = 0x05;
+pub const MUL: u8 = 0x04;
+pub const EQ: u8 = 0x11;
+pub const NE: u8 = 0x12;
+pub const ADD64: u8 = 0x61;
+pub const SUB64: u8 = 0x62;
+pub const MUL64: u8 = 0x63;
+pub const DIV64: u8 = 0x64;
+pub const REM64: u8 = 0x65;
+pub const AND64: u8 = 0x66;
+pub const XOR64: u8 = 0x68;
+pub const SHL64: u8 = 0x69;
+pub const SHR64: u8 = 0x6a;
+pub const SHR64_UNSIGNED: u8 = 0x6b;
+pub const EQ64: u8 = 0x6c;
+pub const NE64: u8 = 0x6d;
+pub const LT64: u8 = 0x6e;
+pub const LE64: u8 = 0x6f;
+pub const GT64: u8 = 0x70;
+pub const GE64: u8 = 0x71;
+pub const GET: u8 = 0x20;
+pub const INPUT: u8 = 0x43;
+pub const LOAD: u8 = 0x30;
+pub const STORE: u8 = 0x31;
+pub const LOAD64: u8 = 0x74;
+pub const STORE64: u8 = 0x75;
+pub const SPAWN: u8 = 0x40;
+pub const SEND: u8 = 0x41;
+pub const STOP: u8 = 0x42;
+pub const FAIL: u8 = 0x7f;
+pub const END: u8 = 0xff;
+
+#[derive(Clone, Debug, Default)]
+pub struct Code {
+    pub bytes: Vec<u8>,
+    /// Instructions after every call is expanded.
+    pub steps: usize,
+}
+
+impl Code {
+    pub fn op(&mut self, op: u8) {
+        self.bytes.push(op);
+        self.steps += 1;
+    }
+
+    pub fn constant(&mut self, ty: Type, value: i64) {
+        match ty {
+            Type::I32 => {
+                self.op(0x01);
+                self.bytes.extend((value as i32).to_le_bytes());
+            }
+            Type::I64 => {
+                self.op(0x60);
+                self.bytes.extend(value.to_le_bytes());
+            }
+        }
+    }
+
+    pub fn get(&mut self, local: usize) {
+        self.op(GET);
+        self.bytes.push(local as u8);
+    }
+
+    pub fn set(&mut self, local: usize) {
+        self.op(0x21);
+        self.bytes.push(local as u8);
+    }
+
+    pub fn call(&mut self, function: usize, steps: usize) {
+        self.bytes.extend([0x22, function as u8]);
+        self.steps += steps;
+    }
+
+    pub fn begin_if(&mut self) {
+        self.op(0x23);
+    }
+
+    pub fn begin_else(&mut self) {
+        self.op(0x24);
+    }
+
+    /// Ends a conditional or a loop.
+    pub fn end(&mut self) {
+        self.op(0x25);
+    }
+
+    pub fn begin_loop(&mut self) {
+        self.op(0x27);
+    }
+
+    pub fn break_if(&mut self) {
+        self.op(0x28);
+    }
+
+    pub fn append(&mut self, other: &Code) {
+        self.bytes.extend_from_slice(&other.bytes);
+        self.steps += other.steps;
+    }
+}
+
+/// Instructions that push one value and leave the rest of the stack alone.
+#[derive(Clone, Debug)]
+pub struct Value {
+    pub code: Code,
+    pub ty: Type,
+    pub constant: Option<i64>,
+    /// Gives the same value wherever it stands in the turn, so it needs no copy to keep it.
+    pub stable: bool,
+    /// Most values it has on the stack at once.
+    pub height: usize,
+}
+
+impl Value {
+    pub fn constant(ty: Type, value: i64) -> Value {
+        let mut code = Code::default();
+        code.constant(ty, value);
+        Value {
+            code,
+            ty,
+            constant: Some(value),
+            stable: true,
+            height: 1,
+        }
+    }
+
+    pub fn of(code: Code, ty: Type) -> Value {
+        Value {
+            code,
+            ty,
+            constant: None,
+            stable: false,
+            height: 1,
+        }
+    }
+
+    /// All the operands, in order, and then one instruction that takes them.
+    pub fn apply(operands: &[Value], ty: Type, last: impl FnOnce(&mut Code)) -> Value {
+        let mut code = Code::default();
+        operands.iter().for_each(|operand| code.append(&operand.code));
+        last(&mut code);
+        let height = operands.iter().enumerate().map(|(below, operand)| below + operand.height).max();
+        Value {
+            code,
+            ty,
+            constant: None,
+            stable: false,
+            height: height.unwrap_or(0).max(1),
+        }
+    }
+}
+
+const NAMES64: [&str; 17] = [
+    "add", "sub", "mul", "div", "rem", "and", "or", "xor", "shl", "shr_s", "shr_u", "eq", "ne", "lt", "le", "gt", "ge",
+];
+
+/// One line per instruction of a whole module, indented by block.
+pub fn listing(module: &[u8]) -> String {
+    let mut out = String::new();
+    let mut at = 11;
+    for function in 0..module[10] {
+        let (parameters, locals) = (module[at] as usize, module[at + 1] as usize);
+        let tags = &module[at + 2..at + 2 + parameters + locals + 1];
+        let types: Vec<&str> = tags.iter().map(|tag| if *tag == 1 { "i32" } else { "i64" }).collect();
+        out += &format!(
+            "function {function} ({}) locals ({}) -> {}\n",
+            types[..parameters].join(" "),
+            types[parameters..parameters + locals].join(" "),
+            types[parameters + locals]
+        );
+        at += 2 + tags.len() + 1;
+        let mut depth = 1;
+        loop {
+            let op = module[at];
+            at += 1;
+            let mut number = |bytes: usize| {
+                let raw = &module[at..at + bytes];
+                at += bytes;
+                raw.iter().rev().fold(0u64, |all, byte| all << 8 | u64::from(*byte))
+            };
+            let text = match op {
+                0x01 => format!("i32 {}", number(4) as i32),
+                0x60 => format!("i64 {}", number(8) as i64),
+                GET => format!("get {}", number(1)),
+                0x21 => format!("set {}", number(1)),
+                0x22 => format!("call {}", number(1)),
+                0x40 => format!("spawn {}", number(1)),
+                0x61..=0x71 => format!("i64.{}", NAMES64[op as usize - 0x61]),
+                MUL => "i32.mul".into(),
+                AND => "i32.and".into(),
+                XOR => "i32.xor".into(),
+                EQ => "i32.eq".into(),
+                NE => "i32.ne".into(),
+                0x23 => "if".into(),
+                0x24 => "else".into(),
+                0x25 => "end".into(),
+                0x27 => "loop".into(),
+                0x28 => "break_if".into(),
+                LOAD => "i32.load".into(),
+                STORE => "i32.store".into(),
+                LOAD64 => "i64.load".into(),
+                STORE64 => "i64.store".into(),
+                INPUT => "message".into(),
+                SEND => "send".into(),
+                STOP => "stop".into(),
+                FAIL => "fail".into(),
+                END => break,
+                other => format!("{other:#04x}"),
+            };
+            depth -= usize::from(matches!(op, 0x24 | 0x25));
+            out += &format!("{}{text}\n", "  ".repeat(depth));
+            depth += usize::from(matches!(op, 0x23 | 0x24 | 0x27));
+        }
+    }
+    out
+}

@@ -1,0 +1,25 @@
+// Two fields that always move together, each behind work that takes as long as the message says. The reply is their
+// difference. Anything but zero means that half of a turn was kept.
+define class N implements UnaryRequest<R> as
+  pub val int n;
+end
+define class R as
+  pub val int r;
+end
+fnc one_after_work(int n, int total): int {
+  if n == 0 do return 1; fi
+  return one_after_work(n - 1, total + n);
+}
+define serial actor Pair receives N sends R as
+  state { let int first = 0; let int second = 0; }
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    val int n = mail.value.n;
+    self.handle_state(critical-write |s| -> {
+      set s.first <- s.first + one_after_work(n, 0);
+      set s.second <- s.second + one_after_work(n, 0);
+    });
+    mail.respond_with(new R(self.handle_state(critical-read |s| -> s.first - s.second)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }
