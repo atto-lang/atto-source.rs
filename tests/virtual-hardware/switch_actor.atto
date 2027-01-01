@@ -6,10 +6,7 @@
 // Output -1 = trap/drop, -2 = policy flood candidate, 2 = known egress.
 // Actual flood recipients must pass independent link/VLAN checks.
 define serial actor VirtualSwitch as
-    let int learned_mac = 0;
-    let int learned_port = -1;
-    let int age = 0;
-    let int drops = 0;
+    state { let int learned_mac = 0; let int learned_port = -1; let int age = 0; let int drops = 0; }
 
     receive(ActorMail<int> mail): void {
         if mail.value == -1 then

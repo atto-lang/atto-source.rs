@@ -54,7 +54,7 @@ console.log(outcome + ' | ' + line);
 const SOURCE: &str = r#"
 define actor Worker as
   init { int seed; int step; }
-  let int total;
+  state { let int total; }
   on_start(): void {
     const data = self.take_init();
     self.handle_state(critical-write |s| -> { s.total = data.seed - data.step; });

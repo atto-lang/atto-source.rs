@@ -143,8 +143,7 @@ susp fnc twice(int x): int {
   return x * 2;
 }
 define serial actor Many as
-  let int total = 0;
-  let String last = "";
+  state { let int total = 0; let String last = ""; }
   susp receive(ActorMail<int> mail): void {
     val String word = "message with text that fills the heap " + (mail.value == 5 ? "five" : "six");
     val int a = await twice(mail.value);
@@ -179,7 +178,7 @@ fn a_message_that_needs_too_much_memory_fails_the_actor() {
 fn a_bool_message_and_a_plain_receive_share_a_module() {
     let source = r#"
 define serial actor Flag as
-  let bool seen = false;
+  state { let bool seen = false; }
   susp receive(ActorMail<bool> mail): void {
     await sleeper(1);
     self.handle_state(critical-write |s| -> { s.seen = mail.value; });
@@ -187,7 +186,7 @@ define serial actor Flag as
   }
 end
 define actor Plain as
-  let String text = "";
+  state { let String text = ""; }
   receive(ActorMail<int> mail): void {
     val String next = self.handle_state(critical-read |s| -> s.text) + "x";
     self.handle_state(critical-write |s| -> { s.text = next; });
@@ -224,7 +223,7 @@ fn a_trap_around_an_await_in_a_receive_is_refused() {
     let error = atto_compiler::compile(r#"
 susp fnc bad(int n): int { if n > 0 { throw new Error("x"); } return 1; }
 define actor A as
-  let int total = 0;
+  state { let int total = 0; }
   susp receive(ActorMail<int> mail): void {
     val r = trap! await bad(1);
     if r.is_err() { stdio.println("caught"); }
@@ -252,7 +251,7 @@ fnc fire(int n): void {{ do task {{ stdio.println(n); }}; }}
 fnc outer(int n): void {{ fire(n); }}
 susp fnc ready(): int {{ return 1; }}
 define actor A as
-  let int total = 0;
+  state {{ let int total = 0; }}
   susp receive(ActorMail<int> mail): void {{ {statement} }}
 end
 pub susp fnc main(): int {{ val a = spawn A(); return 0; }}

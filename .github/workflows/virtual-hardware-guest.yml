@@ -41,12 +41,12 @@ jobs:
       - name: Verify exact actor source Git blobs as well
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/virtual-hardware/nic_actor.atto)" = "697db7a912ed84af068386dd93f49c20304f6679"
-          test "$(git hash-object tests/virtual-hardware/router_actor.atto)" = "4a29825dddfc5bfa5e1601b885cc27fda2b202c4"
-          test "$(git hash-object tests/virtual-hardware/switch_actor.atto)" = "c5e95cf58d43661b67370d97445733d39fe15143"
-          test "$(git hash-object tests/virtual-hardware/modem_actor.atto)" = "b395bdaff21a845e01ce4794368161e4c891f350"
+          test "$(git hash-object tests/virtual-hardware/nic_actor.atto)" = "7a11707255b5390b15fc9b48e3dbbb30f6e7fb6d"
+          test "$(git hash-object tests/virtual-hardware/router_actor.atto)" = "506ee8ab21ca98169e33cc4147b7fc9e9999b01a"
+          test "$(git hash-object tests/virtual-hardware/switch_actor.atto)" = "959c01fd7eea301c7338704d4b9af0eaa4ae747f"
+          test "$(git hash-object tests/virtual-hardware/modem_actor.atto)" = "5917702407de71f2646fbb5dac16fc62ce012e9e"
       - name: Verify Atto lifecycle runtime source blob
-        run: test "$(git hash-object tests/virtual-hardware/device_runtime.atto)" = "61eeea1fd9f8600f43fc8777c25a6403f07c5dce"
+        run: test "$(git hash-object tests/virtual-hardware/device_runtime.atto)" = "dcd71244cb9931f3179eee3f5fa3a2b0f0a18e45"
       - name: Install pinned compiler toolchain
         run: |
           rustup toolchain install 1.85.1 --profile minimal

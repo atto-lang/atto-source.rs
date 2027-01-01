@@ -1,10 +1,7 @@
 // Bounded two-attempt sliding-window policy; no actual child restart or clock authority.
 // Window (t-10,t]; timestamps are nonnegative signed int. Observations are read-only.
 define serial actor VirtualSlidingRestartBudget as
-    let int oldest = 0;
-    let int newest = 0;
-    let int last = 0;
-    let int used = 0;
+    state { let int oldest = 0; let int newest = 0; let int last = 0; let int used = 0; }
     receive(ActorMail<int> mail): void {
         let int oldest = self.handle_state(critical-read |s| -> s.oldest);
         let int newest = self.handle_state(critical-read |s| -> s.newest);

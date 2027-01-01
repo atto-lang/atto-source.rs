@@ -3,7 +3,7 @@ define class Told as
   pub val String text;
 end
 define actor Listener as
-  let int heard = 0;
+  state { let int heard = 0; }
   receive(ActorMail<Told> mail): void using state.write {
     self.handle_state(critical-write |s| -> { s.heard += 1; });
   }
@@ -24,7 +24,7 @@ fnc risky(How how, int number): int {
   end
 }
 define actor Careful as
-  let int total = 0;
+  state { let int total = 0; }
   receive(ActorMail<Try> mail): void using state.read, state.write {
     val to = mail.value.to;
     defer to.send(new Told("deferred"));

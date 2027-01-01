@@ -3,7 +3,7 @@
 // -2 resets after a trusted stable-period decision. Other values reject.
 // Base 2, cap 64, phase offset 0..3; delay never exceeds the cap.
 define serial actor VirtualRestartBackoff as
-    let int base = 2;
+    state { let int base = 2; }
     receive(ActorMail<int> mail): void {
         let int base = self.handle_state(critical-read |s| -> s.base);
         if mail.value == -1 do

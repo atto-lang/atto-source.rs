@@ -6,7 +6,7 @@ import {join,resolve} from 'node:path';
 const cli=resolve(process.env.ATTOC || 'target/release/attoc');
 const dir=mkdtempSync(join(tmpdir(),'atto-durable-actor-'));
 const source=`define durable actor Counter as
-    state count: int = 0;
+    state { let int count = 0; }
     receive(ActorMail<int> mail) -> void {
         self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
     }
