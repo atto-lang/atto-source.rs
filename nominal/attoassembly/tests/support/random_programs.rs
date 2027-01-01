@@ -51,6 +51,8 @@ enum Statement {
     /// The counter, which the program declares before and advances itself.
     While(usize, i64, Vec<Statement>),
     Store(usize, Value),
+    /// Statements and their cleanup, written with `defer` or `finally`.
+    Guard(bool, Vec<Statement>, Vec<Statement>),
     Break,
     Continue,
     Return(Value),
@@ -93,13 +95,19 @@ struct Scope<'a> {
     /// Inside a conditional value, which cannot use the state or call what assigns.
     plain: bool,
     loops: usize,
+    /// Inside a cleanup, which cannot return.
+    cleanup: bool,
     result: Option<bool>,
 }
 
 /// Whether nothing can follow the statement.
 fn leaves(statement: &Statement) -> bool {
     use Statement::*;
-    matches!(statement, Break | Continue | Return(_) | Reply(_) | Panic)
+    match statement {
+        Break | Continue | Return(_) | Reply(_) | Panic => true,
+        Guard(_, body, cleanup) => body.last().is_some_and(leaves) || cleanup.last().is_some_and(leaves),
+        _ => false,
+    }
 }
 
 const NUMBERS: [i64; 14] = [0, 1, 2, 3, 5, 7, 10, 62, 63, 64, 1000, 1 << 31, i64::MAX, i64::MAX - 1];
@@ -230,6 +238,7 @@ impl Scope<'_> {
         match (self.random.below(4), self.result) {
             (0 | 1, _) => Statement::Continue,
             (2, _) => Statement::Break,
+            _ if self.cleanup => Statement::Continue,
             (_, Some(result)) => Statement::Return(self.value(result, 1)),
             (_, None) => Statement::Reply(self.value(false, 1)),
         }
@@ -237,7 +246,7 @@ impl Scope<'_> {
 
     fn statement(&mut self, depth: usize) -> Statement {
         let truth = self.random.one_in(3);
-        match self.random.below(14) {
+        match self.random.below(16) {
             0..=2 => {
                 let value = self.value(truth, 2);
                 Statement::Declare(self.declare(truth, true), value)
@@ -293,11 +302,18 @@ impl Scope<'_> {
                     Statement::Continue
                 }
             }
-            12 if !self.random.one_in(3) => match self.result {
+            12 if !self.cleanup && !self.random.one_in(3) => match self.result {
                 Some(result) => Statement::Return(self.value(result, 2)),
                 None => Statement::Reply(self.value(false, 2)),
             },
             13 if self.random.one_in(4) => Statement::Panic,
+            14 | 15 if depth > 0 => {
+                let body = self.block(depth - 1);
+                let (loops, cleanup) = (std::mem::take(&mut self.loops), std::mem::replace(&mut self.cleanup, true));
+                let after = self.block(depth - 1);
+                (self.loops, self.cleanup) = (loops, cleanup);
+                Statement::Guard(self.random.one_in(2), body, after)
+            }
             _ => self.statement(depth),
         }
     }
@@ -333,6 +349,7 @@ pub fn program(random: &mut Random) -> Program {
             lent: false,
             plain,
             loops: 0,
+            cleanup: false,
             result: Some(result),
         };
         let mut body: Vec<Statement> = (0..if plain { 0 } else { scope.random.below(4) }).map(|_| scope.first(2)).collect();
@@ -358,6 +375,7 @@ pub fn program(random: &mut Random) -> Program {
         lent: false,
         plain: false,
         loops: 0,
+        cleanup: false,
         result: None,
     };
     let body = (0..1 + scope.random.below(4)).map(|_| scope.first(3)).collect();
@@ -469,6 +487,20 @@ impl Text<'_> {
                     "{pad}self.handle_state(critical-write |s| -> {{ set s.f{field} <- {}; }});",
                     self.stored(value)
                 );
+            }
+            Statement::Guard(true, body, cleanup) => {
+                let _ = writeln!(self.out, "{pad}if true {{\n{pad}  defer {{");
+                self.block(cleanup, depth + 2);
+                let _ = writeln!(self.out, "{pad}  }};");
+                self.block(body, depth + 1);
+                let _ = writeln!(self.out, "{pad}}}");
+            }
+            Statement::Guard(false, body, cleanup) => {
+                let _ = writeln!(self.out, "{pad}try {{");
+                self.block(body, depth + 1);
+                let _ = writeln!(self.out, "{pad}}} finally {{");
+                self.block(cleanup, depth + 1);
+                let _ = writeln!(self.out, "{pad}}}");
             }
             Statement::Break => self.out += &format!("{pad}break;\n"),
             Statement::Continue => self.out += &format!("{pad}continue;\n"),
@@ -698,6 +730,12 @@ impl Run<'_> {
                 }
             }
             Statement::Store(field, value) => self.state[*field] = self.value(value, variables)?,
+            // A failure undoes the turn, so a cleanup after it cannot be noticed.
+            Statement::Guard(_, body, cleanup) => {
+                let flow = self.block(body, variables)?;
+                self.block(cleanup, variables)?;
+                return Some(flow);
+            }
             Statement::Break => return Some(Flow::Break),
             Statement::Continue => return Some(Flow::Continue),
             Statement::Return(value) | Statement::Reply(value) => return Some(Flow::Return(self.value(value, variables)?)),

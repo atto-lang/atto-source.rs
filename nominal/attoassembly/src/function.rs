@@ -160,6 +160,7 @@ fn instruction_uses(instruction: &Instruction, out: &mut BTreeMap<usize, Uses>) 
             [init, step, body].into_iter().for_each(|code| uses(code, out));
         }
         Instruction::Loop(body, _) => uses(body, out),
+        Instruction::Protect(body, _, _, cleanup) => [body, cleanup].into_iter().for_each(|code| uses(code, out)),
         Instruction::Return(Some(value)) | Instruction::Eval(value) => value_uses(value, out),
         _ => {}
     }
@@ -222,6 +223,7 @@ fn leaves(instruction: &Instruction) -> bool {
         Instruction::Return(_) | Instruction::Throw(_) | Instruction::Raise(_) | Instruction::Panic(_) => true,
         Instruction::Break | Instruction::Continue => true,
         Instruction::If(_, yes, no) => yes.iter().any(leaves) && no.iter().any(leaves),
+        Instruction::Protect(body, _, _, cleanup) => body.iter().chain(cleanup).any(leaves),
         _ => false,
     }
 }
@@ -231,6 +233,19 @@ fn continues(code: &[Instruction]) -> bool {
     code.iter().any(|instruction| match instruction {
         Instruction::Continue => true,
         Instruction::If(_, yes, no) => continues(yes) || continues(no),
+        Instruction::Protect(body, _, _, cleanup) => continues(body) || continues(cleanup),
+        _ => false,
+    })
+}
+
+/// Whether the code can go on somewhere else than after its end. `inside` says that it is in a loop of its own.
+fn jumps(code: &[Instruction], inside: bool) -> bool {
+    code.iter().any(|instruction| match instruction {
+        Instruction::Return(_) => true,
+        Instruction::Break | Instruction::Continue => !inside,
+        Instruction::If(_, yes, no) => jumps(yes, inside) || jumps(no, inside),
+        Instruction::For(_, _, _, body, _) | Instruction::Loop(body, _) => jumps(body, true),
+        Instruction::Protect(body, _, _, cleanup) => jumps(body, inside) || jumps(cleanup, inside),
         _ => false,
     })
 }
@@ -247,6 +262,16 @@ struct Loop {
 struct Targets {
     end: usize,
     next: usize,
+}
+
+/// Statements with a cleanup, while they are being written.
+struct Protected {
+    /// The loop of the module around them. To leave it is to go to the cleanup.
+    around: usize,
+    /// Holds the loop to leave after the cleanup, or 0.
+    pending: usize,
+    /// Those loops.
+    targets: BTreeSet<usize>,
 }
 
 struct Writer<'a, 'p> {
@@ -266,6 +291,7 @@ struct Writer<'a, 'p> {
     known: BTreeMap<usize, Value>,
     loops: Vec<Loop>,
     targets: Vec<Targets>,
+    protected: Vec<Protected>,
     blocks: usize,
     /// Says which loop to leave next, when that is not the innermost one.
     exit: Option<usize>,
@@ -293,6 +319,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             known: BTreeMap::new(),
             loops: Vec::new(),
             targets: Vec::new(),
+            protected: Vec::new(),
             blocks: 0,
             exit: None,
             result: None,
@@ -489,8 +516,14 @@ impl<'a, 'p> Writer<'a, 'p> {
         self.loops.last_mut().expect("a loop").further.append(&mut further);
     }
 
-    /// Goes on after the loop number `target`, counted from the outside and from 1.
-    fn leave(&mut self, target: usize) -> Step<()> {
+    /// Goes on after the loop number `target`, counted from the outside and from 1. Cleanups on the way there run first.
+    fn leave(&mut self, mut target: usize) -> Step<()> {
+        if let Some(protected) = self.protected.last_mut().filter(|protected| target < protected.around) {
+            protected.targets.insert(target);
+            let (pending, last) = (protected.pending, target);
+            target = protected.around;
+            self.store(pending, &Value::constant(Type::I32, last as i64));
+        }
         if target != self.loops.len() {
             let exit = match self.exit {
                 Some(exit) => exit,
@@ -600,11 +633,50 @@ impl<'a, 'p> Writer<'a, 'p> {
             // Nothing can see the error: the turn is undone and the actor restarts.
             Instruction::Throw(_) | Instruction::Raise(_) | Instruction::Panic(_) => self.code.op(FAIL),
             Instruction::Try(..) => return refuse("try"),
-            Instruction::Protect(..) => return refuse("finally or defer"),
+            Instruction::Protect(body, _, _, cleanup) => self.protect(body, cleanup)?,
             Instruction::For(..) | Instruction::ForEach(..) => return refuse("a loop over an array or host input"),
             Instruction::SetField(..) => return refuse("a change of a field of an object"),
             Instruction::DropArray(_) => return refuse("an array"),
         }
+        Ok(())
+    }
+
+    /// Statements and then a cleanup. If the statements fail the turn is undone, so nothing could see what the cleanup did.
+    /// It runs on the other ways out, and there is one copy of it.
+    fn protect(&mut self, body: &[Instruction], cleanup: &[Instruction]) -> Step<()> {
+        if !jumps(body, false) {
+            self.block(body)?;
+            return self.block(cleanup);
+        }
+        let pending = self.local(Type::I32)?;
+        self.store(pending, &Value::constant(Type::I32, 0));
+        self.begin_loop()?;
+        self.protected.push(Protected {
+            around: self.loops.len(),
+            pending,
+            targets: BTreeSet::new(),
+        });
+        self.block(body)?;
+        let targets = self.protected.pop().expect("the cleanup's own scope").targets;
+        if !body.iter().any(leaves) {
+            self.code.constant(Type::I32, 1);
+            self.break_if();
+        }
+        self.end_loop();
+        self.block(cleanup)?;
+        for target in targets {
+            self.height = self.height.max(2);
+            self.code.get(pending);
+            self.code.constant(Type::I32, target as i64);
+            self.code.op(EQ);
+            self.enter()?;
+            self.code.begin_if();
+            self.leave(target)?;
+            self.code.begin_else();
+            self.code.end();
+            self.blocks -= 1;
+        }
+        self.free.push(pending);
         Ok(())
     }
 

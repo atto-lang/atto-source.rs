@@ -27,6 +27,12 @@ fn unsupported_parts_are_refused_by_name() {
             deeper.to_string() + &actor(quiet, "int", "val int x = deeper(mail.value); if x > 0 do return; fi", ""),
             "recursion",
         ),
+        (
+            "recursion_before_a_cleanup",
+            "fnc again(int n): int { try { if n == 0 { return 0; } return again(n - 1); } finally { val int x = n + 1; } }\n".to_string()
+                + &actor(quiet, "int", "val int x = again(mail.value); if x > 0 do return; fi", ""),
+            "recursion",
+        ),
         ("text_state", actor("let String s = \"\";", "int", "", ""), "a state field"),
         (
             "text_message",
@@ -59,16 +65,6 @@ fn unsupported_parts_are_refused_by_name() {
                 "",
             ),
             "try",
-        ),
-        (
-            "finally",
-            actor(
-                quiet,
-                "int",
-                "try { if mail.value > 1 do throw! new Error(\"x\"); fi } finally { self.handle_state(critical-write |s| -> { s.n += 1; }); }",
-                "",
-            ),
-            "finally or defer",
         ),
         ("end", actor(quiet, "int", "", "  tear_down(): void { }\n"), "tear_down"),
         (

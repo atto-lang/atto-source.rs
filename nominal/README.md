@@ -70,12 +70,12 @@ lists them. Use `--text` instead of `-o folder` to read the code. An AttoAssembl
 tenant VM. This is experimental: no Atto host accepts AttoAssembly from strangers yet.
 
 - It takes actors with `int` and `bool` messages, replies and state, or classes with one such field. They may use functions, loops and
-  conditions, and start, message and stop general actors.
+  conditions, `finally` and `defer`, and start, message and stop general actors.
 - A message is eight little-endian bytes for an `int` and four for a `bool`, without the frame the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
 - Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, enums, `double`, other objects,
-  `try`, `finally`, `defer`, `init`, `on_start`, `tear_down`, `await`, references in messages, and recursion, unless a function returns
-  the call of itself. `main` is not compiled.
+  `catch`, `init`, `on_start`, `tear_down`, `await`, references in messages, and recursion, unless a function returns
+  the call of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 16 values at a time in one function, 16 functions, and 4,096 steps with all calls expanded. A program that
   needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
 
