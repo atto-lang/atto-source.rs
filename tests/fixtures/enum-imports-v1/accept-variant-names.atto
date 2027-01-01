@@ -9,6 +9,6 @@ pub fnc main(): int {
   val s = Shade.Color;
   let n = own_variant.paint();
   if s eq Shade.Color { set n <- n + 1; }
-  if not is_calm(Mood.Color) { set n <- n + 2; }
+  if !is_calm(Mood.Color) { set n <- n + 2; }
   return n;
 }
