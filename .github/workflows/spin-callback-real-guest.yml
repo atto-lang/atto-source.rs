@@ -1,0 +1,46 @@
+name: Spin shared callback Rust compiler and Wasm guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/fixtures/spin-callback-loan-v1/**'
+      - 'tests/spin_callback_loan_v1.rs'
+      - 'tests/spin-callback-real-guest.mjs'
+      - '.github/workflows/spin-callback-real-guest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rust-callback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source and immutable fixtures
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          dirty="$(git status --porcelain --untracked-files=all)"
+          test -z "$dirty"
+          git rev-parse HEAD HEAD^{tree}
+          node tests/spin-callback-real-guest.mjs --inventory-only
+      - name: Build native Rust compiler
+        run: |
+          set -euo pipefail
+          cargo --version
+          rustc --version
+          cargo build --locked --bin attoc
+      - name: Observe parse and semantic checks
+        run: cargo test --locked --test spin_callback_loan_v1 -- --nocapture
+      - name: Execute compiled Wasm and check rejected artifact absence
+        if: success() || failure()
+        run: node tests/spin-callback-real-guest.mjs
