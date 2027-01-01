@@ -1,0 +1,6 @@
+// expect-error: E_SHAPE
+import type Dot from "./support/figures.atto";
+
+pub fnc main(): int {
+    return Dot{x: 1}.x;
+}

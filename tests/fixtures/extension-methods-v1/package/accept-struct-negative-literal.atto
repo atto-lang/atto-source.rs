@@ -1,0 +1,5 @@
+// expect-exit: 42
+import type Dot from "./support/figures.atto";
+import extension sum from "./support/dots.atto";
+
+pub fnc main(): int { return Dot{y: -1, x: 43}.sum(); }
