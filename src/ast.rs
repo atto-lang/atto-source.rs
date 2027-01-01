@@ -57,14 +57,6 @@ pub enum Type {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrapKind {
-    /// `trap!`: Result<T,Error>.
-    Result,
-    /// The older bare `trap`: Option<T>, where a throw becomes None.
-    LegacyOption,
-}
-
 /// The payloads that Result<T,Error> can carry in this compiler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ErrorOk { Int, Bool, Float, Str, Void }
@@ -705,9 +697,9 @@ pub enum ExprKind {
     Str(String),
     Var(String),
     Unary(UnOp, Box<Expr>),
-    /// Call-site trap: evaluates its operand once and catches only an
-    /// ordinary guest throw.
-    Trap(TrapKind, Box<Expr>),
+    /// `trap! x` or `trap x`, which mean the same: evaluates its operand once,
+    /// catches only an ordinary guest throw and gives a Result<T,Error>.
+    Trap(Box<Expr>),
     /// Prefix ownership: borrow! x, borrow! mut x, copy! x, copy!! x,
     /// take! x, share! x, freeze! x, weak! x, pin! x, drop! x.
     /// lt! a is a lifetime binder, never a runtime expression.

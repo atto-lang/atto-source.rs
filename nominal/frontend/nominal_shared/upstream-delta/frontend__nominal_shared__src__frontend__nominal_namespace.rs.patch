@@ -1,6 +1,6 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_namespace.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_namespace.rs
-@@ -160,3 +160,3 @@
+@@ -171,3 +171,3 @@
  /// The names a file offers to its namespace, for a dotted module its first part.
 -pub(crate) fn shared_names(source: &str) -> Result<Vec<String>, String> {
 +pub fn shared_names(source: &str) -> Result<Vec<String>, String> {

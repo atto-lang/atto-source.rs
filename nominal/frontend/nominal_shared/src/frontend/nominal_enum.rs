@@ -406,13 +406,15 @@ impl Declarations {
                 let kinds = match ty {
                     Ty::Double => vec![Ty::Double],
                     Ty::Int | Ty::Bool | Ty::Enum(_) => vec![Ty::Int],
+                    // The address of a general actor is one word.
+                    Ty::ActorRef(actor) if self.is_mail_actor(actor) => vec![Ty::Int],
                     Ty::Text => vec![Ty::Text],
                     Ty::Data(nested) if !self.enums[nested].cells.is_empty() => {
                         self.enums[nested].cells.clone()
                     }
                     _ => {
                         return Err(error(
-                            "E_TYPE: enum fields are int, double, bool, String or another enum",
+                            "E_TYPE: enum fields are int, double, bool, String, another enum or the ActorRef of a general actor",
                         ));
                     }
                 };
@@ -468,6 +470,14 @@ impl Declarations {
             Ty::Enum(id) | Ty::Data(id) => Some(&self.enums[id].cells),
             _ => None,
         }
+    }
+    /// Every field of every variant, for a rule that the cells do not show.
+    pub(super) fn enum_fields(&self, id: usize) -> impl Iterator<Item = Ty> + '_ {
+        let fields = self.enums[id]
+            .variants
+            .iter()
+            .flat_map(|variant| &variant.fields);
+        fields.map(|(_, ty, _)| *ty)
     }
     pub(super) fn named_enum(
         &self,

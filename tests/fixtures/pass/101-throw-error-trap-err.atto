@@ -1,0 +1,12 @@
+// expect-exit: 9
+// A guest Error thrown from a called function becomes Err.
+fnc fail(): int {
+  throw Error("ordinary failure");
+}
+pub fnc main(): int {
+  val Result<int, Error> outcome = trap fail();
+  match outcome over
+    on Ok(value) -> { return value; }
+    on Err(problem) -> { return 9; }
+  end
+}

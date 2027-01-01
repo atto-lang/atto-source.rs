@@ -260,15 +260,18 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
 pub(crate) struct ImportHeader<'a> {
     source: Cow<'a, str>,
     offsets: Vec<usize>,
+    /// Where each `export ... from "./x.atto";` starts.
+    reexports: Vec<usize>,
 }
 
 pub(crate) fn source_with_import_header(source: &str) -> Result<Option<ImportHeader<'_>>, String> {
-    if !source.contains("import") {
+    if !source.contains("import") && !source.contains("export") {
         return Ok(None);
     }
     let bytes = source.as_bytes();
     let mut masked = None;
     let mut offsets = Vec::new();
+    let mut exports = Vec::new();
     let mut at_line_start = true;
     let mut at = 0;
     while at < bytes.len() {
@@ -310,6 +313,16 @@ pub(crate) fn source_with_import_header(source: &str) -> Result<Option<ImportHea
                 }
                 offsets.push(at);
             }
+            // The parser refuses one that is not at the top level of the file.
+            let export = bytes[at..].strip_prefix(b"export");
+            let inside = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.');
+            if !(at > 0 && inside(bytes[at - 1]))
+                && export
+                    .and_then(<[u8]>::first)
+                    .is_some_and(u8::is_ascii_whitespace)
+            {
+                exports.push(at);
+            }
             at_line_start = false;
             at = if matches!(bytes[at], b'\'' | b'"' | b'`') {
                 scan_quoted(source, at)?
@@ -318,17 +331,72 @@ pub(crate) fn source_with_import_header(source: &str) -> Result<Option<ImportHea
             };
         }
     }
-    if offsets.is_empty() {
+    if offsets.is_empty() && exports.is_empty() {
         return Ok(None);
     }
     let source = match masked {
         Some(output) => Cow::Owned(String::from_utf8(output).map_err(|_| "E_LINK_INVALID_UTF8")?),
         None => Cow::Borrowed(source),
     };
-    Ok(Some(ImportHeader { source, offsets }))
+    // The parser reads a plain `export pub name;` by itself.
+    exports.retain(|at| {
+        import_statement::read(&source, *at).is_ok_and(|(text, _)| text.contains(" from "))
+    });
+    if offsets.is_empty() && exports.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ImportHeader {
+        source,
+        offsets,
+        reexports: exports,
+    }))
+}
+
+/// The names that a file publishes from other files, with the published name as
+/// the local one, and where their statements are (atto-spec
+/// default-namespace-and-reexports-v1, section 5).
+fn reexported(
+    header: &ImportHeader<'_>,
+) -> Result<(Vec<NamedImport>, Vec<std::ops::Range<usize>>), String> {
+    let mut names = Vec::new();
+    let mut statements = Vec::new();
+    for start in &header.reexports {
+        let (statement, end) = import_statement::read(&header.source, *start)?;
+        statements.push(*start..end);
+        let rest = statement.strip_prefix("export ").unwrap_or(&statement);
+        let rest = rest.strip_prefix("pub").unwrap_or(rest).trim_start();
+        // The frontend checks what is written between the brackets.
+        let rest = match rest.strip_prefix('[') {
+            Some(package) => package
+                .split_once(']')
+                .map_or("", |(_, rest)| rest)
+                .trim_start(),
+            None => rest,
+        };
+        if rest.starts_with("namespace ") || rest.starts_with("ns ") || rest.starts_with('*') {
+            return Err(
+                "E_EXPORT: name each declaration; a namespace or `*` cannot be re-exported".into(),
+            );
+        }
+        for line in import_statement::split(&format!("import {rest}"))? {
+            let item = parse_import_line(&line.replace('\'', "\""))?;
+            let file = ["./", "../", "+"]
+                .iter()
+                .any(|prefix| item.specifier.starts_with(prefix));
+            if item.package || item.library_source.is_some() || !file {
+                return Err("E_EXPORT: only a file of the same package can be re-exported".into());
+            }
+            names.push(item);
+        }
+    }
+    if names.len() > MAX_IMPORTS {
+        return Err("E_LINK_IMPORT_LIMIT".into());
+    }
+    Ok((names, statements))
 }
 
 fn split_entry(header: ImportHeader<'_>) -> Result<(String, Vec<NamedImport>), String> {
+    let (reexports, _) = reexported(&header)?;
     let source = header.source.as_ref();
     let bytes = source.as_bytes();
     let mut offsets = header.offsets.into_iter().peekable();
@@ -392,6 +460,11 @@ fn split_entry(header: ImportHeader<'_>) -> Result<(String, Vec<NamedImport>), S
         }
         start = next;
     }
+    // No import can spell these names. The frontend counts in the same order.
+    imports.extend(reexports.into_iter().enumerate().map(|(at, mut item)| {
+        item.local_name = format!("$export{at}");
+        item
+    }));
     Ok((stripped, imports))
 }
 
@@ -1056,6 +1129,19 @@ fn published_header(
 /// Whether a file seems to declare `name` as an import of `kind` needs it. The
 /// frontend checks the declaration itself.
 fn declares(source: &str, kind: LinkedImportKind, name: &str) -> Result<bool, String> {
+    let mut text = Cow::Borrowed(source);
+    if let Some(header) = source_with_import_header(source)? {
+        let (names, statements) = reexported(&header)?;
+        let mut names = names.iter();
+        if names.any(|item| item.kind == kind && item.local_name == name) {
+            return Ok(true);
+        }
+        // The names in such a statement are not declared here.
+        for statement in statements.into_iter().rev() {
+            text.to_mut().replace_range(statement, "");
+        }
+    }
+    let source = text.as_ref();
     let keyword = match kind {
         LinkedImportKind::Function => "fnc",
         LinkedImportKind::Type(keyword) => keyword,
@@ -1180,6 +1266,7 @@ pub(crate) fn load_with_namespaces(
     let header = source_with_import_header(source)?.unwrap_or(ImportHeader {
         source: Cow::Borrowed(source),
         offsets: Vec::new(),
+        reexports: Vec::new(),
     });
     let (body, units, siblings) =
         load_source_graph(entry_path, header, MAX_NOMINAL_MODULE_BYTES, true)?;
@@ -1341,13 +1428,29 @@ fn mentions_declaration(source: &str, used: &HashSet<String>) -> bool {
     })
 }
 
+/// A file of a loaded graph.
+struct Loaded {
+    path: PathBuf,
+    scope: Option<String>,
+    source: String,
+    /// Loaded only because another file publishes names of it. The program may
+    /// still need it for its namespace.
+    published: bool,
+}
+
 /// The files of a loaded graph, each with its namespace and its source.
-fn loaded_files(units: &[LinkedUnit], files: &mut Vec<(PathBuf, Option<String>, String)>) {
+fn loaded_files(units: &[LinkedUnit], published: bool, files: &mut Vec<Loaded>) {
     for unit in units {
+        let published = published || unit.local_name.starts_with("$export");
         if let Some(path) = &unit.source_identity {
-            files.push((path.clone(), unit.scope.clone(), unit.source.clone()));
+            files.push(Loaded {
+                path: path.clone(),
+                scope: unit.scope.clone(),
+                source: unit.source.clone(),
+                published,
+            });
         }
-        loaded_files(&unit.imports, files);
+        loaded_files(&unit.imports, published, files);
     }
 }
 
@@ -1411,16 +1514,17 @@ impl SourceGraph<'_> {
     ) -> Result<Vec<PathBuf>, String> {
         let packages = self.packages;
         let mut files: HashMap<&Path, Vec<Candidate>> = HashMap::new();
-        let mut pending = vec![(
-            entry.to_path_buf(),
-            entry_scope.map(str::to_owned),
-            body.to_owned(),
-        )];
-        loaded_files(units, &mut pending);
-        let mut loaded: HashSet<PathBuf> =
-            pending.iter().map(|(path, _, _)| path.clone()).collect();
+        let mut pending = vec![Loaded {
+            path: entry.to_path_buf(),
+            scope: entry_scope.map(str::to_owned),
+            source: body.to_owned(),
+            published: false,
+        }];
+        loaded_files(units, false, &mut pending);
+        let needed = pending.iter().filter(|file| !file.published);
+        let mut loaded: HashSet<PathBuf> = needed.map(|file| file.path.clone()).collect();
         let mut added = Vec::new();
-        while let Some((_, scope, source)) = pending.pop() {
+        while let Some(Loaded { scope, source, .. }) = pending.pop() {
             let Some(scope) = scope else { continue };
             let Some(package) = std::iter::once(root)
                 .chain(packages.values())
@@ -1487,8 +1591,8 @@ impl SourceGraph<'_> {
                     importer_package: Some(package_name(root)),
                 };
                 let mut new = Vec::new();
-                loaded_files(std::slice::from_ref(&unit), &mut new);
-                new.retain(|(path, _, _)| loaded.insert(path.clone()));
+                loaded_files(std::slice::from_ref(&unit), false, &mut new);
+                new.retain(|file: &Loaded| file.published || loaded.insert(file.path.clone()));
                 pending.extend(new);
                 added.push(file.path.clone());
                 units.push(unit);
@@ -1519,6 +1623,9 @@ impl SourceGraph<'_> {
                 || self.expanded_edges > MAX_EXPANDED_SOURCE_GRAPH_EDGES
             {
                 return Err("E_LINK_SOURCE_GRAPH_LIMIT".into());
+            }
+            if self.module_bytes == MAX_MODULE_BYTES && import.local_name.starts_with("$export") {
+                return Err("E_LINK_REEXPORT_UNSUPPORTED".into());
             }
             if let Some(text) = import.library_source {
                 if self.module_bytes == MAX_MODULE_BYTES

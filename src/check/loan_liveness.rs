@@ -175,7 +175,7 @@ fn expr_mentions(expr: &Expr, target: &str, fuel: &mut usize) -> bool {
         // A task body is a separate callable; captures are by-value copies.
         ExprKind::Task { .. } | ExprKind::SuspLambda { .. } | ExprKind::Duration(_) => false,
         ExprKind::Unary(_, e)
-        | ExprKind::Trap(_, e)
+        | ExprKind::Trap(e)
         | ExprKind::Ownership(_, _, e)
         | ExprKind::Propagate(e)
         | ExprKind::Ascribe(e, _, _)

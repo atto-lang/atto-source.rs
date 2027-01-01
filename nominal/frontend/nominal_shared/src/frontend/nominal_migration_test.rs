@@ -6,6 +6,7 @@ fn program(state: &str, blocks: &str) -> String {
         r#"
         define enum Mode {{ Idle, Busy }}
         define enum Shape {{ Dot, Named {{ name: String, size: int }} }}
+        define enum Link {{ Nobody, To {{ sink: ActorRef<Sink>, tries: int }} }}
         define actor Sink as
           receive(ActorMail<int> mail): void {{ return; }}
         end
@@ -14,6 +15,8 @@ fn program(state: &str, blocks: &str) -> String {
           {blocks}
           receive(ActorMail<String> mail): void using state.read, state.write {{ return; }}
         end
+        susp fnc later(int value): int {{ await process.sleep_async(1); return value; }}
+        susp fnc ready(): bool {{ return true; }}
         pub fnc main(): int {{ return 0; }}
         "#
     )
@@ -116,6 +119,28 @@ fn enum_state_moves_with_all_its_cells() {
     assert_eq!(program.mail_actors[1].migrations.len(), 2);
 }
 
+/// The enum is a tag, an actor number and a count.
+#[test]
+fn an_actor_ref_moves_into_an_enum_and_between_enums() {
+    let program = accepted(
+        "let Link link = Link.Nobody;",
+        r#"upgrade from (ActorRef<Sink> sink, int tries) as |old, s| -> {
+             s.link = Link.To { sink: old.sink, tries: old.tries };
+           }"#,
+    );
+    let written: Vec<_> = cells(&program).iter().map(|cell| cell.0).collect();
+    assert_eq!(written, [0, 1, 2]);
+    let program = accepted(
+        "let Link link = Link.Nobody; let int tries = 0;",
+        r#"upgrade from (Link link) as |old, s| -> {
+             s.tries = match old.link over on Link.Nobody -> 0, on Link.To { sink, tries } -> tries end;
+           }"#,
+    );
+    // The tag, the actor and the count are carried as they are.
+    let carried = [(0, Some(0)), (1, Some(1)), (2, Some(2))];
+    assert_eq!(cells(&program), [&[(3, None)], carried.as_slice()].concat());
+}
+
 #[test]
 fn a_literal_counts_only_while_no_start_hook_replaces_it() {
     let started = |body: &str| {
@@ -191,6 +216,27 @@ fn blocks_that_lose_invent_or_reuse_state_are_refused() {
         ),
         (full, "s.total = self.total;", "E_UPGRADE_MIGRATE_IMPURE"),
         (full, "s.total = old;", "E_UPGRADE_MIGRATE_IMPURE"),
+        // A block runs between two turns, so nothing in it may wait.
+        (
+            full,
+            "s.total = await later(old.count);",
+            "E_UPGRADE_MIGRATE_IMPURE",
+        ),
+        (
+            full,
+            "s.total = if await ready() then old.count else 0 fi;",
+            "E_UPGRADE_MIGRATE_IMPURE",
+        ),
+        (
+            full,
+            "await process.sleep_async(1);",
+            "E_UPGRADE_MIGRATE_IMPURE",
+        ),
+        (
+            full,
+            "drop! old.count; await process.sleep_async(1);",
+            "E_UPGRADE_MIGRATE_IMPURE",
+        ),
         (
             full,
             "process.stdout.write(\"x\");",

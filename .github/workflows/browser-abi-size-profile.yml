@@ -85,4 +85,4 @@ jobs:
           if [[ "$PROFILE" == full || "$PROFILE" == strict ]]; then
             ATTO_COMPILER_WASM="$artifact" node --test tests/browser-strict-service-profile.mjs
           fi
-          echo 'NON_RELEASE_MEASUREMENT: separate from mandatory 1 MiB release gate'
+          echo 'NON_RELEASE_MEASUREMENT: separate from the 4 MiB check in ci/verify-rust-browser-wasm.sh'

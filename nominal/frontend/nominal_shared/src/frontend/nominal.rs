@@ -480,6 +480,8 @@ enum Stmt {
     Raise(Expr),
     /// The rest of a block after `defer`, or a `try` with a `finally`.
     Protect(Vec<Stmt>, Cleanup),
+    /// `task scope { }`: waits for the tasks that its body starts.
+    TaskScope(Vec<Stmt>),
     ActorMatch(Expr, Vec<(TypeSyntax, String, Vec<Stmt>)>),
     TryWriteMatch(Expr, Vec<OutcomeArm>),
     EnumMatch(Expr, Vec<(enums::Pattern, Vec<Stmt>)>),
@@ -510,7 +512,7 @@ fn leaves_guard(body: &[Stmt]) -> bool {
     match body.last() {
         Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue) => true,
         Some(Stmt::If(_, yes, no)) => leaves_guard(yes) && leaves_guard(no),
-        Some(Stmt::Protect(body, _)) => leaves_guard(body),
+        Some(Stmt::Protect(body, _) | Stmt::TaskScope(body)) => leaves_guard(body),
         _ => false,
     }
 }
@@ -527,7 +529,7 @@ fn fails(statement: &Stmt) -> bool {
         Stmt::EnumMatch(_, arms) => arms.iter().any(|arm| arm.1.iter().any(fails)),
         // The body's own `throw!` is caught.
         Stmt::Try(_, _, catch) => catch.iter().any(fails),
-        Stmt::Protect(body, _) => body.iter().any(fails),
+        Stmt::Protect(body, _) | Stmt::TaskScope(body) => body.iter().any(fails),
         _ => false,
     }
 }
@@ -579,7 +581,7 @@ impl Reach {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct RawUnit {
     reach: Reach,
     namespace: Option<String>,
@@ -603,6 +605,8 @@ struct RawUnit {
     imports: HashMap<String, usize>,
     /// Imports of one declaration.
     named: namespace::Named,
+    /// What the file publishes from other files.
+    reexports: Vec<export::Reexport>,
     provider: Option<cli::Provider>,
     uses_http: bool,
 }
@@ -1862,6 +1866,19 @@ impl Parser {
             } else if self.peek() == "match" {
                 self.at += 1;
                 self.match_statement(depth)?
+            } else if self.peek() == "task"
+                && self.tokens.get(self.at + 1).is_some_and(|v| v == "scope")
+            {
+                self.at += 2;
+                if matches!(self.peek(), "supervise" | "deadline") {
+                    return Err(error(
+                        "E_TASK_SCOPE: only a plain task scope is supported here",
+                    ));
+                }
+                self.need("{")?;
+                let body = self.statements(&["}"], depth + 1)?;
+                self.need("}")?;
+                Stmt::TaskScope(body)
             } else if self.eat("try") {
                 self.need("{")?;
                 let guarded = self.statements(&["}"], depth + 1)?;
@@ -2743,6 +2760,7 @@ impl Parser {
         let mut file_modules: Vec<RawUnit> = Vec::new();
         let mut internal = HashSet::new();
         let mut exports = Vec::new();
+        let mut reexports = Vec::new();
         let terminator = if module.is_some() { "end" } else { "<eof>" };
         while self.peek() != terminator {
             let internal_module = self.peek() == "internal" && {
@@ -2765,10 +2783,10 @@ impl Parser {
                 continue;
             }
             if module.is_none() && self.eat("export") {
-                if exports.len() == MAX_FUNCTIONS {
+                if exports.len() + reexports.len() >= MAX_FUNCTIONS {
                     return Err(error("declaration limit"));
                 }
-                exports.push(self.export()?);
+                self.export(&mut exports, &mut reexports)?;
                 continue;
             }
             if module.is_none() && self.eat("internal") {
@@ -2931,6 +2949,7 @@ impl Parser {
             aliases,
             imports: HashMap::new(),
             named: namespace::Named::default(),
+            reexports,
             provider: None,
         };
         unit.apply(&exports)?;
@@ -2944,6 +2963,7 @@ impl Parser {
             && unit.interfaces.is_empty()
             && unit.actors.is_empty()
             && unit.functions.is_empty()
+            && unit.reexports.is_empty()
         {
             let mut library = unit.file_modules.remove(0);
             library.namespace = unit.namespace;
@@ -3004,6 +3024,9 @@ impl ModuleGraph {
             let found = self.modules.get(&module).copied();
             let exported = found.map(|index| &self.units[index]);
             let parsed = &self.units[file];
+            if let Some(module) = parsed.forwarded_module(unit)? {
+                return Ok(module);
+            }
             let modules = self.modules.keys().any(|(other, _)| other == path);
             let modules = modules || parsed.module.is_some();
             Self::validate_export(parsed, (modules, exported), unit)?;
@@ -3018,7 +3041,10 @@ impl ModuleGraph {
         let mut modules = parsed.file_modules.iter();
         let exported = modules.find(|inner| inner.is_module(&module.1));
         let modules = parsed.module.is_some() || !parsed.file_modules.is_empty();
-        Self::validate_export(&parsed, (modules, exported), unit)?;
+        let forwards = parsed.forwards_module(unit);
+        if !forwards {
+            Self::validate_export(&parsed, (modules, exported), unit)?;
+        }
         self.bind_imports(&mut parsed, &unit.imports)?;
         parsed.reach.scope.clone_from(&unit.scope);
         parsed.reach.package.clone_from(&unit.package);
@@ -3033,6 +3059,9 @@ impl ModuleGraph {
         let index = self.units.len();
         self.units.push(parsed);
         self.paths.insert(path.clone(), index);
+        if let Some(module) = self.units[index].forwarded_module(unit)? {
+            return Ok(module);
+        }
         Ok(self
             .modules
             .get(&module)
@@ -3218,6 +3247,14 @@ impl ModuleGraph {
         for unit in imports {
             let index = self.imported(unit)?;
             let local = unit.local_name.clone();
+            if let Some(line) = local.strip_prefix("$export") {
+                let line = line.parse().map_err(|_| error("invalid re-export"))?;
+                user.bind_reexport(line, &self.units[index], index)?;
+                continue;
+            }
+            if let Some(path) = &unit.source_identity {
+                user.named.files.extend(self.paths.get(path));
+            }
             if matches!(
                 unit.kind,
                 LinkedImportKind::Function | LinkedImportKind::Type(_)
@@ -3233,6 +3270,7 @@ impl ModuleGraph {
                 return Err(error("duplicate module binding"));
             }
         }
+        user.check_reexports()?;
         Ok(())
     }
 }
@@ -3681,6 +3719,7 @@ pub struct Program {
     pub uses_channel_probe: bool,
     pub uses_nio: bool,
     pub uses_cleanup: bool,
+    pub uses_task_scopes: bool,
     pub uses_pop: bool,
     pub uses_codepoints: bool,
     pub uses_double_text: bool,
@@ -5142,6 +5181,15 @@ impl Declarations {
                 });
             }
         }
+        // References may name later actors, so classify every actor first.
+        let http_graph = result.units.iter().any(|unit| unit.uses_http);
+        for (unit, raw) in result.units.iter().enumerate() {
+            for actor in raw.actors.iter().filter(|actor| actor.is_mail(http_graph)) {
+                result
+                    .mail_actors
+                    .insert(result.actor_names[&(unit, actor.name.clone())]);
+            }
+        }
         result.register_errors()?;
         result.register_enums()?;
         result.check_equalities()?;
@@ -5323,15 +5371,6 @@ impl Declarations {
             }
         }
         result.share_functions();
-        // References may name later actors, so classify every actor first.
-        let http_graph = result.units.iter().any(|unit| unit.uses_http);
-        for (unit, raw) in result.units.iter().enumerate() {
-            for actor in raw.actors.iter().filter(|actor| actor.is_mail(http_graph)) {
-                result
-                    .mail_actors
-                    .insert(result.actor_names[&(unit, actor.name.clone())]);
-            }
-        }
         let mut actor_names = HashSet::new();
         for unit in 0..result.units.len() {
             for actor in result.units[unit].actors.clone() {
@@ -5949,6 +5988,7 @@ struct Checker<'a> {
     /// False inside a cleanup that must finish without suspending.
     cleanup_suspends: bool,
     uses_cleanup: bool,
+    uses_task_scopes: bool,
     /// Inside a cleanup, which may not return from its function.
     in_cleanup: bool,
     loan_control_depth: usize,
@@ -6014,6 +6054,7 @@ impl<'d> Checker<'d> {
             exceptional_ownership: Vec::new(),
             cleanup_suspends: true,
             uses_cleanup: false,
+            uses_task_scopes: false,
             in_cleanup: false,
             loan_control_depth: 0,
             temporary_loans: HashSet::new(),
@@ -6401,6 +6442,13 @@ impl<'d> Checker<'d> {
         {
             return Err(error("duplicate, shadowed or excessive local"));
         }
+        // A local that holds a socket owns it, so it may read and write. A
+        // parameter does what its signature says.
+        let flavor = if ty.nio_capability() && self.locals >= self.signature.params.len() {
+            BindingFlavor::MutableValue
+        } else {
+            flavor
+        };
         let index = self.locals;
         self.locals += 1;
         self.local_types.push(ty);
@@ -6604,12 +6652,15 @@ impl<'d> Checker<'d> {
         self.capable(value, capability, matches!(expression, Expr::New(..)))
     }
     /// Checks a cleanup in the scope it was registered in. Everything the
-    /// protected statements may have moved is gone by the time it runs.
+    /// protected statements may have moved is gone by the time it runs. For a
+    /// `task scope`, `ends` is the local with its handle, and the cleanup waits
+    /// for its tasks.
     fn protect(
         &mut self,
         scope: &mut Scope,
         body: &[Stmt],
         cleanup: &Cleanup,
+        ends: Option<usize>,
         result: &mut Vec<Instruction>,
     ) -> Result<bool, String> {
         if mail::contains_return(&cleanup.body) {
@@ -6662,7 +6713,13 @@ impl<'d> Checker<'d> {
         self.cleanup_suspends = suspends && cleanup.suspends;
         let nested = std::mem::replace(&mut self.in_cleanup, true);
         let before = on_exit.clone();
-        let (cleanup, cleanup_ends) = self.statements(&mut on_exit, &cleanup.body)?;
+        let (mut cleanup, cleanup_ends) = self.statements(&mut on_exit, &cleanup.body)?;
+        if let Some(handle) = ends {
+            cleanup.push(Instruction::Eval(Value::Cli(
+                CliOp::TaskScopeClose,
+                vec![Value::Local(handle), Value::Local(pending[0])],
+            )));
+        }
         self.cleanup_suspends = suspends;
         self.in_cleanup = nested;
         self.loop_edges = loops;
@@ -6689,6 +6746,41 @@ impl<'d> Checker<'d> {
         self.record_exceptional_ownership(scope);
         result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
         Ok(body_returns || cleanup_ends)
+    }
+    /// A failed task stops this body like a cancellation, so only code outside
+    /// the scope can catch that failure.
+    fn task_scope(
+        &mut self,
+        scope: &mut Scope,
+        body: &[Stmt],
+        result: &mut Vec<Instruction>,
+    ) -> Result<bool, String> {
+        self.require_suspendable_cleanup()?;
+        if !self.can_suspend() || self.state_guard.is_some() {
+            return Err(error(
+                "E_EFFECT: a task scope waits for its tasks; use it in a susp function, outside critical code",
+            ));
+        }
+        self.expire_local_loans(scope)?;
+        let handle = self.bind(
+            &mut scope.clone(),
+            format!("$tasks{}", self.locals),
+            Ty::Int,
+            Access::Copy,
+            BindingFlavor::Read,
+            None,
+        )?;
+        let open = Value::Cli(CliOp::TaskScopeOpen, Vec::new());
+        result.push(Instruction::Let(handle, open));
+        self.uses_cli = true;
+        self.uses_task_scopes = true;
+        self.uses_arrays = true; // the typed task runtime has the scopes
+        let cleanup = Cleanup {
+            captures: Vec::new(),
+            body: Vec::new(),
+            suspends: true,
+        };
+        self.protect(scope, body, &cleanup, Some(handle), result)
     }
     /// `return p` of a local that owns its value means `return take! p`, also
     /// inside `Some`, `Ok` or `Err` and in the arms of a conditional or `match`. The
@@ -8721,7 +8813,7 @@ impl<'d> Checker<'d> {
                         .declarations
                         .function_names
                         .get(&(*imported, name.clone(), args.len()))
-                        .ok_or_else(|| error("unknown imported member or arity"))?;
+                        .ok_or_else(|| self.declarations.units[*imported].no_member(alias, name))?;
                     let public = self.declarations.functions[index].public;
                     let target = (*imported, name.as_str(), Some(args.len()));
                     if !self.declarations.admits(target, unit, public) {
@@ -10353,7 +10445,10 @@ impl<'d> Checker<'d> {
                     result.push(Instruction::Try(body, failure_slot, catch));
                 }
                 Stmt::Protect(body, cleanup) => {
-                    returned = self.protect(scope, body, cleanup, &mut result)?;
+                    returned = self.protect(scope, body, cleanup, None, &mut result)?;
+                }
+                Stmt::TaskScope(body) => {
+                    returned = self.task_scope(scope, body, &mut result)?;
                 }
                 Stmt::Cooperate => {
                     self.require_suspendable_cleanup()?;
@@ -10820,6 +10915,7 @@ fn checked_root(
         && root.actors.is_empty()
         && root.functions.is_empty()
         && root.file_modules.is_empty()
+        && root.reexports.is_empty()
     {
         return Err(error("source library has no declarations"));
     }
@@ -10840,6 +10936,10 @@ fn checked_root(
     let root_id = graph.add_root(root)?;
     graph.check_whole_namespaces(root_id)?;
     graph.check_shared_names()?;
+    // A check of a library reads all that it publishes.
+    if require_entry {
+        graph.leave_out_unused(root_id);
+    }
     graph.share_modules();
     let mut pass = |units, answers: &_, found| {
         checked_units(
@@ -10940,6 +11040,7 @@ fn checked_units(
     let mut uses_channel_probe = false;
     let mut uses_nio = false;
     let mut uses_cleanup = false;
+    let mut uses_task_scopes = false;
     let mut tasks = Vec::new();
     let mut lambdas = Vec::new();
     let mut uses_pop = false;
@@ -11026,6 +11127,7 @@ fn checked_units(
         uses_channel_probe |= checker.uses_channel_probe;
         uses_nio |= checker.uses_nio;
         uses_cleanup |= checker.uses_cleanup;
+        uses_task_scopes |= checker.uses_task_scopes;
         tasks.extend(checker.tasks);
         lambdas.extend(checker.lambdas);
         if let Some(task) = mail_task {
@@ -11117,6 +11219,7 @@ fn checked_units(
         uses_channel_probe,
         uses_nio,
         uses_cleanup,
+        uses_task_scopes,
         uses_pop,
         uses_codepoints,
         uses_double_text,
@@ -12373,6 +12476,65 @@ pub susp fnc main() -> int {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn reading_or_writing_a_socket_parameter_needs_mut() {
+        let read = "val b = await input.read_owned_bytes_async(8); b.close();";
+        let write = "await output.write_owned_bytes_async(Bytes.empty());";
+        let both =
+            "val b = await c.read_owned_bytes_async(8); await c.write_owned_bytes_async(take! b);";
+        let close = |name: &str| format!("await {name}.close_async();");
+        let split = "val (input, output) = c.split();";
+        let in_task = format!(
+            "val t = task<int> {{ {read} {} return 0; }}; await t;",
+            close("input")
+        );
+        let cases = [
+            ("NioReader input", format!("{read} {}", close("input"))),
+            ("NioWriter output", format!("{write} {}", close("output"))),
+            ("NioConnection c", format!("{both} {}", close("c"))),
+            ("NioReader input", in_task),
+        ];
+        for (parameter, body) in &cases {
+            let source =
+                |mode: &str| format!("susp fnc use_it({mode} {parameter}): void {{ {body} }}");
+            let accepted = check(&source("mut"), &[]);
+            assert!(accepted.is_ok(), "{body}: {accepted:?}");
+            let refused = check(&source("rebind"), &[]).unwrap_err();
+            assert!(refused.contains("E_MUTABILITY"), "{body}: {refused}");
+        }
+        // Closing and splitting consume the socket, so `rebind` is enough. The
+        // halves of a split and an accepted connection are locals that own them.
+        let halves = format!(
+            "{split} {read} {write} {} {}",
+            close("input"),
+            close("output")
+        );
+        for (parameter, body) in [
+            ("rebind NioReader input", close("input")),
+            ("rebind NioConnection c", close("c")),
+            ("rebind NioConnection c", halves),
+        ] {
+            let source = format!("susp fnc use_it({parameter}): void {{ {body} }}");
+            assert!(
+                check(&source, &[]).is_ok(),
+                "{body}: {:?}",
+                check(&source, &[])
+            );
+        }
+        for declared in ["val", "let"] {
+            let source = format!(
+                "pub susp fnc main(): int {{ val l = await network.listen_async(\"127.0.0.1\", 0);
+                 {declared} c = await l.accept_async(); {both} {} {} return 0; }}",
+                close("c"),
+                close("l")
+            );
+            assert!(
+                check(&source, &[]).is_ok(),
+                "{declared}: {:?}",
+                check(&source, &[])
+            );
+        }
     }
     #[test]
     fn explicit_shared_val_loans_keep_rooted_read_only_permission() {

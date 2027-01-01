@@ -3605,7 +3605,7 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
             for arg in args { ctor_init_expr(arg, flow, fields)?; }
             Ok(())
         }
-        ExprKind::Unary(_, v) | ExprKind::Trap(_, v) | ExprKind::Propagate(v)
+        ExprKind::Unary(_, v) | ExprKind::Trap(v) | ExprKind::Propagate(v)
         | ExprKind::Ownership(_, _, v) | ExprKind::Ascribe(v, _, _) => ctor_init_expr(v, flow, fields),
         ExprKind::Binary(_, a, b) => {
             ctor_init_expr(a, flow, fields)?;
@@ -3852,7 +3852,7 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
             for arg in args { constructor_self_expr(arg, captured)?; }
             Ok(())
         }
-        ExprKind::Unary(_, inner) | ExprKind::Trap(_, inner)
+        ExprKind::Unary(_, inner) | ExprKind::Trap(inner)
         | ExprKind::Ownership(_, _, inner) | ExprKind::Propagate(inner)
         | ExprKind::Ascribe(inner, _, _) =>
             constructor_self_expr(inner, captured),
@@ -7585,42 +7585,24 @@ impl<'a> FnCx<'a> {
         Ok(v)
     }
 
-    // These non-inlined helpers keep the per-level stack frame of the
-    // recursively invoked expression checker bounded on the browser runner.
-    #[inline(never)]
-    fn trap_value(&mut self, kind: TrapKind, inner: &Expr, pos: Pos) -> R<TE> {
-        if self.owner != Owner::TopLevel {
-            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                "caller-side trap inside class/actor requires lifecycle integration"));
-        }
-        if kind == TrapKind::Result { return self.trap_result(inner, pos); }
-        let value = self.consume(inner)?;
-        let option_ty = match value.ty {
-            Type::Int => Type::OptionInt,
-            Type::ResultIntStr => Type::OptionResultIntStr,
-            _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
-                format!("browser trap supports only int and Result<int,string> operands, found {}", self.tn(value.ty)))),
-        };
-        let value_tmp = self.temp(value.ty, pos)?;
-        let payload = TE { e: TExpr::Local(value_tmp), ty: value.ty };
-        let ok = self.adt(option_ty, 1, Some(payload), pos)?;
-        let err = self.adt(option_ty, 0, None, pos)?;
-        Ok(TE {
-            e: TExpr::Trap { value: Box::new(value), value_tmp: Some(value_tmp), ok: Box::new(ok), caught: None, err: Box::new(err) },
-            ty: option_ty,
-        })
-    }
-
     fn adt(&mut self, ty: Type, tag: u32, payload: Option<TE>, pos: Pos) -> R<TE> {
         let tmp = self.temp(ty, pos)?;
         Ok(TE { e: TExpr::AdtNew { tag, payload: payload.map(Box::new), tmp }, ty })
     }
 
-    /// `trap!` (atto-spec chapter 07 and trap-option-normalization-v2): a plain
+    /// `trap!` and `trap` (atto-spec chapter 07 and trap-option-normalization-v2): a plain
     /// value or Some becomes Ok, None becomes Err, and an existing
     /// Result<T,Error> is the outcome itself. A throw becomes Err with the
     /// original Error. Raise, panic and machine failures pass through.
+    ///
+    /// Not inlined: the expression checker is recursive, and its stack frame
+    /// has to stay small in the browser.
+    #[inline(never)]
     fn trap_result(&mut self, inner: &Expr, pos: Pos) -> R<TE> {
+        if self.owner != Owner::TopLevel {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "caller-side trap inside class/actor requires lifecycle integration"));
+        }
         let value = match &inner.kind {
             // Only a call can be void.
             ExprKind::Call(..) | ExprKind::MethodCall(..) => self.expr(inner)?,
@@ -7843,7 +7825,7 @@ impl<'a> FnCx<'a> {
                 ty: Type::Int,
             }),
             ExprKind::Unary(op, inner) => self.unary(*op, inner, e.pos),
-            ExprKind::Trap(kind, inner) => self.trap_value(*kind, inner, e.pos),
+            ExprKind::Trap(inner) => self.trap_result(inner, e.pos),
             ExprKind::Ownership(action, mutable, inner) => self.explicit_ownership(*action, *mutable, inner, e.pos),
             ExprKind::Binary(..) => self.binary_tree(e),
             ExprKind::Sequence(s, tail) => self.sequence(s, tail, e.pos),
