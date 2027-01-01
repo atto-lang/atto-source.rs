@@ -75,13 +75,14 @@ fn whole_owner_loan_conflict_precedes_write_authority_diagnostic() {
 
     let dead = r#"define class Meter as pub let int reading = 42; end
 pub fnc main(): int {
-    val m = new Meter();
+    const m = new Meter();
     val view = borrow! m;
     val before = view.reading;
     m.reading = 3;
     return before;
 }"#;
     rejected("immutable_owner_after_last_use", dead, "E_OWNERSHIP");
-    accepted("mutable_owner_after_last_use",
-        &dead.replace("val m = new Meter()", "let m = new Meter()"));
+    for writable in ["let m = new Meter()", "val m = new Meter()"] {
+        accepted("mutable_owner_after_last_use", &dead.replace("const m = new Meter()", writable));
+    }
 }
