@@ -43,7 +43,7 @@ jobs:
       HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       PART: ${{ matrix.part }}
       REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}.git
-      TOOL_COMMIT: fe42f1ad7f70a71275e324cb0309d5a71a673eba
+      TOOL_COMMIT: 3d5664761da1ea9167ba58326f8dd3393c78d578
     steps:
       # For a pull request these are the workflow files of the merge result, as on GitHub.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
