@@ -163,8 +163,9 @@ fn skip_body(t: &[Token], mut i: usize, kind: &str) -> usize {
     while i < t.len() {
         // A type in a module has an `end` of its own.
         if kind == "module" && depth == 0 && matches!(text(t, i), Some("define" | "pub")) {
-            if let Some(inner) = text(t, i + 1).filter(|word| NAMED.contains(word)) {
-                i = skip_body(t, i + 2, inner);
+            let next = if is(t, i + 1, &Tok::LBracket) { i + 4 } else { i + 1 }; // after `pub[pkg]`
+            if let Some(inner) = text(t, next).filter(|word| NAMED.contains(word)) {
+                i = skip_body(t, next + 1, inner);
                 continue;
             }
         }
@@ -192,7 +193,7 @@ fn package_marks(t: &[Token]) -> Vec<(usize, String, bool)> {
             && !matches!(text(t, at + 4), Some("internal" | "external")));
         if let Some(at) = marked(&decl, 0) { out.push((at, decl.name.clone(), false)); }
         if decl.kind != "module" { continue; }
-        let end = skip_body(t, decl.at, false);
+        let end = skip_body(t, decl.at, &decl.kind);
         let Some(from) = (decl.at..end).find(|&i| is(t, i, &Tok::LBrace) || text(t, i) == Some("as")) else { continue };
         for member in declarations(&t[from + 1..end.saturating_sub(1).max(from + 1)]) {
             if let Some(at) = marked(&member, from + 1) { out.push((at, format!("{}.{}", decl.name, member.name), true)); }

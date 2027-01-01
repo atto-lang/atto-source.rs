@@ -137,6 +137,8 @@ inside('a function through the file', 5, 'import * as lib', 'lib.near()', open);
 inside('an unmarked function', 'E_PRIVATE', 'import fnc near', 'near()', open.replace('pub[pkg] fnc', 'fnc'));
 inside('a module', 9, 'import module m', 'm.f() + m.g()',
   'define pub[pkg] module m as\n  pub fnc f(): int { return 4; }\n  pub[pkg] fnc g(): int { return 5; }\nend\n');
+inside('a function after a class in a module', 5, 'import module m', 'm.g()',
+  'define pub module m as\n  define pub[pkg] class Box as pub let int n = 6; end\n  pub[pkg] fnc g(): int { return 5; }\nend\n');
 inside('an unmarked member of a module', 'E_', 'import module m', 'm.g()', 'define pub module m as\n  pub fnc f(): int { return 4; }\n  fnc g(): int { return 5; }\nend\n');
 add('inside the package: a class', 6, {
   'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }),
