@@ -1,4 +1,4 @@
-// Instance methods see a read-only self.
+// A const object refuses a method that changes it.
 // expect-error: E_OWNERSHIP
 // java: rejects
 define class Counter as
@@ -8,4 +8,4 @@ define class Counter as
         return self.n;
     }
 end
-pub fnc main(): int { val c = new Counter(); return c.increment(); }
+pub fnc main(): int { const c = new Counter(); return c.increment(); }

@@ -58,3 +58,44 @@ fn keyword_conditionals_reject_invalid_inputs() {
         assert!(compile(source).is_err(), "must reject: {source}");
     }
 }
+
+#[test]
+fn value_arms_bind_names_on_wasm_and_javascript() {
+    let dir = std::env::temp_dir().join(format!("atto-value-arms-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (at, source) in [
+        "pub fnc main(): int { const int y = if true then const int a = 21; a * 2; else 0 fi; return y; }",
+        "pub fnc main(): int { val int n = 2; return if n > 1 then val int m = n + 20; m * 2 - 2; else val int m = n; m fi; }",
+        "pub fnc main(): int { return if false then 1 elif true then val b = 40; const c = b + 2; c else 0 fi; }",
+        "pub fnc main(): int { return if false then 1 else val int a = if true then const int b = 6; b * 6 else 0 fi; a + 6; fi; }",
+        "pub fnc main(): int { val string s = if true then val string t = \"two\"; t else \"one\" fi; return s eq \"two\" ? 42 : 1; }",
+        "pure fnc pick(bool first): int { return if first then val int m = 41; m + 1; else 7 fi; } pub fnc main(): int { return pick(true); }",
+    ].into_iter().enumerate() {
+        let input = dir.join(format!("{at}.atto"));
+        std::fs::write(&input, source).unwrap();
+        for (flag, output) in [(None, format!("{at}.wasm")), (Some("--emit=js"), format!("{at}.mjs"))] {
+            let output = dir.join(output);
+            let built = Command::new(env!("CARGO_BIN_EXE_attoc")).args(flag).arg(&input).arg("-o").arg(&output).output().unwrap();
+            assert!(built.status.success(), "{source} {flag:?}: {}", String::from_utf8_lossy(&built.stderr));
+            let run = if flag.is_some() {
+                "import(process.argv[1]).then(m=>process.exit(m.instantiate({}).exports.main()===42n?0:1))"
+            } else {
+                "WebAssembly.instantiate(require('node:fs').readFileSync(process.argv[1]),{atto:{}}).then(m=>process.exit(m.instance.exports.main()===42n?0:1))"
+            };
+            let ran = Command::new("node").args(["-e", run]).arg(&output).output().expect("Node required");
+            assert!(ran.status.success(), "{source} {flag:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn value_arms_refuse_mutable_bindings() {
+    for source in [
+        "pub fnc main(): int { return if true then let int a = 42; a else 0 fi; }",
+        "pub fnc main(): int { return if true then val int a = 42; else 0 fi; }",
+        "pub fnc main(): int { return if true then val int a = 42; a else a fi; }",
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+}
