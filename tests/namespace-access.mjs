@@ -107,6 +107,11 @@ const c = 'define class C as\n  pub let int n = 1;\nend';
 for (const [own, other] of [[f, 'fnc f(int m): int { return 0; }'], [f, `pub ${f}`], [`internal ${f}`, f], [c, `pub ${c}`], [c, 'fnc C(): int { return 1; }']]) {
   add(`twice: ${own.split('\n')[0]} / ${other.split('\n')[0]}`, ['E_DUPLICATE', 'src/main.atto', 'src/b.atto'], ...two(own, other));
 }
+// The members of a module are its own names.
+const mod = (name, n) => `define module ${name} as\n  pub define class Point as pub int x: ${n}; end\n  pub fnc at(): Point { return new Point(); }\nend\n`;
+add('two modules with the same members', 49, main('val p = A.at(); val q = B.at(); return p.x + q.x;'), { 'src/a.atto': mod('A', 42), 'src/b.atto': mod('B', 7) });
+add('a module member and a function', 43, main('val p = A.at(); return p.x + at();', 'fnc at(): int { return 1; }\n'), { 'src/a.atto': mod('A', 42) });
+add('a name after a module', ['E_DUPLICATE', 'src/main.atto', 'src/b.atto'], ...two(f, mod('B', 7) + f));
 add('main twice', ['E_DUPLICATE', 'main'], ...two('', 'pub fnc main(): int { return 2; }'));
 add('imported files of one folder', ['E_DUPLICATE', 'src/net/a.atto', 'src/net/b.atto'],
   main('return a.f() + b.f();', 'import * as a from "./net/a.atto";\nimport * as b from "./net/b.atto";\n'), {

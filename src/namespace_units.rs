@@ -131,7 +131,7 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
                     params: if function { parameter_types(t, end) } else { String::new() } });
                 i = end;
                 if function { loose = !braced_body(t, i); }
-                if named { i = skip_body(t, i, word == "type"); head = i; }
+                if named { i = skip_body(t, i, word); head = i; }
                 continue;
             }
             _ => {}
@@ -153,13 +153,21 @@ pub(crate) fn internal_marks(t: &[Token]) -> BTreeMap<usize, String> {
 }
 
 /// Past the body of a type or module: `as … end`, `{ … }`, or up to a semicolon.
-fn skip_body(t: &[Token], mut i: usize, alias: bool) -> usize {
+fn skip_body(t: &[Token], mut i: usize, kind: &str) -> usize {
+    let alias = kind == "type";
     while i < t.len() && !is(t, i, &Tok::LBrace) && !is(t, i, &Tok::Semi) && !is(t, i, &Tok::ColonColon)
         && text(t, i) != Some("as") { i += 1; }
     if is(t, i, &Tok::Semi) { return i + 1; }
     let braced = is(t, i, &Tok::LBrace);
     let mut depth = 0usize;
     while i < t.len() {
+        // A type in a module has an `end` of its own.
+        if kind == "module" && depth == 0 && matches!(text(t, i), Some("define" | "pub")) {
+            if let Some(inner) = text(t, i + 1).filter(|word| NAMED.contains(word)) {
+                i = skip_body(t, i + 2, inner);
+                continue;
+            }
+        }
         match t[i].tok {
             Tok::LBrace => depth += 1,
             Tok::RBrace => { depth = depth.saturating_sub(1); if braced && depth == 0 { return i + 1; } }
