@@ -13,6 +13,7 @@ pub mod browser_fs_abi_v1;
 mod actor_init;
 pub mod ast;
 mod scalar_array;
+mod pair_value;
 /// Bounded cooperative receive profile with its own single-frame Wasm API.
 pub mod actor_cooperate;
 pub mod callback_contract;
@@ -130,7 +131,6 @@ pub mod iterator_stream_admission;
 pub mod lexer;
 /// Declaration-only architecture metadata preview; not executable admission.
 pub mod architecture_metadata_v1;
-mod pair_local_lower;
 mod js_scalar;
 pub mod library;
 pub mod io_shorthand;
@@ -868,10 +868,6 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if parser::Parser::has_named_stage(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
-    // Flat Pair admission uses the original closed source, not linked tokens.
-    if pair_local_lower::present(&lexical) {
-        return compile_inner(source, Some(logical_path));
-    }
     // The closed scoped-resource profile is compiler-owned, not a file or
     // external package link (#1654): same admission as the browser entry.
     if is_scoped_span_guest(&lexical)? {
@@ -1135,13 +1131,9 @@ fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Pa
     }
     let measurement = measure_prelude::requested(source, &tokens);
     // A specialized entry must never bypass the callback contract.
-    if policy.is_some() && (measurement || pair_local_lower::present(&tokens) || !source_local_nominals(&tokens)) {
+    if policy.is_some() && (measurement || !source_local_nominals(&tokens)) {
         return Err(Diagnostic::new(Pos::default(), "E_CALLBACK_PROFILE",
             "callback verification requires a closed scalar source"));
-    }
-    // Bounded local Pair sources take the ordinary checked lane (#1011).
-    if pair_local_lower::present(&tokens) {
-        return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None, warnings, version);
     }
     if (output != WasmOutput::Plain || coverage_export::enabled()) && (measurement || contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
@@ -1425,23 +1417,6 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     if coverage_export::enabled() && (contextual_specialization::present(&tokens) || allocation_guarantees::present(&tokens)) {
         return Err(coverage_unsupported());
     }
-    // Preserve the ordinary checker and emitter; do not enable unqualified
-    // alternate target, coverage or checked-IR export for the Pair profile.
-    // The bounded lowering is an additional lane: sources outside its flat
-    // scalar profile (string-key Pair<int> in any function, typed E_TYPE
-    // rejections) keep the ordinary checked Pair path that admitted them.
-    let tokens = if pair_local_lower::present(&tokens) {
-        match pair_local_lower::lower(tokens.clone()) {
-            Ok(lowered) => {
-                if javascript { return Err(js_scalar::unsupported()); }
-                if output != WasmOutput::Plain || coverage_export::enabled() || capture.is_some() || direct.is_some() { return Err(output.unsupported()); }
-                lowered
-            }
-            Err(d) if matches!(d.code, "E_PAIR_STORAGE_UNSUPPORTED" | "E_PAIR_PROJECTION_UNSUPPORTED")
-                && !pair_local_lower::shorthand(&tokens) => tokens,
-            Err(d) => return Err(d),
-        }
-    } else { tokens };
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;

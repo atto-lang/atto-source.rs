@@ -217,7 +217,7 @@ impl FnCx<'_> {
         Ok(TE { e: TExpr::Sequence(steps, Box::new(array)), ty: me })
     }
 
-    fn type_name_is_no_value(&self, item: &Expr) -> R<()> {
+    pub(super) fn type_name_is_no_value(&self, item: &Expr) -> R<()> {
         if let ExprKind::Var(name) = &item.kind {
             if self.lookup(name).is_none() && !self.g.names.contains_key(name)
                 && (self.g.class(name).is_some() || self.g.enum_(name).is_some() || self.g.actor(name).is_some()) {
