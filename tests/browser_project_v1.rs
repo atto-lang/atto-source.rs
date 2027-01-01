@@ -142,6 +142,17 @@ fn package_errors_name_their_source_record() {
     assert_eq!((error.file_index, error.diagnostic.code, error.diagnostic.pos.line), (Some(0), "E_UNBOUND", 2));
     let error = compile(manifest, &main.replace("(21)", "(oops)"), math).unwrap_err();
     assert_eq!((error.file_index, error.diagnostic.code, error.diagnostic.pos.line), (Some(1), "E_UNBOUND", 3));
+    // A built-in library in the entry file changes neither the file nor the line.
+    let plain = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    let mixed = "import core.num.{fnc clamp as bound};\nimport fnc double from \"./math.atto\";\npub fnc main(): int { return bound(double(21), 0, 100); }";
+    let double = "\n\npub fnc double(int x): int { return x + x; }";
+    assert!(compile(plain, mixed, double).is_ok());
+    for wrong in ["oops", "true"] {
+        let error = compile(plain, mixed, &double.replace("x + x", wrong)).unwrap_err();
+        assert_eq!((error.file_index, error.diagnostic.pos.line), (Some(0), 3), "{:?}", error.diagnostic);
+    }
+    let error = compile(plain, &mixed.replace("(21)", "(oops)"), double).unwrap_err();
+    assert_eq!((error.file_index, error.diagnostic.pos.line), (Some(1), 3), "{:?}", error.diagnostic);
     // The manifest is not a source record.
     assert_eq!(compile("nonsense", main, math).unwrap_err().file_index, None);
 }
