@@ -757,11 +757,11 @@ impl Checker<'_> {
             })
             .map(|(name, binding)| {
                 let mut binding = binding.clone();
-                binding.flavor = if binding.ty.nio_capability() {
-                    BindingFlavor::MutableValue
-                } else {
-                    BindingFlavor::Read
-                };
+                // A task that takes a socket over gets no more rights than the
+                // name it took it from.
+                if !binding.ty.nio_capability() {
+                    binding.flavor = BindingFlavor::Read;
+                }
                 binding.end_loans();
                 (name.clone(), binding)
             })
@@ -811,6 +811,7 @@ impl Checker<'_> {
             exceptional_ownership: Vec::new(),
             cleanup_suspends: true,
             uses_cleanup: false,
+            uses_task_scopes: false,
             in_cleanup: false,
             loan_control_depth: 0,
             temporary_loans: HashSet::new(),

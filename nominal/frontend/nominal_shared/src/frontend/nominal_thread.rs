@@ -81,9 +81,7 @@ impl Declarations {
         fn plain(d: &Declarations, ty: Ty) -> bool {
             match ty {
                 Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Void | Ty::Enum(_) => true,
-                Ty::Data(_) => d
-                    .enum_cells(ty)
-                    .is_some_and(|cells| cells.iter().all(|cell| plain(d, *cell))),
+                Ty::Data(id) => d.enum_fields(id).all(|field| plain(d, field)),
                 Ty::Class(id) => d.classes[id].fields.iter().all(|field| plain(d, field.ty)),
                 Ty::Option(id) => plain(d, d.option_types.borrow()[id]),
                 Ty::Result(id) => {

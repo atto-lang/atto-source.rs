@@ -1512,9 +1512,10 @@ pub(super) const RESULT_ERR: i64 = 12;
 pub(super) fn contains_return(body: &[Stmt]) -> bool {
     body.iter().any(|statement| match statement {
         Stmt::Return(_) => true,
-        Stmt::For(_, _, _, body) | Stmt::ForEach(_, _, _, body) | Stmt::Loop(body) => {
-            contains_return(body)
-        }
+        Stmt::For(_, _, _, body)
+        | Stmt::ForEach(_, _, _, body)
+        | Stmt::Loop(body)
+        | Stmt::TaskScope(body) => contains_return(body),
         Stmt::If(_, yes, no) | Stmt::Try(yes, _, no) => contains_return(yes) || contains_return(no),
         Stmt::Protect(body, cleanup) => contains_return(body) || contains_return(&cleanup.body),
         Stmt::ActorMatch(_, arms) => arms.iter().any(|(_, _, body)| contains_return(body)),
