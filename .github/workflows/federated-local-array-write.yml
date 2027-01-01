@@ -1,6 +1,7 @@
 name: Federated local scalar Array write guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/federated-local-array-write.mjs','.github/workflows/federated-local-array-write.yml']
 permissions:
   contents: read

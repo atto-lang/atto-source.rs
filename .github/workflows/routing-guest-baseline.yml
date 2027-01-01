@@ -5,6 +5,7 @@ on:
     branches:
       - 'feat/http-routing-scalar-guest-baseline-*'
   pull_request:
+    branches: [combined-check]
   workflow_dispatch:
 
 permissions:

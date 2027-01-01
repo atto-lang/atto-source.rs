@@ -1,6 +1,7 @@
 name: Exact shared temporal position guest (Rust to Wasm)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/fixtures/time-index-positions-guest-v1/**','tests/run-time-index-positions-guest-v1.sh','.github/workflows/time-index-positions-guest-v1.yml','src/**']
   workflow_dispatch:
 permissions:

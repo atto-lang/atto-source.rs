@@ -1,6 +1,7 @@
 name: Federated local scalar Array borrowed read guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/federated-borrowed-array-read.mjs','.github/workflows/federated-borrowed-array-read.yml']
 permissions:
   contents: read

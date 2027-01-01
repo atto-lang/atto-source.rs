@@ -1,6 +1,7 @@
 name: Shared-return selector compiled guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

@@ -1,6 +1,7 @@
 name: Generated typed scalar branch graph parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/typed_scalar_frame_cfg_matrix.rs'

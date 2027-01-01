@@ -1,6 +1,7 @@
 name: Bounded scalar Array guest recovery
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/**','.github/workflows/bounded-scalar-array-recovery.yml']
 permissions:
   contents: read

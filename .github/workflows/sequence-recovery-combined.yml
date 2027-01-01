@@ -1,6 +1,7 @@
 name: Bounded sequence and recovery combined gate
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/**','formal/BoundedTupleIndex.smt2','.github/workflows/sequence-recovery-combined.yml']
 permissions:
   contents: read

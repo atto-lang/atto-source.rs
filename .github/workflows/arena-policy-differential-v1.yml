@@ -1,6 +1,7 @@
 name: Compiled arena policy differential guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

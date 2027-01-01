@@ -1,6 +1,7 @@
 name: Generated typed scalar loop graph parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/typed_scalar_loop_frame_matrix.rs'

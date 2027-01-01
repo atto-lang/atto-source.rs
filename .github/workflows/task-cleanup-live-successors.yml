@@ -1,9 +1,10 @@
 name: Compiled live successor cleanup
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/task_cleanup_live_successors.rs','.github/workflows/task-cleanup-live-successors.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/task_cleanup_live_successors.rs','.github/workflows/task-cleanup-live-successors.yml']
   workflow_dispatch:
 permissions:

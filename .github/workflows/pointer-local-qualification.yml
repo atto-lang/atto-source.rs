@@ -1,6 +1,7 @@
 name: Focused local pointer native and browser guest qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

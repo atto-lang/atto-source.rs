@@ -17,6 +17,7 @@ on:
       - 'Cargo*'
       - '.github/workflows/callable-result-exact-head.yml'
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/callable*'

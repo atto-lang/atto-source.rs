@@ -1,6 +1,7 @@
 name: Federated scalar Rust Wasm guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/federated-scalar-v1.mjs','.github/workflows/federated-scalar-v1.yml','src/**','Cargo.toml','Cargo.lock']
 permissions:
   contents: read

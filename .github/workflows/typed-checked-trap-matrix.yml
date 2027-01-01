@@ -1,6 +1,7 @@
 name: Generated checked trap epoch matrix
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/typed_checked_trap_matrix.rs'

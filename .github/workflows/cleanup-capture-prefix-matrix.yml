@@ -1,6 +1,7 @@
 name: Actual capture prefix exceptional cleanup matrix
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/cleanup_capture_prefix_matrix.mjs'

@@ -1,9 +1,10 @@
 name: Checked-new escape receipt and guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/escape_new_site_seed.rs','tests/escape-new-seed-guest.mjs','tests/allocation_census.rs','tests/allocation-census-capacity.mjs','tests/fixtures/pass/53-class-param-and-return.atto','Cargo.toml','Cargo.lock','.github/workflows/checked-new-escape-receipt.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**','tests/escape_new_site_seed.rs','tests/escape-new-seed-guest.mjs','tests/allocation_census.rs','tests/allocation-census-capacity.mjs','tests/fixtures/pass/53-class-param-and-return.atto','Cargo.toml','Cargo.lock','.github/workflows/checked-new-escape-receipt.yml']
   workflow_dispatch:
 permissions:

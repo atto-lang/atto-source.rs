@@ -1,6 +1,7 @@
 name: Static scalar callback guest parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/static_callback.mjs'

@@ -1,9 +1,10 @@
 name: Native checked addition reassociation differential
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**', 'native/**', 'Cargo.toml', 'Cargo.lock', 'native/tests/checked_i64_reassociation.rs', '.github/workflows/native-checked-reassociation.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**', 'native/**', 'Cargo.toml', 'Cargo.lock', 'native/tests/checked_i64_reassociation.rs', '.github/workflows/native-checked-reassociation.yml']
 permissions:
   contents: read

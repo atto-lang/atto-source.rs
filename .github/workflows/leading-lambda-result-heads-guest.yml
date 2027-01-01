@@ -1,6 +1,7 @@
 name: Shared leading lambda result Rust to Wasm guests
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/fixtures/leading-lambda-result-heads-v1/**'

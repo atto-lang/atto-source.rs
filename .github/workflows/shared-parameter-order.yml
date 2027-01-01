@@ -3,6 +3,7 @@ name: Shared parameter order cases
 # programs are shared by every compiler, see atto-platform-conformance.
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'
@@ -10,7 +11,7 @@ on:
       - 'scripts/run-guest-main.mjs'
       - '.github/workflows/shared-parameter-order.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

@@ -1,6 +1,7 @@
 name: Conditional return exact-head browser compiler differential (non-release)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tests/conditional-return-browser.mjs'
       - 'tests/fixtures/conditional-return-playground.atto'

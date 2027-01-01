@@ -1,6 +1,7 @@
 name: Canonical storage sizing guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/**','src/**','.github/workflows/time-index-storage-sizing-v1.yml']
   workflow_dispatch:
 permissions:

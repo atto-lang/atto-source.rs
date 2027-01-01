@@ -1,6 +1,7 @@
 name: Literal-divisor RNG guest candidates
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/fixtures/*literal-divisor.atto'

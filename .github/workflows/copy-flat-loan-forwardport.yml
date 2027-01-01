@@ -1,9 +1,10 @@
 name: Flat copy exclusive-loan actual guest forward-port
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/copy_flat_loan_forwardport.rs', 'tests/fixtures/**', '.github/workflows/copy-flat-loan-forwardport.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/copy_flat_loan_forwardport.rs', 'tests/fixtures/**', '.github/workflows/copy-flat-loan-forwardport.yml']
 permissions:
   contents: read

@@ -1,6 +1,7 @@
 name: Actual checked arithmetic trap frame graph extraction
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/typed_checked_trap_frame.rs'

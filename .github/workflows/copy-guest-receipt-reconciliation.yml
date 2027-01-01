@@ -1,9 +1,10 @@
 name: Rust copy rejection receipt and real guest reconciliation
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/copy_guest_receipt*.mjs', 'tests/copy_doublebang_guest.mjs', 'tests/fixtures/**', 'src/**', '.github/workflows/copy-guest-receipt-reconciliation.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['tests/copy_guest_receipt*.mjs', 'tests/copy_doublebang_guest.mjs', 'tests/fixtures/**', 'src/**', '.github/workflows/copy-guest-receipt-reconciliation.yml']
 permissions:
   contents: read

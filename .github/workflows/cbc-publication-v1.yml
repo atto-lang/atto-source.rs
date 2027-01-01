@@ -1,6 +1,7 @@
 name: Browser constructor publication
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.*'

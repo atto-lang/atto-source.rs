@@ -1,8 +1,10 @@
 name: Recur parallel-copy actual compiler differential
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/recur-parallel-copy-rust-wasm.mjs', '.github/workflows/recur-parallel-copy-differential.yml', 'src/**', 'Cargo.toml', 'Cargo.lock']
   push:
+    branches: [combined-check]
     paths: ['tests/recur-parallel-copy-rust-wasm.mjs', '.github/workflows/recur-parallel-copy-differential.yml', 'src/**', 'Cargo.toml', 'Cargo.lock']
   workflow_dispatch:
 permissions:

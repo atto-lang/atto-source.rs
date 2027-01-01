@@ -1,6 +1,7 @@
 name: Rust exact-head match and integer proof gate
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/dispatch_return_match_result.rs'

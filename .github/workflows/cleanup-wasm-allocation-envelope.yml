@@ -1,6 +1,7 @@
 name: Cleanup Wasm allocation envelope
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tests/cleanup-wasm-allocation-envelope.mjs'
       - 'tests/cleanup-reachable-wasm-check.mjs'

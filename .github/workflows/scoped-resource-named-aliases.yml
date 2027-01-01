@@ -1,6 +1,7 @@
 name: Closed scoped resource named aliases
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/v2_scoped_resources.rs'

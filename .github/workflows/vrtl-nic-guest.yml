@@ -9,6 +9,7 @@ on:
       - 'Cargo.lock'
       - 'Cargo.toml'
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tests/virtual_hardware/**'
       - '.github/workflows/vrtl-nic-guest.yml'

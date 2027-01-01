@@ -1,6 +1,7 @@
 name: Inline receive mtd guest parity (bounded Wasm)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**', 'tests/inline-receive-mtd-guest.test.mjs', 'tests/actor_implements_mtd_runtime.rs', '.github/workflows/inline-receive-mtd-guest.yml']
   workflow_dispatch:
 permissions:

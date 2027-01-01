@@ -1,6 +1,7 @@
 name: Bounded scalar Array dynamic cells
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/bounded-array-copy.mjs','tests/bounded_scalar_array_static.rs','tests/bounded_scalar_array_dynamic.rs','tests/bounded-scalar-array-dynamic.mjs','.github/workflows/bounded-scalar-array-dynamic.yml']
 permissions:
   contents: read

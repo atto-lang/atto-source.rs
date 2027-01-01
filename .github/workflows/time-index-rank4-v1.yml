@@ -1,6 +1,7 @@
 name: Exact shared temporal rank4 guest (Rust to Wasm)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/fixtures/time-index-rank4-v1/**','tests/run-time-index-rank4-v1.sh','.github/workflows/time-index-rank4-v1.yml','src/**']
   workflow_dispatch:
 permissions:

@@ -1,9 +1,10 @@
 name: Transitive direct-function project ABI
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/browser_project_v1.rs','tests/browser_project_v1_wasm.test.mjs','.github/workflows/browser-transitive-project.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**','tests/browser_project_v1.rs','tests/browser_project_v1_wasm.test.mjs','.github/workflows/browser-transitive-project.yml']
 permissions:
   contents: read

@@ -1,6 +1,7 @@
 name: Queue lease portable boundary guests (COMPILED_GUEST)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'contracts/queue-delivery-v1/**'

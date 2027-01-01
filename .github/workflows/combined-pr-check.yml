@@ -1,0 +1,94 @@
+# Runs the broad Linux checks in eight jobs: once when a pull request becomes ready
+# for review, and every night for what changed on main since the last nightly run.
+#
+# A workflow belongs to this check if its pull_request trigger names the branch
+# `combined-check`. That branch does not exist, so GitHub never starts the workflow
+# by itself; this check reads its file filters and runs its steps. To run a workflow
+# on every commit again, remove that line. Do not create a branch with that name.
+#
+# ci.yml, the policy checks and the checks that name specific files still run on
+# every commit.
+name: Combined check
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+  schedule:
+    - cron: '53 8 * * *'
+  workflow_dispatch:
+    inputs:
+      since:
+        description: Check what changed after this commit (default is the last nightly run)
+        default: ''
+
+permissions:
+  actions: read # to find the last nightly run
+  contents: read
+
+concurrency:
+  group: combined-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: Linux checks, part ${{ matrix.part }} of 8
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      PART: ${{ matrix.part }}
+      REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}.git
+      TOOL_COMMIT: fe42f1ad7f70a71275e324cb0309d5a71a673eba
+    steps:
+      # For a pull request these are the workflow files of the merge result, as on GitHub.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the tool that runs the checks
+        shell: bash
+        run: |
+          git init -q "$RUNNER_TEMP/tool" && cd "$RUNNER_TEMP/tool"
+          git fetch -q --depth 1 https://github.com/atto-lang/atto-automated-jobs.git "$TOOL_COMMIT"
+          git checkout -q FETCH_HEAD
+          cargo build --release --locked --manifest-path tools/workflow-replay/Cargo.toml
+          cp tools/workflow-replay/target/release/workflow-replay "$RUNNER_TEMP/workflow-replay"
+      - name: List the changed files and choose the checks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
+          SINCE: ${{ inputs.since }}
+        run: |
+          history="$RUNNER_TEMP/history"
+          git init -q --bare "$history"
+          base="${PULL_REQUEST_BASE:-$SINCE}"
+          if [ -z "$base" ]; then
+            base="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/combined-pr-check.yml/runs?event=schedule&status=completed&per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // ""')"
+          fi
+          if [ -z "$base" ]; then # the first nightly run
+            git -C "$history" fetch -q --filter=blob:none --shallow-since='26 hours ago' "$REPOSITORY_URL" "$HEAD"
+            base="$(git -C "$history" rev-list --first-parent "$HEAD" | tail -n 1)"
+          fi
+          git -C "$history" fetch -q --filter=blob:none "$REPOSITORY_URL" "$base" "$HEAD"
+          git -C "$history" diff --name-only "$base...$HEAD" > "$RUNNER_TEMP/changed.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/changed.txt") files changed between $base and $HEAD" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/workflow-replay" plan --source . --changed-files "$RUNNER_TEMP/changed.txt" \
+            --held-for combined-check --out "$RUNNER_TEMP/plan.json"
+      - name: Run the checks
+        shell: bash
+        run: |
+          source="$RUNNER_TEMP/${GITHUB_REPOSITORY#*/}" # some checks read the folder name
+          git init -q "$source" && cd "$source"
+          git remote add origin "$REPOSITORY_URL"
+          git fetch -q --depth 1 origin "$HEAD"
+          git checkout -q FETCH_HEAD
+          "$RUNNER_TEMP/workflow-replay" run --plan "$RUNNER_TEMP/plan.json" --source . \
+            --repository "$GITHUB_REPOSITORY" --sha "$HEAD" --shard "$((PART - 1))/8" \
+            --strict --fresh-target --step-minutes 90 --budget-minutes 100 \
+            --summary "$GITHUB_STEP_SUMMARY"

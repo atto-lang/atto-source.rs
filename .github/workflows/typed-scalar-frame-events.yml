@@ -1,6 +1,7 @@
 name: Actual checked scalar frame graph extraction
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/typed_scalar_frame_events.rs'

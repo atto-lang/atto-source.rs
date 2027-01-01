@@ -1,6 +1,7 @@
 name: Noalloc generated callgraph guests
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tests/noalloc_callgraph_refinement.rs'
       - 'tests/noalloc-scalar-switch-guest.mjs'

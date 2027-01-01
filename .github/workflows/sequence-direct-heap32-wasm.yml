@@ -1,6 +1,7 @@
 name: Bounded private Heap32 Wasm guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**', 'tests/sequence-direct-heap32-wasm.mjs', 'verification/formal/sequence-heap32-wasm.smt2', 'Cargo.*', '.github/workflows/sequence-direct-heap32-wasm.yml']
   workflow_dispatch:
 permissions:

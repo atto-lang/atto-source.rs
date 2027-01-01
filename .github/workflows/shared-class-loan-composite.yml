@@ -1,6 +1,7 @@
 name: Shared class independent loan diagnostics
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/shared-class-loan-composite.mjs','.github/workflows/shared-class-loan-composite.yml']
   workflow_dispatch:
 permissions:

@@ -1,6 +1,7 @@
 name: Actual shared RNG map Rust-to-Wasm guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

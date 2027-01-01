@@ -1,6 +1,7 @@
 name: Callable metadata focused guest qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/callable_metadata*'

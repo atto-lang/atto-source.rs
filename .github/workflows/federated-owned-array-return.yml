@@ -1,6 +1,7 @@
 name: Federated fresh scalar Array return guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/federated-owned-array-return.mjs','.github/workflows/federated-owned-array-return.yml']
 permissions:
   contents: read

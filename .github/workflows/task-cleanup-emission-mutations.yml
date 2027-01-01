@@ -1,9 +1,10 @@
 name: Actual compiled cleanup emission mutations
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/task_cleanup_interleavings.rs', 'verification/task_cleanup_emission_mutations.py', '.github/workflows/task-cleanup-emission-mutations.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/task_cleanup_interleavings.rs', 'verification/task_cleanup_emission_mutations.py', '.github/workflows/task-cleanup-emission-mutations.yml']
   workflow_dispatch:
 permissions:

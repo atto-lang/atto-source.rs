@@ -1,6 +1,7 @@
 name: Host compiler development profile
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - Cargo.toml
       - Cargo.lock

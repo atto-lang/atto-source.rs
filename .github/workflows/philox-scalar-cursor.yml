@@ -1,6 +1,7 @@
 name: Scalar Philox cursor guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/**','Cargo.toml','Cargo.lock','.github/workflows/philox-scalar-cursor.yml']
   push:
     branches: [test/philox-scalar-cursor-v1]

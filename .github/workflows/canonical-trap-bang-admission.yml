@@ -1,6 +1,7 @@
 name: Canonical trap bang admission (exact-head parser)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

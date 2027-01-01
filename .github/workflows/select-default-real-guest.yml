@@ -1,6 +1,7 @@
 name: Rust default select real guest admission
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['Cargo.toml','src/**','tests/select_default_admission.rs','tests/select-default-real-guest.mjs','.github/workflows/select-default-real-guest.yml']
   workflow_dispatch:
 permissions:

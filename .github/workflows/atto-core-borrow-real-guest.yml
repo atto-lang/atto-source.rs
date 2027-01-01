@@ -1,6 +1,7 @@
 name: Atto Rust native compiler core borrow REAL Wasm guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

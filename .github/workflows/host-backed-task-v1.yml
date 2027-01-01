@@ -1,9 +1,10 @@
 name: Compiled imported task backing
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/host_backed_task_v1.rs','tests/task_abi_v1.rs','.github/workflows/host-backed-task-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/host_backed_task_v1.rs','tests/task_abi_v1.rs','.github/workflows/host-backed-task-v1.yml']
 permissions:
   contents: read

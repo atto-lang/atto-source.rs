@@ -1,6 +1,7 @@
 name: Full coverage forward-port exact head
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'formal/coverage*'

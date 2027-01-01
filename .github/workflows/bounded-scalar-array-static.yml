@@ -1,6 +1,7 @@
 name: Bounded scalar Array static cells
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/bounded_scalar_array_static.rs','tests/bounded-scalar-array-static.mjs','Cargo.toml','Cargo.lock','.github/workflows/bounded-scalar-array-static.yml']
 permissions:
   contents: read

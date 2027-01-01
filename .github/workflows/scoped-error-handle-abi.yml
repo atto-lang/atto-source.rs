@@ -1,6 +1,7 @@
 name: Scoped Error identity (exact-head compiled guests)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

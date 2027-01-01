@@ -1,6 +1,7 @@
 name: May-suspend real Wasm guest candidate (exact head)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/susp-may/**'

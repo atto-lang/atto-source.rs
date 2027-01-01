@@ -1,8 +1,9 @@
 name: Restored browser checked index ABI
 on:
   pull_request:
+    branches: [combined-check]
   push:
-    branches: [main]
+    branches: [combined-check]
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

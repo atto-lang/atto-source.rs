@@ -1,8 +1,9 @@
 name: Functional tuple guest regression
 on:
   pull_request:
+    branches: [combined-check]
   push:
-    branches: [main]
+    branches: [combined-check]
   workflow_dispatch:
 permissions:
   contents: read

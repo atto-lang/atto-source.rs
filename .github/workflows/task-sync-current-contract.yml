@@ -1,6 +1,7 @@
 name: Task admission current contract
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/task_sync_admission.rs'

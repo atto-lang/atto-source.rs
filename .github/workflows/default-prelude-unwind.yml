@@ -1,6 +1,7 @@
 name: Default prelude unwind guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/default-prelude-unwind-guest.mjs','.github/workflows/default-prelude-unwind.yml']
 permissions:
   contents: read

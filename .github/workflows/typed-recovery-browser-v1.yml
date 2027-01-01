@@ -1,6 +1,7 @@
 name: Browser typed recovery ABI v1
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','tests/typed_recovery_browser_v1.mjs','.github/workflows/typed-recovery-browser-v1.yml']
   workflow_dispatch:
 permissions:

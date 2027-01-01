@@ -1,6 +1,7 @@
 name: Named Integer remainder actual guest parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/named_integer_remainder_guest.rs'

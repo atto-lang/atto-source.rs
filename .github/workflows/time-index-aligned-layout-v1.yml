@@ -1,6 +1,7 @@
 name: Canonical aligned layout guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/**','src/**','.github/workflows/time-index-aligned-layout-v1.yml']
   workflow_dispatch:
 permissions:

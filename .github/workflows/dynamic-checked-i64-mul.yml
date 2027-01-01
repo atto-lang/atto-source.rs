@@ -1,6 +1,7 @@
 name: Rust dynamic checked multiplication (exact-head native compiler to Wasm)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

@@ -1,6 +1,7 @@
 name: Checked task call order (STATIC_FACTS_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/task_turn_bound.rs'

@@ -1,6 +1,7 @@
 name: Rust original nominal generic diagnostic
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/nominal_generic_diagnostic_recovery.rs'

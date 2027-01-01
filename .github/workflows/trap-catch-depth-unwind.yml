@@ -1,6 +1,7 @@
 name: Trap catch depth unwind (exact-head compiled guests)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

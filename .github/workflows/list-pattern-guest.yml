@@ -1,6 +1,7 @@
 name: Restricted List pattern guest (exact source or pinned tree)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/**'

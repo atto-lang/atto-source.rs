@@ -1,6 +1,7 @@
 name: Temporal Fenwick checked replacement guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/**','src/**','.github/workflows/time-index-fenwick-update-v1.yml']
   workflow_dispatch:
 permissions:

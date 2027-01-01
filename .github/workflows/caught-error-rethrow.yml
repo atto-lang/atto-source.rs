@@ -1,6 +1,7 @@
 name: Caught Error rethrow (exact-head compiled guests)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

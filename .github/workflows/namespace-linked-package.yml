@@ -1,12 +1,14 @@
 name: Atto namespace-linked package guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/**'
       - 'examples/**'
       - '.github/workflows/namespace-linked-package.yml'
   push:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/**'

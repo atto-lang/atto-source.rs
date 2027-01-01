@@ -1,9 +1,10 @@
 name: Closed ready-only mutex guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/mutex_*','tests/mutex_fast_guest_fixtures/**','.github/workflows/ready-mutex-guest.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/mutex_*','tests/mutex_fast_guest_fixtures/**','.github/workflows/ready-mutex-guest.yml']
 permissions:
   contents: read

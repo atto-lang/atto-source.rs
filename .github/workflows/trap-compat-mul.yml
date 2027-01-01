@@ -1,6 +1,7 @@
 name: Plain trap of checked multiplication and outcome reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

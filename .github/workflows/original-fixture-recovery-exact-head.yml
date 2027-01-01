@@ -13,6 +13,7 @@ on:
       - 'tests/fixtures/pass/205-play-scoped-span.atto'
       - '.github/workflows/original-fixture-recovery-exact-head.yml'
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/original_fixture_recovery.rs'

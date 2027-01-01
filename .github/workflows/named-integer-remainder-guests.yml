@@ -1,9 +1,10 @@
 name: Named integer remainder actual Rust compiler guests
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/named_integer_remainder.rs','tests/named_integer_remainder_guest.rs','.github/workflows/named-integer-remainder-guests.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/named_integer_remainder.rs','tests/named_integer_remainder_guest.rs','.github/workflows/named-integer-remainder-guests.yml']
   workflow_dispatch:
 permissions:

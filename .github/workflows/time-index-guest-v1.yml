@@ -1,6 +1,7 @@
 name: Exact shared temporal scalar guest (Rust to Wasm)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/fixtures/time-index-guest-v1/**','tests/run-time-index-guest-v1.sh','.github/workflows/time-index-guest-v1.yml','src/**']
   workflow_dispatch:
 permissions:

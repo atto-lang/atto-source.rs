@@ -1,9 +1,10 @@
 name: Compiled three-frame cleanup reuse
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/task_cleanup_three_frames.rs','.github/workflows/task-cleanup-three-frames.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**','Cargo.toml','Cargo.lock','tests/task_cleanup_three_frames.rs','.github/workflows/task-cleanup-three-frames.yml']
   workflow_dispatch:
 permissions:

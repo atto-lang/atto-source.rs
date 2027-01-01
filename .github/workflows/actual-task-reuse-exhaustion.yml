@@ -1,9 +1,10 @@
 name: Actual emitted Wasm task exhaustion regression
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**', 'tests/task_abi_v1.rs', 'Cargo.toml', 'Cargo.lock', '.github/workflows/actual-task-reuse-exhaustion.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**', 'tests/task_abi_v1.rs', 'Cargo.toml', 'Cargo.lock', '.github/workflows/actual-task-reuse-exhaustion.yml']
   workflow_dispatch:
 permissions:

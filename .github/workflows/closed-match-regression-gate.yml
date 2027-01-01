@@ -1,6 +1,7 @@
 name: Closed match and cleanup actual Wasm guest regression
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'
@@ -12,7 +13,7 @@ on:
       - 'tests/pipe-template-static-guests.mjs'
       - '.github/workflows/closed-match-regression-gate.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'Cargo.toml'

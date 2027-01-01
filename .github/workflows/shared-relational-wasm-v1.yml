@@ -1,6 +1,7 @@
 name: Shared relational Rust Wasm execution
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'src/**'
       - 'tests/shared_relational_wasm_v1.rs'

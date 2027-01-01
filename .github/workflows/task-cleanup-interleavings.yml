@@ -1,9 +1,10 @@
 name: Compiled task cleanup interleavings
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/task_cleanup_interleavings.rs', '.github/workflows/task-cleanup-interleavings.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/task_cleanup_interleavings.rs', '.github/workflows/task-cleanup-interleavings.yml']
   workflow_dispatch:
 permissions:
