@@ -141,8 +141,8 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
     out
 }
 
-/// A file that declares more than functions and constants.
-pub(crate) fn declares_types(source: &str) -> bool {
+/// A file that declares a type or a module, or imports one by its kind.
+pub(crate) fn names_types(source: &str) -> bool {
     lexer::lex(source).is_ok_and(|t| declarations(&t).iter().any(|d| NAMED.contains(&d.kind.as_str())))
 }
 

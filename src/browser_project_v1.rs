@@ -172,7 +172,7 @@ pub fn compile_request_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnosti
 }
 
 
-/// Several files that also declare types or modules. The linker of packages
+/// Several files that also declare or import types or modules. The linker of packages
 /// knows those; the one for functions above refuses every such project.
 fn compile_types(entry: &str, files: &FileMap<'_>) -> Result<Vec<u8>, ProjectDiagnostic> {
     let metadata = crate::package_resolver::parse_package_manifest("[package]\nname = \"project\"\nversion = \"0.0.0\"\n")?;
@@ -187,7 +187,7 @@ fn compile_types(entry: &str, files: &FileMap<'_>) -> Result<Vec<u8>, ProjectDia
 pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
     let (entry, files) = decode_request(input)?;
     let linked = match crate::import_link::link_project_graph(entry,&files) {
-        Err(_) if files.len() > 1 && files.values().any(|(source, _)| crate::namespace_units::declares_types(source)) =>
+        Err(_) if files.len() > 1 && files.values().any(|(source, _)| crate::namespace_units::names_types(source)) =>
             return compile_types(entry, &files),
         linked => linked?,
     };

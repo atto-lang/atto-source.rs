@@ -304,7 +304,7 @@ test('single explicit fnc selector executes; a missing class stays an error',asy
     for(const [root,code] of [
       ["import fnc hidden from './math.atto'; pub fnc main(): int { return hidden(42); }",'E_PRIVATE'],
       ["import fnc missing from './math.atto'; pub fnc main(): int { return 42; }",'E_UNBOUND'],
-      ["import class ReplayWindow from './math.atto'; pub fnc main(): int { return 42; }",'E_UNSUPPORTED'],
+      ["import class ReplayWindow from './math.atto'; pub fnc main(): int { return 42; }",fn===api.compile_project_v1?'E_UNSUPPORTED':'E_UNBOUND'],
       ["import fnc double from '../math.atto'; pub fnc main(): int { return double(21); }",'E_IMPORT_PATH']
     ])for(const reverse of [false,true]){
       const records=[['main.atto',root],['math.atto',dep]];if(reverse)records.reverse();
