@@ -1,31 +1,23 @@
 // expect-exit: 7
-// expect-stdout: caught ordinary throw
+// expect-stdout: ordinary throw
 // expect-stdout: soft failure
-// An ordinary guest Error escapes a callee and is caught only by caller-side trap.
-// A returned Err is ordinary data and must stay inside Some(Result<...>).
-fnc maybe_throw(int id): Result<int, String> {
+// A thrown Error and a returned Err both arrive as Err with their own message.
+fnc maybe_throw(int id): Result<int, Error> {
   if id < 0 then
     throw Error("ordinary throw");
   fi
-  return Err("soft failure");
+  return Err(new Error("soft failure"));
+}
+
+fnc show(Result<int, Error> outcome): int {
+  match outcome over
+    on Ok(id) -> { return 1; }
+    on Err(problem) -> { stdio.println(problem.message); return 0; }
+  end
 }
 
 pub fnc main(): int {
-  val Option<Result<int, String>> thrown = trap maybe_throw(-1);
-  val Option<Result<int, String>> returned = trap maybe_throw(1);
-
-  match thrown over
-    on Some(result) -> { return 1; }
-    on None -> { stdio.println("caught ordinary throw"); }
-  end
-  match returned over
-    on Some(result) -> {
-      match result over
-        on Ok(id) -> { return 2; }
-        on Err(message) -> { stdio.println(message); }
-      end
-    }
-    on None -> { return 3; }
-  end
-  return 7;
+  val Result<int, Error> thrown = trap maybe_throw(-1);
+  val Result<int, Error> returned = trap maybe_throw(1);
+  return 7 + show(thrown) + show(returned);
 }

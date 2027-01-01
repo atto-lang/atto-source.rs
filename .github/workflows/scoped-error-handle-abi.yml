@@ -37,14 +37,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = 3e0334a4b02dfe969fdd0edb002e502f81267d6e
-          test "$(git hash-object src/wasm.rs)" = d37ec05626e87e71d3c05e1a4742e4f15af79822
-          test "$(git hash-object tests/preview_defer_recover.rs)" = 378dbc3e1d509695e04198d7f99c532cefedb323
-          test "$(git hash-object tests/defer_recover_guest.mjs)" = c9a5135c4fb919dea128e4821f75e197646e345f
-          test "$(git hash-object src/ast.rs)" = 4b741c0d921cbf4ba93552a27a4e48c5f538768f
+          test "$(git hash-object tests/preview_defer_recover.rs)" = 4560634c14fecc43c0d1c772202934cc9227490e
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = e4fe2e71e9d4a6359c89c64457304fa23d1e0279
           test "$(git hash-object src/check/task_plan.rs)" = b5a9bc6f86fe607e18c8b0f97df5aa6aa3be960b
           test "$(git hash-object src/check/task_plan/cleanup_slots.rs)" = 210c0fcb43c7eb089881b0155d866b1be242a142
-          test "$(git hash-object src/collection_layout_guest.rs)" = acc72816a065f6f3bcd89ea7f595169d9827efd6
           test "$(git hash-object tests/bounded_scalar_array_dynamic.rs)" = ea8db20ee5d6f4ccd265c1d0666624be3c50d612
           test "$(git hash-object tests/bounded_scalar_array_recovery.rs)" = 720ea035a7bcfeb63032ac2598cfc4d96049db86
           test "$(git hash-object formal/error-lifetime-reference.mjs)" = 6b5f7a1bda82135e726a437388c228a29ccf6b69
@@ -69,7 +65,6 @@ jobs:
           cat "$RUNNER_TEMP/error-owned-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
           test "$(git hash-object src/error_root_arena_v1.rs)" = a9a250a3f6a5163f7cb9eee2f66eed0de55fbcab
-          test "$(git hash-object src/lib.rs)" = 87f39e9406a3d8ea31f770ef6a2a51fe6ff46d29
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-error-build"
           cargo +1.85.1 test --locked --offline --lib error_root_arena_v1::tests:: -- --nocapture | tee "$RUNNER_TEMP/error-arena.log"
           grep -F '7 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"

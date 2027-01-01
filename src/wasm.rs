@@ -1273,9 +1273,15 @@ impl Emit<'_> {
                 self.expr(array);
                 field_op(&mut self.code, v.ty, *offset, false);
             }
-            TExpr::LayoutCell { obj, index, map, store } => {
-                // Address = obj + 8 * cell; the accessor checked the index, so
-                // every step fits in 32 bits. `add` becomes the static offset.
+            TExpr::LayoutCell { obj, index, rows, map, store } => {
+                self.get(*index);
+                self.i64c(i64::from(*rows));
+                self.op(0x5A); // i64.ge_u, so a negative index fails too
+                self.open(0x04, 0x40, Frame::Other);
+                panic(&mut self.code, PANIC_INDEX);
+                self.close();
+                // Address = obj + 8 * cell. After the check, every step fits
+                // in 32 bits. `add` becomes the static offset.
                 self.expr(obj);
                 self.get(*index);
                 self.op(0xA7); // i32.wrap_i64
@@ -2628,7 +2634,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
 
         func_types.push(types.idx(Sig(vec![I32, I64, I64], vec![])));
         let reclaim = reclaims_after_receive(p);
-        let mut c = if let Some(_) = state_text { vec![1, 11, I32] } else if reclaim { vec![1, 2, I32] } else { vec![0] };
+        let mut c = if state_text.is_some() { vec![1, 11, I32] } else if reclaim { vec![1, 2, I32] } else { vec![0] };
         if let Some(text) = state_text {
             mark_before_state_text(&mut c, heap_global, text);
         } else if reclaim {

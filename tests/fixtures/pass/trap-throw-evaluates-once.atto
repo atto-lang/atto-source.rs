@@ -10,8 +10,8 @@ fnc leaf(): int {
 
 pub fnc main(): int {
   match trap leaf() over
-    on Some(value) -> { return value; }
-    on None -> { stdio.println("caught exactly once"); }
+    on Ok(value) -> { return value; }
+    on Err(problem) -> { stdio.println("caught exactly once"); }
   end
   return 7;
 }

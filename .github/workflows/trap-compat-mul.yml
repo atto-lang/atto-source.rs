@@ -1,4 +1,4 @@
-name: Rust legacy trap characterization and canonical outcome reference
+name: Plain trap of checked multiplication and outcome reference
 on:
   pull_request:
     paths:
@@ -37,7 +37,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/trap-compat.mjs)" = 6dbac49307ada54b9e481d31cf96f61253ffc062
+          test "$(git hash-object tests/trap-compat.mjs)" = 7b4d8d17b7d4d5b3ae2f63a72c375ce031403a87
           test "$(git hash-object tests/dynamic-mul.mjs)" = 26f29682ee15f2e4edda6550f55efe5aa8b73854
           test "$(git hash-object formal/TypedMulOutcome.smt2)" = 48d687f2827a3d049af2f2017136c1dd8048ed02
           sudo apt-get update -qq
@@ -57,12 +57,11 @@ jobs:
           cargo +1.85.1 build --locked --offline --release --bin attoc
           test -x "$CARGO_TARGET_DIR/release/attoc"
           sha256sum "$CARGO_TARGET_DIR/release/attoc"
-      - name: Characterize legacy Option trap (canonical parity NOT qualified)
+      - name: Run plain trap as a Result
         run: |
           set -euo pipefail
           node tests/trap-compat.mjs "$RUNNER_TEMP/atto-trap-build/release/attoc" | tee "$RUNNER_TEMP/trap.log"
-          grep -Fx 'RUST_LEGACY_TRAP_CHARACTERIZED cases=170 successful=100 caught_overflows=70 canonical_result=NOT_QUALIFIED' "$RUNNER_TEMP/trap.log"
+          grep -Fx 'RUST_TRAP_RESULT_PASS cases=170 successful=100 caught_overflows=70' "$RUNNER_TEMP/trap.log"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
-          echo 'CANONICAL_TYPED_MULTIPLICATION_RECOVERY=NOT_QUALIFIED'

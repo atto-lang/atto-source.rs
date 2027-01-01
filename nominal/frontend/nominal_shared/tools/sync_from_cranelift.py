@@ -148,7 +148,8 @@ def main():
     linkage=linkage.replace("let source = load_bounded(&path, self.module_bytes)?;",
                             "let source = load_bounded(&path, self.module_bytes)?;\n"
                             "            crate::frontend::reject_source_unicode_controls(&source)?;")
-    linkage=linkage.replace("crate::nominal_frontend::shared_names", "crate::frontend::nominal::shared_names")
+    for name in ("shared_names", "published_names"):
+        linkage=linkage.replace("crate::nominal_frontend::" + name, "crate::frontend::nominal::" + name)
     linkage=linkage.replace('include_str!("../stdlib/', 'include_str!("../../../stdlib/')
     write("src/module_link.rs", linkage)
 

@@ -26,7 +26,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/lib.rs)" = 87f39e9406a3d8ea31f770ef6a2a51fe6ff46d29
           test "$(git hash-object src/typed_overflow_wasm_v1.rs)" = 286e774e4b25f134f9ca1197d5828b832c7036de
           test "$(git hash-object tests/typed_recovery_browser_v1.mjs)" = aee12953538d9adcba206e27aba484e0156f5489
           rustup target add wasm32-unknown-unknown

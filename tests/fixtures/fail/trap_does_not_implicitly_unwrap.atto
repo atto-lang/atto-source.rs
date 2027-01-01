@@ -1,14 +1,14 @@
 // expect-error: E_TYPE
 // java: not-tested
-fnc checked_id(int id): Result<int, string> {
+fnc checked_id(int id): Result<int, Error> {
   return Ok(id);
 }
 
-fnc take_result(Result<int, string> value): void {
+fnc take_id(int id): void {
   return;
 }
 
 pub fnc main(): int {
-  take_result(trap checked_id(5));
+  take_id(trap checked_id(5));
   return 0;
 }

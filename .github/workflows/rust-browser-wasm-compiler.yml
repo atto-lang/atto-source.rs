@@ -11,6 +11,7 @@ on:
       - 'tests/rust_browser_compiler_e2e.mjs'
       - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
+      - 'ci/browser-optimizer/**'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
   push:
     branches: [main]
@@ -21,6 +22,7 @@ on:
       - 'tests/rust_browser_compiler_e2e.mjs'
       - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
+      - 'ci/browser-optimizer/**'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
 
 permissions:

@@ -772,7 +772,7 @@ fn children(kind: &mut ExprKind) -> Vec<&mut Expr> {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::SelfRef
         | ExprKind::StateRead(_) | ExprKind::Spawn(_) | ExprKind::Duration(_) | ExprKind::Lambda { .. } | ExprKind::Task { .. }
         | ExprKind::SuspLambda { .. } => vec![],
-        ExprKind::Unary(_, x) | ExprKind::Trap(_, x) | ExprKind::Ownership(_, _, x) | ExprKind::Ascribe(x, _, _) | ExprKind::Propagate(x)
+        ExprKind::Unary(_, x) | ExprKind::Trap(x) | ExprKind::Ownership(_, _, x) | ExprKind::Ascribe(x, _, _) | ExprKind::Propagate(x)
         | ExprKind::Member(x, _) | ExprKind::Spread(x) | ExprKind::Await(x) | ExprKind::Sequence(_, x) => vec![x],
         ExprKind::Binary(_, x, y) | ExprKind::Index(x, y) => vec![x, y],
         ExprKind::Ternary(x, y, z) => vec![x, y, z],
