@@ -35,6 +35,7 @@ const cases = [
   ['bool', main('const ready := true; return ready.value ? 42 : 0;'), 42n],
   ['string', main('const name := "Ann"; return name.value == "Ann" ? 42 : 0;'), 42n],
   ['float', main('const half := 0.5; return half.value + half.value == 1.0 ? 42 : 0;'), 42n],
+  ['float from a helper', 'fnc half(float v): Pair<float> { return half := v; }\n' + main('const x := 0.5; val p = half(x.value + 1.0); return p.value == 1.5 && p.key == "half" ? 42 : 0;'), 42n],
   // `:=` binds looser than every operator.
   ['arithmetic', main('val n = 21; val x := n + n; return x.value;'), 42n],
   ['comparison', main('val n = 21; val x := n > 20 && n < 22; return x.value ? 42 : 0;'), 42n],
@@ -70,6 +71,7 @@ const cases = [
 
 // [name, source, diagnostic, line]
 const refused = [
+  ['another value type', main('let x := 0.5; x = y := true; return 0;'), 'E_TYPE'],
   ['variable called Pair', main('val Pair = 42; val p = Pair.of("a", 5); return 0;'), 'E_[A-Z_]+'],
   ['const twice', main('const x := 5; const x := 6; return x.value;'), 'E_DUPLICATE'],
   ['payload is not implied', main('const x := 5; const int n = x; return n;'), 'E_TYPE'],
