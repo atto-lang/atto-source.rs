@@ -117,7 +117,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       TITLE: Nightly checks are failing on main
-      TOOL_COMMIT: cac8b9e3c91931d56ad84f619a3c1c37db81b25c
+      TOOL_COMMIT: f8434ca952f894255bfbcac94e2e81964add6346
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
