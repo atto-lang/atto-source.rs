@@ -4,7 +4,7 @@ define class Line as
   pub val String text;
 end
 define actor Log as
-  let int lines = 0;
+  state { let int lines = 0; }
   receive(ActorMail<Line> mail): void using state.write {
     self.handle_state(critical-write |s| -> { s.lines += 1; });
   }
@@ -91,8 +91,7 @@ susp fnc loops(String path, int limit): String {
   return all + ":" + to_string(sum) + ":" + to_string(sizes.size);
 }
 define actor Reader as
-  let int seen = 0;
-  let String last = "none";
+  state { let int seen = 0; let String last = "none"; }
   susp receive(ActorMail<Ask> mail): void using state.read, state.write {
     val what = mail.value.what;
     val path = mail.value.path;
