@@ -189,6 +189,8 @@ fn package_marks(t: &[Token]) -> Vec<(usize, String, bool)> {
     for decl in declarations(t) {
         let marked = |d: &Decl, from: usize| d.public_at.map(|at| from + at).filter(|&at| is(t, at + 1, &Tok::LBracket)
             && text(t, at + 2) == Some("pkg") && is(t, at + 3, &Tok::RBracket)
+            // `export pub[pkg] module M;` is a line of its own, which the linker checks.
+            && (at == 0 || text(t, at - 1) != Some("export"))
             // Together with these it is an error, which visibility_lower reports.
             && !matches!(text(t, at + 4), Some("internal" | "external")));
         if let Some(at) = marked(&decl, 0) { out.push((at, decl.name.clone(), false)); }
