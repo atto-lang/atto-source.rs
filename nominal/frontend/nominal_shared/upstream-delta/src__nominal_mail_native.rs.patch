@@ -8,42 +8,42 @@
 -use crate::nominal_frontend::{CliOp, MailActorProgram, SEND_ERROR_SCHEMA, SupervisorSelection};
 +use crate::nominal_frontend::{CliOp, MailActorProgram, SupervisorSelection, SEND_ERROR_SCHEMA};
  use cranelift_module::DataId;
-@@ -38,3 +38,3 @@
+@@ -39,3 +39,3 @@
  impl MailImports<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule, program: &Program) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule, program: &Program) -> Result<Self, String> {
          let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
-@@ -69,3 +69,3 @@
-     /// Lets spawns and sends say which statement they are.
+@@ -71,3 +71,3 @@
+     /// Lets spawns, sends and failures say which statement they are.
 -    pub(super) fn declare_sites(&mut self, module: &mut ObjectModule) -> Result<(), String> {
 +    pub(super) fn declare_sites(&mut self, module: &mut IrModule) -> Result<(), String> {
-         let name = "atto_source_mail_site_v1";
-@@ -76,3 +76,3 @@
+         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[]);
+@@ -79,3 +79,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -289,3 +289,3 @@
+@@ -306,3 +306,3 @@
  fn layout_array(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -312,3 +312,3 @@
+@@ -329,3 +329,3 @@
  pub(super) fn export(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -329,3 +329,3 @@
+@@ -346,3 +346,3 @@
  /// only renames an argument still fits.
 -fn emit_arguments(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -352,3 +352,3 @@
+@@ -369,3 +369,3 @@
  /// accepts new actor code while it runs reads this table.
 -fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -385,3 +385,3 @@
+@@ -402,3 +402,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

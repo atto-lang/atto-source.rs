@@ -2886,8 +2886,13 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         &|e| matches!(e.e, TExpr::AdtNew { .. } | TExpr::AdtIs { .. }
             | TExpr::AdtPayload(_) | TExpr::AdtPropagate { .. } | TExpr::Trap { .. }
             | TExpr::ErrorNew { .. } | TExpr::ErrorMessage(_))));
+    // unwrap() throws from inside an expression, so its steps count as well.
     let guest_eh = funcs.iter().any(|f| guest_eh_in_stmts(&f.body)
-        || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
+        || any_in_stmts(&f.body, &|e| match &e.e {
+            TExpr::Trap { .. } => true,
+            TExpr::Sequence(steps, _) => guest_eh_in_stmts(steps),
+            _ => false,
+        }));
     let raise_tag = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Raise(_))));
     let catch_depth = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Recover { .. })));
     // Failed integer arithmetic is an ordinary guest error (atto-spec
