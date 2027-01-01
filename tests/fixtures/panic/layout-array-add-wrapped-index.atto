@@ -1,0 +1,15 @@
+// expect-panic: 10
+// expect-stdout: 3
+// The index is 2^32. Its low 32 bits are 0, but it must not reach element 0.
+define struct Cell {
+  n: int;
+  m: int;
+}
+pub fnc main(): int {
+  let a: Array<Cell, layout=aos> = [Cell{n: 3, m: 4}];
+  val i = 4294967296;
+  try { a[i].n += 9; }
+  catch (Error err) { stdio.println("caught"); }
+  finally { stdio.println(a[0].n); }
+  return 0;
+}
