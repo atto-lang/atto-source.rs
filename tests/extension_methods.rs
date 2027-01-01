@@ -227,6 +227,19 @@ fn packages_reject_invalid_extension_imports() {
     assert_eq!(package(main, &[("lib.atto", module)]).unwrap_err().code, "E_SCOPE");
 }
 
+/// Compile a package from disk, as `attoc --package-root` does.
+fn package_on_disk(name: &str, main: &str, files: &[(&str, &str)]) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
+    let root = std::env::temp_dir().join(format!("atto-extension-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(root.join("src/support")).unwrap();
+    std::fs::write(root.join(".atto.pkg.toml"), "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n").unwrap();
+    for (path, source) in std::iter::once(&("main.atto", main)).chain(files) {
+        std::fs::write(root.join("src").join(path), source).unwrap();
+    }
+    let result = atto_compiler::package_resolver::compile_package(&root, "src/main.atto");
+    std::fs::remove_dir_all(&root).unwrap();
+    result
+}
+
 /// Class and struct receivers need package mode: plain file imports do not link types.
 #[test]
 fn package_fixtures_report_the_intended_codes() {
@@ -257,13 +270,13 @@ fn package_fixtures_report_the_intended_codes() {
         }
         match source.lines().next().unwrap().strip_prefix("// expect-error: ") {
             Some(code) => {
-                let d = package(&source, &used).expect_err(&name);
+                let d = package_on_disk(&name, &source, &used).expect_err(&name);
                 assert_eq!(d.code, code, "{name}: {d}");
                 assert!(!d.message.contains("__atto") && !d.message.contains("extension self"), "{name}: {d}");
                 rejected += 1;
             }
             None => {
-                package(&source, &used).unwrap_or_else(|d| panic!("{name}: {d}"));
+                package_on_disk(&name, &source, &used).unwrap_or_else(|d| panic!("{name}: {d}"));
                 accepted += 1;
             }
         }
