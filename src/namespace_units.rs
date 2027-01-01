@@ -172,6 +172,84 @@ fn skip_body(t: &[Token], mut i: usize, alias: bool) -> usize {
     i
 }
 
+/// Every `pub[pkg]` on a declaration of this file or on a member of one of its
+/// modules: the token of `pub`, the name as an importer writes it, and whether
+/// it is a member. Fields of classes have their own rules.
+fn package_marks(t: &[Token]) -> Vec<(usize, String, bool)> {
+    let mut out = Vec::new();
+    for decl in declarations(t) {
+        let marked = |d: &Decl, from: usize| d.public_at.map(|at| from + at).filter(|&at| is(t, at + 1, &Tok::LBracket)
+            && text(t, at + 2) == Some("pkg") && is(t, at + 3, &Tok::RBracket)
+            // Together with these it is an error, which visibility_lower reports.
+            && !matches!(text(t, at + 4), Some("internal" | "external")));
+        if let Some(at) = marked(&decl, 0) { out.push((at, decl.name.clone(), false)); }
+        if decl.kind != "module" { continue; }
+        let end = skip_body(t, decl.at, false);
+        let Some(from) = (decl.at..end).find(|&i| is(t, i, &Tok::LBrace) || text(t, i) == Some("as")) else { continue };
+        for member in declarations(&t[from + 1..end.saturating_sub(1).max(from + 1)]) {
+            if let Some(at) = marked(&member, from + 1) { out.push((at, format!("{}.{}", decl.name, member.name), true)); }
+        }
+    }
+    out
+}
+
+/// A file by itself has no package around it: `pub[pkg]` says nothing there,
+/// except that the rest of the file can use a member of a module.
+pub(crate) fn without_package_marks(mut t: Vec<Token>) -> Vec<Token> {
+    if !(0..t.len()).any(|i| text(&t, i) == Some("pkg")) { return t; }
+    for (at, _, member) in package_marks(&t).into_iter().rev() { t.drain(at + usize::from(member)..at + 4); }
+    t
+}
+
+/// The same files with `pub[pkg]` written as what it means inside its package
+/// (atto-spec decisions/2026-12-31-module-import-visibility.md), after a check
+/// of every import by another package. Positions stay as they are.
+pub(crate) fn open_package_marks(files: &BTreeMap<String, String>, entry: &str, graph: &PackageGraph) -> R<BTreeMap<String, String>> {
+    let mut out = files.clone();
+    let mut marked: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (path, source) in files.iter().filter(|(_, source)| source.contains("pkg")) {
+        // Every other step reports a file that cannot be read.
+        let Ok(t) = lexer::lex(source) else { continue };
+        let at = offsets(source, &t);
+        for (pub_at, name, member) in package_marks(&t) {
+            let (start, end) = (at[pub_at], at[pub_at + 3] + 1);
+            // The program's own file must not export it from the program.
+            let keep = if path == entry && !member { "" } else { "pub" };
+            if let Some(text) = out.get_mut(path) { text.replace_range(start..end, &format!("{keep:0$}", end - start)); }
+            marked.entry(path).or_default().insert(name);
+        }
+    }
+    if marked.is_empty() { return Ok(out); }
+    let package = |path: &str| graph.owner(path).0.manifest.name.as_str();
+    for (path, source) in files {
+        let Ok(header) = linker::header(source, path) else { continue };
+        let allowed = |target: &str, name: &str, pos: Pos| match marked.get(target) {
+            Some(names) if package(target) != package(path) && names.contains(name) => Err(err(pos, "E_PRIVATE", format!(
+                "'{name}' in '{target}' is pub[pkg]: only files of its own package can use it")).in_file(path)),
+            _ => Ok(()),
+        };
+        for (target, name, _, pos) in &header.selected { allowed(target, name, *pos)?; }
+        for (target, name, pos) in &header.braced { allowed(target, name, *pos)?; }
+        let Ok(t) = lexer::lex(&header.body) else { continue };
+        for import in &header.imports {
+            if !marked.contains_key(import.path.as_str()) { continue; }
+            if !import.namespace { allowed(&import.path, &import.name, import.pos)?; }
+            for (at, count) in qualified(&t, &import.local) {
+                let mut name = if import.namespace { String::new() } else { import.name.clone() };
+                let mut next = at + count + 1;
+                while let Some(part) = text(&t, next) {
+                    if !name.is_empty() { name.push('.'); }
+                    name.push_str(part);
+                    allowed(&import.path, &name, t[at].pos)?;
+                    if !is(&t, next + 1, &Tok::Dot) { break; }
+                    next += 2;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Two functions of one name clash when these are equal.
 fn parameter_types(t: &[Token], mut i: usize) -> String {
     let mut depth = 0i32;
