@@ -97,6 +97,12 @@ jobs:
         run: |
           node --check tests/constructor-alias-parity.mjs
           node tests/constructor-alias-parity.mjs
+      - name: Execute constructor field initialization through real Wasm and ESM guests
+        env:
+          ATTO_COMPILER_BIN: target/release/attoc
+        run: |
+          node --check tests/constructor-field-init-parity.mjs
+          node tests/constructor-field-init-parity.mjs
       - name: Execute constant import guests and fail-closed import checks
         env:
           ATTOC: target/release/attoc
@@ -119,6 +125,10 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/parentheses_guest.mjs
+      - name: Execute Pair and := guests and reject wrong programs
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/pair_value_guest.mjs
       - name: Execute integer membership match guests and reject invalid lists
         env:
           ATTOC: target/release/attoc

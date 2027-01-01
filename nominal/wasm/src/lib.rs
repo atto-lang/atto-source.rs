@@ -856,10 +856,10 @@ impl Lower<'_, '_> {
                 put!(self, "i64.div_s");
             }
             Binary::Rem | Binary::Mod => {
-                if self.observed(PANICKED) {
+                if self.observed(THROWN) {
                     self.take(2);
                     put!(self, "local.get t1 i64.eqz");
-                    self.fail_if();
+                    self.fault_if(ZERO_DIVISOR);
                     put!(self, "local.get t0 local.get t1");
                 }
                 put!(self, "{}", if op == Binary::Rem { "i64.rem_s" } else { "call mod" });

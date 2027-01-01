@@ -30,6 +30,7 @@ mod loop_loans;
 mod paths;
 mod fresh_returns;
 mod receives;
+mod pairs;
 mod scalar_arrays;
 pub mod typed_cfg_census;
 pub mod error_exit_plan_v1;
@@ -595,9 +596,9 @@ struct FieldInfo {
     mode: FieldMode,
     /// Do not conflate Val, Final and Const with the browser storage mode.
     binding: FieldBinding,
-    /// Only final fields with no declaration initializer may be written
-    /// exactly once during construction; the CFG gate proves assignment.
-    deferred_final: bool,
+    /// Declared without an initializer, so the constructor must assign it
+    /// before any read; the CFG gate proves assignment.
+    deferred: bool,
     /// Future referent-write authorization is independent of rebinding.
     #[allow(dead_code)]
     referent_mutable: bool,
@@ -605,6 +606,15 @@ struct FieldInfo {
     implicit_binding: bool,
     /// byte offset (classes) or state global (actors)
     slot: u32,
+}
+
+impl FieldInfo {
+    /// Without an initializer, the constructor assigns this field exactly
+    /// once. A field with no binding word is 'val' here (atto-spec
+    /// class-field-binding-defaults-v2).
+    fn assign_once(&self) -> bool {
+        !self.binding.rebindable() || self.implicit_binding
+    }
 }
 
 #[derive(Clone)]
@@ -696,7 +706,7 @@ struct Globals<'a> {
     probing: bool,
     /// How the probed body receives its own parameters; calls use `receives`.
     trial: Vec<Option<receives::Passing>>,
-    pure_indices: BTreeSet<u32>,
+    pure_indices: PureCalls,
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     /// (name, arity) of top-level `susp`/`suspends` callables.
     suspending: BTreeSet<(String, usize)>,
@@ -895,6 +905,8 @@ struct FnCx<'a> {
     read_only_params: BTreeSet<u32>,
     /// Proven typed compile-time scalar bindings only; ordinary locals never enter.
     const_scalars: BTreeMap<u32, ConstScalar>,
+    /// The `const` pairs, whose key and value the compiler knows.
+    const_pairs: BTreeSet<u32>,
     /// Compiler-issued lexical protected state permissions.
     state_write_scope: bool,
     state_read_scope: bool,
@@ -1499,7 +1511,7 @@ mod compiler_copy_descriptor_tests {
     fn field(ty: Type, referent_mutable: bool) -> FieldInfo {
         FieldInfo { name: "field".into(), ty, visibility: FieldVisibility::Public,
             mode: FieldMode::Final, binding: FieldBinding::Val,
-            deferred_final: false, referent_mutable, implicit_binding: false, slot: 0 }
+            deferred: false, referent_mutable, implicit_binding: false, slot: 0 }
     }
     fn observe_copy(source: &str) -> Vec<CopyLocalObservation> {
         COPY_LOCAL_OBSERVATIONS.with(|r| { assert!(r.replace(Some(vec![])).is_none()); });
@@ -1850,6 +1862,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     queries: Option<crate::bounded_set_guest::GeneratedQueries>,
     starters: &task_desugar::Starters) -> R<TProgram> {
     let installed = crate::scalar_array::install(p, p.scalar_arrays | scalar_arrays::literal_types(p));
+    let installed = crate::pair_value::install(installed, p.pairs);
     let p = &*installed;
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
@@ -2098,17 +2111,14 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     format!("'{owner}' already declares a field named '{}'", f.name),
                 ));
             }
-            // Defense in depth beyond the parser: only an ordinary
-            // class field with explicitly declared final binding/mode may
-            // omit its initializer. Future source rewrites, synthesized
-            // declarations, or actor lowering must never turn missing
-            // val/let/const/actor initializers into zero-filled storage.
+            // Defense in depth beyond the parser: only an ordinary class
+            // field may omit its initializer. Future source rewrites,
+            // synthesized declarations, or actor lowering must never turn
+            // missing const/actor initializers into zero-filled storage.
             // Validation precedes field_init(None) and allocation/codegen.
-            if f.init.is_none() &&
-                (actor || f.binding != FieldBinding::Final ||
-                 f.mode != FieldMode::Final) {
+            if f.init.is_none() && (actor || !may_defer(f)) {
                 return Err(Diagnostic::new(f.pos, "E_INIT",
-                    format!("field '{owner}.{}' requires a declaration initializer; only an ordinary class final field may defer initialization to a checked constructor", f.name)));
+                    format!("field '{owner}.{}' requires a declaration initializer; only an ordinary class field that is not 'const' may be initialized in a checked constructor", f.name)));
             }
             // A class 'const' is constexpr; it must not silently turn into
             // runtime initialization merely because Val/Final share a storage mode.
@@ -2148,7 +2158,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 visibility: f.visibility,
                 mode: f.mode,
                 binding: f.binding,
-                deferred_final: f.binding == FieldBinding::Final && f.init.is_none(),
+                deferred: f.init.is_none(),
                 referent_mutable: f.referent_mutable,
                 implicit_binding: f.implicit_binding,
                 slot: if actor { global_base + i as u32 } else { i as u32 * FIELD_BYTES },
@@ -2161,11 +2171,14 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     for (ci, c) in p.classes.iter().enumerate() {
         // An argument or result must not be able to refer to the object while
         // the method changes it. Field writes are limited where they are checked.
-        // An array holds only values, so it cannot refer to the object either.
+        // An array or a pair holds only values, so it cannot refer to the object either.
         let detached = |ty: Type| -> R<bool> {
             Ok(match res(ty)? {
                 Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) => true,
-                Type::Class(i) => crate::scalar_array::element(&p.classes[i as usize].name).is_some(),
+                Type::Class(i) => {
+                    let name = &p.classes[i as usize].name;
+                    crate::scalar_array::element(name).is_some() || crate::pair_value::value(name).is_some()
+                }
                 _ => false,
             })
         };
@@ -2175,7 +2188,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             for param in &method.params { admitted &= detached(param.ty)?; }
             if !admitted {
                 return Err(Diagnostic::new(method.pos, "E_UNSUPPORTED_TYPE",
-                    "a method that changes its object can take and return only int, bool, float, string and enum values and arrays so far"));
+                    "a method that changes its object can take and return only int, bool, float, string and enum values, arrays and pairs so far"));
             }
         }
         // A caller can construct or rewrite the public AST without the parser.
@@ -2184,7 +2197,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         if c.state_container {
             // Protected state has its own initialization and publication
             // protocol. A synthesized AST must not acquire ordinary-class
-            // deferred-final authority simply by changing a field's mode.
+            // deferred initialization simply by changing a field's mode.
             if let Some(field) = c.fields.iter().find(|f| f.init.is_none() && f.mode != FieldMode::ActorState) {
                 return Err(Diagnostic::new(field.pos, "E_INIT",
                     format!("protected state field '{}.{}' requires an explicit declaration initializer", c.name, field.name)));
@@ -2345,7 +2358,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         gives_owner: BTreeSet::new(),
         probing: false,
         trial: Vec::new(),
-        pure_indices,
+        pure_indices: PureCalls {
+            pairs: p.classes.iter().enumerate().filter(|(_, c)| crate::pair_value::value(&c.name).is_some())
+                .map(|(i, _)| i as u32).collect(),
+            calls: pure_indices,
+        },
         sigs,
         overloads,
         presence_families,
@@ -2541,9 +2558,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 field_inits.push((fi.slot, fi.ty, v));
             }
         }
-        if c.ctor.is_none() && info.fields.iter().any(|f| f.deferred_final) {
+        if c.ctor.is_none() && info.fields.iter().any(|f| f.deferred) {
             return Err(Diagnostic::new(c.pos, "E_INIT",
-                format!("class '{}' has deferred final fields but no constructor", c.name)));
+                format!("class '{}' has fields without an initializer but no constructor", c.name)));
         }
         if let (Some(k), Some(kidx)) = (&c.ctor, info.ctor_idx) {
             let mut named = vec![("self", me, false)];
@@ -3471,8 +3488,8 @@ fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &[EnumDecl
 /// Actors are isolated from sibling classes, enums and other actors.
 fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     match t {
-        // Arrays are part of the language, not a declaration beside the actor.
-        Type::Class(_) if scalar_arrays::is_array(g, t).is_some() => Ok(()),
+        // Arrays and pairs are part of the language, not a declaration beside the actor.
+        Type::Class(_) if scalar_arrays::is_array(g, t).is_some() || pairs::is_pair(g, t).is_some() => Ok(()),
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
         Type::Enum(i) => Err(isolation(pos, actor, "sibling enum", &g.enums[i as usize].name)),
         Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
@@ -3480,12 +3497,19 @@ fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     }
 }
 
+/// Whether a class field may leave its first value to the constructor. Binding
+/// and storage mode must agree; the parser never separates them.
+fn may_defer(f: &Field) -> bool {
+    f.binding.may_defer()
+        && f.mode == if f.binding.rebindable() { FieldMode::Constructor } else { FieldMode::Final }
+}
+
 fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, imports: &mut Vec<Import>, data: &mut Vec<u8>) -> R<Option<TE>> {
     let Some(init) = f.init.as_ref() else {
         // Defense in depth: a missing value may only represent the checked
-        // ordinary-class final initialization obligation. Actor/state/other
-        // field modes cannot silently turn absent values into allocator bytes.
-        if actor || f.binding != FieldBinding::Final || f.mode != FieldMode::Final {
+        // ordinary-class constructor obligation. Actor/state/const fields
+        // cannot silently turn absent values into allocator bytes.
+        if actor || !may_defer(f) {
             return Err(Diagnostic::new(f.pos, "E_INIT",
                 format!("field '{owner}.{}' has no valid deferred initialization authority", f.name)));
         }
@@ -3536,7 +3560,7 @@ struct ConstructorInitFlow {
     /// Every currently reachable path has assigned the field.
     definite: BTreeSet<String>,
     /// At least one reachable path has assigned the field. A subsequent
-    /// write would violate exactly-once final semantics on that path.
+    /// write would assign a fixed (not 'let') field twice on that path.
     possible: BTreeSet<String>,
 }
 
@@ -3592,10 +3616,10 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
             Err(Diagnostic::new(e.pos, "E_SUSPEND", "constructors cannot suspend or start tasks")),
         ExprKind::Duration(_) => Ok(()),
         ExprKind::Member(base, name) if matches!(base.kind, ExprKind::SelfRef) => {
-            if fields.iter().any(|f| f.deferred_final && f.name == *name)
+            if fields.iter().any(|f| f.deferred && f.name == *name)
                 && !flow.definite.contains(name) {
                 return Err(Diagnostic::new(e.pos, "E_INIT_READ",
-                    format!("read of deferred final field '{name}' before definite initialization")));
+                    format!("read of field '{name}' before definite initialization")));
             }
             Ok(())
         }
@@ -3652,9 +3676,9 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
 
 fn ctor_require_initialized(flow: &ConstructorInitFlow, fields: &[FieldInfo], pos: Pos) -> R<()> {
     for field in fields {
-        if field.deferred_final && !flow.definite.contains(&field.name) {
+        if field.deferred && !flow.definite.contains(&field.name) {
             return Err(Diagnostic::new(pos, "E_INIT",
-                format!("constructor may complete without initializing final field '{}'", field.name)));
+                format!("constructor may complete without initializing field '{}'", field.name)));
         }
     }
     Ok(())
@@ -3682,16 +3706,23 @@ fn ctor_init_stmts(
                 // Evaluate the RHS *before* assignment. self.f = self.f
                 // cannot manufacture initialization out of a prior read.
                 ctor_init_expr(value, flow, fields)?;
-                if fields.iter().any(|f| f.deferred_final && f.name == *field)
-                    && matches!(target.kind, ExprKind::SelfRef) {
-                    if ambiguous {
-                        return Err(Diagnostic::new(*pos, "E_INIT_FLOW",
-                            "deferred final write inside a loop, deferred callback, match or exceptional region is not yet proven exactly once"));
+                if let Some(f) = fields.iter().find(|f| f.deferred && f.name == *field)
+                    .filter(|_| matches!(target.kind, ExprKind::SelfRef)) {
+                    // A 'let' field may be assigned again, so only the other
+                    // bindings need a proof of exactly one write. A write in
+                    // an ambiguous region counts inside that region only:
+                    // every caller discards the flow it passed in there.
+                    if f.assign_once() {
+                        if ambiguous {
+                            return Err(Diagnostic::new(*pos, "E_INIT_FLOW",
+                                "first write to a field that is not 'let' inside a loop, deferred callback, match or exceptional region is not yet proven exactly once"));
+                        }
+                        if flow.possible.contains(field) {
+                            return Err(Diagnostic::new(*pos, "E_INIT_ONCE",
+                                format!("field '{field}' might be initialized more than once")));
+                        }
                     }
-                    if !flow.possible.insert(field.clone()) {
-                        return Err(Diagnostic::new(*pos, "E_INIT_ONCE",
-                            format!("final field '{field}' might be initialized more than once")));
-                    }
+                    flow.possible.insert(field.clone());
                     flow.definite.insert(field.clone());
                 }
                 true
@@ -3761,6 +3792,8 @@ fn ctor_init_stmts(
                 let mut nested = flow.clone();
                 ctor_init_stmts(body, &mut nested, fields, true)?;
                 if let Some(update) = update {
+                    // 'continue' reaches the update without the rest of the body.
+                    let mut nested = flow.clone();
                     ctor_init_stmts(std::slice::from_ref(update.as_ref()),
                         &mut nested, fields, true)?;
                 }
@@ -3779,8 +3812,8 @@ fn ctor_init_stmts(
             }
             Stmt::Try { body, catch, finally, .. } => {
                 // Exception edges / cleanup order are not yet part of the
-                // constructor CFG. Inspect all reads but do not allow
-                // deferred-final assignments in these ambiguous regions.
+                // constructor CFG. Inspect all reads, but no assignment in
+                // these ambiguous regions counts after them.
                 let mut nested = flow.clone();
                 ctor_init_stmts(body, &mut nested, fields, true)?;
                 if let Some((_, handler)) = catch {
@@ -3816,7 +3849,7 @@ fn ctor_init_stmts(
 
 fn constructor_definite_init(body: &[Stmt], fields: &[FieldInfo], pos: Pos) -> R<()> {
     let initial: BTreeSet<String> = fields.iter()
-        .filter(|f| !f.deferred_final).map(|f| f.name.clone()).collect();
+        .filter(|f| !f.deferred).map(|f| f.name.clone()).collect();
     let mut flow = ConstructorInitFlow {
         definite: initial.clone(),
         possible: initial,
@@ -4089,7 +4122,7 @@ fn body_check_with_return_origin(
         constructor_self_stmts(body, false)?;
     }
     let mut cx = FnCx::new(g, owner, ret, imports, data);
-    cx.declared_pure = g.pure_indices.contains(&index);
+    cx.declared_pure = g.pure_indices.calls.contains(&index);
     cx.nparams = named.len() as u32;
     if matches!(owner, Owner::TopLevel) {
         cx.extension_scope = crate::import_link::file_scope(label);
@@ -4134,7 +4167,9 @@ fn body_check_with_return_origin(
         }
         cx.trace = Some(trace);
     }
-    let indexed = !g.probing && crate::index_export::enabled();
+    // The constructor of a pair is not source, so reports leave it out.
+    let source = !matches!(owner, Owner::Class { c, .. } if pairs::is_pair(g, Type::Class(c)).is_some());
+    let indexed = !g.probing && source && crate::index_export::enabled();
     if indexed {
         let mut ix = crate::index_export::FnIx::new();
         for l in &cx.scopes[0] {
@@ -4146,7 +4181,7 @@ fn body_check_with_return_origin(
     if !g.probing && crate::loan_binding_census::enabled() && matches!(owner, Owner::TopLevel) && label=="main" && named.is_empty() {
         cx.loan_census=Some(crate::loan_binding_census::Record{function:index,bindings:vec![],source_issues:vec![],valid:body.iter().all(|s|matches!(s,Stmt::Bind{..}|Stmt::Assign{..}|Stmt::FieldAssign{..}|Stmt::Expr(_)|Stmt::Return(..)))});
     }
-    if !g.probing && crate::coverage_export::enabled() {
+    if !g.probing && source && crate::coverage_export::enabled() {
         let qname = match owner {
             Owner::Class { c, ctor: true, .. } => format!("{}.constructor", g.classes[c as usize].name),
             _ => label.to_string(),
@@ -4323,13 +4358,16 @@ fn state_write_ir(body: &[TStmt], receiver: Type) -> bool {
     true
 }
 
+/// The functions that `pure_expr` may call, and the classes of `Pair<V>`.
+struct PureCalls { calls: BTreeSet<u32>, pairs: BTreeSet<u32> }
+
 /// Exhaustive, allowlisted purity verification over the fully typed tree.
 ///
 /// Unlike a denylist, these matches intentionally have NO wildcard arm:
 /// extending either TExpr or TStmt requires explicitly reviewing the new
 /// operation's effects before the Rust compiler can build. A benign-looking
 /// wrapper must not hide an impure child expression or branch.
-fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
+fn pure_expr(value: &TE, pure_indices: &PureCalls) -> bool {
     match &value.e {
         TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) |
         TExpr::StrConst(_, _) | TExpr::Local(_) | TExpr::EnumVal(_) => true,
@@ -4364,7 +4402,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
             pure_expr(c, pure_indices) &&
             pure_expr(a, pure_indices) && pure_expr(b, pure_indices),
         TExpr::Call(target, args) =>
-            pure_indices.contains(target) &&
+            pure_indices.calls.contains(target) &&
             args.iter().all(|arg| pure_expr(arg, pure_indices)),
         TExpr::Str(op, a, b) => {
             // Exhaustive over string helpers too: a new helper may allocate
@@ -4377,12 +4415,15 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
             read_only && pure_expr(a, pure_indices) &&
                 b.as_ref().is_none_or(|b| pure_expr(b, pure_indices))
         },
+        // The key and value of a pair never change. Other fields can.
+        TExpr::FieldGet { obj, .. } =>
+            matches!(obj.ty, Type::Class(c) if pure_indices.pairs.contains(&c)) && pure_expr(obj, pure_indices),
         // Disallowed effects include heap mutation/allocations, object/actor
         // state reads, I/O, actor operations, guest exception handling and
         // propagation. Keep these explicit when evolving the language.
         TExpr::Print { .. } | TExpr::PrintStr { .. } |
         TExpr::PrintStrVal { .. } | TExpr::PrintObj { .. } |
-        TExpr::FieldGet { .. } | TExpr::StateFieldRead { .. } | TExpr::GlobalGet(_) |
+        TExpr::StateFieldRead { .. } | TExpr::GlobalGet(_) |
         TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) | TExpr::LayoutCell { .. } |
         TExpr::ArrayCell { .. } | TExpr::ArrayStorage { .. } |
         TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::Send { .. } |
@@ -4394,7 +4435,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
     }
 }
 
-fn pure_stmts(body: &[TStmt], pure_indices: &BTreeSet<u32>) -> bool {
+fn pure_stmts(body: &[TStmt], pure_indices: &PureCalls) -> bool {
     body.iter().all(|stmt| match stmt {
         TStmt::Set(_, value) | TStmt::Expr(value) =>
             pure_expr(value, pure_indices),
@@ -4556,6 +4597,7 @@ impl<'a> FnCx<'a> {
             call_loans: 0,
             read_only_params: BTreeSet::new(),
             const_scalars: BTreeMap::new(),
+            const_pairs: BTreeSet::new(),
             state_write_scope: false,
             state_read_scope: false,
             imports,
@@ -4711,13 +4753,29 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// Whether an ordinary throw may leave this body. A class constructor or
+    /// method passes it to its caller, like a function does: objects need no
+    /// cleanup here, and no actor turn can reach it: an actor cannot use a
+    /// class, a function or a module member from outside itself, imported or
+    /// not. Whoever lifts that has to decide first what a throw means in an
+    /// actor turn; tests/cross_file_linking.rs pins it for imports.
+    /// Protected state stays out as a precaution.
+    fn may_throw(&self) -> bool {
+        match self.owner {
+            Owner::TopLevel => true,
+            Owner::Class { c, .. } => !self.g.classes[c as usize].state_container,
+            Owner::Actor { .. } | Owner::FieldInit { .. } => false,
+        }
+    }
+
     /// Lower a checked Error operand into a private immutable identity.
     /// Construction and lexical throw are admitted; general value transfer
     /// remains gated until deterministic lifetime management is available.
     fn guest_error_handle(&mut self, error: &Expr, what: &str, pos: Pos) -> R<CheckedErrorOperand> {
-        if self.owner != Owner::TopLevel {
+        let admitted = self.owner == Owner::TopLevel || what == "throw" && self.may_throw();
+        if !admitted {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                format!("ordinary {what} in class and actor methods needs supervisor/cleanup integration")));
+                format!("ordinary {what} is not supported in this body yet: it needs supervisor/cleanup integration")));
         }
         if self.cleanup_depth > 0 {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
@@ -4803,10 +4861,11 @@ impl<'a> FnCx<'a> {
         if let Some(previous) = self.scopes.last().unwrap().iter().rev().find(|l| l.name == name) {
             // A repeated ordinary scalar let gets a fresh lexical slot.
             // Keep parameters, capabilities, owned aggregates and live loans excluded.
+            // A pair is two values that never change, so it follows the scalar rule.
+            let repeatable = |ty: Type| matches!(ty, Type::Int | Type::Bool) || pairs::is_pair(self.g, ty).is_some();
             let can_shadow = allow_scalar_let_shadow && mutable && previous.permissions.can_rebind()
                 && previous.slot >= self.nparams && previous.mail.is_none()
-                && matches!(ty, Type::Int | Type::Bool)
-                && matches!(previous.ty, Type::Int | Type::Bool)
+                && repeatable(ty) && repeatable(previous.ty)
                 && !self.borrowed_slots.contains(&previous.slot)
                 && !self.loans.values().any(|loan| loan.owner == previous.slot);
             if !can_shadow {
@@ -4878,6 +4937,7 @@ impl<'a> FnCx<'a> {
                 self.borrowed_slots.remove(&l.slot);
                 self.mutable_field_aliases.remove(&l.slot);
                 self.const_scalars.remove(&l.slot);
+                self.const_pairs.remove(&l.slot);
             }
         }
     }
@@ -5380,6 +5440,8 @@ impl<'a> FnCx<'a> {
                 // Only an explicit const context may turn provable arithmetic
                 // overflow into E_CONST_OVERFLOW. Ordinary val/let/return
                 // expressions must compile to the checked Wasm trap helpers (#439).
+                let const_pair = *kind == BindKind::Const && pairs::is_pair(self.g, v.ty).is_some();
+                if const_pair { self.const_pair(init, &v)?; }
                 let constant = if *kind == BindKind::Const {
                     checked_const_i64::evaluate(&v, &self.const_scalars, init.pos)?
                 } else {
@@ -5394,6 +5456,7 @@ impl<'a> FnCx<'a> {
                 if let Some(constant) = constant {
                     self.const_scalars.insert(slot, constant);
                 }
+                if const_pair { self.const_pairs.insert(slot); }
                 // A verified generated flat-class copier allocates a new root,
                 // just like direct construction. Check the actual lowered call
                 // index, not merely the spelling of a user-defined function.
@@ -6847,11 +6910,11 @@ impl<'a> FnCx<'a> {
                     }
                 };
                 let (offset, fty, mode) = (f.slot, f.ty, f.mode);
-                // Deferred final fields are the sole immutable exception:
-                // the separate flow-sensitive AST gate proved exactly one
-                // constructor write on all successful paths. Initialized
-                // final/val/const fields remain non-rebindable.
-                if !(f.binding.rebindable() || ctor && f.deferred_final) {
+                // Fields without an initializer are the sole immutable
+                // exception: the separate flow-sensitive AST gate proved
+                // exactly one constructor write on all successful paths.
+                // Initialized final/val/const fields remain non-rebindable.
+                if !(f.binding.rebindable() || ctor && f.deferred) {
                     return Err(Diagnostic::new(
                         pos,
                         "E_IMMUTABLE",
@@ -7686,9 +7749,9 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "'unwrap' inside a defer/recover body could replace the pending failure"));
             }
-            if self.owner != Owner::TopLevel {
+            if !self.may_throw() {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "unwrap() can throw, which class and actor methods do not support here yet; use match"));
+                    "unwrap() can throw, which actors, protected state and field initializers do not support here yet; use match"));
             }
             let failure = TStmt::Throw(self.literal_error(message, pos)?);
             let missing = TE { e: TExpr::Not(Box::new(has_value)), ty: Type::Bool };
@@ -8509,6 +8572,7 @@ impl<'a> FnCx<'a> {
 
     fn new_object(&mut self, class: &str, args: &[Expr], pos: Pos) -> R<TE> {
         if crate::scalar_array::element(class).is_some() { return self.new_array(class, pos); }
+        if class == crate::pair_value::ANY || crate::pair_value::value(class).is_some() { return self.new_pair(class, args, pos); }
         if let Some(me) = self.actor_name() {
             return Err(isolation(pos, me, "sibling class", class));
         }
@@ -8931,6 +8995,7 @@ impl<'a> FnCx<'a> {
         let Type::Class(c) = obj.ty else {
             unreachable!("field_get on a class")
         };
+        let name = pairs::member(self.g, obj.ty, name).unwrap_or(name);
         let class = &self.g.classes[c as usize];
         let f = match class.fields.iter().find(|f| f.name == name) {
             Some(f) => f,
@@ -10000,10 +10065,9 @@ impl<'a> FnCx<'a> {
         // product name prefix; shape_lower rejects attempted forgery.
         let product_style = if class.name.starts_with(crate::shape_lower::PREFIX) {
             if class.name.starts_with("__atto_shape_tuple_") { 1u8 }
-            else if class.name.starts_with("__atto_shape_pair_") { 2u8 }
             else if class.name.starts_with("__atto_shape_entry_") { 3u8 }
             else { 0u8 }
-        } else { 0u8 };
+        } else if pairs::is_pair(self.g, v.ty).is_some() { 2u8 } else { 0u8 };
         let mut text = match product_style {
             1 => "(".to_owned(),
             2 => "Pair(".to_owned(),

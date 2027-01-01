@@ -143,6 +143,8 @@ pub struct Program {
     pub array_types: Vec<ArrayType>,
     /// The `crate::scalar_array` types that the source names, as bits.
     pub scalar_arrays: u8,
+    /// The `crate::pair_value` types that this program may use, as bits.
+    pub pairs: u8,
     pub has_array_literal: bool,
     /// `import extension` bindings resolved by the file linker.
     pub(crate) extension_imports: Vec<crate::extension_methods::Activation>,
@@ -247,6 +249,12 @@ impl FieldBinding {
     /// Rebinding must also be authorized by a writable receiver or unique loan.
     pub fn rebindable(self) -> bool {
         matches!(self, Self::Let | Self::ActorState)
+    }
+
+    /// Whether a class field with this binding may omit its initializer and
+    /// be assigned in the constructor instead.
+    pub fn may_defer(self) -> bool {
+        matches!(self, Self::Final | Self::Val | Self::Let)
     }
 }
 

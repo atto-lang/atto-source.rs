@@ -27,8 +27,8 @@ fn shared_http_actor_3x4_atto_fixture_fails_closed() {
 fn serial_1x1_public_mixed_modifiers_and_isoactors_fail_closed() {
     for source in [
         "define serial http actor Endpoint as end",
-        "define http actor Endpoint as int requestConcurrency = 1; int messageConcurrency = 1; end",
-        "define http actor Endpoint as int requestConcurrency = 3; int messageConcurrency = 4; end",
+        "define http actor Endpoint as int request_concurrency = 1; int message_concurrency = 1; end",
+        "define http actor Endpoint as int request_concurrency = 3; int message_concurrency = 4; end",
         "define pub shared http actor Endpoint as end",
         "pub define untrusted http actor Endpoint as end",
         "pub define http isoactor Endpoint as end",

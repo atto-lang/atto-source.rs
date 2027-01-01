@@ -1,0 +1,5 @@
+// expect-reject
+// expect-error: unknown
+// A dotted library name must be registered too.
+import module nothing from std.nothing;
+pub fnc main(): int { return 0; }

@@ -3,8 +3,9 @@
 //! This lowering uses the existing typed **class field / constructor / guest
 //! object** implementation, never compile-time simulated stdout. Struct and
 //! record member declarations become real nominal classes with constructor
-//! initialization and checked property reads. Two-field Tuple/Pair/Entry are
+//! initialization and checked property reads. Two-field Tuple/Entry are
 //! distinct internal nominal products with ordered scalar fields.
+//! `crate::pair_value` declares Pair.
 //!
 //! Scope: direct immutable scalar product construction. It is NOT arbitrary
 //! structural subtyping, collections, generic runtime reflection, actor
@@ -304,28 +305,22 @@ fn anonymous_fields(t: &[Token], start: usize, end: usize) -> R<Vec<Field>> {
     }
     Ok(fields)
 }
-fn product_types(t: &[Token], at: usize, pair: bool, pos: Pos) -> R<(String,String,usize)> {
+fn product_types(t: &[Token], at: usize, pos: Pos) -> R<(String,String,usize)> {
     if t.get(at).is_none_or(|x| x.tok != Tok::Lt) {
         return Err(error(pos,"E_UNSUPPORTED_TYPE","expected product type arguments"));
     }
     let first=token_name(t,at+1).and_then(scalar).ok_or_else(||
         error(pos,"E_UNSUPPORTED_TYPE","product type must be scalar in this profile"))?;
-    if pair && t.get(at+2).is_some_and(|x| x.tok == Tok::Gt) {
-        return Ok(("string".into(),first.into(),at+3));
-    }
     if t.get(at+2).is_none_or(|x| x.tok != Tok::Comma) ||
         t.get(at+4).is_none_or(|x| x.tok != Tok::Gt) {
         return Err(error(pos,"E_UNSUPPORTED_TYPE","expected two scalar product type arguments"));
     }
     let second=token_name(t,at+3).and_then(scalar).ok_or_else(||
         error(pos,"E_UNSUPPORTED_TYPE","second product type must be scalar"))?;
-    if pair && first != "string" {
-        return Err(error(pos,"E_TYPE","Pair first type argument must be string"));
-    }
     Ok((first.into(),second.into(),at+5))
 }
 fn generics(t: &[Token], index: usize) -> R<(String,String,usize)> {
-    product_types(t,index+1,word(t,index,"Pair"),t[index].pos)
+    product_types(t,index+1,t[index].pos)
 }
 fn closing(t:&[Token],open:usize) -> R<usize> {
     let pos=t.get(open).or_else(||t.last()).map(|x|x.pos).unwrap_or_default();
@@ -360,7 +355,7 @@ fn typed_product(t:&[Token],i:usize,defs:&mut BTreeMap<String,Vec<Field>>)
         return Ok(None);
     }
     let kind=match t.get(i+3).map(|x|&x.tok) {
-        Some(Tok::Ident(s)) if matches!(s.as_str(),"Tuple"|"Pair"|"Entry")=>s.as_str(),
+        Some(Tok::Ident(s)) if matches!(s.as_str(),"Tuple"|"Entry")=>s.as_str(),
         _=>return Ok(None)
     };
     let (a,b,after)=generics(t,i+3)?;
@@ -376,7 +371,7 @@ fn typed_product(t:&[Token],i:usize,defs:&mut BTreeMap<String,Vec<Field>>)
         if t.get(after+2).is_some_and(|x| x.tok == Tok::Dot) && word(t,after+3,"of") {
             let witness=after+4;
             if t.get(witness).is_some_and(|x|x.tok==Tok::Lt) {
-                let (wa,wb,end)=product_types(t,witness,kind=="Pair",t[witness].pos)?;
+                let (wa,wb,end)=product_types(t,witness,t[witness].pos)?;
                 if wa!=a || wb!=b {
                     return Err(error(t[witness].pos,"E_TYPE","factory type arguments disagree with product annotation"));
                 }
@@ -393,7 +388,7 @@ fn typed_product(t:&[Token],i:usize,defs:&mut BTreeMap<String,Vec<Field>>)
         return Err(error(t[i].pos,"E_SOURCE_LIMIT","too many generic product specializations"));
     }
     let named=match kind {
-        "Tuple"=>["first","second"],"Pair"=>["first","second"],_=>["key","value"]
+        "Tuple"=>["first","second"],_=>["key","value"]
     };
     defs.entry(cls.clone()).or_insert_with(||vec![
         Field{name:named[0].into(),ty:a.clone()},Field{name:named[1].into(),ty:b.clone()}
@@ -409,34 +404,33 @@ fn typed_product(t:&[Token],i:usize,defs:&mut BTreeMap<String,Vec<Field>>)
 }
 
 // This pre-parser is not a general name resolver. Only infer unqualified
-// source-local Pair.of in a program without competing Pair declarations,
+// source-local Entry.of in a program without competing Entry declarations,
 // aliases, parameters or qualified access. Unknown forms stay unadmitted.
 fn product_factory(t: &[Token], i: usize, kind: &str) -> bool {
     word(t,i,kind) && t.get(i+1).is_some_and(|x| x.tok == Tok::Dot)
         && word(t,i+2,"of")
 }
 fn product_factory_guard(t: &[Token]) -> R<()> {
-    for kind in ["Pair","Entry"] {
-        if !t.iter().enumerate().any(|(i,_)| product_factory(t,i,kind)) { continue; }
-        for (i, token) in t.iter().enumerate() {
-            if !word(t,i,kind) { continue; }
-            let prior = i.checked_sub(1).and_then(|p|t.get(p)).map(|x|&x.tok);
-            let factory = product_factory(t,i,kind) && !matches!(prior,Some(Tok::Dot | Tok::ColonColon));
-            let annotation = matches!(prior,Some(Tok::Colon))
-                && t.get(i+1).is_some_and(|x|x.tok==Tok::Lt);
-            // Bare legacy constructor is allowed only after the assignment
-            // of a matching typed binding. The typed path checks its identity.
-            let legacy = matches!(prior,Some(Tok::Assign))
-                && t.get(i+1).is_some_and(|x|x.tok==Tok::LParen)
-                && (i.saturating_sub(10)..i).any(|start|
-                    word(t,start,"val") && token_name(t,start+1).is_some()
-                    && t.get(start+2).is_some_and(|x|x.tok==Tok::Colon)
-                    && word(t,start+3,kind)
-                    && generics(t,start+3).is_ok_and(|(_,_,end)|end+1==i));
-            if !factory && !annotation && !legacy {
-                return Err(error(token.pos,"E_UNSUPPORTED",
-                    format!("{kind}.of requires an unambiguous source-local builtin; competing reference")));
-            }
+    let kind="Entry";
+    if !t.iter().enumerate().any(|(i,_)| product_factory(t,i,kind)) { return Ok(()); }
+    for (i, token) in t.iter().enumerate() {
+        if !word(t,i,kind) { continue; }
+        let prior = i.checked_sub(1).and_then(|p|t.get(p)).map(|x|&x.tok);
+        let factory = product_factory(t,i,kind) && !matches!(prior,Some(Tok::Dot | Tok::ColonColon));
+        let annotation = matches!(prior,Some(Tok::Colon))
+            && t.get(i+1).is_some_and(|x|x.tok==Tok::Lt);
+        // Bare legacy constructor is allowed only after the assignment
+        // of a matching typed binding. The typed path checks its identity.
+        let legacy = matches!(prior,Some(Tok::Assign))
+            && t.get(i+1).is_some_and(|x|x.tok==Tok::LParen)
+            && (i.saturating_sub(10)..i).any(|start|
+                word(t,start,"val") && token_name(t,start+1).is_some()
+                && t.get(start+2).is_some_and(|x|x.tok==Tok::Colon)
+                && word(t,start+3,kind)
+                && generics(t,start+3).is_ok_and(|(_,_,end)|end+1==i));
+        if !factory && !annotation && !legacy {
+            return Err(error(token.pos,"E_UNSUPPORTED",
+                format!("{kind}.of requires an unambiguous source-local builtin; competing reference")));
         }
     }
     Ok(())
@@ -446,11 +440,11 @@ fn inferred_product(t: &[Token], i: usize, defs: &mut BTreeMap<String,Vec<Field>
 {
     if !word(t,i,"val") || token_name(t,i+1).is_none()
         || t.get(i+2).is_none_or(|x|x.tok!=Tok::Assign) { return Ok(None); }
-    let kind=if product_factory(t,i+3,"Pair") {"Pair"}
-        else if product_factory(t,i+3,"Entry") {"Entry"} else {return Ok(None);};
+    if !product_factory(t,i+3,"Entry") { return Ok(None); }
+    let kind="Entry";
     let witness=i+6;
     let explicit=if t.get(witness).is_some_and(|x|x.tok==Tok::Lt) {
-        Some(product_types(t,witness,kind=="Pair",t[witness].pos)?)
+        Some(product_types(t,witness,t[witness].pos)?)
     } else {None};
     let open=explicit.as_ref().map_or(witness,|(_,_,end)|*end);
     let close=closing(t,open)?;
@@ -464,9 +458,6 @@ fn inferred_product(t: &[Token], i: usize, defs: &mut BTreeMap<String,Vec<Field>
                 "inferred product requires two scalar literals or explicit factory types"));
         }
         let a=literal_type(&args[0].tok).ok_or_else(||error(args[0].pos,"E_UNSUPPORTED_TYPE","inferred key needs a scalar literal"))?;
-        if kind=="Pair" && a!="string" {
-            return Err(error(args[0].pos,"E_TYPE","Pair first argument must be string"));
-        }
         let b=literal_type(&args[2].tok).ok_or_else(||error(args[2].pos,"E_UNSUPPORTED_TYPE","inferred value needs a scalar literal"))?;
         (a.into(),b.into())
     };
@@ -474,7 +465,7 @@ fn inferred_product(t: &[Token], i: usize, defs: &mut BTreeMap<String,Vec<Field>
     if defs.len()>=MAX_SHAPES && !defs.contains_key(&cls) {
         return Err(error(t[i].pos,"E_SOURCE_LIMIT","too many generic product specializations"));
     }
-    let named=if kind=="Pair" {["first","second"]} else {["key","value"]};
+    let named=["key","value"];
     defs.entry(cls.clone()).or_insert_with(||vec![
         Field{name:named[0].into(),ty:a},Field{name:named[1].into(),ty:b},
     ]);
@@ -498,7 +489,7 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
     }
     if !t.iter().enumerate().any(|(i,_)|
         word(&t,i,"struct")||word(&t,i,"record")||
-        (word(&t,i,"Tuple")||word(&t,i,"Pair")||word(&t,i,"Entry"))) {
+        (word(&t,i,"Tuple")||word(&t,i,"Entry"))) {
         return Ok(t);
     }
     product_factory_guard(&t)?;

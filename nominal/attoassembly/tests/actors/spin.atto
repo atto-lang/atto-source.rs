@@ -1,0 +1,17 @@
+// Never ends its turn.
+define class N implements UnaryRequest<R> as
+  pub val int n;
+end
+define class R as
+  pub val int r;
+end
+fnc forever(int n): int { return forever(n + 1); }
+define serial actor Spinner receives N sends R as
+  state { let int turns = 0; }
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.turns += 1; });
+    mail.respond_with(new R(forever(mail.value.n)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }

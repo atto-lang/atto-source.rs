@@ -1,4 +1,4 @@
-// expect-error: E_UNSUPPORTED
+// expect-error: E_UNSUPPORTED_TYPE
 // Nested object declarations themselves are not yet implemented. This test
 // verifies declaration admission, NOT the projection-level borrow checker.
 // java: rejects
