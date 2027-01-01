@@ -59,6 +59,7 @@ fn builder_class(index: usize) -> RawClass {
         methods: vec![],
         constructor: None,
         implements: vec![],
+        extends: None,
     }
 }
 /// One builder class for each written `ActorTargets<T>`; equal types share
@@ -353,6 +354,48 @@ impl Checker<'_> {
             _ => Ok(None),
         }
     }
+    /// `take! targets`: a list is a plain copy, so only its name ends.
+    pub(super) fn take_targets(
+        &mut self,
+        scope: &mut Scope,
+        name: &str,
+    ) -> Result<Option<TypedValue>, String> {
+        let binding = Self::local(scope, name)?;
+        let (index, ty) = (binding.index, binding.ty);
+        if self.declarations.target_message(ty).is_none() {
+            return Ok(None);
+        }
+        let hook = self.signature.name.starts_with("$actor_init_");
+        if index < self.signature.params.len() && !hook
+            || self.capture_limit.is_some_and(|limit| index < limit)
+        {
+            return Err(error(
+                "E_BORROW: take! requires a list this callable made; use copy!",
+            ));
+        }
+        scope.get_mut(name).expect("checked binding").moved = true;
+        self.record_exceptional_ownership(scope);
+        Ok(Some(TypedValue::plain(ty, Value::Local(index))))
+    }
+    /// A new actor keeps the list, so a named one is passed with `copy!` or
+    /// `take!`. A list made in the argument needs no marker.
+    pub(super) fn check_kept_targets(&self, ty: Ty, arg: &Expr) -> Result<(), String> {
+        if self.declarations.target_message(ty).is_none() {
+            return Ok(());
+        }
+        match arg {
+            // The unwrapped value of a postfix `?`.
+            Expr::Name(name) if name.starts_with("$early") => Ok(()),
+            Expr::Name(_) | Expr::Member(..) => Err(error(
+                "E_BORROW: a new actor keeps this list; pass it with copy! or take!",
+            )),
+            Expr::Choose(_, yes, no) => {
+                self.check_kept_targets(ty, yes)?;
+                self.check_kept_targets(ty, no)
+            }
+            _ => Ok(()),
+        }
+    }
     fn target_factory(
         &mut self,
         scope: &mut Scope,
@@ -539,6 +582,9 @@ impl Checker<'_> {
         scope: &mut Scope,
         operand: &Expr,
     ) -> Result<(Vec<Instruction>, TypedValue), String> {
+        if self.in_cleanup {
+            return Err(error("E_CLEANUP_CONTROL: a cleanup cannot return"));
+        }
         let operand = self.expression(scope, operand)?;
         let failure = |ty| -> Result<Option<Ty>, String> {
             Ok(match ty {
@@ -560,6 +606,7 @@ impl Checker<'_> {
                 "E_TYPE: postfix ? requires a callable that returns the same error type",
             ));
         }
+        self.require_consumed_try_writes(scope, 0)?;
         let schema = Declarations::sum_schema(operand.ty).expect("sum schema");
         let returned = Declarations::sum_schema(result).expect("sum schema");
         let local = self.bind(
@@ -615,6 +662,7 @@ impl Checker<'_> {
         | Stmt::Return(Some(value))
         | Stmt::Panic(value)
         | Stmt::Throw(value)
+        | Stmt::Raise(value)
         | Stmt::If(value, _, _)
         | Stmt::EnumMatch(value, _)
         | Stmt::TryWriteMatch(value, _)) = &mut statement

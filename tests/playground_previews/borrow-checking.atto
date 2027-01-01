@@ -13,7 +13,7 @@ define class Parcel as
 end
 
 pub fnc main(): int {
-  let parcel = new Parcel();
+  let mut parcel = new Parcel();
 
   // Two immutable loans: readers coexist without transferring ownership.
   block {
@@ -36,8 +36,8 @@ pub fnc main(): int {
   val moved = take! parcel;
   stdio.println(moved.value); // 43
 
-  // share! is limited to verified immutable scalar values in this compiler.
-  val shared_number = share! 42;
+  // A number is a value and is never shared: share! gives Shared<T>.
+  val shared_number = 42;
   return copied + shared_number; // 63
 }
 

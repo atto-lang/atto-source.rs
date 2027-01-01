@@ -1,0 +1,10 @@
+ok 3
+division by zero 1
+integer overflow 1
+integer overflow 1
+integer overflow 1
+integer overflow 1
+integer overflow 1
+shift count out of range 1
+ok 4611686018427387904
+3

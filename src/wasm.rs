@@ -55,12 +55,16 @@ pub const PANIC_REFINEMENT: i32 = 7;
 pub const PANIC_SHIFT_DISTANCE: i32 = 8;
 /// Terminal ADT expectation failure; distinct from refinement and shift panics.
 pub const PANIC_EXPECT: i32 = 9;
+/// An array index outside the array: a contained trap, not a throw.
+pub const PANIC_INDEX: i32 = crate::sequence_index_guest::INDEX_PANIC;
 /// Live recursive guest frames per receive invocation (or `main`). Same
 /// default quota as the Java backend, so a program overflows at the same
 /// source depth in every browser instead of at each engine's native limit.
 pub const MAX_CALL_DEPTH: i32 = 1024;
 /// Fixed memory size, in 64 KiB pages, of a module that allocates objects.
 pub const HEAP_PAGES: u32 = 16;
+/// The next free byte, in a module that allocates.
+const HEAP_GLOBAL: u32 = 1;
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
@@ -303,6 +307,12 @@ impl Emit<'_> {
     fn set(&mut self, slot: u32) {
         self.op(0x21);
         uleb(&mut self.code, slot as u64);
+    }
+    /// A field of the array in local `array`, as an i32.
+    fn array_field(&mut self, array: u32, offset: u32) {
+        self.get(array);
+        field_op(&mut self.code, Type::Int, offset, false);
+        self.op(0xA7); // i32.wrap_i64
     }
     fn global_get(&mut self, slot: u32) {
         self.op(0x23);
@@ -1297,6 +1307,68 @@ impl Emit<'_> {
                 if let Some(value) = store { self.expr(value); }
                 field_op(&mut self.code, Type::Int, map.add * 8, store.is_some());
             }
+            TExpr::ArrayCell { array, index, store } => {
+                use crate::scalar_array::{DATA, SIZE};
+                self.get(*index);
+                self.get(*array);
+                field_op(&mut self.code, Type::Int, SIZE, false);
+                self.op(0x5A); // i64.ge_u, so a negative index fails too
+                self.open(0x04, 0x40, Frame::Other);
+                panic(&mut self.code, PANIC_INDEX);
+                self.close();
+                // data + 8 * index. Both fit in 32 bits after the check.
+                self.get(*array);
+                field_op(&mut self.code, Type::Int, DATA, false);
+                self.get(*index);
+                self.i64c(3);
+                self.op(0x86); // i64.shl
+                self.op(0x7C); // i64.add
+                self.op(0xA7); // i32.wrap_i64
+                if let Some(value) = store { self.expr(value); }
+                field_op(&mut self.code, store.as_ref().map_or(v.ty, |v| v.ty), 0, store.is_some());
+            }
+            TExpr::ArrayStorage { from, cells, tmp, grow } => {
+                use crate::scalar_array::{CAPACITY, DATA, SIZE};
+                if *grow {
+                    // data + 8 * capacity == heap pointer: take only the rest.
+                    self.array_field(*from, DATA);
+                    self.array_field(*from, CAPACITY);
+                    self.i32c(3);
+                    self.op(0x74);
+                    self.op(0x6A);
+                    self.global_get(HEAP_GLOBAL);
+                    self.op(0x46); // i32.eq
+                    self.open(0x04, I64, Frame::Other);
+                    self.expr(cells);
+                    self.op(0xA7);
+                    self.array_field(*from, CAPACITY);
+                    self.op(0x6B); // i32.sub
+                    self.i32c(3);
+                    self.op(0x74);
+                    self.call(self.l.helper(H_ALLOC));
+                    self.op(0x1A); // drop
+                    self.get(*from);
+                    field_op(&mut self.code, Type::Int, DATA, false);
+                    self.op(0x05); // else
+                }
+                // At most twice the cells that already fit in this memory, or
+                // the length of a literal, so the byte count cannot wrap.
+                self.expr(cells);
+                self.op(0xA7);
+                self.i32c(3);
+                self.op(0x74); // i32.shl
+                self.call(self.l.helper(H_ALLOC));
+                self.set(*tmp);
+                self.get(*tmp);
+                self.array_field(*from, DATA);
+                self.array_field(*from, SIZE);
+                self.i32c(3);
+                self.op(0x74);
+                self.code.extend_from_slice(&[0xFC, 0x0A, 0x00, 0x00]); // memory.copy
+                self.get(*tmp);
+                self.op(0xAD); // i64.extend_i32_u
+                if *grow { self.close(); }
+            }
             TExpr::FieldGet { obj, offset } => {
                 self.expr(obj);
                 field_op(&mut self.code, v.ty, *offset, false);
@@ -2158,7 +2230,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
     let coverage_base = 1u32;
-    let heap_global = 1;
+    let heap_global = HEAP_GLOBAL;
     let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
     let base_helpers = str_base + if p.strings { STRING_HELPERS } else { 0 };
     // Preserve the exact old helper/function indices when neither operation is used.

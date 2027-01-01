@@ -60,37 +60,37 @@
 -        {
 +        if let Some(generic) = actor.generic.as_ref().filter(|generic| generic.v2) {
              for protocol in &generic.protocols {
-@@ -240,3 +234,3 @@
+@@ -243,3 +237,3 @@
  impl AccessIds<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
          Ok(Self {
-@@ -250,3 +244,3 @@
+@@ -253,3 +247,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -263,3 +257,3 @@
+@@ -266,3 +260,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          imports: &Imports<FuncId>,
-@@ -809,3 +803,3 @@
+@@ -815,3 +809,3 @@
  fn callback(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -1052,3 +1046,3 @@
+@@ -1061,3 +1055,3 @@
  fn layout_table(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -1079,3 +1073,3 @@
+@@ -1088,3 +1082,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -1267,3 +1261,3 @@
+@@ -1276,3 +1270,3 @@
  pub(super) fn emit_pipe_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

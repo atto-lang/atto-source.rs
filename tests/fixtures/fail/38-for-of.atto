@@ -1,4 +1,4 @@
-// expect-error: E_UNSUPPORTED
+// expect-error: E_CONST
 // java: rejects
 pub fnc main(): int {
   for (const x of xs) do

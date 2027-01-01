@@ -633,7 +633,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
             "task { } and suspending lambdas must be desugared before direct lambda conversion")),
         ExprKind::Var(n) if *n == d.source =>
             Err(error(e.pos, "E_UNSUPPORTED",
-                "direct lambda cannot escape as a first-class value")),
+                "a lambda can be used as a value only if its parameter types are known; write them")),
         ExprKind::Call(name, args) => {
             for a in args.iter_mut() { rewrite_expr(a, d)?; }
             if *name == d.source {

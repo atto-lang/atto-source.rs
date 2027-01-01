@@ -48,6 +48,8 @@ jobs:
           done
       - name: Verify full-width arithmetic abstraction
         if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git hash-object formal/ActorSlabRefWidthV2.smt2)" = 6e8a5a0490516757ba64324439777fc1040df0ea

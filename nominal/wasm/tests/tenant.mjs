@@ -334,7 +334,7 @@ const checks = {
     same(vm.sent('Printer').map(([text]) => text), ['forgot>h']);
   },
 
-  'a restart keeps the state of an actor without init, and a failed message its number'() {
+  'a restart keeps first values from on_start, and a failed message its number'() {
     for (const first of [[], [[0xc0]]]) {
       const vm = new Tenant(join(folder, 'office.wasm'));
       const printer = vm.start('Printer'), guard = vm.start('Guard');
@@ -342,11 +342,29 @@ const checks = {
       same(vm.ask(guard, 0, [printer, false]), undefined);
       same(vm.ask(guard, 0, [printer, true]), 'failed');
       same(vm.ask(guard, 0, [printer, false]), undefined);
-      same(vm.sent('Printer'), [['guard', 1001], ['guard', 1003]]);
+      same(vm.sent('Printer'), [['guard', 11001], ['guard', 22003]]);
       same(vm.turn(guard, [0xc0]), []);
       same(vm.ask(guard, 0, [printer, false]), undefined);
-      same(vm.sent('Printer'), [['guard', 1004]]);
+      same(vm.sent('Printer'), [['guard', 32004]]);
     }
+  },
+
+  'an actor can catch an error, and a panic skips its cleanups'() {
+    const vm = new Tenant(join(folder, 'careful.wasm'));
+    const listener = vm.start('Listener'), careful = vm.start('Careful');
+    const [THROW, OVERFLOW, PANIC, UNCAUGHT, NOTHING] = [0, 1, 2, 3, 4];
+    const told = (how, number, answer) => {
+      same(vm.ask(careful, 0, [listener, how, number]), answer);
+      return vm.sent('Listener').map(([text]) => text);
+    };
+    same(told(NOTHING, 5), ['finally', 'total 5', 'deferred']);
+    same(told(THROW, 1), ['caught thrown', 'finally', 'total 5', 'deferred']);
+    same(told(OVERFLOW, 4), ['finally', 'total 21', 'deferred']);
+    same(told(OVERFLOW, 2 ** 40), ['caught integer overflow', 'finally', 'total 21', 'deferred']);
+    same(told(PANIC, 1, 'failed'), []);
+    // This small VM sends at once. The real one holds what a turn sends until the turn is committed.
+    same(told(UNCAUGHT, 1, 'failed'), ['finally', 'deferred']);
+    same(told(NOTHING, 1), ['finally', 'total 22', 'deferred']);
   },
 
   'an actor starts others and gives them their arguments'() {

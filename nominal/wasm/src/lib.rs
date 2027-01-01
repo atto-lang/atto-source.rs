@@ -16,7 +16,7 @@ mod sha256;
 mod tenant;
 
 use asm::{Function, Import, Kind, Module, Signature};
-use atto_nominal_source::{Binary, ERROR_SCHEMA, Instruction, LoopScratch, ProcessOp, Program, Ty, Unary, Value};
+use atto_nominal_source::{Binary, ERROR_SCHEMA, Instruction, LoopScratch, ProcessOp, Program, TrapLayers, Ty, Unary, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 pub use tenant::compile_tenant;
@@ -24,6 +24,38 @@ pub use tenant::compile_tenant;
 /// 256 MiB. A program that needs more traps.
 const MAX_PAGES: u32 = 4096;
 const INVALID_SCALAR: &str = "invalid Unicode scalar";
+
+// What the global `failed` says after a call. `error` holds the error of the last two.
+const PANICKED: i64 = 1;
+const THROWN: i64 = 2;
+const RAISED: i64 = 3;
+
+/// Errors of arithmetic. `error` holds the number; a record is made where one is caught.
+const FAULTS: [(i64, &str); 3] = [
+    (OVERFLOW, "integer overflow"),
+    (ZERO_DIVISOR, "division by zero"),
+    (SHIFT_COUNT, "shift count out of range"),
+];
+const OVERFLOW: i64 = -1;
+const ZERO_DIVISOR: i64 = -2;
+const SHIFT_COUNT: i64 = -3;
+/// What `trap!` makes of a `None`, as the native compilers write it.
+const ABSENT: i64 = 1 << 62;
+const ABSENT_MESSAGE: &str = "value is None";
+
+// How control left the statements that a cleanup follows. A failure is 3 more than in `failed`.
+const RETURNED: i64 = 1;
+const BROKE: i64 = 2;
+const CONTINUED: i64 = 3;
+
+/// What the program needs. A failure that nothing can observe just traps.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Needs {
+    /// An error can be caught, or a cleanup runs before it goes on.
+    errors: bool,
+    /// A panic runs cleanups too.
+    cleanups: bool,
+}
 
 pub fn compile(program: &Program) -> Result<Vec<u8>, String> {
     module(program)?.assemble()
@@ -46,9 +78,12 @@ struct Output<'a> {
     next: u32,
     imports: BTreeSet<&'static str>,
     wanted: BTreeSet<usize>,
-    /// Per written function: whether it throws by itself, and the calls whose
-    /// errors leave it.
+    /// Per written function: whether it fails by itself, and the calls whose
+    /// failures leave it.
     throws: BTreeMap<usize, (bool, BTreeSet<usize>)>,
+    needs: Needs,
+    /// What the functions written so far ask for.
+    found: Needs,
     tenant: Option<tenant::Guest>,
 }
 
@@ -85,7 +120,19 @@ const IMPORTS: [(&str, &[Kind], Option<Kind>); 4] = [
     ("unix_ms", &[], Some(Kind::I64)),
 ];
 
-fn output(program: &Program) -> Output<'_> {
+/// Which functions are reached, and so what they need, is known only after writing them.
+fn settled(write: impl Fn(Needs) -> Result<(Module, Needs), String>) -> Result<Module, String> {
+    let mut needs = Needs::default();
+    loop {
+        let (module, found) = write(needs)?;
+        if found == needs {
+            return Ok(module);
+        }
+        needs = found;
+    }
+}
+
+fn output(program: &Program, needs: Needs) -> Output<'_> {
     Output {
         program,
         texts: BTreeMap::new(),
@@ -94,14 +141,23 @@ fn output(program: &Program) -> Output<'_> {
         imports: BTreeSet::new(),
         wanted: BTreeSet::new(),
         throws: BTreeMap::new(),
+        needs,
+        found: Needs::default(),
         tenant: None,
     }
 }
 
-/// The runtime and every wanted function, and which of those can throw.
+/// The runtime and every wanted function, and which of those can fail.
 fn written(output: &mut Output) -> Result<(Vec<Function>, BTreeSet<usize>), String> {
+    let needs = output.needs;
     let invalid = output.text(INVALID_SCALAR);
     let mut functions = runtime::functions(ERROR_SCHEMA, invalid);
+    if needs.errors {
+        let faults = FAULTS.map(|(fault, message)| (fault, output.text(message)));
+        let absent = output.text(ABSENT_MESSAGE);
+        functions.extend(runtime::errors(ERROR_SCHEMA, &faults, (ABSENT, absent)));
+        runtime::report_failures(&mut functions, needs.cleanups);
+    }
     let mut written = BTreeMap::new();
     while let Some(index) = output.wanted.iter().find(|index| !written.contains_key(*index)).copied() {
         written.insert(index, emit(output, index)?);
@@ -129,12 +185,16 @@ fn written(output: &mut Output) -> Result<(Vec<Function>, BTreeSet<usize>), Stri
 }
 
 fn module(program: &Program) -> Result<Module, String> {
-    let mut output = output(program);
+    settled(|needs| write_module(program, needs))
+}
+
+fn write_module(program: &Program, needs: Needs) -> Result<(Module, Needs), String> {
+    let mut output = output(program, needs);
     output.wanted.insert(program.entry);
     let (mut functions, throwing) = written(&mut output)?;
     let mut body = format!("call {} ", function_name(program.entry));
     if throwing.contains(&program.entry) {
-        body += "global.get thrown if uncaught unreachable end";
+        body += "global.get failed if uncaught unreachable end";
     }
     functions.push(Function {
         name: "main".into(),
@@ -147,7 +207,7 @@ fn module(program: &Program) -> Result<Module, String> {
         body,
     });
     let pages = (output.next >> 16) + 1;
-    Ok(Module {
+    let module = Module {
         imports: (IMPORTS.iter().filter(|(name, ..)| output.imports.contains(name)))
             .map(|(name, parameters, result)| Import {
                 from: "atto",
@@ -159,32 +219,63 @@ fn module(program: &Program) -> Result<Module, String> {
             })
             .collect(),
         functions,
-        globals: vec![("heap", output.next as i32), ("thrown", 0)],
+        globals: vec![("heap", output.next as i32), ("failed", 0), ("error", 0)],
         data: output.data,
         pages,
         max_pages: Some(MAX_PAGES),
         exports: vec![("main".into(), "main".into())],
         notes: vec![],
-    })
+    };
+    Ok((module, output.found))
 }
 
-/// `?<function>:<handler>` after a call becomes a test, or nothing.
+/// `?<function>:<catch>:<cleanup>` after a call becomes a test, or nothing.
 fn resolve_checks(body: &str, throwing: &BTreeSet<usize>) -> String {
     let mut out = String::with_capacity(body.len());
     for word in body.split_whitespace() {
-        let Some((function, handler)) = word.strip_prefix('?').and_then(|check| check.split_once(':')) else {
+        let Some((function, edges)) = word.strip_prefix('?').and_then(|check| check.split_once(':')) else {
             out.push_str(word);
             out.push(' ');
             continue;
         };
         if function.parse().is_ok_and(|function| throwing.contains(&function)) {
-            let _ = match handler {
-                "" => write!(out, "global.get thrown if leave i64.const 0 return end "),
-                _ => write!(out, "global.get thrown if leave br {handler} end "),
-            };
+            let (thrown, other) = edges.split_once(':').unwrap_or((edges, edges));
+            let _ = write!(out, "global.get failed if leave {} end ", leave(thrown, other));
         }
     }
     out
+}
+
+/// Goes where the failure in `failed` belongs. No label stands for the caller.
+fn leave(thrown: &str, other: &str) -> String {
+    let to = |label: &str| match label {
+        "" => "i64.const 0 return".to_string(),
+        _ => format!("br {label}"),
+    };
+    if thrown == other {
+        return to(other);
+    }
+    format!("global.get failed i32.const {THROWN} i32.eq br_if {thrown} {}", to(other))
+}
+
+/// Where a failure goes.
+enum Handler {
+    /// `catch`, which takes only what was thrown.
+    Catch(String),
+    /// A cleanup, which runs first whatever the failure.
+    Cleanup(String),
+}
+
+/// Statements with a cleanup after them, while they are written.
+struct Protected {
+    kind: usize,
+    value: usize,
+    cleanup: String,
+    /// How many loops surround it: a `break` at the same depth leaves it.
+    loops: usize,
+    returned: bool,
+    broke: bool,
+    continued: bool,
 }
 
 fn function_name(index: usize) -> String {
@@ -200,7 +291,8 @@ struct Lower<'a, 'b> {
     labels: usize,
     breaks: Vec<String>,
     continues: Vec<String>,
-    handlers: Vec<String>,
+    handlers: Vec<Handler>,
+    protects: Vec<Protected>,
     throws: bool,
     calls: BTreeSet<usize>,
     /// The kind of actor this function belongs to.
@@ -229,6 +321,7 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
         breaks: Vec::new(),
         continues: Vec::new(),
         handlers: Vec::new(),
+        protects: Vec::new(),
         throws: false,
         calls: BTreeSet::new(),
     };
@@ -285,8 +378,64 @@ impl Lower<'_, '_> {
         values.iter().try_for_each(|value| self.value(value))
     }
 
+    /// The labels for a thrown error and for a raise or panic; empty is the caller.
+    fn edges(&self) -> (String, String) {
+        let thrown = self.handlers.last().map(|handler| match handler {
+            Handler::Catch(label) | Handler::Cleanup(label) => label.clone(),
+        });
+        let other = self.handlers.iter().rev().find_map(|handler| match handler {
+            Handler::Cleanup(label) => Some(label.clone()),
+            Handler::Catch(_) => None,
+        });
+        (thrown.unwrap_or_default(), other.unwrap_or_default())
+    }
+
+    /// Whether anything can observe this kind of failure.
+    fn observed(&self, failure: i64) -> bool {
+        if failure == PANICKED {
+            self.output.needs.cleanups
+        } else {
+            self.output.needs.errors
+        }
+    }
+
+    /// Ends the running code. For an error, `error` is already set.
+    fn fail(&mut self, failure: i64) {
+        if !self.observed(failure) {
+            return put!(self, "unreachable");
+        }
+        let (thrown, other) = self.edges();
+        let label = if failure == THROWN { thrown } else { other };
+        self.throws |= label.is_empty();
+        put!(self, "i32.const {failure} global.set failed {}", leave(&label, &label));
+    }
+
+    /// Panics if the i32 on the stack is not zero.
     fn fail_if(&mut self) {
-        put!(self, "if failed unreachable end");
+        put!(self, "if failed");
+        self.fail(PANICKED);
+        put!(self, "end");
+    }
+
+    /// Throws an error of arithmetic if the i32 on the stack is not zero.
+    fn fault_if(&mut self, fault: i64) {
+        put!(self, "if failed");
+        if self.observed(THROWN) {
+            put!(self, "i32.const {fault} global.set error");
+        }
+        self.fail(THROWN);
+        put!(self, "end");
+    }
+
+    /// Calls a function of the runtime that can fail in this way.
+    fn checked(&mut self, name: &str, failure: i64) {
+        put!(self, "call {name}");
+        if self.observed(failure) {
+            let (thrown, other) = self.edges();
+            let label = if failure == THROWN { thrown } else { other };
+            self.throws |= label.is_empty();
+            put!(self, "global.get failed if leave {} end", leave(&label, &label));
+        }
     }
 
     /// An object with the values on the stack as its fields.
@@ -305,11 +454,11 @@ impl Lower<'_, '_> {
 
     fn call(&mut self, function: usize) {
         self.output.wanted.insert(function);
-        let handler = self.handlers.last().cloned().unwrap_or_default();
-        if handler.is_empty() {
+        let (thrown, other) = self.edges();
+        if other.is_empty() {
             self.calls.insert(function);
         }
-        put!(self, "call {} ?{function}:{handler}", function_name(function));
+        put!(self, "call {} ?{function}:{thrown}:{other}", function_name(function));
     }
 
     fn import(&mut self, name: &'static str) -> Result<(), String> {
@@ -343,7 +492,7 @@ impl Lower<'_, '_> {
                 self.value(operand)?;
                 self.take(1);
                 put!(self, "local.get t0 i64.const {} i64.eq", i64::MIN);
-                self.fail_if();
+                self.fault_if(OVERFLOW);
                 put!(self, "i64.const 0 local.get t0 i64.sub");
             }
             Value::Binary(op, left, right) => self.binary(*op, left, right)?,
@@ -455,8 +604,11 @@ impl Lower<'_, '_> {
             Value::ArrayGet(array, index) => {
                 self.value(array)?;
                 self.value(index)?;
-                put!(self, "call array_get");
+                self.checked("array_get", PANICKED);
             }
+            // An array keeps its address when it grows, so its view is the array itself.
+            Value::ArrayView(array) => self.value(array)?,
+            Value::Viewed(view) => put!(self, "local.get v{view}"),
             Value::ArrayGetCopy(schema, array, index) => {
                 self.value(array)?;
                 self.value(index)?;
@@ -477,7 +629,8 @@ impl Lower<'_, '_> {
                 self.value(array)?;
                 self.value(index)?;
                 self.value(element)?;
-                put!(self, "call array_set i64.const 0");
+                self.checked("array_set", PANICKED);
+                put!(self, "i64.const 0");
             }
             Value::ArrayPop(schema, array) => {
                 self.value(array)?;
@@ -497,10 +650,26 @@ impl Lower<'_, '_> {
             }
             Value::StartsWith(text, part) => self.pair(text, part, "text_starts")?,
             Value::TextContains(text, part) => self.pair(text, part, "text_contains")?,
-            Value::TextSplit(text, part) => self.pair(text, part, "text_split")?,
+            Value::TextSplit(text, part) => {
+                self.value(text)?;
+                self.value(part)?;
+                self.checked("text_split", PANICKED);
+            }
             Value::Replace(text, part, with) => {
                 self.value(text)?;
-                self.pair(part, with, "text_replace")?;
+                self.value(part)?;
+                self.value(with)?;
+                self.checked("text_replace", PANICKED);
+            }
+            Value::TrapCall(schema, is_result, operand) => self.trap(*schema, *is_result, operand)?,
+            Value::TrapFlat(layers, value) => {
+                self.output.found.errors = true;
+                let TrapLayers { target, inner, option, .. } = *layers;
+                self.value(value)?;
+                let kind = if option { 2 } else { i32::from(inner != target) };
+                if self.output.needs.errors {
+                    put!(self, "i64.const {target} i32.const {kind} call trap_flat");
+                }
             }
             Value::ToText(ty, value) => {
                 self.value(value)?;
@@ -537,7 +706,9 @@ impl Lower<'_, '_> {
             Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) | Value::ChannelNew(..) => {
                 return unsupported("a task or channel");
             }
-            Value::SuspCall(..) | Value::TrapAwait(..) | Value::Await(..) => return unsupported("await"),
+            Value::SuspCall(..) | Value::HeldAwait(..) | Value::TrapAwait(..) | Value::Await(..) => {
+                return unsupported("await");
+            }
             Value::StreamSink(..) | Value::PipeOpen(..) => return unsupported("a stream"),
             Value::Row(..) => return Err("E_NOMINAL_ROW_PLACE".into()),
         }
@@ -549,6 +720,36 @@ impl Lower<'_, '_> {
         self.value(right)?;
         put!(self, "call {function}");
         Ok(())
+    }
+
+    /// `trap!`: what the operand throws becomes `Err`, everything else passes.
+    fn trap(&mut self, schema: i64, is_result: bool, operand: &Value) -> Result<(), String> {
+        self.output.found.errors = true;
+        let (caught, done) = (self.label("caught"), self.label("trapped"));
+        put!(self, "block {done} =>i64 block {caught}");
+        if !is_result {
+            put!(self, "i64.const {schema} i64.const 1");
+        }
+        self.handlers.push(Handler::Catch(caught));
+        let value = self.value(operand);
+        self.handlers.pop();
+        value?;
+        if !is_result {
+            put!(self, "call sum");
+        }
+        put!(self, "br {done} end i64.const {schema} i64.const 0");
+        self.caught();
+        put!(self, "call sum end");
+        Ok(())
+    }
+
+    /// The record of the error that was just caught.
+    fn caught(&mut self) {
+        if self.output.needs.errors {
+            put!(self, "call caught");
+        } else {
+            put!(self, "i64.const 0");
+        }
     }
 
     fn append_text(&mut self, ty: Ty) -> Result<(), String> {
@@ -593,20 +794,41 @@ impl Lower<'_, '_> {
                     _ => put!(self, "local.get t0 local.get t2 i64.xor"),
                 }
                 put!(self, "i64.and i64.const 0 i64.lt_s");
-                self.fail_if();
+                self.fault_if(OVERFLOW);
                 put!(self, "local.get t2");
             }
-            Binary::Mul => put!(self, "call mul"),
+            Binary::Mul => self.checked("mul", THROWN),
             // These trap on zero, and division also on the one quotient that does not fit.
-            Binary::Div => put!(self, "i64.div_s"),
-            Binary::Rem => put!(self, "i64.rem_s"),
-            Binary::Mod => put!(self, "call mod"),
+            Binary::Div => {
+                if self.observed(THROWN) {
+                    self.take(2);
+                    put!(self, "local.get t1 i64.eqz");
+                    self.fault_if(ZERO_DIVISOR);
+                    put!(
+                        self,
+                        "local.get t0 i64.const {} i64.eq local.get t1 i64.const -1 i64.eq i32.and",
+                        i64::MIN
+                    );
+                    self.fault_if(OVERFLOW);
+                    put!(self, "local.get t0 local.get t1");
+                }
+                put!(self, "i64.div_s");
+            }
+            Binary::Rem | Binary::Mod => {
+                if self.observed(PANICKED) {
+                    self.take(2);
+                    put!(self, "local.get t1 i64.eqz");
+                    self.fail_if();
+                    put!(self, "local.get t0 local.get t1");
+                }
+                put!(self, "{}", if op == Binary::Rem { "i64.rem_s" } else { "call mod" });
+            }
             Binary::BitAnd => put!(self, "i64.and"),
             Binary::BitXor => put!(self, "i64.xor"),
             Binary::ShiftLeft | Binary::LogicalShiftRight | Binary::ArithmeticShiftRight => {
                 self.take(2);
                 put!(self, "local.get t1 i64.const 63 i64.gt_u");
-                self.fail_if();
+                self.fault_if(SHIFT_COUNT);
                 let code = match op {
                     Binary::ShiftLeft => "shl",
                     Binary::LogicalShiftRight => "shr_u",
@@ -630,6 +852,92 @@ impl Lower<'_, '_> {
             Binary::TextNe => put!(self, "call text_equal i64.const 1 i64.xor"),
             Binary::And | Binary::Or => unreachable!(),
         }
+        Ok(())
+    }
+
+    /// Leaves the function with the value on the stack, after the cleanups around it.
+    fn finish_return(&mut self) {
+        let Some(scope) = self.protects.last_mut() else {
+            return put!(self, "return");
+        };
+        scope.returned = true;
+        let (kind, value, cleanup) = (scope.kind, scope.value, scope.cleanup.clone());
+        put!(self, "local.set v{value} i64.const {RETURNED} local.set v{kind} br {cleanup}");
+    }
+
+    fn finish_loop_exit(&mut self, continues: bool) -> Result<(), String> {
+        let loops = self.breaks.len();
+        if let Some(scope) = self.protects.last_mut().filter(|scope| scope.loops == loops) {
+            let exit = if continues { CONTINUED } else { BROKE };
+            scope.continued |= continues;
+            scope.broke |= !continues;
+            let (kind, cleanup) = (scope.kind, scope.cleanup.clone());
+            put!(self, "i64.const {exit} local.set v{kind} br {cleanup}");
+            return Ok(());
+        }
+        let targets = if continues { &self.continues } else { &self.breaks };
+        let target = targets.last().cloned().ok_or("E_NOMINAL_LOOP_TARGET")?;
+        put!(self, "br {target}");
+        Ok(())
+    }
+
+    /// Statements and then a cleanup, on every way out. There is one copy of the cleanup;
+    /// the locals `kind` and `value` remember where to go afterwards.
+    fn protect(&mut self, body: &[Instruction], kind: usize, value: usize, cleanup: &[Instruction]) -> Result<(), String> {
+        self.output.found = Needs {
+            errors: true,
+            cleanups: true,
+        };
+        let (start, escaped, done) = (self.label("cleanup"), self.label("escaped"), self.label("cleaned"));
+        self.protects.push(Protected {
+            kind,
+            value,
+            cleanup: start.clone(),
+            loops: self.breaks.len(),
+            returned: false,
+            broke: false,
+            continued: false,
+        });
+        put!(self, "block {start}");
+        self.handlers.push(Handler::Cleanup(start));
+        let written = self.statements(body);
+        self.handlers.pop();
+        let exits = self.protects.pop().ok_or("E_CLEANUP_SCOPE")?;
+        written?;
+        put!(self, "i64.const 0 local.set v{kind} end");
+        put!(self, "global.get failed if pending");
+        put!(self, "global.get failed i32.const 3 i32.add i64.extend_i32_u local.set v{kind}");
+        put!(
+            self,
+            "global.get error i64.extend_i32_s local.set v{value} i32.const 0 global.set failed end"
+        );
+        // A failure that leaves the cleanup is a panic.
+        put!(self, "block {done} block {escaped}");
+        self.handlers.push(Handler::Cleanup(escaped));
+        let written = self.statements(cleanup);
+        self.handlers.pop();
+        written?;
+        put!(self, "br {done} end");
+        self.fail(PANICKED);
+        put!(self, "end");
+        if exits.returned {
+            put!(self, "local.get v{kind} i64.const {RETURNED} i64.eq if again local.get v{value}");
+            self.finish_return();
+            put!(self, "end");
+        }
+        for (used, exit) in [(exits.broke, BROKE), (exits.continued, CONTINUED)] {
+            if used {
+                put!(self, "local.get v{kind} i64.const {exit} i64.eq if again");
+                self.finish_loop_exit(exit == CONTINUED)?;
+                put!(self, "end");
+            }
+        }
+        put!(self, "local.get v{kind} i64.const {CONTINUED} i64.gt_s if again");
+        put!(self, "local.get v{value} i32.wrap_i64 global.set error");
+        put!(self, "local.get v{kind} i32.wrap_i64 i32.const 3 i32.sub global.set failed");
+        let (thrown, other) = self.edges();
+        self.throws |= other.is_empty();
+        put!(self, "{} end", leave(&thrown, &other));
         Ok(())
     }
 
@@ -707,47 +1015,43 @@ impl Lower<'_, '_> {
                     self.round(body, &round, &exit)?;
                     put!(self, "br {next} end end");
                 }
-                Instruction::Break | Instruction::Continue => {
-                    let targets = if matches!(instruction, Instruction::Break) {
-                        &self.breaks
-                    } else {
-                        &self.continues
-                    };
-                    let target = targets.last().cloned().ok_or("E_NOMINAL_LOOP_TARGET")?;
-                    put!(self, "br {target}");
-                }
+                Instruction::Break => self.finish_loop_exit(false)?,
+                Instruction::Continue => self.finish_loop_exit(true)?,
+                Instruction::Protect(body, kind, value, cleanup) => self.protect(body, *kind, *value, cleanup)?,
                 Instruction::Try(body, failure, catch) => {
+                    self.output.found.errors = true;
                     let (handler, done) = (self.label("catch"), self.label("tried"));
                     put!(self, "block {done} block {handler}");
-                    self.handlers.push(handler);
+                    self.handlers.push(Handler::Catch(handler));
                     let tried = self.statements(body);
                     self.handlers.pop();
                     tried?;
-                    put!(self, "br {done} end i32.const 0 global.set thrown i64.const 0 local.set v{failure}");
+                    put!(self, "br {done} end");
+                    self.caught();
+                    put!(self, "local.set v{failure}");
                     self.statements(catch)?;
                     put!(self, "end");
                 }
-                Instruction::Throw(message) => {
-                    self.value(message)?;
-                    put!(self, "drop i32.const 1 global.set thrown");
-                    match self.handlers.last() {
-                        Some(handler) => put!(self, "br {handler}"),
-                        None => {
-                            self.throws = true;
-                            put!(self, "i64.const 0 return");
-                        }
-                    }
+                Instruction::Throw(error) | Instruction::Raise(error) => {
+                    self.value(error)?;
+                    put!(self, "i32.wrap_i64 global.set error");
+                    self.fail(if matches!(instruction, Instruction::Throw(_)) {
+                        THROWN
+                    } else {
+                        RAISED
+                    });
                 }
-                Instruction::Panic(message) => {
-                    self.value(message)?;
-                    put!(self, "drop unreachable");
+                Instruction::Panic(error) => {
+                    self.value(error)?;
+                    put!(self, "drop");
+                    self.fail(PANICKED);
                 }
                 Instruction::Return(value) => {
                     match value {
                         Some(value) => self.value(value)?,
                         None => put!(self, "i64.const 0"),
                     }
-                    put!(self, "return");
+                    self.finish_return();
                 }
                 Instruction::If(condition, yes, no) => {
                     self.condition(condition)?;

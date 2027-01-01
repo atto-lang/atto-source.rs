@@ -24,7 +24,7 @@
 use crate::asm::{Function, Import, Kind, Module, Signature};
 use crate::codec::{Codec, Shape, Wire};
 use crate::runtime::{self, function};
-use crate::{Lower, Output, function_name, output, unsupported, written};
+use crate::{Lower, Needs, Output, function_name, output, settled, unsupported, written};
 use Kind::{I32, I64};
 use atto_nominal_source::{ActorInterface, ActorKind, CliOp, MAIL_SCHEMA, Program, SEND_ERROR_SCHEMA, Value};
 use std::collections::BTreeSet;
@@ -120,7 +120,7 @@ fn expect_prefix(output: &mut Output, wire: &Wire) -> String {
 /// Code that calls `index` and fails the turn if an error leaves it.
 fn run(index: usize, throwing: &BTreeSet<usize>) -> String {
     let check = if throwing.contains(&index) {
-        "global.get thrown if uncaught unreachable end "
+        "global.get failed if uncaught unreachable end "
     } else {
         ""
     };
@@ -129,10 +129,12 @@ fn run(index: usize, throwing: &BTreeSet<usize>) -> String {
 
 /// The WebAssembly module of a program's actors. `state_bytes` limits what one actor can keep between turns.
 pub fn compile_tenant(program: &Program, state_bytes: u32) -> Result<Vec<u8>, String> {
-    module(program, state_bytes)?.assemble()
+    // A panic inside an actor ends the turn without running any cleanup.
+    let without_panics = |needs| Needs { cleanups: false, ..needs };
+    settled(|needs| module(program, state_bytes, needs).map(|(module, found)| (module, without_panics(found))))?.assemble()
 }
 
-fn module(program: &Program, state_bytes: u32) -> Result<Module, String> {
+fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, Needs), String> {
     let interfaces = &program.actor_interfaces;
     if interfaces.len() != program.actors.len() {
         return unsupported("an actor that streams or serves HTTP");
@@ -140,7 +142,7 @@ fn module(program: &Program, state_bytes: u32) -> Result<Module, String> {
     if interfaces.is_empty() {
         return Err("E_NOMINAL_WASM_ACTORS: the program declares no actor".into());
     }
-    let mut output = output(program);
+    let mut output = output(program, needs);
     let actors = interfaces
         .iter()
         .map(|actor| Actor::of(program, actor))
@@ -274,7 +276,7 @@ fn module(program: &Program, state_bytes: u32) -> Result<Module, String> {
             i32.const {heap} global.get heap call clear i32.const {heap} global.set heap
             i32.const {free} i32.const {data} call clear
             i32.const {cells} i32.const {state_at} call clear
-            i32.const 0 global.set thrown",
+            i32.const 0 global.set failed",
                 heap = output.next,
                 free = runtime::FREE_LISTS,
                 data = runtime::DATA_START
@@ -302,7 +304,7 @@ fn module(program: &Program, state_bytes: u32) -> Result<Module, String> {
             result: Some(result),
         },
     };
-    Ok(Module {
+    let module = Module {
         imports: vec![
             import("oreslang_vm_spawn", &[I64], I64),
             import("atto_vm_send", &[I64, I32, I32], I32),
@@ -311,13 +313,13 @@ fn module(program: &Program, state_bytes: u32) -> Result<Module, String> {
         functions,
         globals: [
             ("heap", output.next as i32),
-            ("thrown", 0),
+            ("failed", 0),
+            ("error", 0),
             ("cursor", 0),
             ("limit", 0),
             ("refused", 0),
             ("state_length", 0),
             ("restarted", 0),
-            ("keep", 0),
         ]
         .into(),
         data: output.data,
@@ -325,7 +327,8 @@ fn module(program: &Program, state_bytes: u32) -> Result<Module, String> {
         max_pages: None,
         exports,
         notes: vec![("atto.tenant.actors.v1", note.into_bytes())],
-    })
+    };
+    Ok((module, output.found))
 }
 
 fn turn(name: &str, body: &str) -> Function {
@@ -410,12 +413,10 @@ fn actor_functions(
         let _ = write!(first, "i32.const {cell} {initial} i64.store ");
     }
 
-    // After a restart the state is as of the last turn that ended. The start hook of a general actor runs again then,
-    // and what it writes counts only if it says so.
+    // After a restart the state is as of the last turn that ended. The start hook of a general actor runs again then. The
+    // checker has made it skip the fields that it gives their first value.
     let again = match interface.kind {
-        ActorKind::Mail(_) => format!(
-            "i32.const 0 global.set keep call load{kind} call begin{kind} global.get keep i32.eqz if undo call load{kind} end call save{kind}"
-        ),
+        ActorKind::Mail(_) => format!("call load{kind} call begin{kind} call save{kind}"),
         ActorKind::Request => String::new(),
     };
     let begin_first = match &actor.init {
@@ -567,13 +568,7 @@ impl Lower<'_, '_> {
                 self.all(arguments)?;
                 put!(self, "i64.store i64.const 0");
             }
-            CliOp::MailRestarted(keep) => {
-                put!(
-                    self,
-                    "i32.const {} global.set keep global.get restarted i64.extend_i32_u",
-                    i32::from(*keep)
-                );
-            }
+            CliOp::MailRestarted => put!(self, "global.get restarted i64.extend_i32_u"),
             CliOp::ActorStageReply(schema) | CliOp::ActorStageReplyV2(schema) => {
                 let [mail, given] = arguments else {
                     return Err("E_NOMINAL_WASM_REPLY".into());

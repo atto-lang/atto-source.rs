@@ -66,7 +66,12 @@ fn immutable_primitives_support_shallow_deep_shared_and_frozen_values() {
         ));
         error(&binding(&format!("borrow! {expression}")), "E_BORROW");
         for operation in ["copy!", "copy!!", "share!", "freeze!"] {
-            wasm_ok(&binding(&format!("{operation} {expression}")));
+            let source = binding(&format!("{operation} {expression}"));
+            if operation == "share!" {
+                error(&source, "E_SHARE");
+            } else {
+                wasm_ok(&source);
+            }
         }
     }
 }
@@ -157,4 +162,41 @@ fn new_operations_cannot_claim_mutable_qualifiers() {
     for op in ["copy!!", "freeze!", "weak!", "pin!", "drop!"] {
         error(&binding(&format!("{op} mut x")), "E_SYNTAX");
     }
+}
+
+#[test]
+fn a_string_field_is_a_value_and_needs_no_copy() {
+    // atto-spec decisions/2026-12-31-returning-fields-from-a-borrow.md
+    let getter = |body: &str| format!(r#"
+define class Profile as
+  pub let String name = "Ada";
+  pub label(): String {{ {body} }}
+end
+pub fnc main(): int {{
+  val p = new Profile();
+  if p.label() == "Ada"; then return 42; fi
+  return 0;
+}}
+"#);
+    for body in [
+        "return self.name;",
+        "val s = self.name; return s;",
+        "return copy! self.name;",
+        "return copy!! self.name;",
+    ] {
+        wasm_ok(&getter(body));
+    }
+    error(&getter("return share! self.name;"), "E_SHARE");
+    wasm_ok(r#"
+define class Label as
+  pub let String name = "Ada";
+end
+pub fnc main(): int {
+  let p = new Label();
+  val view = borrow! p;
+  val text = view.name;
+  if text == "Ada"; then return 42; fi
+  return 0;
+}
+"#);
 }

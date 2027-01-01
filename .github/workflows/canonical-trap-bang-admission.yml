@@ -32,7 +32,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/parser.rs)" = 9d15bef3e2cf034fda3f0ebd8d2e775de8021676
+          test "$(git hash-object src/parser.rs)" = 43e8dfe21609764d69643d0a8e23b416019e4c3d
           test "$(git hash-object src/lexer.rs)" = 766336f2de1ad26c15191e1d543f7e62f5e061a8
           test "$(git hash-object tests/canonical_trap_bang_admission.rs)" = 1334d076625a32d693bad3dcc48bf60cdbcefd1b
           rustup toolchain install 1.85.1 --profile minimal

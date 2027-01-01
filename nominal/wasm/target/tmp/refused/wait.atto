@@ -1,0 +1,4 @@
+define actor A as
+  susp receive(ActorMail<int> mail): void { await sleep(1ms); }
+end
+pub fnc main(): int { return 0; }

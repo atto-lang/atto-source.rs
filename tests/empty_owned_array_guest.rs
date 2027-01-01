@@ -41,10 +41,16 @@ fn empty_and_out_of_bounds_access_trap_before_effect() {
     execute(&guest(1,"values.add(1); stdio.println(values.get(chosen));"),"",10);
 }
 #[test]
-fn profile_denies_growth_beyond_reserved_storage_and_unsupported_shapes() {
-    assert!(compile(&guest(0,&"values.add(1);".repeat(17))).is_err());
-    for ops in ["values.add(true);","values.add(1); values.set(0,true);","values.add(1); let mut Array<int> alias = values;","values.add(1); if true then values.add(2); fi"] {
-        assert!(compile(&guest(0,ops)).is_err(),"{ops}");
+fn growth_and_branches_beyond_the_closed_profile_use_the_ordinary_path() {
+    // The fixture scalar-array-straight-line-adds runs these two programs.
+    for ops in [&"values.add(1);".repeat(17),"values.add(1); if true then values.add(2); fi"] {
+        compile(&guest(0,ops)).unwrap_or_else(|e|panic!("{ops}: {e:?}"));
+    }
+}
+#[test]
+fn a_value_of_another_type_is_a_type_error() {
+    for ops in ["values.add(true);","values.add(1); values.set(0,true);"] {
+        assert_eq!(compile(&guest(0,ops)).unwrap_err().code,"E_TYPE","{ops}");
     }
     assert!(compile(&guest(0,"values.add(1);").replace("new Array<int>()","new Array<bool>()")).is_err());
 }

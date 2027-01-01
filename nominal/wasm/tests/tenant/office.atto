@@ -10,7 +10,7 @@ define actor Printer as
     self.handle_state(critical-write |s| -> { s.lines += 1; });
   }
 end
-// Without `init`, `on_start` gives the state its first values: a restart runs it, but keeps the state there was.
+// `on_start` gives `seen` its first value, so a restart keeps what it was. `starts` has a value, so each start counts.
 define class Ask as
   pub val ActorRef<Printer> to;
   pub val bool fail;
@@ -20,16 +20,18 @@ fnc allow(bool fail): void {
 }
 define actor Guard as
   let int starts = 0;
-  on_start(): void using state.write { self.handle_state(critical-write |s| -> { s.starts += 1; }); }
-  receive(ActorMail<Ask> mail): void using state.read {
+  let int seen;
+  on_start(): void using state.write { self.handle_state(critical-write |s| -> { s.starts += 1; set s.seen <- 0; }); }
+  receive(ActorMail<Ask> mail): void using state.read, state.write {
     allow(mail.value.fail);
+    self.handle_state(critical-write |s| -> { s.seen += 1; });
     val starts = self.handle_state(critical-read |s| -> s.starts);
-    mail.value.to.send(new Line("guard", starts * 1000 + mail.sequence));
+    mail.value.to.send(new Line("guard", self.handle_state(critical-read |s| -> s.seen) * 10000 + starts * 1000 + mail.sequence));
     // A text made after a message was written must not see what the message left in memory.
-    if !("start" + to_string(starts) eq "start1") do panic! new Error("old bytes"); fi
+    val text = "start" + to_string(starts);
+    if !(text eq "start1" || text eq "start2") do panic! new Error("old bytes"); fi
   }
 end
-// With `init`, `on_start` is for every start, and what it writes stays.
 define actor Clerk as
   let String last = "none";
   let Array<int> lengths = new Array<int>();

@@ -1,4 +1,4 @@
-// Shared AttoLang std source: stdlib/std/net/udp.atto (atto-common-source).
+// Shared AttoLang core source: stdlib/core/net/udp.atto (atto-common-source).
 // Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // std.net.udp — AttoLang datagram admission helpers.
 // RFC 768 UDP over IPv4/IPv6, without IPv6 jumbograms.

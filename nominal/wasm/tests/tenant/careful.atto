@@ -1,0 +1,46 @@
+// Errors inside an actor. A caught one does not fail the turn. A panic ends it at once: no `finally` and no `defer` runs.
+define class Told as
+  pub val String text;
+end
+define actor Listener as
+  let int heard = 0;
+  receive(ActorMail<Told> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { s.heard += 1; });
+  }
+end
+define enum How { Throw, Overflow, Panic, Uncaught, Nothing }
+define class Try as
+  pub val ActorRef<Listener> to;
+  pub val How how;
+  pub val int number;
+end
+fnc risky(How how, int number): int {
+  do match how over
+    on Throw -> { throw! new Error("thrown"); }
+    on Overflow -> { return number * number; }
+    on Panic -> { panic! new Error("over"); }
+    on Uncaught -> { throw! new Error("thrown"); }
+    on Nothing -> { return number; }
+  end
+}
+define actor Careful as
+  let int total = 0;
+  receive(ActorMail<Try> mail): void using state.read, state.write {
+    val to = mail.value.to;
+    defer to.send(new Told("deferred"));
+    let int got = 0;
+    try {
+      got = risky(mail.value.how, mail.value.number);
+    } catch (e) {
+      do match mail.value.how over
+        on Uncaught -> { throw! new Error("again"); }
+        on _ -> { to.send(new Told("caught " + e.message)); }
+      end
+    } finally {
+      to.send(new Told("finally"));
+    }
+    self.handle_state(critical-write |s| -> { s.total += got; });
+    to.send(new Told("total " + to_string(self.handle_state(critical-read |s| -> s.total))));
+  }
+end
+pub fnc main(): int { return 0; }

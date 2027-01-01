@@ -1,0 +1,4 @@
+define actor A as
+  susp receive(ActorMail<int> mail): void { val int now = process.monotonic_ns(); if now < 0 do return; fi }
+end
+pub fnc main(): int { return 0; }

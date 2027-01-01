@@ -95,7 +95,7 @@ def main():
         raise SystemExit("sync the matching source-only frontend before refreshing the planner")
     blobs = {}
     files = list(FILES)
-    for candidate in ("nominal_cli_native.rs", "nominal_actor_native.rs", "nominal_actor_v2_native.rs", "nominal_mail_native.rs", "nominal_mail_schema_native.rs", "nominal_task_native.rs", "nominal_nio_native.rs", "nominal_array_lifetime.rs"):
+    for candidate in ("nominal_cli_native.rs", "nominal_actor_native.rs", "nominal_actor_v2_native.rs", "nominal_control_native.rs", "nominal_mail_native.rs", "nominal_mail_schema_native.rs", "nominal_task_native.rs", "nominal_nio_native.rs", "nominal_thread_native.rs", "nominal_array_lifetime.rs", "nominal_array_programs.rs"):
         probe = subprocess.run(["git", "-C", str(args.checkout), "cat-file", "-e", f"{commit}:src/{candidate}"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if probe.returncode == 0:

@@ -34,6 +34,10 @@ pub enum CliOp {
     ByteOptionTake(i64),
     ByteOptionSet(i64),
     Nio(NioOp),
+    /// The entry function, and which options are given: 1 name, 2 stack size.
+    ThreadCreate(usize, i64),
+    ThreadRun,
+    ThreadRunResult(i64),
     ArgsCount,
     Arg,
     Stdin,
@@ -92,7 +96,7 @@ pub enum CliOp {
     MailReserve(usize),
     /// Whether this start hook follows a restart, and whether its state
     /// writes then outlive the stored state.
-    MailRestarted(bool),
+    MailRestarted,
     MailStart,
     MailSlotDrop,
     MailTargets,
@@ -197,7 +201,7 @@ impl Checker<'_> {
             if !returned {
                 continuing_reply |= self.claimed_http;
                 if let Some(previous) = &mut continuing {
-                    Self::check_request_join(scope, previous, &arm_scope)?;
+                    self.check_request_join(scope, previous, &arm_scope)?;
                     for (name, binding) in scope.iter() {
                         if matches!(binding.ty, Ty::TryWrite(_))
                             && previous[name].moved != arm_scope[name].moved
@@ -698,6 +702,10 @@ pub(super) fn rebinds_outer_text(
         Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => {
             rebinds_outer_text(yes, local_start, local_types)
                 || rebinds_outer_text(no, local_start, local_types)
+        }
+        Instruction::Protect(body, _, _, cleanup) => {
+            rebinds_outer_text(body, local_start, local_types)
+                || rebinds_outer_text(cleanup, local_start, local_types)
         }
         Instruction::For(init, _, step, body, _) => {
             rebinds_outer_text(init, local_start, local_types)

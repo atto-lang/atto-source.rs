@@ -75,7 +75,7 @@ try{
     assert.equal(readOnly.build.artifact_sha256,sha(read(getterWasm)));
     assert.notEqual(readOnly.build.config_sha256,m.build.config_sha256,"getter ABI must use distinct configuration");
     assert.deepEqual(read(covered),read(covOnly),"index flag changed instrumented artifact");
-    const keys=new Map(rows.filter(r=>r.kind==="function"||r.kind==="site").map(r=>[unit+"::"+r.id,r]));
+    const keys=new Map(rows.filter(r=>["function","site","guard"].includes(r.kind)).map(r=>[unit+"::"+r.id,r]));
     const ids=m.sites.map(s=>s.semantic_id);
     assert.equal(ids.length,new Set(ids).size);assert.deepEqual(ids,[...ids].sort());
     let common=0, extra=0;
@@ -87,7 +87,7 @@ try{
         assert.equal(site.file,unit);
         assert.equal(site.line,row.line);assert.equal(site.column,row.col);
         common++;
-      }else if(row){assert.equal(row.kind,"site");common++;}
+      }else if(row){assert.equal(row.kind,site.kind==="branch"?"guard":"site");common++;}
       else {assert.ok(site.semantic_id.includes("/coverage/"));extra++;}
     }
     assert.ok(common>0);

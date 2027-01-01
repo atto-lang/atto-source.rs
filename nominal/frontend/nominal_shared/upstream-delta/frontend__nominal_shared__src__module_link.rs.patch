@@ -30,7 +30,7 @@
 -        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
 +        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed sum constructors are reserved import identifiers".into());
      }
-@@ -1024,19 +1024,3 @@
+@@ -1026,19 +1026,3 @@
  
 -/// Link explicitly named public scalar helpers and modules in a manifest-backed
 -/// single-package source graph. The resulting validated graph is lowered
@@ -51,7 +51,7 @@
 -
 +/// Resolve the named nominal source graph.
  pub(crate) fn load_nominal_linked_units(
-@@ -1218,2 +1202,3 @@
+@@ -1225,2 +1209,3 @@
              let source = load_bounded(&path, self.module_bytes)?;
 +            crate::frontend::reject_source_unicode_controls(&source)?;
-             self.admit_module_names(owner, &path, &source)?;
+             let scope = self.admit_module_names(owner, &path, &source)?;

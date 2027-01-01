@@ -112,7 +112,10 @@ impl Audit {
             return;
         }
         self.source_node();
-        if !matches!(ty, Ty::Class(_) | Ty::TaskFuture(_) | Ty::Error) {
+        if !matches!(
+            ty,
+            Ty::Class(_) | Ty::TaskFuture(_) | Ty::Error | Ty::ErrorClass(_)
+        ) {
             self.unsupported("owner type outside nominal borrow observation profile");
         }
         let owner = Self::owner(index);

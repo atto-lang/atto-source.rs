@@ -16,12 +16,13 @@ test('portable sampling has guarded literal-only division and bounded doubling/r
  const sample=body('perf_should_sample','perf_duration_ns');
  assert.match(sample,/sample_key < 0 \|\| every_n < 1 \|\| every_n > 65536/);
  assert.ok(sample.indexOf('every_n < 1')<sample.indexOf('while step'));
- assert.match(sample,/while step <= sample_key \/ 2 do\s+step = step \+ step;/);
+ assert.match(sample,/while step <= Integer\.div_trunc\(sample_key, 2\) do\s+step = step \+ step;/);
  assert.match(sample,/while step >= every_n do/);
  assert.match(sample,/if remaining >= step; do\s+remaining = remaining - step;/);
- assert.match(sample,/step = step \/ 2;/);
+ assert.match(sample,/step = Integer\.div_trunc\(step, 2\);/);
  assert.match(sample,/return remaining == 0;/);
- assert.deepEqual([...sample.matchAll(/\/\s*(\w+)/g)].map(m=>m[1]),['2','2']);
+ assert.deepEqual([...sample.matchAll(/Integer\.div_trunc\(\w+, (\w+)\)/g)].map(m=>m[1]),['2','2']);
+ assert.doesNotMatch(sample,/\//);
  assert.doesNotMatch(sample,/%/);
 });
 test('finite owner capacity and disabled path are checked before occupation',()=>{

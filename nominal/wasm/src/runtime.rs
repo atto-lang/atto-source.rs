@@ -28,6 +28,64 @@ pub fn function(name: &str, parameters: &[(&str, Kind)], result: Option<Kind>, l
     }
 }
 
+/// For programs that catch errors or clean up: what a caught error is, and `trap!`.
+/// `faults` and `absent` pair a number with the address of its message.
+pub fn errors(error_schema: i64, faults: &[(i64, u32)], absent: (i64, u32)) -> Vec<Function> {
+    let mut caught = String::from(
+        "global.get error i64.extend_i32_s local.set error i32.const 0 global.set failed
+        local.get error i64.const 0 i64.gt_s if given local.get error return end ",
+    );
+    for (fault, message) in faults {
+        caught += &format!(
+            "local.get error i64.const {fault} i64.eq if this
+              i64.const {error_schema} i64.const 1 i64.const {message} call sum return end "
+        );
+    }
+    caught += "unreachable";
+    let (code, message) = absent;
+    vec![
+        function("caught", &[], Some(I64), &[("error", I64)], &caught),
+        // Joins the two layers of a trapped value. `kind`: 0 when the inner value already is
+        // the wanted Result, 1 for another Result, 2 for an Option.
+        function(
+            "trap_flat",
+            &[("value", I64), ("target", I64), ("kind", I32)],
+            Some(I64),
+            &[("inner", I64)],
+            &format!(
+                "
+            local.get value i32.wrap_i64 i64.load offset=16 local.set inner
+            local.get value i32.wrap_i64 i64.load offset=8 i64.eqz if threw
+              local.get target i64.const 0 local.get inner call sum return
+            end
+            local.get kind i32.eqz if same local.get inner return end
+            local.get inner i32.wrap_i64 i64.load offset=8 i64.eqz i32.eqz if present
+              local.get target i64.const 1 local.get inner i32.wrap_i64 i64.load offset=16 call sum return
+            end
+            local.get target i64.const 0
+            local.get kind i32.const 2 i32.eq if option =>i64
+              i64.const {error_schema} i64.const {code} i64.const {message} call sum
+            else local.get inner i32.wrap_i64 i64.load offset=16 end
+            call sum"
+            ),
+        ),
+    ]
+}
+
+/// Lets a failure inside a runtime function reach its caller through the global `failed`
+/// where that can be observed. Running out of memory still traps.
+pub fn report_failures(functions: &mut [Function], panics: bool) {
+    for function in functions {
+        let failure = match function.name.as_str() {
+            "mul" => "i32.const -1 global.set error i32.const 2 global.set failed i64.const 0 return",
+            "array_get" | "text_split" | "text_replace" if panics => "i32.const 1 global.set failed i64.const 0 return",
+            "array_set" if panics => "i32.const 1 global.set failed return",
+            _ => continue,
+        };
+        function.body = function.body.replace("unreachable", failure);
+    }
+}
+
 /// `schemas` holds the schema of `Error`.
 pub fn functions(error_schema: i64, invalid_scalar: u32) -> Vec<Function> {
     vec![

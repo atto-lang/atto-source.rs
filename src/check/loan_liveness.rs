@@ -34,6 +34,24 @@ pub(super) fn has_future_use(
     false
 }
 
+/// Whether every path through the body ends in a `return`. A `break` or
+/// `continue` anywhere in it counts as another way out.
+pub(super) fn always_returns(body: &[Stmt]) -> bool {
+    fn ends(body: &[Stmt]) -> bool {
+        match body.last() {
+            Some(Stmt::Return(..)) => true,
+            Some(Stmt::If { arms, otherwise: Some(other), .. }) => arms.iter().all(|(_, b)| ends(b)) && ends(other),
+            Some(Stmt::Match { arms, .. }) => arms.iter().all(|arm| ends(&arm.body)),
+            Some(Stmt::Block(body)) => ends(body),
+            _ => false,
+        }
+    }
+    if !ends(body) { return false; }
+    let mut jumps = false;
+    super::task_desugar::visit_stmts(body, &mut |stmt| jumps |= matches!(stmt, Stmt::Break(_) | Stmt::Continue(_)));
+    !jumps
+}
+
 pub(super) fn stmt_mentions(stmt: &Stmt, target: &str, fuel: &mut usize) -> bool {
     if *fuel == 0 {
         return true;

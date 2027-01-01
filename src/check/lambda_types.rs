@@ -111,7 +111,7 @@ pub(super) fn declared_parameter_types(lambda: &Expr) -> R<Vec<Option<Type>>> {
 fn scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Void)
 }
-fn annotation(s: &str, p: Pos) -> R<Type> {
+pub(super) fn annotation(s: &str, p: Pos) -> R<Type> {
     match s {
         "int" => Ok(Type::Int), "bool" | "boolean" => Ok(Type::Bool),
         "float" | "f64" => Ok(Type::Float), "string" | "String" => Ok(Type::Str),

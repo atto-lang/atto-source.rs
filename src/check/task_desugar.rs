@@ -322,10 +322,10 @@ impl Cx {
             Stmt::Return(Some(e), pos) => Stmt::Return(Some(self.top(e, out, true)?), pos),
             Stmt::Throw(e, pos) => Stmt::Throw(self.top(e, out, false)?, pos),
             Stmt::Raise(e, pos) => Stmt::Raise(self.top(e, out, false)?, pos),
-            Stmt::FieldAssign { target, field, value, pos } => {
+            Stmt::FieldAssign { target, field, value, arrow, pos } => {
                 let target = self.top(target, out, false)?;
                 let value = self.top(value, out, false)?;
-                Stmt::FieldAssign { target, field, value, pos }
+                Stmt::FieldAssign { target, field, value, arrow, pos }
             }
             Stmt::If { arms, otherwise, pos } => {
                 let mut new_arms = Vec::with_capacity(arms.len());
@@ -503,7 +503,7 @@ fn nested_bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
 }
 
 /// Deep mutable walk over every expression, entering task bodies.
-fn walk_exprs_mut(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
+pub(super) fn walk_exprs_mut(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     for s in body.iter_mut() {
         map_stmt_exprs(s, &mut |e| walk_expr_mut(e, f));
         for nested in nested_bodies_mut(s) {

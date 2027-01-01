@@ -1,6 +1,6 @@
 //! Erase one immutable callback parameter only when every call site supplies
 //! a statically known scalar function. No callable crosses the guest ABI.
-//! Unknown forms fall back to ordinary checking (unsupported callable type).
+//! Other forms are lowered by function_values.
 use super::callable_ir::CallableSignature;
 use crate::ast::*;
 use std::collections::{BTreeMap, BTreeSet};

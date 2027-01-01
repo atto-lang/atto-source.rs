@@ -97,17 +97,17 @@
 +    pub signatures: Vec<Signature>,
 +    pub calls: Vec<CoverCall>,
  }
-@@ -478,3 +478,3 @@
- /// Only a `counted` one is for an object; the index takes more programs.
--pub(crate) fn parse_covered(source: &str, counted: bool) -> Result<(Program, Inventory), String> {
-+pub fn parse_covered(source: &str, counted: bool) -> Result<(Program, Inventory), String> {
+@@ -465,3 +465,3 @@
+ /// The same program as `parse`, with an `Instruction::Cover` at every site.
+-pub(crate) fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
++pub fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
      let (tokens, starts) = lex_at(source)?;
-@@ -539,3 +539,3 @@
+@@ -526,3 +526,3 @@
  /// itself have none.
 -pub(crate) fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
 +pub fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
      let entry = |instruction: &Instruction| match instruction {
-@@ -553,7 +553,7 @@
+@@ -540,7 +540,7 @@
  #[derive(Clone, PartialEq)]
 -pub(crate) struct CallTarget {
 +pub struct CallTarget {
@@ -118,7 +118,7 @@
 -    pub(crate) reached: Vec<String>,
 +    pub reached: Vec<String>,
  }
-@@ -563,3 +563,3 @@
+@@ -550,3 +550,3 @@
  /// only when all calls of its name in the statement reach the same functions.
 -pub(crate) fn resolved_calls(program: &Program, inventory: &Inventory) -> Vec<Option<CallTarget>> {
 +pub fn resolved_calls(program: &Program, inventory: &Inventory) -> Vec<Option<CallTarget>> {

@@ -223,7 +223,7 @@ where F: FnMut(&Path) -> io::Result<String> {
         if path == logical { continue; } // back to the file being indexed
         if !module_files.contains_key(&path) {
             let raw = loader.get(&path).map_err(|e| at(err(pos, "E_IMPORT",
-                format!("cannot load source {}: {:?}", path.display(), e.kind()))))?;
+                format!("cannot load source {}: {}", path.display(), crate::import_link::load_reason(&e)))))?;
             let (tokens, found, names) = module_file(&raw, &path).map_err(|d| within(&path, &d))?;
             want(&path, found, &mut wanted);
             for n in &names {

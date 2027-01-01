@@ -37,8 +37,8 @@ jobs:
           grep -Fx 'HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons=233358' "$RUNNER_TEMP/history.log"
           grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/history.log"
           "$RUNNER_TEMP/slab-test" --test-threads=1 | tee "$RUNNER_TEMP/slab.log"
-          grep -F 'test result: ok. 14 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/slab.log"
-          grep -F 'golden_v2_matches_cpp_heap ... ok' "$RUNNER_TEMP/slab.log"
+          grep -F 'test result: ok. 34 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/slab.log"
+          grep -F 'golden_v3_matches_cpp_heap ... ok' "$RUNNER_TEMP/slab.log"
           grep -F 'golden_matches_cpp_heap ... ok' "$RUNNER_TEMP/slab.log"
           git diff --exit-code HEAD --
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

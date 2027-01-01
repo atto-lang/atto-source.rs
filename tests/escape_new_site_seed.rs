@@ -82,7 +82,7 @@ fn explicit_move_transfers_return_origin_without_inventing_allocation(){
     assert!(compile_with_checked_new_seed(&invalid,"src/main.atto").is_err());
     let blocked=src.replace("let c = move! b;","block { val k = 1; } let c = move! b;");
     assert_eq!(compile_with_checked_new_seed(&blocked,"src/main.atto").unwrap().1.sites[0].boundary_mask,32);
-    // The new owner may write. The old name may not, and a call result may not.
+    // The new owner may write, also when a call made the object. The old name may not.
     let write="define class Parcel as pub let int value = 42; end pub fnc main(): int { let a = new Parcel(); let b = move! a; b.value = 41; return b.value; }";
     let (bytes,r)=compile_with_checked_new_seed(write,"src/main.atto").unwrap();
     assert_eq!(bytes,compile(write).unwrap());
@@ -90,7 +90,7 @@ fn explicit_move_transfers_return_origin_without_inventing_allocation(){
     let old_name=write.replace("b.value = 41;","a.value = 41;");
     assert!(compile_with_checked_new_seed(&old_name,"src/main.atto").is_err());
     let from_call=write.replace("pub fnc main()","fnc make(): Parcel { return new Parcel(); } pub fnc main()").replace("let a = new Parcel();","let a = make();");
-    assert!(compile_with_checked_new_seed(&from_call,"src/main.atto").is_err());
+    assert_eq!(compile_with_checked_new_seed(&from_call,"src/main.atto").unwrap().0,compile(&from_call).unwrap());
 }
 
 #[test]

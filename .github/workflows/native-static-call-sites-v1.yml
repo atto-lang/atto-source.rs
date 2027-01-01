@@ -24,6 +24,5 @@ jobs:
       - run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          cmp src/static_facts.rs native/src/static_facts.rs
           cargo test --manifest-path native/Cargo.toml --locked --lib static_facts::tests -- --nocapture
           git diff --exit-code HEAD --

@@ -32,7 +32,7 @@ jobs:
           test "$HEAD_REPO_ID" = "$REPO_ID"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/ready_lanes_host.rs)" = 27820f1ca38fdfc1bc9b9dcd04c0633b21897e0e
+          test "$(git hash-object --no-filters src/ready_lanes_host.rs)" = cf074124010c313134b12233548e6b1ede0b8d8b
           test "$(git hash-object --no-filters formal/verify_fixed_ready_lanes.mjs)" = cf9412cc0ee3d29195c679d880d003be089740cc
           timeout 60 node formal/verify_fixed_ready_lanes.mjs | tee "$RUNNER_TEMP/lanes-model.json"
           grep -Fx '{"scope":"SERIALIZED_FIXED_LANES_REFERENCE_ONLY","limits":[0,1,2,4],"states":7164,"transitions":644760,"checks":4513320,"mutants":{"stale":23216,"domain":3216,"spend":6660,"unbounded":928}}' "$RUNNER_TEMP/lanes-model.json"

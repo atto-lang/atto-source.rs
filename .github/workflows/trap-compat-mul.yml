@@ -37,7 +37,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/trap-compat.mjs)" = 73c2f4e6ba24644d02634563011846838246235e
+          test "$(git hash-object tests/trap-compat.mjs)" = 6dbac49307ada54b9e481d31cf96f61253ffc062
           test "$(git hash-object tests/dynamic-mul.mjs)" = 26f29682ee15f2e4edda6550f55efe5aa8b73854
           test "$(git hash-object formal/TypedMulOutcome.smt2)" = 48d687f2827a3d049af2f2017136c1dd8048ed02
           sudo apt-get update -qq
@@ -61,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           node tests/trap-compat.mjs "$RUNNER_TEMP/atto-trap-build/release/attoc" | tee "$RUNNER_TEMP/trap.log"
-          grep -Fx 'RUST_LEGACY_TRAP_CHARACTERIZED cases=170 successful=100 terminal_overflows=70 canonical_result=NOT_QUALIFIED' "$RUNNER_TEMP/trap.log"
+          grep -Fx 'RUST_LEGACY_TRAP_CHARACTERIZED cases=170 successful=100 caught_overflows=70 canonical_result=NOT_QUALIFIED' "$RUNNER_TEMP/trap.log"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

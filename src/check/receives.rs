@@ -168,7 +168,10 @@ impl FnCx<'_> {
             let Some(passing) = passing else { continue };
             let slot = receiver + i as u32;
             if !passing.writes { self.read_only_params.insert(slot); }
-            if matches!(passing.mode, Mode::Free | Mode::Failing) {
+            // `consume` lets an array go only when it has a single name.
+            let owned_array = matches!(passing.mode, Mode::Owner | Mode::SuspendingOwner)
+                && self.scopes[0].iter().any(|l| l.slot == slot && scalar_arrays::is_array(g, l.ty).is_some());
+            if owned_array || matches!(passing.mode, Mode::Free | Mode::Failing) {
                 self.fresh_class_roots.insert(slot);
                 for local in self.scopes[0].iter_mut().filter(|local| local.slot == slot) {
                     // Like a receiver: written through, never given a new value.
@@ -207,10 +210,7 @@ impl FnCx<'_> {
                 Err(error) => { failed = Some(error); break; }
             }
         }
-        while self.call_loans > floor {
-            self.call_loans -= 1;
-            self.loans.remove(&(CALLER_OWNER - 1 - self.call_loans));
-        }
+        while self.call_loans > floor { self.release(); }
         if let Some(error) = failed { return Err(error); }
         if let (Some(tr), Some(last)) = (self.trace.as_mut(), args.last()) {
             tr.arguments_ended(traced, last.pos);
@@ -236,9 +236,15 @@ impl FnCx<'_> {
         }
     }
 
-    fn hold(&mut self, owner: u32, mutable: bool) {
+    pub(super) fn hold(&mut self, owner: u32, mutable: bool) {
         self.loans.insert(CALLER_OWNER - 1 - self.call_loans, ScopedLoan { owner, field: None, mutable });
         self.call_loans += 1;
+    }
+
+    /// End the loan that the last `hold` started.
+    pub(super) fn release(&mut self) {
+        self.call_loans -= 1;
+        self.loans.remove(&(CALLER_OWNER - 1 - self.call_loans));
     }
 
     fn marked_arg(&mut self, callee: &str, i: usize, arg: &Expr, want: Type, passing: Passing) -> R<TE> {
@@ -248,7 +254,7 @@ impl FnCx<'_> {
         };
         let gives_owner = matches!(arg.kind, ExprKind::Ownership(OwnershipOp::Take, ..)
             | ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, ..)
-            | ExprKind::New(..) | ExprKind::Call(..) | ExprKind::MethodCall(..));
+            | ExprKind::New(..) | ExprKind::Array(_) | ExprKind::Call(..) | ExprKind::MethodCall(..));
         if passing.plain && matches!(arg.kind, ExprKind::Ownership(OwnershipOp::Take, ..)) {
             return Err(Diagnostic::new(arg.pos, "E_OWNERSHIP", format!(
                 "parameter {} of '{callee}' only reads its value; declare it rebind or mut to receive ownership", i + 1)));

@@ -1,6 +1,8 @@
 define module fs_api_policy as
-// Independent atto-source.rs pure Atto library policy. See atto-spec #117.
-// Pure Atto std.fs API preflights (compiler-owned source, no host I/O).
+// Shared AttoLang std source: stdlib/std/fs_api_policy.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Pure Atto library policy. See atto-spec #117.
+// Pure Atto std.fs API preflights (no host I/O).
 // Never treat a returned bool as capability or path authority.
 pub fnc fs_mode_has_access(bool read, bool write, bool append): bool {
   if read do return true; fi
@@ -33,13 +35,13 @@ pub fnc fs_open_options_valid(bool read, bool write, bool append, bool create, b
   if fs_mode_create_new_truncate_valid(create_new, truncate) == false do return false; fi
   return true;
 }
-pub fnc fs_handle_lifetime_valid(int current_actor, int handle_actor, int current_generation, int handle_generation, bool closed): bool {
+pub fnc fs_handle_lifetime_valid(int current_owner, int handle_owner, int current_generation, int handle_generation, bool closed): bool {
   if closed do return false; fi
-  if current_actor <= 0 do return false; fi
-  if handle_actor <= 0 do return false; fi
+  if current_owner <= 0 do return false; fi
+  if handle_owner <= 0 do return false; fi
   if current_generation <= 0 do return false; fi
   if handle_generation <= 0 do return false; fi
-  if current_actor != handle_actor do return false; fi
+  if current_owner != handle_owner do return false; fi
   return current_generation == handle_generation;
 }
 pub fnc fs_read_range_valid(int offset, int requested, int size): bool {
@@ -49,19 +51,19 @@ pub fnc fs_read_range_valid(int offset, int requested, int size): bool {
   if offset > size do return false; fi
   return requested <= size - offset;
 }
-pub fnc fs_copy_fits_budget(int source_bytes, int destination_bytes, int tenant_used, int file_limit, int tenant_limit): bool {
+pub fnc fs_copy_fits_budget(int source_bytes, int destination_bytes, int quota_used, int file_limit, int quota_limit): bool {
   if source_bytes < 0 do return false; fi
   if destination_bytes < 0 do return false; fi
   // copy_file uses create-new: nonempty destinations are not overwrite targets.
   // A zero-byte existing target still requires a separate host existence check.
   if destination_bytes != 0 do return false; fi
-  if tenant_used < 0 do return false; fi
+  if quota_used < 0 do return false; fi
   if file_limit < 0 do return false; fi
-  if tenant_limit < 0 do return false; fi
-  if destination_bytes > tenant_used do return false; fi
+  if quota_limit < 0 do return false; fi
+  if destination_bytes > quota_used do return false; fi
   if source_bytes > file_limit do return false; fi
-  if tenant_used > tenant_limit do return false; fi
-  return source_bytes <= tenant_limit - tenant_used;
+  if quota_used > quota_limit do return false; fi
+  return source_bytes <= quota_limit - quota_used;
 }
 pub fnc fs_dir_quota_valid(int current_dirs, int new_dirs, int max_dirs): bool {
   if current_dirs < 0 do return false; fi

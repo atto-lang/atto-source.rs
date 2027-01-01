@@ -56,7 +56,6 @@ mod qualification {
             persistence_hooks: vec![],
             receives: None,
             sends: None,
-            sealed: true,
             receive: None,
             methods: vec![],
             fields: vec![Field {
@@ -67,6 +66,7 @@ mod qualification {
                 mode: FieldMode::ActorState,
                 binding: FieldBinding::ActorState,
                 referent_mutable: false,
+                implicit_binding: false,
                 init: None,
             }],
         };

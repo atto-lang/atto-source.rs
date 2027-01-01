@@ -502,7 +502,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
                 return Err(fail(pos, "E_SOURCE_LIMIT", "too many imported files"));
             }
             let text = load(&path).map_err(|err| fail(pos, "E_IMPORT",
-                format!("cannot load source file: {:?}", err.kind())))?;
+                format!("cannot load source file: {}", crate::import_link::load_reason(&err))))?;
             loaded.insert(path.clone(), file_constants(&text, &path)?);
             providers.insert(path.clone(), text);
         }

@@ -323,3 +323,66 @@ fn bounded_project_v1_rejects_unsupported_metadata_and_source_authority() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("E_MANIFEST"));
     assert!(!out.exists());
 }
+
+/// macOS and Windows open `Lib.atto` for `lib.atto`; Linux does not. The same
+/// source must be rejected everywhere, whether the disk finds the file or not.
+#[test]
+fn file_imports_are_portable_and_stay_in_their_package() {
+    let ws = Workspace::new();
+    let library = "pub fnc twice(int x): int { return x + x; }\n";
+    for folder in ["src/deep", "src/dep"] {
+        fs::create_dir_all(ws.root.join(folder)).unwrap();
+        fs::write(ws.root.join(folder).join("lib.atto"), library).unwrap();
+    }
+    fs::write(ws.root.join("src/lib.atto"), library).unwrap();
+    fs::write(ws.root.join("src/dep/.atto.pkg.toml"),
+        "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n").unwrap();
+    let entry = ws.root.join("src/portable.atto");
+    let out = ws.root.join("portable.wasm");
+    // An empty reason means that the import works.
+    for (source, reason) in [("./lib.atto", ""), ("./deep/lib.atto", ""),
+        ("./Lib.atto", "the name on disk is 'lib.atto'"), ("./Deep/lib.atto", "the name on disk is 'deep'"),
+        ("./dep/lib.atto", "nested package 'src/dep'"), ("./none.atto", "NotFound")] {
+        let accepted = reason.is_empty();
+        let _ = fs::remove_file(&out);
+        fs::write(&entry, format!(
+            "import fnc twice from \"{source}\";\npub fnc main(): int {{ return twice(21); }}\n")).unwrap();
+        let result = cli(&[entry.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.success(), accepted, "{source}: {error}");
+        assert!(error.contains(reason), "{source}: {error}");
+        assert_eq!(out.exists(), accepted, "{source}: artifact");
+    }
+}
+
+/// A folder with either manifest name is another package, also when a symlink
+/// inside this package leads to it.
+#[cfg(unix)]
+#[test]
+fn file_imports_do_not_enter_a_nested_package_through_a_symlink() {
+    let ws = Workspace::new();
+    let library = "pub fnc twice(int x): int { return x + x; }\n";
+    for (folder, marker) in [("src/dep", ".atto.pkg.toml"), ("src/old", ".ores.pkg.toml")] {
+        fs::create_dir_all(ws.root.join(folder).join("inner")).unwrap();
+        fs::write(ws.root.join(folder).join("inner/lib.atto"), library).unwrap();
+        fs::write(ws.root.join(folder).join(marker), "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n").unwrap();
+    }
+    fs::create_dir_all(ws.root.join("src/own")).unwrap();
+    fs::write(ws.root.join("src/own/lib.atto"), library).unwrap();
+    for (target, link) in [("dep/inner", "to_dep"), ("own", "to_own")] {
+        std::os::unix::fs::symlink(ws.root.join("src").join(target), ws.root.join("src").join(link)).unwrap();
+    }
+    let entry = ws.root.join("src/linked.atto");
+    let out = ws.root.join("linked.wasm");
+    for (source, accepted) in [("./to_own/lib.atto", true), ("./to_dep/lib.atto", false),
+        ("./dep/inner/lib.atto", false), ("./old/inner/lib.atto", false)] {
+        let _ = fs::remove_file(&out);
+        fs::write(&entry, format!(
+            "import fnc twice from \"{source}\";\npub fnc main(): int {{ return twice(21); }}\n")).unwrap();
+        let result = cli(&[entry.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.success(), accepted, "{source}: {error}");
+        assert!(accepted || error.contains("nested package"), "{source}: {error}");
+        assert_eq!(out.exists(), accepted, "{source}: artifact");
+    }
+}

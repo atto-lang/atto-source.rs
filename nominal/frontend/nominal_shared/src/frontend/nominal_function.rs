@@ -266,6 +266,14 @@ impl Parser {
         })))
     }
 }
+/// `|name| -> body` in the general form.
+fn short_lambda(name: &str, body: &Expr) -> LambdaSyntax {
+    LambdaSyntax {
+        params: vec![(None, name.to_owned())],
+        result: None,
+        body: vec![Stmt::Return(Some(body.clone()))],
+    }
+}
 const SUSPENDING: &str = "E_FUNCTION_TYPE: a function value cannot suspend yet";
 
 pub(super) const ONLY_ALONE: &str = "E_FUNCTION_TYPE: a function value can be a local, a parameter or a result, not yet part of another value";
@@ -308,6 +316,13 @@ impl Declarations {
             return Err(error("E_FUNCTION_TYPE: a parameter cannot be void"));
         }
         Ok(self.function_type(types, result))
+    }
+    /// The result and then the parameters, in the order of `function_syntax`.
+    pub(super) fn function_parts(&self, ty: usize) -> Vec<Ty> {
+        let ty = &self.function_types.borrow()[ty];
+        std::iter::once(ty.result)
+            .chain(ty.params.iter().copied())
+            .collect()
     }
     fn function_type(&self, params: Vec<Ty>, result: Ty) -> Ty {
         let mut types = self.function_types.borrow_mut();
@@ -378,14 +393,9 @@ impl Checker<'_> {
         };
         match expr {
             Expr::Lambda(_, true, _) => Err(error(SUSPENDING)),
-            Expr::Lambda(name, false, body) => {
-                let syntax = LambdaSyntax {
-                    params: vec![(None, name.clone())],
-                    result: None,
-                    body: vec![Stmt::Return(Some(body.as_ref().clone()))],
-                };
-                self.lambda(scope, &syntax, Some(index)).map(Some)
-            }
+            Expr::Lambda(name, false, body) => self
+                .lambda(scope, &short_lambda(name, body), Some(index))
+                .map(Some),
             Expr::Function(syntax) => self.lambda(scope, syntax, Some(index)).map(Some),
             Expr::Name(name) if !scope.contains_key(name) => {
                 self.named_function(scope, expr, self.signature.unit, name, index)
@@ -407,6 +417,58 @@ impl Checker<'_> {
             }
             _ => Ok(None),
         }
+    }
+    /// Whether `expr` is a lambda or the name of a declared function.
+    pub(super) fn function_literal(&self, scope: &Scope, expr: &Expr) -> bool {
+        matches!(expr, Expr::Lambda(..) | Expr::Function(_))
+            || self.named_unit(scope, expr).is_some_and(|(owner, name)| {
+                let names = &self.declarations.function_names;
+                names.keys().any(|key| key.0 == owner && key.1 == name)
+            })
+    }
+    /// The unit and the name in `name` or `module.name`, unless a local has it.
+    fn named_unit<'e>(&self, scope: &Scope, expr: &'e Expr) -> Option<(usize, &'e str)> {
+        let unit = self.signature.unit;
+        match expr {
+            Expr::Name(name) if !scope.contains_key(name) => Some((unit, name)),
+            Expr::Member(module, name) => match module.as_ref() {
+                Expr::Name(alias) if !scope.contains_key(alias) => {
+                    let owner = self.declarations.units[unit].imports.get(alias)?;
+                    Some((*owner, name))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    /// The type of a `function_literal` where only some parts of the expected
+    /// function type are known.
+    pub(super) fn literal_type(
+        &mut self,
+        scope: &mut Scope,
+        expr: &Expr,
+        arity: usize,
+        params: Option<Vec<Ty>>,
+        result: Option<Ty>,
+    ) -> Result<Option<Ty>, String> {
+        let syntax = match expr {
+            Expr::Lambda(_, true, _) => return Err(error(SUSPENDING)),
+            Expr::Lambda(name, false, body) => short_lambda(name, body),
+            Expr::Function(syntax) => syntax.as_ref().clone(),
+            _ => {
+                let names = &self.declarations.function_names;
+                let index = self
+                    .named_unit(scope, expr)
+                    .and_then(|(owner, name)| names.get(&(owner, name.to_owned(), arity)));
+                return Ok(index.map(|index| {
+                    let target = &self.declarations.functions[*index];
+                    let params = target.params.iter().map(|formal| formal.ty).collect();
+                    self.declarations.function_type(params, target.result)
+                }));
+            }
+        };
+        self.lambda_of(scope, &syntax, params, result)
+            .map(|value| Some(value.ty))
     }
     /// `add_one` is `|x| -> add_one(x)`.
     fn named_function(
@@ -473,14 +535,23 @@ impl Checker<'_> {
         syntax: &LambdaSyntax,
         expected: Option<usize>,
     ) -> Result<TypedValue, String> {
-        let unit = self.signature.unit;
-        let (known, mut result) = match expected {
+        let (known, result) = match expected {
             None => (None, None),
             Some(index) => {
                 let types = self.declarations.function_types.borrow();
                 (Some(types[index].params.clone()), Some(types[index].result))
             }
         };
+        self.lambda_of(scope, syntax, known, result)
+    }
+    fn lambda_of(
+        &mut self,
+        scope: &mut Scope,
+        syntax: &LambdaSyntax,
+        known: Option<Vec<Ty>>,
+        mut result: Option<Ty>,
+    ) -> Result<TypedValue, String> {
+        let unit = self.signature.unit;
         if let Some(known) = &known
             && known.len() != syntax.params.len()
         {
@@ -718,6 +789,7 @@ impl Checker<'_> {
         self.uses_text |= inner.uses_text;
         self.uses_arrays |= inner.uses_arrays;
         self.uses_channel_probe |= inner.uses_channel_probe;
+        self.uses_cleanup |= inner.uses_cleanup;
         self.uses_nio |= inner.uses_nio;
         self.uses_stdout |= inner.uses_stdout;
         self.uses_process |= inner.uses_process;

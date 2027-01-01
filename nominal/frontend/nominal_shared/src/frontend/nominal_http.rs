@@ -549,7 +549,9 @@ impl Checker<'_> {
                 TypedValue::plain(result, value)
             });
         }
-        self.uses_http = true;
+        // Whether this is a response or a kept call is known once every body is
+        // checked.
+        self.awaits_future = true;
         if result == Ty::Text {
             self.uses_text = true;
         }

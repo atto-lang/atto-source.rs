@@ -8,32 +8,32 @@
 -use crate::nominal_frontend::{CliOp, MailActorProgram, SEND_ERROR_SCHEMA, SupervisorSelection};
 +use crate::nominal_frontend::{CliOp, MailActorProgram, SupervisorSelection, SEND_ERROR_SCHEMA};
  use cranelift_module::DataId;
-@@ -35,3 +35,3 @@
+@@ -36,3 +36,3 @@
  impl MailImports<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule, program: &Program) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule, program: &Program) -> Result<Self, String> {
          let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
-@@ -65,3 +65,3 @@
+@@ -67,3 +67,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -247,3 +247,3 @@
+@@ -263,3 +263,3 @@
  fn layout_array(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -270,3 +270,3 @@
+@@ -286,3 +286,3 @@
  pub(super) fn export(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -283,3 +283,3 @@
+@@ -299,3 +299,3 @@
  /// accepts new actor code while it runs reads this table.
 -fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -316,3 +316,3 @@
+@@ -332,3 +332,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

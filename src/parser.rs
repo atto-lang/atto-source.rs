@@ -471,6 +471,8 @@ pub struct Parser {
     denotation_targets: std::collections::BTreeMap<String, (String, Pos)>,
     /// Canonically interned nominal Array<T, layout=...> type parameters.
     array_types: Vec<ArrayType>,
+    scalar_arrays: u8,
+    has_array_literal: bool,
     /// Canonical ordinary-AST Result<Ok,Err> type applications, not backend erasure.
     generic_results: Vec<GenericResultType>,
     /// Scope of an explicit generator function body.
@@ -821,6 +823,16 @@ fn guard_has_invalid_exit(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// Whether evaluating this index a second time changes nothing.
+fn reads_twice(index: &Expr) -> bool {
+    match &index.kind {
+        ExprKind::Int(_) | ExprKind::Var(_) => true,
+        ExprKind::Unary(_, a) | ExprKind::Member(a, _) => reads_twice(a),
+        ExprKind::Binary(_, a, b) => reads_twice(a) && reads_twice(b),
+        _ => false,
+    }
+}
+
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Self {
         Self::with_version(toks, LanguageVersion::Legacy)
@@ -844,6 +856,8 @@ impl Parser {
             scalar_denotations: std::collections::BTreeMap::new(),
             denotation_targets: std::collections::BTreeMap::new(),
             array_types: Vec::new(),
+            scalar_arrays: 0,
+            has_array_literal: false,
             generic_results: Vec::new(),
             in_generator: false,
             in_suspending: false,
@@ -1130,6 +1144,12 @@ impl Parser {
                 // executable, bounded scalar-collection guest profile.
                 let (specialization, next) = crate::collection_layout_type::parse(&self.toks, self.i - 1)?;
                 self.i = next;
+                if specialization.layout == crate::collection_layout_plan::Storage::Aos {
+                    if let Some((class, bit)) = crate::scalar_array::class_of(&specialization.element) {
+                        self.scalar_arrays |= bit;
+                        return Ok(Type::Named(self.type_name(class.into(), pos)));
+                    }
+                }
                 let idx = self.array_types.iter().position(|t|
                     t.element == specialization.element && t.layout == specialization.layout);
                 let idx = match idx {
@@ -1668,6 +1688,8 @@ impl Parser {
         prog.funcs.append(&mut self.named_stage_helpers);
         prog.type_names = std::mem::take(&mut self.type_names);
         prog.array_types = std::mem::take(&mut self.array_types);
+        prog.scalar_arrays = self.scalar_arrays;
+        prog.has_array_literal = self.has_array_literal;
         prog.generic_results = std::mem::take(&mut self.generic_results);
         virtual_scalar::lower(&mut prog)?;
         Ok(prog)
@@ -2024,7 +2046,7 @@ impl Parser {
         ) -> R<()> {
             for stmt in body {
                 match stmt {
-                    Stmt::FieldAssign { target, field, value, pos: at }
+                    Stmt::FieldAssign { target, field, value, pos: at, .. }
                         if matches!(&target.kind, ExprKind::SelfRef) => {
                         let expected = fields.get(field.as_str()).copied().ok_or_else(||
                             Diagnostic::new(*at, "E_STRUCT_INIT", "unknown struct field"))?;
@@ -4947,6 +4969,9 @@ impl Parser {
             }
             Some("set") if self.word_at(1) == Some("self") && *self.peek_at(2) == Tok::Dot =>
                 self.parse_field_set(),
+            // `set shelf.label <- t;`: a field of a named local.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Dot =>
+                self.parse_field_set(),
             // Plain `<-` and '=' keep the ordinary checked assignment arms below
             // (move origins, self-move denial, index lineage).
             Some("set") if self.explicit_scalar_set_at(0)
@@ -4978,13 +5003,9 @@ impl Parser {
                 let (name, _) = self.ident("a local variable name")?;
                 self.expect(Tok::LeftArrow, "'<-'")?;
                 let value = self.parse_expr()?;
-                if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
-                }
-                // Preserve the established literal path; nonliteral arrows
-                // carry the existing typed binding-transfer gate into the
-                // checker. It only admits intrinsic int/bool results, not
-                // aggregate or affine ownership transfer.
+                Self::reject_self_set(&name, &value, pos)?;
+                // Preserve the established literal path. The checker decides
+                // from the type whether any other arrow copies, lends or moves.
                 let value = if matches!(&value.kind, ExprKind::Int(Some(_))) {
                     value
                 } else {
@@ -5036,9 +5057,7 @@ impl Parser {
                 let (name, _) = self.ident("an existing local binding")?;
                 self.expect(Tok::LeftArrow, "'<-' after set target")?;
                 let value = self.parse_expr()?;
-                if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
-                }
+                Self::reject_self_set(&name, &value, pos)?;
                 let value = Expr { pos: value.pos, kind: ExprKind::Ownership(
                     OwnershipOp::BindingTransfer, false, Box::new(value)) };
                 self.terminator()?;
@@ -5390,8 +5409,18 @@ impl Parser {
                                     }), Box::new(value)),
                                     pos: at,
                                 },
+                                arrow: false,
                                 pos,
                             }),
+                        ExprKind::Index(base, index) if matches!(base.kind, ExprKind::Var(_)) && reads_twice(&index) => {
+                            let old = Expr { kind: ExprKind::Index(base.clone(), index.clone()), pos };
+                            let sum = Expr { kind: ExprKind::Binary(BinOp::Add, Box::new(old), Box::new(value)), pos: at };
+                            Ok(Stmt::Expr(Expr {
+                                kind: ExprKind::MethodCall(base, crate::scalar_array::STORE.into(), vec![*index, sum]), pos,
+                            }))
+                        }
+                        ExprKind::Index(..) => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
+                            "'+=' on an element needs a named array and an index without calls; put the index in a local first")),
                         _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
                             "compound '+=' currently requires a mutable local variable or a field of 'self'")),
                     };
@@ -5418,12 +5447,20 @@ impl Parser {
                                 target: *target,
                                 field,
                                 value,
+                                arrow: false,
                                 pos,
                             })
                         }
                         ExprKind::Index(base, _) if crate::bounded_sequence_guest::is_local(previous, &base) => {
                             Err(Diagnostic::new(at, "E_IMMUTABLE",
                                 "persistent sequence elements cannot be assigned; construct a new value"))
+                        }
+                        ExprKind::Index(base, index) => {
+                            let value = value_of(self)?;
+                            Ok(Stmt::Expr(Expr {
+                                kind: ExprKind::MethodCall(base, crate::scalar_array::STORE.into(), vec![*index, value]),
+                                pos,
+                            }))
                         }
                         _ => Err(Diagnostic::new(
                             at,
@@ -5921,6 +5958,18 @@ impl Parser {
             matches!(self.peek_at(n + 1), Tok::Ident(_) | Tok::PlusPlus | Tok::MinusMinus)
     }
 
+    /// `set a <- a;`, also with `take!` or `borrow!`, never does anything useful.
+    fn reject_self_set(name: &str, value: &Expr, pos: Pos) -> R<()> {
+        let source = match &value.kind {
+            ExprKind::Ownership(OwnershipOp::Take | OwnershipOp::Borrow, _, inner) => &inner.kind,
+            other => other,
+        };
+        if matches!(source, ExprKind::Var(source) if source == name) {
+            return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
+        }
+        Ok(())
+    }
+
     /// The operator of a `set`: none for `<-` and `=`.
     fn parse_set_operator(&mut self) -> R<Option<BinOp>> {
         Ok(if self.eat(&Tok::LeftArrow) || self.eat(&Tok::Assign) {
@@ -5933,7 +5982,7 @@ impl Parser {
                 Tok::Star => BinOp::Mul,
                 Tok::Slash => BinOp::Div,
                 _ => return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET",
-                    "explicit set requires a local or a field of 'self' and ++, --, <-, =, +=, -=, *= or /=")),
+                    "explicit set requires a local, or a field of 'self' or of a local, and ++, --, <-, =, +=, -=, *= or /=")),
             };
             if *self.peek_at(1) != Tok::Assign || !self.joined_at(0) {
                 return Err(self.expected("a contiguous compound assignment operator"));
@@ -5944,16 +5993,22 @@ impl Parser {
         })
     }
 
-    /// `set self.field <- value;`, the same checked write as `self.field = value;`.
-    /// `self` names one place, so a compound form may read it again.
+    /// `set self.field <- value;`, the same checked write as `self.field = value;`,
+    /// and the same for a field of a named local. Either names one place, so a
+    /// compound form may read it again.
     fn parse_field_set(&mut self) -> R<Stmt> {
         let pos = self.pos();
         self.expect_word("set")?;
-        self.advance(); // self
+        let owner = if self.eat_word("self") { ExprKind::SelfRef } else {
+            let (name, _) = self.ident("a local variable name")?;
+            // A state guard's binder names the protected state, as it does in a read.
+            if self.state_binder.as_ref() == Some(&name) { ExprKind::SelfRef } else { ExprKind::Var(name) }
+        };
         self.expect(Tok::Dot, "'.'")?;
         let (field, _) = self.ident("a field name")?;
-        let target = Expr { kind: ExprKind::SelfRef, pos };
+        let target = Expr { kind: owner, pos };
         let (at, one) = (self.pos(), Expr { kind: ExprKind::Int(Some(1)), pos });
+        let arrow = *self.peek() == Tok::LeftArrow;
         let (op, value) = if self.eat(&Tok::PlusPlus) {
             (Some(BinOp::Add), one)
         } else if self.eat(&Tok::MinusMinus) {
@@ -5974,7 +6029,7 @@ impl Parser {
                 Expr { kind: ExprKind::Binary(op, Box::new(old), Box::new(value)), pos: at }
             }
         };
-        Ok(Stmt::FieldAssign { target, field, value, pos })
+        Ok(Stmt::FieldAssign { target, field, value, arrow, pos })
     }
 
     fn parse_scalar_set(&mut self) -> R<(String, Option<BinOp>, Expr, bool, Pos)> {
@@ -7955,6 +8010,76 @@ impl Parser {
         }
     }
 
+    /// `new Array<int>()`, after the word `Array`.
+    fn parse_new_array(&mut self, class_pos: Pos, pos: Pos) -> R<Expr> {
+        let (array, next) = crate::collection_layout_type::parse(&self.toks, self.i - 1)?;
+        self.i = next;
+        let plain = array.layout == crate::collection_layout_plan::Storage::Aos;
+        let Some((class, bit)) = crate::scalar_array::class_of(&array.element).filter(|_| plain) else {
+            return Err(Diagnostic::new(class_pos, "E_UNSUPPORTED", format!(
+                "'new Array<{}>' is not supported yet; elements can be int, float, bool or string", array.element)));
+        };
+        if *self.peek() != Tok::LParen { return Err(self.expected("'(' after the array type")); }
+        let args = self.parse_args()?;
+        if let Some(arg) = args.first() {
+            return Err(Diagnostic::new(arg.pos, "E_ARITY", "a new array is empty and takes no arguments; use add, or a literal such as [1, 2]"));
+        }
+        self.scalar_arrays |= bit;
+        Ok(Expr { kind: ExprKind::New(class.into(), args), pos })
+    }
+
+    /// The element loops of spec chapter 27 that start with a binding:
+    /// `for x of a`, `for (let x in a)`, `for (int x : a)`, `for (val x: int of a)`.
+    /// Returns `None`, with nothing read, for a counting loop.
+    fn parse_for_each(&mut self, paren: bool, pos: Pos) -> R<Option<Stmt>> {
+        let start = self.i;
+        let word = self.word_at(0).unwrap_or_default().to_owned();
+        let kind = match word.as_str() {
+            "let" => Some(BindKind::Let),
+            "val" => Some(BindKind::Val),
+            "const" => Some(BindKind::Const),
+            _ => None,
+        };
+        if kind.is_some() { self.advance(); }
+        let at = self.pos();
+        let mut ty = None;
+        if self.is_type_word(0) && (matches!(self.peek_at(1), Tok::Ident(n) if n != "in" && n != "of") || *self.peek_at(1) == Tok::Lt) {
+            match self.parse_type() {
+                Ok(t) => ty = Some(t),
+                Err(_) => { self.i = start; return Ok(None); }
+            }
+        }
+        let Tok::Ident(name) = self.peek().clone() else { self.i = start; return Ok(None) };
+        self.advance();
+        if kind.is_some() && ty.is_none() && *self.peek() == Tok::Colon {
+            self.advance();
+            match self.parse_type() {
+                Ok(t) => ty = Some(t),
+                Err(_) => { self.i = start; return Ok(None); }
+            }
+        }
+        let colon = *self.peek() == Tok::Colon && ty.is_some() && paren;
+        if !(colon || matches!(self.word_at(0), Some("in" | "of"))) { self.i = start; return Ok(None); }
+        self.advance();
+        if kind == Some(BindKind::Const) {
+            return Err(Diagnostic::new(at, "E_CONST", "const cannot bind the elements of a loop; write val or no word"));
+        }
+        if is_reserved(&name) {
+            return Err(Diagnostic::new(at, "E_RESERVED", format!("'{name}' is a reserved word")));
+        }
+        let source = self.parse_expr()?;
+        if paren { self.expect(Tok::RParen, "')'")?; }
+        let mut body = self.parse_loop_body()?;
+        if kind.is_none() && ty.is_none() { return Ok(Some(Stmt::ForIn { name, source, body, pos })); }
+        // Source cannot spell this name. The declared binding takes its value.
+        let element = format!("\0each_{name}");
+        body.insert(0, Stmt::Bind {
+            kind: kind.unwrap_or(BindKind::Val), name, ty,
+            init: Expr { kind: ExprKind::Var(element.clone()), pos: at }, pos: at,
+        });
+        Ok(Some(Stmt::ForIn { name: element, source, body, pos }))
+    }
+
     fn parse_for(&mut self) -> R<Stmt> {
         let pos = self.pos();
         self.expect_word("for")?;
@@ -7966,9 +8091,7 @@ impl Parser {
             return Ok(Stmt::ForIn { name, source, body, pos });
         }
         let paren = self.eat(&Tok::LParen);
-        if matches!(self.word_at(0), Some("const" | "let")) && self.word_at(2) == Some("of") {
-            return Err(unsupported(self.pos(), "'for ... of' loops"));
-        }
+        if let Some(each) = self.parse_for_each(paren, pos)? { return Ok(each); }
         let init = if *self.peek() == Tok::Semi {
             None
         } else if matches!(self.word_at(0), Some("val" | "const" | "let")) {
@@ -8291,6 +8414,8 @@ impl Parser {
         Some(e)
         })();
         self.signed_alternative_budget = p.signed_alternative_budget;
+        self.scalar_arrays |= p.scalar_arrays;
+        self.has_array_literal |= p.has_array_literal;
         result
     }
 
@@ -9514,6 +9639,13 @@ impl Parser {
                         return Err(unsupported(dot, "stdio members other than print, println and log"));
                     }
                     self.advance();
+                    if matches!(&e.kind, ExprKind::Var(base) if base == "Array")
+                        && self.is_word("of") && *self.peek_at(1) == Tok::LParen {
+                        self.advance();
+                        self.has_array_literal = true;
+                        e = Expr { kind: ExprKind::Array(self.parse_args()?), pos: e.pos };
+                        continue;
+                    }
                     let member = match self.peek().clone() {
                         // Qualified construction is contextual: keep the normal
                         // method-call AST; the checker resolves the nominal owner.
@@ -9974,6 +10106,7 @@ impl Parser {
             }
             self.expect(Tok::RBracket, "']' after array items")?;
         }
+        self.has_array_literal = true;
         Ok(ExprKind::Array(items))
     }
 
@@ -10229,7 +10362,10 @@ impl Parser {
                 }
                 "new" => {
                     self.advance();
-                    let (class, _) = self.ident("a class name after 'new'")?;
+                    let (class, class_pos) = self.ident("a class name after 'new'")?;
+                    if class == "Array" && *self.peek() == Tok::Lt {
+                        return self.parse_new_array(class_pos, pos);
+                    }
                     if *self.peek() == Tok::Lt {
                         return Err(unsupported(self.pos(), "generic class instantiation"));
                     }

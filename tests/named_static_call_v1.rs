@@ -28,7 +28,7 @@ fn ownership_argument_paths_match_direct_invocation() {
         }
     }
     // Independent positive controls prevent an all-reject implementation.
-    for q in ["borrow!", "share!", "copy!", "copy!!"] {
+    for q in ["borrow!", "copy!", "copy!!"] {
         assert!(compile(&body(&format!("val x = 4; return combine.call {q} x,2;"))).is_ok(), "{q}");
     }
 }

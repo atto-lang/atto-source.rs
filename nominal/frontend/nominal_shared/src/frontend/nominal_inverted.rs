@@ -142,6 +142,7 @@ impl Parser {
             self.eat("end");
         }
         Ok(RawClass {
+            extends: None,
             name,
             type_parameters: Vec::new(),
             copy: false,
@@ -340,6 +341,7 @@ fn store_class(class: &RawClass) -> RawClass {
             method("erase_swap", vec![(int(), "$row".into())], erase),
         ],
         constructor: None,
+        extends: None,
         implements: Vec::new(),
     }
 }

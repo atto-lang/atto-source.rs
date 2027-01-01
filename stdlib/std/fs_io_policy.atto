@@ -1,5 +1,7 @@
 define module fs_io_policy as
-// Compiler-local atto-source.rs Atto std.fs byte I/O policy. Not a grant.
+// Shared AttoLang std source: stdlib/std/fs_io_policy.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Atto std.fs byte I/O policy. Not a grant.
 // All units are BYTES. This pure module performs no file I/O or path resolution.
 // The broker must enforce independent READ/WRITE authority, rooted descriptor
 // resolution, actor incarnation, cancellation, quotas and race-safe cleanup.
@@ -39,16 +41,16 @@ pub fnc fs_io_read_completion_valid(int requested_bytes, int completed_bytes): b
 
 // Append preflight with checked subtraction, never addition that can overflow.
 // Host must snapshot sizes atomically and recheck before any side effect.
-pub fnc fs_io_append_fits_budget(int file_bytes, int tenant_used_bytes, int append_bytes, int file_limit_bytes, int tenant_limit_bytes): bool {
+pub fnc fs_io_append_fits_budget(int file_bytes, int quota_used_bytes, int append_bytes, int file_limit_bytes, int quota_limit_bytes): bool {
   if file_bytes < 0 do return false; fi
-  if tenant_used_bytes < 0 do return false; fi
+  if quota_used_bytes < 0 do return false; fi
   if append_bytes < 0 do return false; fi
   if file_limit_bytes < 0 do return false; fi
-  if tenant_limit_bytes < 0 do return false; fi
+  if quota_limit_bytes < 0 do return false; fi
   if file_bytes > file_limit_bytes do return false; fi
-  if file_bytes > tenant_used_bytes do return false; fi
-  if tenant_used_bytes > tenant_limit_bytes do return false; fi
+  if file_bytes > quota_used_bytes do return false; fi
+  if quota_used_bytes > quota_limit_bytes do return false; fi
   if append_bytes > file_limit_bytes - file_bytes do return false; fi
-  return append_bytes <= tenant_limit_bytes - tenant_used_bytes;
+  return append_bytes <= quota_limit_bytes - quota_used_bytes;
 }
 end

@@ -76,7 +76,7 @@ fn storage(n: usize, pos: Pos) -> ClassDecl {
             binding: FieldBinding::Final, implicit_binding: false, referent_mutable: false, init: None });
         params.push(param(format!("p{i}"), pos));
         body.push(Stmt::FieldAssign { target: expr(ExprKind::SelfRef, pos),
-            field: format!("v{i}"), value: var(&format!("p{i}"), pos), pos });
+            field: format!("v{i}"), value: var(&format!("p{i}"), pos), arrow: false, pos });
     }
     let mut count = int(0, pos);
     let mut contains = expr(ExprKind::Bool(false), pos);
@@ -318,7 +318,7 @@ pub(crate) fn lower_map(p: &mut Program) {
         }
         for (index, owner, cell, value, write_pos) in writes {
             f.body[index]=Stmt::FieldAssign {
-                target:var(&owner,write_pos), field:format!("v{cell}"), value, pos:write_pos,
+                target:var(&owner,write_pos), field:format!("v{cell}"), value, arrow:false, pos:write_pos,
             };
         }
     }
@@ -329,7 +329,7 @@ pub(crate) fn lower_map(p: &mut Program) {
         let query=ExprKind::MethodCall(Box::new(var(&owner,at)),"contains_key".into(),vec![var(&kn,at)]);
         let arms=keys.iter().enumerate().map(|(i,key)|(
             binary(BinOp::Eq,var(&kn,at),key.clone(),at),
-            vec![Stmt::FieldAssign{target:var(&owner,at),field:format!("v{}",2*i+1),value:var(&vn,at),pos:at}]
+            vec![Stmt::FieldAssign{target:var(&owner,at),field:format!("v{}",2*i+1),value:var(&vn,at),arrow:false,pos:at}]
         )).collect();
         f.body.splice(index..=index,[
             Stmt::Bind{kind:BindKind::Val,name:kn,ty:Some(Type::Int),init:k,pos:at},

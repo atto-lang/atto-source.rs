@@ -1,0 +1,2 @@
+fnc down(int n): int { if (n == 0) { return 0; } return 1 + down(n - 1); }
+pub fnc main(): int { return down(600); }

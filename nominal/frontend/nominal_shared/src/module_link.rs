@@ -888,10 +888,12 @@ fn declared_names(source: &str) -> Result<(Header, HashSet<String>), String> {
                 at += 1;
             }
             let word = &source[start..at];
-            if matches!(
+            // Another file may use the same name for an `internal` module.
+            let declares = matches!(
                 words[..],
                 [.., "define", "module"] | [.., "define", "pub", "module"]
-            ) {
+            );
+            if declares && !matches!(words[..], [.., "internal", "define", "module"]) {
                 names.insert(word.to_owned());
             }
             words.push(word);
@@ -1070,10 +1072,11 @@ fn load_source_graph(
         modules: HashMap::new(),
         module_bytes,
     };
-    if let Some(root) = &root {
-        graph.admit_module_names(root, &entry, &body)?;
-    }
-    let units = graph.resolve(&entry, root.as_ref(), imports, 0)?;
+    let scope = match &root {
+        Some(root) => graph.admit_module_names(root, &entry, &body)?,
+        None => None,
+    };
+    let units = graph.resolve(&entry, root.as_ref(), scope.as_deref(), imports, 0)?;
     Ok((body, units))
 }
 
@@ -1089,17 +1092,18 @@ struct SourceGraph<'a> {
 
 impl SourceGraph<'_> {
     /// A namespace holds at most one module of a given name, whichever files of
-    /// the package add to it.
+    /// the package add to it. Returns the namespace, named with its package.
     fn admit_module_names(
         &mut self,
         package: &PackageRoot,
         path: &Path,
         source: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let (header, modules) = declared_names(source)?;
         let Some(namespace) = namespace_of(package, path, &header) else {
-            return Ok(());
+            return Ok(None);
         };
+        let scope = format!("{}:{namespace}", package.directory.display());
         let prefix = if namespace.is_empty() {
             namespace
         } else {
@@ -1121,13 +1125,14 @@ impl SourceGraph<'_> {
                 self.modules.insert(key, path.to_path_buf());
             }
         }
-        Ok(())
+        Ok(Some(scope))
     }
 
     fn resolve(
         &mut self,
         entry: &Path,
         root: Option<&PackageRoot>,
+        importer_scope: Option<&str>,
         imports: Vec<NamedImport>,
         depth: usize,
     ) -> Result<Vec<LinkedUnit>, String> {
@@ -1166,6 +1171,8 @@ impl SourceGraph<'_> {
                     source: text.to_owned(),
                     imports: Vec::new(),
                     source_identity: None,
+                    scope: None,
+                    importer_scope: None,
                 });
                 continue;
             }
@@ -1201,7 +1208,7 @@ impl SourceGraph<'_> {
             }
             let source = load_bounded(&path, self.module_bytes)?;
             crate::frontend::reject_source_unicode_controls(&source)?;
-            self.admit_module_names(owner, &path, &source)?;
+            let scope = self.admit_module_names(owner, &path, &source)?;
             let namespace = namespace
                 .map(|key| published_header(owner, &path, &source, key))
                 .transpose()?;
@@ -1209,7 +1216,7 @@ impl SourceGraph<'_> {
                 Some(header) => split_entry(header)?,
                 None => (source, Vec::new()),
             };
-            let imports = self.resolve(&path, Some(owner), imports, depth + 1)?;
+            let imports = self.resolve(&path, Some(owner), scope.as_deref(), imports, depth + 1)?;
             self.visiting.remove(&path);
             units.push(LinkedUnit {
                 kind: import.kind,
@@ -1220,6 +1227,8 @@ impl SourceGraph<'_> {
                 source,
                 imports,
                 source_identity: Some(path),
+                scope,
+                importer_scope: importer_scope.map(str::to_owned),
             });
         }
         Ok(units)

@@ -111,6 +111,10 @@ impl PackageManifest {
         }
         self.check_project_source(entry)
     }
+    /// Exported namespaces with their entry files, relative to the manifest.
+    pub fn namespace_entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.namespaces.iter().map(|(name, path)| (name.as_str(), path.as_str()))
+    }
     pub fn identity(&self) -> String { format!("{}@{}", self.name, self.version) }
     /// Exact export lookup; no basename, folder, or case-fold fallback.
     pub fn namespace_entry(&self, name: &str) -> R<&str> {

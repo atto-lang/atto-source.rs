@@ -15,7 +15,7 @@ fn folder(name: &str) -> PathBuf {
 #[test]
 fn actors_answer_typed_messages() {
     let (sources, output) = (Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"), folder("tenant"));
-    for name in ["shop", "echo", "office"] {
+    for name in ["shop", "echo", "office", "careful"] {
         let source = sources.join("tenant").join(name).with_extension("atto");
         let module = compile(&source).expect("compiles");
         assert_eq!(compile(&source).as_ref(), Ok(&module), "the same module every time");
@@ -28,7 +28,7 @@ fn actors_answer_typed_messages() {
         .expect("node");
     let printed = String::from_utf8_lossy(&done.stdout);
     assert!(done.status.success(), "{printed}{}", String::from_utf8_lossy(&done.stderr));
-    assert!(printed.ends_with("12 of 12 passed\n"), "{printed}");
+    assert!(printed.ends_with("13 of 13 passed\n"), "{printed}");
 }
 
 fn refusal(name: &str, source: &str) -> String {

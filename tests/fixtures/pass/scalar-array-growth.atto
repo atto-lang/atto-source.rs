@@ -1,0 +1,23 @@
+// expect-exit: 0
+// expect-stdout: 60000
+// expect-stdout: 1799970000
+// expect-stdout: 200
+// expect-stdout: 9900
+// One array grows in place. Two that grow in turn move, and keep their elements.
+pub fnc main(): int {
+  let a = new Array<int>();
+  for (let int i = 0; i < 60000; i = i + 1) { a.add(i); }
+  let int t = 0;
+  for x in a { t = t + x; }
+  stdio.println(a.size);
+  stdio.println(t);
+  let b = new Array<int>();
+  let c = new Array<int>();
+  for (let int i = 0; i < 100; i = i + 1) { b.add(i); c.add(i); }
+  let int u = 0;
+  for x in b { u = u + x; }
+  for x in c { u = u + x; }
+  stdio.println(b.size + c.size);
+  stdio.println(u);
+  return 0;
+}

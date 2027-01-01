@@ -45,9 +45,10 @@ fn invalid_operator_types_remain_rejected_and_bool_xor_is_admitted() {
     }
 }
 #[test]
-fn literal_bool_array_packs_cannot_become_general_array_runtime() {
+fn literal_bool_packs_and_bool_arrays_are_checked() {
     valid("pub fnc main(): int { stdio.println(And([true, true, false])); return 0; }");
-    invalid("pub fnc main(): int { val list = [true,false]; return 0; }");
+    valid("pub fnc main(): int { val list = [true,false]; return list.size; }");
+    invalid("pub fnc main(): int { val list = [true,1]; return 0; }");
     valid(r#"
         fnc effect(): bool { return true; }
         pub fnc main(): int { stdio.println(And([effect(), false])); return 0; }

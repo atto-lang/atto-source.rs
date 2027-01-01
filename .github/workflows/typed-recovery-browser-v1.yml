@@ -26,16 +26,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/lib.rs)" = e01e66919986b7bfc14b26f79b08b3545609f60e
-          test "$(git hash-object src/typed_overflow_wasm_v1.rs)" = d0f0cdf7a3eaeabb23a984dc9dd08165337824ab
-          test "$(git hash-object tests/typed_recovery_browser_v1.mjs)" = 0d2f1d5a6cca192876761e2c249adb93712df791
+          test "$(git hash-object src/lib.rs)" = 9ef809617f4788ec6882573cb94229ae8c3efed8
+          test "$(git hash-object src/typed_overflow_wasm_v1.rs)" = 286e774e4b25f134f9ca1197d5828b832c7036de
+          test "$(git hash-object tests/typed_recovery_browser_v1.mjs)" = aee12953538d9adcba206e27aba484e0156f5489
           rustup target add wasm32-unknown-unknown
           cargo build --locked --release --lib --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/build"
           cargo build --locked --release --bin attoc --target-dir "$RUNNER_TEMP/build"
           git init -q "$RUNNER_TEMP/corpus"
-          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
+          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 43250b398f0d33678d97f950c681a654aa8ff15f
           git -C "$RUNNER_TEMP/corpus" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = 5bef8341fdd59b7c2fbf155a59d35b50aa3c72c4
           node tests/typed_recovery_browser_v1.mjs "$RUNNER_TEMP/build/wasm32-unknown-unknown/release/atto_compiler.wasm" "$RUNNER_TEMP/corpus/fixtures/nested-typed-recovery/v3" | tee "$RUNNER_TEMP/browser.log"
           grep -Fx 'RUST_BROWSER_TYPED_RECOVERY_PASS values=24 divide_zero=6 denied=5 ordinary_reuse=5' "$RUNNER_TEMP/browser.log"
           bash tests/typed_overflow_wasm_v1.sh "$RUNNER_TEMP/build/release/attoc" "$RUNNER_TEMP/corpus/fixtures/nested-typed-recovery" | tee "$RUNNER_TEMP/scalar.log"

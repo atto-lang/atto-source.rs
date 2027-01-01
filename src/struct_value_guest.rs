@@ -112,7 +112,7 @@ fn constructor_block(
 ) -> R<()> {
     for stmt in body {
         match stmt {
-            Stmt::FieldAssign { target, field, value, pos: at }
+            Stmt::FieldAssign { target, field, value, pos: at, .. }
                 if matches!(&target.kind, ExprKind::SelfRef) => {
                 let slot = slots.get(field).ok_or_else(|| denied(*at, "unknown constructor field"))?;
                 if initialized.contains_key(field) {
@@ -158,7 +158,7 @@ fn mutating_statements(m: &Method, fields: &Slots, params: &Slots) -> R<Vec<Stmt
     let mut out = Vec::new();
     for (index, stmt) in m.body.iter().enumerate() {
         match stmt {
-            Stmt::FieldAssign { target, field, value, pos }
+            Stmt::FieldAssign { target, field, value, pos, .. }
                 if matches!(&target.kind, ExprKind::SelfRef) => {
                 let local = fields.get(field).ok_or_else(|| denied(*pos, "unknown mutable receiver field"))?;
                 out.push(Stmt::Assign { name: local.clone(), value: member_expr(value, params, fields)?, pos: *pos });
@@ -270,7 +270,7 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
             let mut assigned = BTreeSet::new();
             let mut body = Vec::new();
             for stmt in &ctor.body {
-                let Stmt::FieldAssign { target, field, value, pos } = stmt else {
+                let Stmt::FieldAssign { target, field, value, arrow, pos } = stmt else {
                     return Err(denied(ctor.pos, "nested constructor requires straight-line whole-field initialization"));
                 };
                 if !matches!(&target.kind, ExprKind::SelfRef) { return Err(denied(*pos, "nested constructor must initialize whole fields")); }
@@ -280,7 +280,7 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                 let (_, ty) = original.fields.iter().find(|(n, _)| n == field)
                     .ok_or_else(|| Diagnostic::new(*pos, "E_STRUCT_INIT", "unknown struct field"))?;
                 if matches!(ty, Type::Int | Type::Bool) {
-                    body.push(Stmt::FieldAssign { target: target.clone(), field: field.clone(), value: flatten_expr(value)?, pos: *pos });
+                    body.push(Stmt::FieldAssign { target: target.clone(), field: field.clone(), value: flatten_expr(value)?, arrow: *arrow, pos: *pos });
                 } else {
                     let ExprKind::Var(param) = &value.kind else { return Err(denied(*pos, "nested field requires an exact nominal constructor parameter")); };
                     let p = orig_params.iter().find(|p| &p.name == param).ok_or_else(|| denied(*pos, "unknown nested constructor parameter"))?;
@@ -290,7 +290,7 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                     }
                     for (leaf, _) in &plans[child] {
                         body.push(Stmt::FieldAssign { target: target.clone(), field: format!("{field}.{leaf}"),
-                            value: variable(&format!("{param}.{leaf}"), value.pos), pos: *pos });
+                            value: variable(&format!("{param}.{leaf}"), value.pos), arrow: *arrow, pos: *pos });
                     }
                 }
             }
@@ -311,11 +311,11 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                     body.push(match stmt {
                         Stmt::Return(Some(e), at) => Stmt::Return(Some(flatten_expr(e)?), *at),
                         Stmt::Return(None, at) => Stmt::Return(None, *at),
-                        Stmt::FieldAssign { target, field, value, pos } => {
+                        Stmt::FieldAssign { target, field, value, arrow, pos } => {
                             let (root, path) = projection(target).ok_or_else(|| denied(*pos, "invalid nested mutable projection"))?;
                             if !matches!(&root.kind, ExprKind::SelfRef) { return Err(denied(*pos, "nested writes require self")); }
                             let field = if path.is_empty() { field.clone() } else { format!("{path}.{field}") };
-                            Stmt::FieldAssign { target: root, field, value: flatten_expr(value)?, pos: *pos }
+                            Stmt::FieldAssign { target: root, field, value: flatten_expr(value)?, arrow: *arrow, pos: *pos }
                         }
                         _ => return Err(denied(m.pos, "nested method requires closed scalar reads or writes")),
                     });
@@ -710,7 +710,7 @@ impl MainLower<'_> {
             return Ok(());
         }
         for stmt in &ctor.body {
-            let Stmt::FieldAssign { target, field, value, pos: at } = stmt else {
+            let Stmt::FieldAssign { target, field, value, pos: at, .. } = stmt else {
                 return Err(denied(pos, "constructor is not a proved straight-line scalar initializer"));
             };
             if !matches!(&target.kind, ExprKind::SelfRef) || initialized.contains_key(field) {

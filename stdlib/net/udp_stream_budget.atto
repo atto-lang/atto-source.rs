@@ -1,4 +1,4 @@
-// Shared AttoLang std source: stdlib/std/net/udp_stream_budget.atto (atto-common-source).
+// Shared AttoLang alloc source: stdlib/alloc/net/udp_stream_budget.atto (atto-common-source).
 // Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // AttoLang UDP receive-stream queue budget.
 // This object is actor-serialized state; not a cross-actor lock or socket.

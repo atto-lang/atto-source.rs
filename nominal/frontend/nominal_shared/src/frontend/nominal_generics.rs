@@ -4,13 +4,32 @@
 //!
 //! A type argument is resolved where it is written. Inside a copy it is kept as
 //! `$unit.<index>.<name>`, which names the same declaration from every file.
-//! Type arguments are always written; they are not inferred yet.
+//! A call may leave its type arguments out; `inference` then finds them.
 use super::*;
+use inference::{Answers, Site, Templates};
 
 const MAX_COPIES: usize = 256;
 /// `f<T>` calling `f<Pair<T, T>>` doubles the name of each copy.
 const MAX_COPY_NAME: usize = 1024;
 pub(super) const UNIT: &str = "$unit";
+
+/// `T`, or `T: Eq` for a type whose values `eq` can compare.
+#[derive(Clone)]
+pub(super) struct TypeParameter {
+    pub(super) name: String,
+    pub(super) equality: bool,
+}
+impl TypeParameter {
+    /// Whether the receiver of a method names the parameters of its class. It
+    /// may leave out a limit, but not add one.
+    pub(super) fn repeats(receiver: &[Self], class: &[Self]) -> bool {
+        receiver.len() == class.len()
+            && receiver
+                .iter()
+                .zip(class)
+                .all(|(own, of)| own.name == of.name && (of.equality || !own.equality))
+    }
+}
 
 /// Types that `resolve_type` handles before any declaration.
 const RESERVED: &[&str] = &[
@@ -30,28 +49,42 @@ const RESERVED: &[&str] = &[
     "TryWriteResult",
 ];
 
+/// Whether `name` already means a type everywhere.
+pub(super) fn is_type_word(name: &str) -> bool {
+    RESERVED.contains(&name)
+        || primitive_type(name).is_some()
+        || crate::frontend::primitive_spelling::is_type_name(name)
+}
+
 impl Parser {
-    /// `<T, U>` after a declared name.
-    pub(super) fn type_parameters(&mut self) -> Result<Vec<String>, String> {
-        let mut names = Vec::new();
+    /// `<T, U: Eq>` after a declared name.
+    pub(super) fn type_parameters(&mut self) -> Result<Vec<TypeParameter>, String> {
+        let mut names: Vec<TypeParameter> = Vec::new();
         if !self.eat("<") {
             return Ok(names);
         }
         loop {
             let name = self.name()?;
-            if RESERVED.contains(&name.as_str()) || primitive_type(&name).is_some() {
+            if is_type_word(&name) {
                 return Err(error(format!("E_GENERIC: {name} is already a type")));
             }
-            if names.contains(&name) {
+            if names.iter().any(|known| known.name == name) {
                 return Err(error(format!("E_GENERIC: duplicate type parameter {name}")));
             }
-            names.push(name);
+            let equality = self.eat(":");
+            if equality && !self.eat("Eq") {
+                return Err(error(format!(
+                    "E_GENERIC: Eq is the only limit of a type parameter yet, found {}",
+                    self.peek()
+                )));
+            }
+            names.push(TypeParameter { name, equality });
             if names.len() > 4 {
                 return Err(error("type parameter limit"));
             }
-            if matches!(self.peek(), ":" | "=") {
+            if self.peek() == "=" {
                 return Err(error(
-                    "E_GENERIC: bounds and defaults of type parameters are not supported yet",
+                    "E_GENERIC: defaults of type parameters are not supported yet",
                 ));
             }
             if !self.eat(",") {
@@ -119,7 +152,7 @@ fn walk_function(function: &mut RawFunction, visit: &mut Visit<'_>) -> Result<()
     visit(Node::Type(&mut function.result))?;
     walk_body(&mut function.body, visit)
 }
-fn walk_fields(fields: &mut [RawField], visit: &mut Visit<'_>) -> Result<(), String> {
+pub(super) fn walk_fields(fields: &mut [RawField], visit: &mut Visit<'_>) -> Result<(), String> {
     for field in fields {
         visit(Node::Type(&mut field.ty))?;
         if let Some(init) = &mut field.init {
@@ -173,9 +206,12 @@ fn walk_actor(actor: &mut RawActor, visit: &mut Visit<'_>) -> Result<(), String>
     }
     Ok(())
 }
-fn walk_unit(unit: &mut RawUnit, visit: &mut Visit<'_>) -> Result<(), String> {
+pub(super) fn walk_unit(unit: &mut RawUnit, visit: &mut Visit<'_>) -> Result<(), String> {
     for class in &mut unit.classes {
         walk_class(class, visit)?;
+    }
+    for class in &mut unit.errors {
+        class.walk(visit)?;
     }
     for interface in &mut unit.interfaces {
         walk_interface(interface, visit)?;
@@ -209,6 +245,7 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
         | Stmt::InitField(_, value)
         | Stmt::Panic(value)
         | Stmt::Throw(value)
+        | Stmt::Raise(value)
         | Stmt::Eval(value) => walk_expr(value, visit),
         Stmt::Set(place, value) => {
             visit(Node::Place(place))?;
@@ -258,6 +295,14 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
             walk_body(body, visit)?;
             walk_body(catch, visit)
         }
+        Stmt::Protect(body, cleanup) => {
+            walk_body(body, visit)?;
+            for (_, ty, value) in &mut cleanup.captures {
+                visit(Node::Type(ty))?;
+                walk_expr(value, visit)?;
+            }
+            walk_body(&mut cleanup.body, visit)
+        }
         Stmt::Return(value) => value
             .iter_mut()
             .try_for_each(|value| walk_expr(value, visit)),
@@ -276,7 +321,9 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
         | Expr::Text(_)
         | Expr::Name(_)
         | Expr::Sleep(_)
-        | Expr::Symbol(_) => Ok(()),
+        | Expr::Symbol(_)
+        | Expr::Caught(_, None) => Ok(()),
+        Expr::IsError(_, ty) | Expr::Caught(_, Some(ty)) => visit(Node::Type(ty)),
         Expr::Member(value, _)
         | Expr::Prefix(_, value)
         | Expr::Lambda(_, _, value)
@@ -384,6 +431,7 @@ enum Copy {
 struct Expander {
     /// Imports of each unit, by local name.
     imports: Vec<HashMap<String, usize>>,
+    reach: Vec<Reach>,
     /// Classes, interfaces and enums that are not generic, and whether each is
     /// public.
     types: HashMap<(usize, String), bool>,
@@ -393,22 +441,33 @@ struct Expander {
     /// By unit, name and parameter count, like every other function.
     functions: HashMap<(usize, String, usize), RawFunction>,
     made: HashSet<(usize, String, Option<usize>)>,
+    templates: Templates,
+    /// What the checker found for calls without type arguments.
+    answers: Answers,
+    /// The next call of this kind in the declaration that is read now.
+    site: Site,
     /// Copies whose own types and calls are still to be expanded.
     queue: VecDeque<(usize, Copy)>,
 }
 
-/// Replaces every generic use in `units` by a concrete copy.
-pub(super) fn expand(units: &mut [RawUnit]) -> Result<(), String> {
-    let mut expander = Expander::default();
+/// Replaces every generic use in `units` by a concrete copy. A call without
+/// type arguments that has no answer yet stays an open site.
+pub(super) fn expand(units: &mut [RawUnit], answers: &Answers) -> Result<Templates, String> {
+    let mut expander = Expander {
+        answers: answers.clone(),
+        ..Expander::default()
+    };
     for (index, unit) in units.iter_mut().enumerate() {
         expander.declare(index, unit)?;
     }
     for (index, unit) in units.iter_mut().enumerate() {
+        expander.site = (index, String::new(), 0);
         walk_unit(unit, &mut |node| expander.node(index, node))?;
     }
     while let Some((index, copy)) = expander.queue.pop_front() {
         match copy {
             Copy::Class(mut class) => {
+                expander.site = (index, class.name.clone(), 0);
                 walk_class(&mut class, &mut |node| expander.node(index, node))?;
                 units[index].classes.push(class);
             }
@@ -417,18 +476,23 @@ pub(super) fn expand(units: &mut [RawUnit]) -> Result<(), String> {
                 units[index].interfaces.push(interface);
             }
             Copy::Function(mut function) => {
+                let arity = function.params.len();
+                expander.site = (index, format!("{}/{arity}", function.name), 0);
                 walk_function(&mut function, &mut |node| expander.node(index, node))?;
                 units[index].functions.push(function);
             }
         }
     }
-    Ok(())
+    let mut templates = expander.templates;
+    templates.functions = expander.functions;
+    Ok(templates)
 }
 
 impl Expander {
     /// Moves the generic declarations out of `unit` and records its types.
     fn declare(&mut self, index: usize, unit: &mut RawUnit) -> Result<(), String> {
         self.imports.push(unit.imports.clone());
+        self.reach.push(unit.reach.clone());
         let key = |name: &str| (index, name.to_owned());
         let (generic_interfaces, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut unit.interfaces)
             .into_iter()
@@ -499,7 +563,7 @@ impl Expander {
             self.functions.insert(key, function);
         }
         unit.functions = plain;
-        for name in parameters {
+        for TypeParameter { name, .. } in parameters {
             let key = key(&name);
             if self.types.contains_key(&key)
                 || self.actors.contains(&key)
@@ -528,6 +592,9 @@ impl Expander {
             _ => None,
         }
     }
+    fn reaches(&self, owner: usize, name: &str, unit: usize) -> bool {
+        owner == unit || self.reach[owner].shares(name, &self.reach[unit])
+    }
     /// Replaces the generic classes and interfaces named in `ty` by their copies.
     fn ty(&mut self, unit: usize, ty: &mut TypeSyntax) -> Result<(), String> {
         if ty.name.first().is_some_and(|name| name == UNIT) {
@@ -540,13 +607,14 @@ impl Expander {
             return Ok(());
         };
         if let Some(interface) = self.interfaces.get(&key) {
-            if key.0 != unit && !interface.public {
+            if !self.reaches(key.0, &key.1, unit) && !interface.public {
                 return Err(error(format!("private interface {}", interface.name)));
             }
             let mut interface = interface.clone();
             let (name, arguments) =
                 self.bind(unit, &key.1, &interface.type_parameters, &ty.args)?;
             if self.is_new((key.0, name.clone(), None))? {
+                self.remember(&key, &name, &interface.type_parameters, &arguments);
                 interface.name.clone_from(&name);
                 interface.type_parameters.clear();
                 walk_interface(&mut interface, &mut |node| {
@@ -563,12 +631,13 @@ impl Expander {
         let Some(class) = self.classes.get(&key) else {
             return Ok(());
         };
-        if key.0 != unit && !class.public {
+        if !self.reaches(key.0, &key.1, unit) && !class.public {
             return Err(error(format!("private class {}", class.name)));
         }
         let mut class = class.clone();
         let (name, arguments) = self.bind(unit, &key.1, &class.type_parameters, &ty.args)?;
         if self.is_new((key.0, name.clone(), None))? {
+            self.remember(&key, &name, &class.type_parameters, &arguments);
             class.name.clone_from(&name);
             class.type_parameters.clear();
             class.copy = true;
@@ -594,15 +663,16 @@ impl Expander {
             let target = target.as_ref().clone();
             *callee = target;
         }
-        let (path, name) = match callee {
-            Expr::Name(name) => (vec![name.clone()], name),
+        let path = match callee {
+            Expr::Name(name) => vec![name.clone()],
             Expr::Member(module, name) => match module.as_ref() {
-                Expr::Name(module) => (vec![module.clone(), name.clone()], name),
+                Expr::Name(module) => vec![module.clone(), name.clone()],
                 _ if written.is_some() => return Err(error(GENERIC_METHOD)),
                 _ => return Ok(()),
             },
             _ => return Ok(()),
         };
+        let name = path.last().expect("a name");
         let function = self
             .place(unit, &path)
             .and_then(|(owner, name)| Some((owner, self.functions.get(&(owner, name, arity))?)));
@@ -617,14 +687,25 @@ impl Expander {
                 ))),
             };
         };
-        let Some(mut arguments) = written else {
-            return Err(error(format!(
-                "E_GENERIC: write the type arguments of {name}; they are not inferred yet"
-            )));
-        };
-        if owner != unit && !function.public {
+        if !self.reaches(owner, name, unit) && !function.public {
             return Err(error("private imported function"));
         }
+        let found = if written.is_none() {
+            let site = self.site.clone();
+            self.site.2 += 1;
+            let Some(found) = self.answers.get(&site) else {
+                self.templates
+                    .sites
+                    .push((site, (owner, name.clone(), arity)));
+                let call = std::mem::replace(callee, Expr::Int(0));
+                *callee = inference::open_callee(call, self.templates.sites.len() - 1);
+                return Ok(());
+            };
+            Some(found.clone())
+        } else {
+            written
+        };
+        let mut arguments = found.unwrap_or_default();
         let mut function = function.clone();
         for ty in &mut arguments {
             self.ty(unit, ty)?;
@@ -643,8 +724,25 @@ impl Expander {
             })?;
             self.queue.push_back((owner, Copy::Function(function)));
         }
-        *name = copy;
+        if let Expr::Name(name) | Expr::Member(_, name) = callee {
+            *name = copy;
+        }
         Ok(())
+    }
+    fn remember(
+        &mut self,
+        generic: &(usize, String),
+        copy: &str,
+        parameters: &[TypeParameter],
+        arguments: &HashMap<String, TypeSyntax>,
+    ) {
+        let given = parameters
+            .iter()
+            .map(|parameter| arguments[&parameter.name].clone())
+            .collect();
+        self.templates
+            .origins
+            .insert((generic.0, copy.to_owned()), (generic.clone(), given));
     }
     fn is_new(&mut self, key: (usize, String, Option<usize>)) -> Result<bool, String> {
         if self.made.contains(&key) {
@@ -659,10 +757,10 @@ impl Expander {
     }
     /// Resolves type arguments written in `unit`; returns the name of the copy.
     fn bind(
-        &self,
+        &mut self,
         unit: usize,
         name: &str,
-        parameters: &[String],
+        parameters: &[TypeParameter],
         arguments: &[TypeSyntax],
     ) -> Result<(String, HashMap<String, TypeSyntax>), String> {
         if parameters.len() != arguments.len() {
@@ -676,9 +774,17 @@ impl Expander {
             .iter()
             .map(|ty| self.resolved(unit, ty))
             .collect::<Result<Vec<_>, _>>()?;
+        for (parameter, argument) in parameters.iter().zip(&arguments) {
+            if parameter.equality {
+                self.templates
+                    .equalities
+                    .push((name.to_owned(), argument.clone()));
+            }
+        }
         let shown: Vec<_> = arguments.iter().map(shown).collect();
         let name = format!("{name}<{}>", shown.join(", "));
-        Ok((name, parameters.iter().cloned().zip(arguments).collect()))
+        let names = parameters.iter().map(|parameter| parameter.name.clone());
+        Ok((name, names.zip(arguments).collect()))
     }
     /// `ty` in a form that means the same in every unit.
     fn resolved(&self, unit: usize, ty: &TypeSyntax) -> Result<TypeSyntax, String> {
@@ -720,7 +826,7 @@ impl Expander {
 }
 pub(super) const GENERIC_METHOD: &str = "E_GENERIC: generic methods are not supported yet";
 
-fn placed(unit: usize, name: String) -> TypeSyntax {
+pub(super) fn placed(unit: usize, name: String) -> TypeSyntax {
     TypeSyntax {
         name: vec![UNIT.into(), unit.to_string(), name],
         args: Vec::new(),

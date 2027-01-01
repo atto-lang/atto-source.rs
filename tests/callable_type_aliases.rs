@@ -122,17 +122,16 @@ fn closed_typed_callable_uses_verified_static_dispatch() {
     assert!(wasm.starts_with(b"\0asm"));
 }
 #[test]
-fn escaping_typed_callable_still_fails_closed_without_indirect_dispatch() {
+fn a_typed_callable_gets_a_second_name() {
     let source = format!(
         "{DEFINITIONS}
         pub fnc main(): int {{
             const F1 f = |int a, int b| :int -> a + b;
             val escaped = f;
-            return 0;
+            return escaped(20, 22);
         }}"
     );
-    let d = atto_compiler::compile(&source).expect_err("no callable value storage ABI");
-    assert_eq!(d.code, "E_UNSUPPORTED", "{d}");
+    atto_compiler::compile(&source).unwrap_or_else(|d| panic!("{d}"));
 }
 
 #[test]

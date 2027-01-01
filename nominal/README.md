@@ -14,15 +14,17 @@ node nominal/run.mjs program.wasm
 | --- | --- |
 | `wasm/` | The code generator, its runtime for memory, arrays and strings, and the tests |
 | `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
+| `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
 | `stdlib/` | The five library files the checker embeds, also unchanged copies |
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
-is accepted here exactly when those compilers accept it, apart from the list below. Both folders come
-from atto-source.llvm at `521a04bdcca360e1c2611a5c384d252cbd78814d`. Fix the checker there, not here.
+is accepted here exactly when those compilers accept it, apart from the list below. All three copies
+come from atto-source.llvm at `58712c1d26fcac8444083dc673dad5edf97399ab`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
 diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shared
+cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
 ```
 
 One addition is not in that commit yet: `frontend/nominal_interface.rs`, and the lines in `nominal.rs` and
@@ -60,7 +62,8 @@ Atto host accepts untrusted code yet.
   with `E_NOMINAL_WASM_UNSUPPORTED`, but only when `main` can reach them. So are actors, except with
   `--tenant-vm`.
 - Objects and strings are not freed while the program runs. An array's old element storage is reused.
-  A program that needs more than 256 MiB traps.
+  A program that needs more than 256 MiB traps at once: `catch`, `finally` and `defer` do not run.
+- A caught error cannot be kept across an `await`.
 - The native runtime stops at 512 nested calls. Here the limit is the engine's own stack.
 - Without `--tenant-vm`, the module exports only `main` and `memory`.
 

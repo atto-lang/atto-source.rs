@@ -165,3 +165,13 @@ fn invalid_startups_are_refused() {
         }
     }
 }
+
+#[test]
+fn a_startup_value_may_use_a_checked_division() {
+    let divided = change(SOURCE, "calculate(42)", "Integer.div_trunc(calculate(82), step)");
+    // 84 divided by 2 is 42, and the started state is 42 - 2.
+    assert_eq!(run(&divided, 0), "ok | 24240");
+    // A zero divisor is an ordinary error in the caller.
+    let by_zero = change(&divided, "let int step = 2;", "let int step = 0;");
+    assert!(run(&by_zero, 0).starts_with("panic "), "{}", run(&by_zero, 0));
+}

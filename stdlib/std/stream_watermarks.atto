@@ -1,5 +1,5 @@
 define module stream_watermarks as
-// Shared AttoLang std source: stdlib/std/stream_watermarks.atto (atto-common-source).
+// Shared AttoLang core source: stdlib/core/stream_watermarks.atto (atto-common-source).
 // Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // Hosted std backpressure decisions. The runtime enforces admission.
 pub fnc stream_should_pause(int queued_bytes, int high_watermark): bool {
