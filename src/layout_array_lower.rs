@@ -25,11 +25,11 @@ const MAX_FIELDS: usize = 8;
 const MAX_ROWS: usize = 1024;
 const MAX_CELLS: u64 = 1024;
 const MAX_ARRAYS: usize = 64;
-const CHECK: &str = "__atto_layout_index";
 const BOUNDS_MESSAGE: &str = "array index outside logical length";
 
-/// `cell = (i >> shift) * mul + (i & mask) + add`, for an index already checked
-/// against the logical length. Covers AoS, SoA and AoSoA.
+/// `cell = (i >> shift) * mul + (i & mask) + add`, for an index below the logical
+/// length. The generated code checks that first and traps, like a plain array.
+/// Covers AoS, SoA and AoSoA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellMap {
     pub shift: u32,
@@ -415,23 +415,15 @@ fn cells(s: &Shape, at: Pos) -> R<u64> {
 fn class_source(id: usize, s: &Shape, count: u64) -> String {
     let mut src = format!("define class {CLASS_PREFIX}{id} as\n");
     for k in 0..count.max(1) { src.push_str(&format!("let int c{k} = 0;\n")); }
-    let check = format!("val k = {CHECK}(i, {});\n", s.rows);
     for f in 0..s.fields {
         let m = CellMap::new(s.layout, s.fields as u32, s.rows as u32, f as u32);
-        let at = format!("{CELL_PLACEHOLDER}(k, {}, {}, {}, {}", m.shift, m.mul, m.mask, m.add);
-        src.push_str(&format!("pub mtd g{f}(int i): int {{\n{check}return {at});\n}}\n"));
-        src.push_str(&format!("pub mtd s{f}(mut self)(int i, int v): void {{\n{check}{at}, v);\nreturn;\n}}\n"));
-        src.push_str(&format!("pub mtd a{f}(mut self)(int i, int v): void {{\n{check}{at}, {at}) + v);\nreturn;\n}}\n"));
+        let at = format!("{CELL_PLACEHOLDER}(i, {}, {}, {}, {}, {}", m.shift, m.mul, m.mask, m.add, s.rows);
+        src.push_str(&format!("pub mtd g{f}(int i): int {{\nreturn {at});\n}}\n"));
+        src.push_str(&format!("pub mtd s{f}(mut self)(int i, int v): void {{\n{at}, v);\nreturn;\n}}\n"));
+        src.push_str(&format!("pub mtd a{f}(mut self)(int i, int v): void {{\n{at}, {at}) + v);\nreturn;\n}}\n"));
     }
     src.push_str("end\n");
     src
-}
-
-/// The one bounds check. It is a function because class methods cannot throw
-/// yet, and uses two tests because `||` is recognized by its source position.
-fn check_source() -> String {
-    let refuse = format!("{{ throw new Error(\"{BOUNDS_MESSAGE}\"); }}\n");
-    format!("fnc {CHECK}(int i, int length): int {{\nif (i < 0) {refuse}if (i >= length) {refuse}return i;\n}}\n")
 }
 
 /// Lower every supported layout array. `None` means the source has none.
@@ -454,7 +446,6 @@ pub fn lower(t: &[Token]) -> R<Option<Vec<Token>>> {
     for (id, s) in pass.shapes.iter().enumerate() {
         out.extend(fragment(&class_source(id, s, cells(s, at)?), at)?);
     }
-    out.extend(fragment(&check_source(), at)?);
     out.extend(end);
     if out.len() > lexer::MAX_TOKENS { return err(pos(t, 0), "E_SOURCE_LIMIT", "arrays expand past the token limit"); }
     Ok(Some(out))
