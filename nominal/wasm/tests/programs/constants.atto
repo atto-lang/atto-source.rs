@@ -1,0 +1,21 @@
+define const int flags = 1 <<< 2 | 1;
+define const int ten as five * 2;
+define const int five = 5;
+define const int low = -5;
+define const double half = 1 / 2;
+define const bool on = 3 < 4 && !(1 == 2);
+define const int pick = if five > 2 then 7 else 8 fi;
+define const String a = "ab";
+define const string b as a + "c";
+fnc twice(int x): int { return x * 2; }
+pub fnc main(): int {
+  stdio.println(flags);
+  stdio.println(ten);
+  stdio.println(low);
+  stdio.println(half == 0.5);
+  stdio.println(on);
+  stdio.println(pick);
+  stdio.println(b);
+  stdio.println(twice(ten));
+  return b.length;
+}

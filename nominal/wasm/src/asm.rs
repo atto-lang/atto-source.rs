@@ -139,6 +139,7 @@ fn plain(name: &str) -> Option<u8> {
         "i64.rem_u" => 0x82,
         "i64.div_u" => 0x80,
         "i64.and" => 0x83,
+        "i64.or" => 0x84,
         "i64.xor" => 0x85,
         "i64.shl" => 0x86,
         "i64.shr_s" => 0x87,

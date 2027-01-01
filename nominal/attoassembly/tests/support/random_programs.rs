@@ -180,7 +180,9 @@ impl Scope<'_> {
             }
             4 => Value::Negate(part(self, false)),
             _ => {
-                let all = ["+", "+", "+", "-", "-", "*", "div", "rem", "mod", "&", "^^", "<<<", ">>>", "ashr"];
+                let all = [
+                    "+", "+", "+", "-", "-", "*", "div", "rem", "mod", "&", "|", "^^", "<<<", ">>>", "ashr",
+                ];
                 let op = all[self.random.below(all.len())];
                 let left = part(self, false);
                 let right = match op {
@@ -664,6 +666,7 @@ impl Run<'_> {
                     "mod" if y != 0 => x.wrapping_rem_euclid(y),
                     "rem" | "mod" => return Err(Thrown),
                     "&" => x & y,
+                    "|" => x | y,
                     "^^" => x ^ y,
                     "<<<" => x << count?,
                     ">>>" => (x as u64 >> count?) as i64,

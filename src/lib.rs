@@ -308,6 +308,15 @@ pub mod mobile_counter_abi_v1;
 /// Opt-in closed two-argument mobile scalar guest profile.
 pub mod mobile_step_v1;
 mod counted_ready;
+mod select_arms_v1;
+/// Check the portable static select arms of a closed `main` and compile the result.
+/// Contract: atto-spec/language/select-arms-portable-v1.md.
+///
+/// # Errors
+/// The shared `E_SELECT_ARMS_*` line, or an ordinary compiler diagnostic.
+pub fn compile_select_arms_v1(source: &str) -> Result<Vec<u8>, String> {
+    compile(&select_arms_v1::lower(source)?).map_err(|d| d.to_string())
+}
 /// Explicit closed-world ready-only counted selection, no actor/worker scheduler.
 pub fn compile_counted_ready_v1(source: &str) -> Result<Vec<u8>, Diagnostic> { counted_ready::compile(source) }
 pub mod browser_worker;

@@ -1,0 +1,9 @@
+// expect-error: E_EXTENSION_OWNED
+import type Dot from "./support/figures.atto";
+
+define struct Local as
+    int x;
+end
+
+extension mtd (Local self) f(): int { return 1; }
+pub fnc main(): int { return 1; }
