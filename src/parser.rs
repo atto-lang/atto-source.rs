@@ -9598,10 +9598,11 @@ impl Parser {
                 // Both explicit call-label spellings belong to the same
                 // unsupported lowering slice. Do not mistake == for a label,
                 // or let equals labels fall through as positional expressions.
-                if matches!(self.peek(), Tok::Ident(w) if !RESERVED.contains(&w.as_str())) {
-                    if matches!(self.peek_at(1), Tok::Colon | Tok::Assign) && !self.pair_separator(1) {
-                        return Err(unsupported(self.pos(), "named arguments"));
-                    }
+                if matches!(self.peek(), Tok::Ident(w) if !RESERVED.contains(&w.as_str()))
+                    && matches!(self.peek_at(1), Tok::Colon | Tok::Assign)
+                    && !self.pair_separator(1)
+                {
+                    return Err(unsupported(self.pos(), "named arguments"));
                 }
                 // Only the library resolver can consume a second-position
                 // product. The existing private markers cannot be user names.
