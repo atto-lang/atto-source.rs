@@ -1,0 +1,17 @@
+// The sum of all messages so far.
+define class Add implements UnaryRequest<Total> as
+  pub val int by;
+end
+define class Total as
+  pub val int total;
+end
+define serial actor Counter receives Add sends Total as
+  state { let int total = 0; }
+  receive(ActorMail<Add> mail): void using state.read, state.write {
+    val int by = mail.value.by;
+    self.handle_state(critical-write |s| -> { set s.total <- s.total + by; });
+    mail.respond_with(new Total(self.handle_state(critical-read |s| -> s.total)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }
