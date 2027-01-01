@@ -1,0 +1,8 @@
+// expect-exit: 7
+import fnc make_dot from "./support/figures.atto";
+import extension sum, move_by from "./support/dots.atto";
+
+pub fnc main(): int {
+    val p = make_dot(5);
+    return p.sum();
+}

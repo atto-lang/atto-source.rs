@@ -1,0 +1,8 @@
+use namespace plain_names;
+
+define pub struct Holder as
+    int Extra;
+end
+
+pub fnc twice(int Extra): int { return Extra + Extra; }
+pub fnc held(): int { let h = Holder{Extra: 2}; return h.Extra; }

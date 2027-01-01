@@ -1,19 +1,19 @@
 //! Numeric Channel payload witness, independent of runtime storage or ABI.
-//! This stage recognizes only the five signed source spellings. In particular
-//! int and i64 are distinct source contracts, even where both use 64 bits.
+//! This stage recognizes only the four signed widths. int, i64 and int64 are one
+//! type, which the lexer spells int.
 //! No handle, allocation, write, ownership transfer, or emission is granted.
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PayloadWidth { Int, I8, I16, I32, I64 }
+pub enum PayloadWidth { Int, I8, I16, I32 }
 
 impl PayloadWidth {
     pub fn from_source(name: &str) -> Option<Self> {
         match name {
             "int" => Some(Self::Int), "i8" => Some(Self::I8),
             "i16" => Some(Self::I16), "i32" => Some(Self::I32),
-            "i64" => Some(Self::I64), _ => None,
+            _ => None,
         }
     }
     pub fn accepts_literal(self, value: i64) -> bool {
@@ -21,7 +21,7 @@ impl PayloadWidth {
             Self::I8 => i8::try_from(value).is_ok(),
             Self::I16 => i16::try_from(value).is_ok(),
             Self::I32 => i32::try_from(value).is_ok(),
-            Self::Int | Self::I64 => true,
+            Self::Int => true,
         }
     }
 }
@@ -65,10 +65,11 @@ impl WidthSlots {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const WIDTHS: [PayloadWidth; 5] = [PayloadWidth::Int, PayloadWidth::I8, PayloadWidth::I16, PayloadWidth::I32, PayloadWidth::I64];
+    const WIDTHS: [PayloadWidth; 4] = [PayloadWidth::Int, PayloadWidth::I8, PayloadWidth::I16, PayloadWidth::I32];
     #[test]
     fn concrete_source_types_preserve_identity() {
-        for (name, width) in ["int","i8","i16","i32","i64"].into_iter().zip(WIDTHS) {
+        for (name, width) in ["int","i8","i16","i32"].into_iter().zip(WIDTHS)
+            .chain([("i64",PayloadWidth::Int),("int64",PayloadWidth::Int),("int8",PayloadWidth::I8)]) {
             let t = crate::lexer::lex(&format!("Channel<{name}>")).unwrap();
             assert_eq!(parse(&t,0).unwrap(),(width,4));
             assert_eq!(t[4].tok,Tok::Eof);
@@ -102,12 +103,11 @@ mod tests {
         for n in [i32::MIN as i64-1,i32::MIN as i64,i32::MAX as i64,i32::MAX as i64+1,i64::MIN,i64::MAX] {
             assert_eq!(PayloadWidth::I32.accepts_literal(n),(i32::MIN as i64..=i32::MAX as i64).contains(&n));
             assert!(PayloadWidth::Int.accepts_literal(n));
-            assert!(PayloadWidth::I64.accepts_literal(n));
         }
     }
     #[test]
     fn actual_compiler_never_emits_unlowered_channel_signature() {
-        for ty in ["int","i8","i16","i32","i64"] {
+        for ty in ["int","i8","i16","i32","i64","int64"] {
             let source=format!("fnc pass(Channel<{ty}> x): Channel<{ty}> {{ return x; }} pub fnc main(): int {{ return 42; }}");
             let error=crate::compile(&source).expect_err(&source);
             assert_eq!(error.code,"E_CHANNEL_GUEST_UNSUPPORTED","{error}");

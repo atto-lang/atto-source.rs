@@ -1,6 +1,11 @@
 //! A deliberately bounded Oreslang parser for the shared v1 scalar conformance surface.
 //! No implicit support for actors, async, heap ownership, or polymorphic calls.
+// The table shared with the other front ends in this repository.
+#[allow(dead_code)]
+#[path = "../../nominal/frontend/src/primitive_spelling.rs"]
+mod primitive_spelling;
 use logos::Logos;
+use primitive_spelling::canonical;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -134,6 +139,8 @@ enum Kind {
     #[token("val")]
     Val,
     #[token("int")]
+    #[token("i64")]
+    #[token("int64")]
     Int,
     #[token("as")]
     As,
@@ -203,6 +210,8 @@ struct Token {
     kind: Kind,
     text: String,
     start: usize,
+    /// End in the source; a type alias is longer than its canonical text.
+    end: usize,
 }
 // Keep source comments aligned with the Logos lexer, which recognizes
 // CR, LF, NEL (U+0085), LINE SEPARATOR and PARAGRAPH SEPARATOR. Offsets stay
@@ -608,8 +617,9 @@ fn parse_scalar(
         }
         tokens.push(Token {
             kind,
-            text: prepared[range.clone()].to_owned(),
+            text: canonical(&prepared[range.clone()]).to_owned(),
             start: range.start,
+            end: range.end,
         });
     }
     reject_singleton_declarations(&tokens)?;
@@ -842,7 +852,7 @@ impl Parser {
                 Some(Kind::Lt) => {
                     let less = self.expect(Kind::Lt)?;
                     let minus = self.expect(Kind::Minus)?;
-                    if minus.start != less.start + less.text.len() {
+                    if minus.start != less.end {
                         return Err(ParseError {
                             offset: minus.start,
                             class: "syntax_error",
@@ -897,7 +907,7 @@ impl Parser {
         let header_end = self.expect(Kind::RParen)?;
         let uses_end = if return_first {
             let begin = self.expect(Kind::Begin)?;
-            let gap = &self.source[header_end.start + header_end.text.len()..begin.start];
+            let gap = &self.source[header_end.end..begin.start];
             if !gap
                 .chars()
                 .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
@@ -909,7 +919,7 @@ impl Parser {
                 });
             }
             if let Some(next) = self.tokens.get(self.cursor) {
-                let after = &self.source[begin.start + begin.text.len()..next.start];
+                let after = &self.source[begin.end..next.start];
                 if !after
                     .chars()
                     .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))

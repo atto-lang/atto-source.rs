@@ -36,6 +36,14 @@ struct NamedImport {
     specifier: String,
     package: bool,
     library_source: Option<&'static str>,
+    shared_unit: Option<(&'static str, &'static str)>,
+}
+
+impl NamedImport {
+    /// Comes with the compiler, so it needs no package.
+    fn built_in(&self) -> bool {
+        self.library_source.is_some() || self.shared_unit.is_some()
+    }
 }
 
 /// Exact compiler-owned policy sources from the shared stdlib lock. The two
@@ -65,6 +73,20 @@ fn library_source(specifier: &str) -> Option<&'static str> {
     }
 }
 
+// Every file of vendor/atto-stdlib/lock.json, by its name in
+// atto-common-source: ("alloc/map", source), sorted. The build script writes it
+// (shared_unit_table.rs).
+include!(concat!(env!("OUT_DIR"), "/shared_units.rs"));
+
+/// A file of the shared library, for `from "atto.alloc/map"`. It is ordinary
+/// .atto source without special rights.
+fn shared_unit(specifier: &str) -> Option<(&'static str, &'static str)> {
+    let selector = specifier.strip_prefix("atto.").unwrap_or(specifier);
+    let selector = selector.strip_suffix(".atto").unwrap_or(selector);
+    let found = SHARED_UNITS.binary_search_by_key(&selector, |(name, _)| name);
+    found.ok().map(|index| SHARED_UNITS[index])
+}
+
 fn valid_identifier(text: &str) -> bool {
     let bytes = text.as_bytes();
     !bytes.is_empty()
@@ -91,7 +113,8 @@ fn type_import(line: &str) -> Result<Option<(LinkedImportKind, &str)>, String> {
         "actor" | "actors" => "actor",
         "enum" | "enums" => "enum",
         "type" | "types" => "type",
-        "trait" | "traits" | "impl" | "impls" | "const" | "consts" => {
+        "const" | "consts" => "const",
+        "trait" | "traits" | "impl" | "impls" => {
             return Err(format!(
                 "E_LINK_UNSUPPORTED_IMPORT_KIND: `import {word}` is not supported yet"
             ));
@@ -275,8 +298,14 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
     } else {
         None
     };
+    let shared_unit = if package || library_source.is_some() {
+        None
+    } else {
+        shared_unit(raw)
+    };
     if !package
         && library_source.is_none()
+        && shared_unit.is_none()
         && ["core", "alloc", "std", "atto", "ores"].iter().any(|root| {
             raw == *root
                 || raw
@@ -293,6 +322,7 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
         specifier: raw.to_owned(),
         package,
         library_source,
+        shared_unit,
     })
 }
 
@@ -425,7 +455,7 @@ fn reexported(
             let file = ["./", "../", "+"]
                 .iter()
                 .any(|prefix| item.specifier.starts_with(prefix));
-            if item.package || item.library_source.is_some() || !file {
+            if item.package || item.built_in() || !file {
                 return Err("E_EXPORT: only a file of the same package can be re-exported".into());
             }
             names.push(item);
@@ -619,7 +649,7 @@ fn manifest_has_package_name(source: &str) -> bool {
     saw_schema && saw_package && saw_name
 }
 
-fn absolute_entry(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn absolute_entry(path: &Path) -> Result<PathBuf, String> {
     // Do not normalize a lexical .. that the CLI's no-follow policy rejected.
     if path
         .components()
@@ -1187,6 +1217,9 @@ fn declares(source: &str, kind: LinkedImportKind, name: &str) -> Result<bool, St
         }
     };
     let words = words(source)?;
+    if keyword == "const" {
+        return Ok(constants(&words).any(|constant| constant == name));
+    }
     Ok(words.windows(2).any(|pair| *pair == [keyword, name]))
 }
 
@@ -1370,7 +1403,8 @@ pub(crate) fn load_nominal_linked_units(
     entry_path: &Path,
     source: ImportHeader<'_>,
 ) -> Result<(String, Vec<LinkedUnit>), String> {
-    let (body, units, _) = load_source_graph(entry_path, source, MAX_NOMINAL_MODULE_BYTES, false)?;
+    let max = MAX_NOMINAL_MODULE_BYTES;
+    let (body, units, _) = load_source_graph(entry_path, source, max, false)?;
     Ok((body, units))
 }
 
@@ -1427,7 +1461,7 @@ fn load_source_graph(
         Ok(root) => Some(root),
         Err(error)
             if error == "E_LINK_PACKAGE_ROOT_REQUIRED"
-                && imports.iter().all(|import| import.library_source.is_some()) =>
+                && imports.iter().all(NamedImport::built_in) =>
         {
             None
         }
@@ -1535,24 +1569,32 @@ fn scope_name(package: &PackageRoot, namespace: &str) -> String {
     format!("{}:{namespace}", package.directory.display())
 }
 
+/// The words that could be names of constants, as in `const int limit` and
+/// `const limit: int`.
+fn constants<'w>(words: &'w [&'w str]) -> impl Iterator<Item = &'w str> {
+    let found = (0..words.len()).filter(|at| words[*at] == "const");
+    found.flat_map(|at| words[at + 1..].iter().take(2).copied())
+}
+
 /// Whether `source` seems to declare one of the `used` names. Members count
 /// too; the parser has the last word.
 fn mentions_declaration(source: &str, used: &HashSet<String>) -> bool {
     words(source).is_ok_and(|words| {
-        words.windows(2).any(|pair| {
-            matches!(
-                pair[0],
-                "fnc"
-                    | "routine"
-                    | "class"
-                    | "struct"
-                    | "interface"
-                    | "enum"
-                    | "actor"
-                    | "type"
-                    | "module"
-            ) && used.contains(pair[1].split('.').next().unwrap_or(pair[1]))
-        })
+        constants(&words).any(|name| used.contains(name))
+            || words.windows(2).any(|pair| {
+                matches!(
+                    pair[0],
+                    "fnc"
+                        | "routine"
+                        | "class"
+                        | "struct"
+                        | "interface"
+                        | "enum"
+                        | "actor"
+                        | "type"
+                        | "module"
+                ) && used.contains(pair[1].split('.').next().unwrap_or(pair[1]))
+            })
     })
 }
 
@@ -1733,6 +1775,54 @@ impl SourceGraph<'_> {
         Ok(added)
     }
 
+    /// Loads a file of the shared library and the library files that it imports.
+    fn shared_library_unit(
+        &mut self,
+        import: NamedImport,
+        (name, source): (&'static str, &'static str),
+        root: Option<&PackageRoot>,
+        depth: usize,
+    ) -> Result<LinkedUnit, String> {
+        if self.module_bytes == MAX_MODULE_BYTES {
+            return Err("E_LIBRARY_PROFILE_UNSUPPORTED: this library module requires typed nominal lowering".into());
+        }
+        // The same path for every importer, so that a class stays one type. No
+        // file can have it, because it is not absolute.
+        let path = PathBuf::from(format!("atto.{name}"));
+        if !self.visiting.insert(path.clone()) {
+            return Err("E_LINK_CYCLIC_IMPORT_UNSUPPORTED".into());
+        }
+        // A library file without a module may still be imported as one.
+        let kind = match import.kind {
+            LinkedImportKind::Module
+                if !declares(source, LinkedImportKind::Module, &import.exported_name)? =>
+            {
+                LinkedImportKind::Namespace
+            }
+            kind => kind,
+        };
+        let (source, imports) = match source_with_import_header(source)? {
+            Some(header) => split_entry(header)?,
+            None => (source.to_owned(), Vec::new()),
+        };
+        let imports = self.resolve(&path, None, None, (imports, &source), depth + 1)?;
+        self.visiting.remove(&path);
+        Ok(LinkedUnit {
+            kind,
+            exported_name: import.exported_name,
+            local_name: import.local_name,
+            expected_namespace: None,
+            compiler_owned: false,
+            source,
+            imports,
+            source_identity: Some(path),
+            scope: None,
+            importer_scope: None,
+            package: Some("atto".into()),
+            importer_package: Some(root.map_or_else(|| "atto".into(), package_name)),
+        })
+    }
+
     fn resolve(
         &mut self,
         entry: &Path,
@@ -1786,6 +1876,10 @@ impl SourceGraph<'_> {
                     package: None,
                     importer_package: root.map(package_name),
                 });
+                continue;
+            }
+            if let Some(unit) = import.shared_unit {
+                units.push(self.shared_library_unit(import, unit, root, depth)?);
                 continue;
             }
             let scalar = self.module_bytes == MAX_MODULE_BYTES;

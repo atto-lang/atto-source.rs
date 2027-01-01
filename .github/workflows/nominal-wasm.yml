@@ -1,7 +1,7 @@
 name: Nominal WebAssembly compiler
 on:
   pull_request:
-    paths: ['nominal/**', '.github/workflows/nominal-wasm.yml']
+    paths: ['nominal/**', 'vendor/atto-stdlib/**', '.github/workflows/nominal-wasm.yml']
 permissions:
   contents: read
 # A newer push to a pull request replaces the older run.
