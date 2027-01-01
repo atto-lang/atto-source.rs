@@ -10,6 +10,7 @@ fn scalar_sources_remain_live() {
     for body in [
         "let b = 21; let a <- b; return a + b;",
         "let b = 21; let int a <- b; return a + b;",
+        "let b = 21; let mut int a <- b; set a <- a + 0; return a + b;",
         "let a = 0; let b = 21; set a <- b; return a + b;",
         "let a = 0; set a <- 42; return a;",
         "let a = 0; set a <- 21 + 21; return a;",
