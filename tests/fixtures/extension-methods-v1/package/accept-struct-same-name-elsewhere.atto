@@ -1,0 +1,11 @@
+// expect-exit: 42
+import { fnc from_own } from "./support/own_names.atto";
+import { fnc twice, fnc held } from "./support/plain_names.atto";
+
+define struct Extra as
+    int m;
+end
+
+fnc own(Extra e): int { return e.m; }
+
+pub fnc main(): int { return from_own() + twice(9) + held() + own(Extra{m: 2}); }

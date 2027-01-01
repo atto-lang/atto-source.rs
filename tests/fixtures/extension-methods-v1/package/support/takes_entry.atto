@@ -1,0 +1,3 @@
+use namespace takes_entry;
+
+pub fnc peek(): int { return Extra{m: 1}.m; }

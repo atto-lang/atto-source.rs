@@ -277,6 +277,28 @@ pub(crate) fn check_names(files: &BTreeMap<String, String>, graph: &PackageGraph
     Ok(())
 }
 
+/// An extension may not target a type of its own namespace, also when the type
+/// comes from another file by an import (atto-spec extension-methods-v1, D2).
+pub(crate) fn check_extension_owners(files: &BTreeMap<String, String>, graph: &PackageGraph) -> R<()> {
+    for (path, source) in files {
+        // Every other step reports a file that cannot be read.
+        let Ok(file) = File::read(path, source, graph) else { continue };
+        if file.scope.is_none() { continue; }
+        for import in &file.header.imports {
+            let Some(target) = files.get(&import.path) else { continue };
+            if scope(&import.path, target, graph).ok() != Some(file.scope.clone()) { continue; }
+            for (at, count) in qualified(&file.tokens, &import.local) {
+                if !crate::extension_methods::is_receiver(&file.tokens, at) { continue; }
+                let name = text(&file.tokens, at + count + 1).unwrap_or_default();
+                return Err(err(file.tokens[at].pos, "E_EXTENSION_OWNED", format!(
+                    "'{name}' is declared in '{}', which is in the same namespace; declare an ordinary 'mtd ({name} self)' method",
+                    import.path)).in_file(path));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The program with one unit for the files of each namespace.
 pub(crate) struct Joined {
     pub(crate) files: BTreeMap<String, String>,

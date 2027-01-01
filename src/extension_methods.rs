@@ -227,6 +227,14 @@ pub(crate) fn lower(tokens: &mut Vec<Token>) -> R<Vec<(String, Pos)>> {
     Ok(rewritten)
 }
 
+/// Whether the receiver type of an extension header starts at `i`.
+pub(crate) fn is_receiver(t: &[Token], i: usize) -> bool {
+    let mut at = i;
+    if at > 1 && is(t, at - 1, &Tok::Colon) && word(t, at - 2) == Some("self") { at -= 2; }
+    if at > 0 && word(t, at - 1) == Some("mut") { at -= 1; }
+    at > 2 && is(t, at - 1, &Tok::LParen) && word(t, at - 2) == Some("mtd") && word(t, at - 3) == Some("extension")
+}
+
 struct Header {
     name_at: usize,
     /// Receiver part of the generated name.

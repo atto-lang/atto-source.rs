@@ -228,8 +228,11 @@ fn constructor_tokens(decl: &Decl, values: Values, order: &[String], pos: Pos) -
     }
     // The constructor takes the values in declaration order, but the program
     // computes them in the order it writes them.
-    let computed=values.values().any(|v| !matches!(v.as_slice(),
-        [one] if simple_literal(&one.tok) || matches!(one.tok, Tok::Ident(_))));
+    let computed=values.values().any(|v| !match v.as_slice() {
+        [one] => simple_literal(&one.tok) || matches!(one.tok, Tok::Ident(_)),
+        [sign, one] => sign.tok==Tok::Minus && matches!(one.tok, Tok::Int(_) | Tok::Float(_)),
+        _ => false,
+    });
     if computed && decl.fields.iter().zip(order).any(|(f,written)| &f.name!=written) {
         return Err(error(pos,"E_UNSUPPORTED",
             format!("write the computed fields of '{}' in the order of its declaration",decl.name)));

@@ -1,0 +1,8 @@
+// expect-error: E_VISIBILITY
+import fnc peek from "./support/takes_entry.atto";
+
+define struct Extra as
+    int m;
+end
+
+pub fnc main(): int { return peek(); }

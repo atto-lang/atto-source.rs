@@ -1,0 +1,6 @@
+// expect-error: E_EXTENSION_OWNED
+use namespace owned;
+import type Owned from "./support/owned.atto";
+
+extension mtd (Owned self) get(): int { return self.x; }
+pub fnc main(): int { return Owned{x: 42}.get(); }

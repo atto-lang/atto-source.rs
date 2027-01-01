@@ -1318,6 +1318,27 @@ fn visit_file<'a>(
     Ok(())
 }
 
+/// Whether the name at `i` is one that this file gives to something of its own,
+/// even if the entry has a type of that name: a type that the file declares, a
+/// member after a dot, or a parameter or local. Everything else may be a use of
+/// the entry's type.
+fn names_own(t: &[Token], i: usize) -> bool {
+    let Some(Tok::Ident(name)) = t.get(i).map(|t| &t.tok) else { return false };
+    let named = |at: usize| word(t, at, name);
+    let before = |at: usize| at.checked_sub(1).map(|at| &t[at].tok);
+    let declares = |at: usize| named(at) && ["class", "struct", "record", "enum"].iter().any(|kind| at > 0 && word(t, at - 1, kind))
+        && (at > 1 && (word(t, at - 2, "define") || word(t, at - 2, "pub")));
+    if before(i) == Some(&Tok::Dot) || (0..t.len()).any(declares) { return true; }
+    // `int Extra`, where a comma, parenthesis, semicolon or value follows.
+    let binds = |at: usize| named(at)
+        && matches!(before(at), Some(Tok::Ident(ty)) if matches!(ty.as_str(), "int" | "bool" | "float" | "string"))
+        && matches!(t.get(at + 1).map(|t| &t.tok), Some(Tok::Comma | Tok::RParen | Tok::Semi | Tok::Assign));
+    let as_type = word(t, i.wrapping_sub(1), "new")
+        || matches!(before(i), Some(Tok::Colon | Tok::Lt))
+        || matches!(t.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_) | Tok::LBrace | Tok::Gt));
+    !as_type && (0..t.len()).any(binds)
+}
+
 /// Validate file-local import authority before flattening source scopes.
 /// Concatenation MUST NOT turn an import in A into ambient authority in B.
 /// In this module profile, each file can use only its own named module
@@ -1360,7 +1381,7 @@ fn preflight_file_authority(
             ));
         }
         if taken.is_some_and(|names| names.contains(name)) { continue; }
-        if !is_entry && entry_records.contains(name) {
+        if !is_entry && entry_records.contains(name) && !names_own(&tokens, i) {
             return Err(err(
                 token.pos,
                 "E_VISIBILITY",

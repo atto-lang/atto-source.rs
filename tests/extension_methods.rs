@@ -232,8 +232,10 @@ fn packages_reject_invalid_extension_imports() {
 fn package_fixtures_report_the_intended_codes() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/extension-methods-v1/package");
     let read = |path: String| std::fs::read_to_string(path).unwrap();
-    let support: Vec<(String, String)> = ["shapes", "points", "figures", "dots"].iter()
-        .map(|name| (format!("support/{name}.atto"), read(format!("{dir}/support/{name}.atto")))).collect();
+    let mut support: Vec<(String, String)> = std::fs::read_dir(format!("{dir}/support")).unwrap()
+        .map(|entry| format!("support/{}", entry.unwrap().file_name().to_str().unwrap()))
+        .map(|name| (name.clone(), read(format!("{dir}/{name}")))).collect();
+    support.sort();
     let support: Vec<(&str, &str)> = support.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
     let (mut accepted, mut rejected) = (0, 0);
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -241,24 +243,30 @@ fn package_fixtures_report_the_intended_codes() {
         if !name.ends_with(".atto") { continue; }
         let source = read(format!("{dir}/{name}"));
         // The linker rejects files that nothing imports.
-        let support = match ["points.atto", "dots.atto", "figures.atto"].map(|file| source.contains(file)) {
-            [true, ..] => &support[..2],
-            [_, true, _] => &support[2..],
-            [_, _, true] => &support[2..3],
-            _ => &support[..1],
-        };
+        // The files that the program reaches by its imports.
+        let mut used: Vec<(&str, &str)> = Vec::new();
+        let mut texts = vec![source.as_str()];
+        while let Some(text) = texts.pop() {
+            for &(path, body) in &support {
+                let file = path.trim_start_matches("support/");
+                if text.contains(&format!("/{file}\"")) && !used.iter().any(|(seen, _)| *seen == path) {
+                    used.push((path, body));
+                    texts.push(body);
+                }
+            }
+        }
         match source.lines().next().unwrap().strip_prefix("// expect-error: ") {
             Some(code) => {
-                let d = package(&source, support).expect_err(&name);
+                let d = package(&source, &used).expect_err(&name);
                 assert_eq!(d.code, code, "{name}: {d}");
                 assert!(!d.message.contains("__atto") && !d.message.contains("extension self"), "{name}: {d}");
                 rejected += 1;
             }
             None => {
-                package(&source, support).unwrap_or_else(|d| panic!("{name}: {d}"));
+                package(&source, &used).unwrap_or_else(|d| panic!("{name}: {d}"));
                 accepted += 1;
             }
         }
     }
-    assert_eq!((accepted, rejected), (17, 28));
+    assert_eq!((accepted, rejected), (19, 30));
 }

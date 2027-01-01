@@ -38,7 +38,7 @@ try {
     }
     rmSync(join(root, 'src', name));
   }
-  assert.deepEqual(counts, { accept: 17, reject: 28 });
+  assert.deepEqual(counts, { accept: 19, reject: 30 });
   console.log(`extension packages: ${counts.accept} ran, ${counts.reject} rejected`);
 } finally {
   rmSync(root, { recursive: true, force: true });
