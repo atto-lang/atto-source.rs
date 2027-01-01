@@ -675,7 +675,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
         // escape. Traverse their operand before the ordinary ownership checker
         // validates move/borrow/copy semantics.
         ExprKind::Ownership(_, _, x) | ExprKind::Unary(_, x) |
-        ExprKind::Trap(_, x) | ExprKind::Propagate(x) |
+        ExprKind::Trap(x) | ExprKind::Propagate(x) |
         ExprKind::Ascribe(x, _, _) => rewrite_expr(x, d),
         ExprKind::Binary(_, x, y) => {
             rewrite_expr(x, d)?;
@@ -747,7 +747,7 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
             }
         }
         ExprKind::Unary(_, a) | ExprKind::Ownership(_, _, a)
-        | ExprKind::Trap(_, a) | ExprKind::Propagate(a)
+        | ExprKind::Trap(a) | ExprKind::Propagate(a)
         | ExprKind::Member(a, _) | ExprKind::Ascribe(a, _, _) => return calls_any_named(a, names, d),
         ExprKind::Binary(_, a, b) => {
             return Ok(calls_any_named(a, names, d)? || calls_any_named(b, names, d)?);
@@ -937,7 +937,7 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
         // otherwise a missed free-variable use could escape capture analysis.
         ExprKind::Int(_) | ExprKind::Float(_) |
         ExprKind::Bool(_) | ExprKind::Str(_) => {},
-        ExprKind::Trap(_, a) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
+        ExprKind::Trap(a) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
         ExprKind::Ascribe(a, _, _) =>
             free_names(a, names, depth + 1)?,
         ExprKind::Index(base, index) => {

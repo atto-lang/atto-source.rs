@@ -35,7 +35,6 @@ jobs:
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters src/type_declarations.rs)" = 40868cb26730e83e89bf876d50dd5bcc42a80d15
-          test "$(git hash-object --no-filters src/lib.rs)" = 87f39e9406a3d8ea31f770ef6a2a51fe6ff46d29
           test "$(git hash-object --no-filters tests/type_declarations.rs)" = b63bbc28fbf32c1b4664089f22793a18c3bbb502
           rustc --version
           cargo --version

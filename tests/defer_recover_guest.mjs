@@ -390,7 +390,7 @@ pub fnc main(): int {
     name: 'defer accepts a transitive call whose throw is wrapped in trap',
     src: `fnc fail(): int { throw Error("inner"); }
       fnc safe(): int {
-        val Option<int> caught = trap fail();
+        val Result<int, Error> caught = trap fail();
         stdio.println("trapped");
         return 8;
       }
@@ -616,10 +616,10 @@ pub fnc main(): int {
       throw Error("x");
     }
     pub fnc main(): int {
-      val Option<int> r = trap callee();
+      val Result<int, Error> r = trap callee();
       match r over
-        on Some(v) -> { stdio.println(v); }
-        on None -> { stdio.println("trap won"); }
+        on Ok(v) -> { stdio.println(v); }
+        on Err(problem) -> { stdio.println("trap won"); }
       end
       return 3;
     }`,
@@ -675,10 +675,10 @@ pub fnc main(): int {
     stdout: 'escalated\nlater\n', value: 54n,
   },
   {
-    name: 'legacy trap raise bypass followed by independent ordinary recovery',
+    name: 'raise bypasses trap, followed by independent ordinary recovery',
     src: `fnc escalate(): int raises(Error) { raise Error("raised through trap"); }
     fnc trapped(): int raises(Error) {
-      val Option<int> r = trap escalate();
+      val Result<int, Error> r = trap escalate();
       stdio.println("UNEXPECTED trap returned");
       return 0;
     }

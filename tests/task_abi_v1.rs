@@ -1182,7 +1182,7 @@ fn a_trap_around_an_await_is_refused_instead_of_losing_the_error() {
     let mut wrong = Vec::new();
     for body in [
         "val r = trap! await bad(1); return r.is_err() ? 42 : 0;",
-        "val r = trap await bad(1); return r.is_none() ? 42 : 0;",
+        "val r = trap await bad(1); return r.is_err() ? 42 : 0;",
         "val r = trap! (await bad(1)); return r.is_err() ? 42 : 0;",
         "val r = trap! (1 + await bad(1)); return r.is_err() ? 42 : 0;",
         "val r = trap! plain(await bad(1)); return r.is_err() ? 42 : 0;",

@@ -2628,7 +2628,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
 
         func_types.push(types.idx(Sig(vec![I32, I64, I64], vec![])));
         let reclaim = reclaims_after_receive(p);
-        let mut c = if let Some(_) = state_text { vec![1, 11, I32] } else if reclaim { vec![1, 2, I32] } else { vec![0] };
+        let mut c = if state_text.is_some() { vec![1, 11, I32] } else if reclaim { vec![1, 2, I32] } else { vec![0] };
         if let Some(text) = state_text {
             mark_before_state_text(&mut c, heap_global, text);
         } else if reclaim {
