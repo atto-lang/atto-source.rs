@@ -1,0 +1,54 @@
+// expect-exit: 42
+// expect-stdout: odd
+// expect-stdout: half
+// expect-stdout: 7
+// expect-stdout: 0.5
+// A Result may hold any two scalar types.
+fnc even(int n): Result<bool,string> {
+  if n < 0 then return Err("negative"); fi
+  return Ok(n rem 2 == 0);
+}
+fnc flag(int n): Result<bool,int> {
+  if n > 1 then return Err(n); fi
+  return Ok(n == 1);
+}
+fnc label(int n): Result<string,string> {
+  if n == 0 then return Err("zero"); fi
+  return Ok("half");
+}
+fnc ratio(bool present): Result<float,bool> {
+  if present then return Ok(0.5); fi
+  return Err(false);
+}
+fnc count(bool present): Result<int,float> {
+  if present then return Ok(40); fi
+  return Err(0.5);
+}
+pub fnc main(): int {
+  match even(3) over
+    on Ok(yes) -> { if yes then return 1; fi stdio.println("odd"); }
+    on Err(why) -> { return 2; }
+  end
+  match even(-1) over
+    on Ok(yes) -> { return 3; }
+    on Err(why) -> { if why != "negative" then return 4; fi }
+  end
+  match label(1) over
+    on Ok(text) -> { stdio.println(text); }
+    on Err(why) -> { return 5; }
+  end
+  match flag(7) over
+    on Ok(yes) -> { return 6; }
+    on Err(code) -> { stdio.println(code); }
+  end
+  match count(false) over
+    on Ok(n) -> { return 7; }
+    on Err(part) -> { stdio.println(part); }
+  end
+  match ratio(false) over
+    on Ok(part) -> { return 8; }
+    on Err(reason) -> { if reason then return 9; fi }
+  end
+  if !ratio(true).is_ok() || flag(1).is_err() then return 10; fi
+  return count(true).unwrap_or(0) + 2;
+}

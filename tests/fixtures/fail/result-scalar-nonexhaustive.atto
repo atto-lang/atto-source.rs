@@ -1,0 +1,9 @@
+// expect-error: E_MATCH
+// java: rejects
+fnc value(): Result<bool,string> { return Ok(true); }
+pub fnc main(): int {
+  match value() over
+    on Ok(yes) -> { return 1; }
+  end
+  return 0;
+}

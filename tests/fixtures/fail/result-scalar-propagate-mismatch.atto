@@ -1,4 +1,5 @@
-// expect-error: E_UNSUPPORTED_TYPE
+// expect-error: E_TYPE
 // java: rejects
 fnc value(): Result<bool,string> { return Ok(true); }
+fnc use_value(): Result<bool,int> { return Ok(value()?); }
 pub fnc main(): int { return 0; }

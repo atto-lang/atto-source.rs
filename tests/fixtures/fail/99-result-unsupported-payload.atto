@@ -1,0 +1,5 @@
+// expect-error: E_UNSUPPORTED_TYPE
+// java: target-only
+// A Result of an Array has no layout in this compiler yet.
+fnc value(): Result<Array<int>,string> { return Err("none"); }
+pub fnc main(): int { return 0; }

@@ -45,6 +45,9 @@ pub enum Type {
     ResultIntInt,
     /// Result<T,Error>: Err keeps the identity of the Error that was caught.
     ResultError(ErrorOk),
+    /// The other Result<T,E> with two scalar types, such as Result<bool,string>.
+    /// E is never void, and <int,string> and <int,int> keep their own variants.
+    ResultScalar(ErrorOk, ErrorOk),
     /// First nested ADT profile: Some(Result<int,string>) or None.
     /// Generic ADT instantiations remain deliberately restricted.
     OptionResultIntStr,
@@ -85,6 +88,17 @@ impl ErrorOk {
 }
 
 impl Type {
+    /// The Ok and Err types of a Result that has a guest layout.
+    pub fn result_parts(self) -> Option<(Type, Type)> {
+        Some(match self {
+            Type::ResultIntStr => (Type::Int, Type::Str),
+            Type::ResultIntInt => (Type::Int, Type::Int),
+            Type::ResultError(ok) => (ok.ty(), Type::Error),
+            Type::ResultScalar(ok, err) => (ok.ty(), err.ty()),
+            _ => return None,
+        })
+    }
+
     /// Name of a scalar type. User types are named by the checker, which
     /// knows the declaration tables.
     pub fn name(self) -> &'static str {
@@ -106,6 +120,8 @@ impl Type {
                 ErrorOk::Str => "Result<string,Error>",
                 ErrorOk::Void => "Result<void,Error>",
             },
+            // `declared_name` in the checker writes both types out.
+            Type::ResultScalar(..) => "Result<T,E>",
             Type::OptionResultIntStr => "Option<Result<int,string>>",
             Type::GeneratorInt => "Generator<int>",
             Type::FutureInt => "Future<int>",

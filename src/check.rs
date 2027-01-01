@@ -973,7 +973,7 @@ impl Globals<'_> {
             Type::Enum(i) => self.enums[i as usize].name.clone(),
             Type::ActorRef(i) => format!("ActorRef<{}>", self.actors[i as usize].name),
             Type::Named(i) | Type::NamedRef(i) | Type::Callable(i) => self.type_names[i as usize].0.clone(),
-            t => t.name().to_string(),
+            t => declared_name(t),
         }
     }
 
@@ -3486,6 +3486,14 @@ fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &[EnumDecl
         Type::Enum(i) => enums[i as usize].name.clone(),
         Type::ActorRef(i) => format!("ActorRef<{}>", actors[i as usize]),
         Type::Named(i) | Type::NamedRef(i) | Type::Callable(i) => tn[i as usize].0.clone(),
+        t => declared_name(t),
+    }
+}
+
+/// The name of a type that no declaration table is needed for.
+fn declared_name(t: Type) -> String {
+    match t {
+        Type::ResultScalar(ok, err) => format!("Result<{},{}>", ok.ty().name(), err.ty().name()),
         t => t.name().to_string(),
     }
 }
@@ -5832,7 +5840,7 @@ impl<'a> FnCx<'a> {
                 }
                 let v = self.expr(e)?;
                 if self.cleanup_depth > 0 && matches!(v.ty,
-                    Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) |
+                    Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..) |
                     Type::OptionResultIntStr | Type::Callable(_))
                 {
                     return Err(Diagnostic::new(e.pos, "E_UNWIND_EFFECT",
@@ -5840,7 +5848,7 @@ impl<'a> FnCx<'a> {
                 }
                 // Direct statement disposal is distinct from path-sensitive
                 // obligation tracking for stored/aggregate values.
-                if matches!(v.ty, Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_)) {
+                if matches!(v.ty, Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..)) {
                     return Err(Diagnostic::new(e.pos, "E_RESULT_DISPOSITION",
                         "fallible Result cannot be discarded as an expression statement; handle or propagate it explicitly"));
                 }
@@ -6173,7 +6181,7 @@ impl<'a> FnCx<'a> {
             lowered = a;
             lowered.as_slice()
         } else { arms };
-        if matches!(sty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr) {
+        if matches!(sty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..) | Type::OptionResultIntStr) {
             return self.match_adt(subj, arms, arm_loans, pos);
         }
         if !matches!(sty, Type::Int | Type::Bool | Type::Enum(_) | Type::Float | Type::Str) {
@@ -6514,7 +6522,7 @@ impl<'a> FnCx<'a> {
             Type::Int => scalar(compare(BinOp::Ne, int(0))),
             Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr =>
                 Ok((Pattern::Adt("Some".into(), Some(binding.into())), None)),
-            Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) =>
+            Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..) =>
                 Ok((Pattern::Adt("Ok".into(), Some(binding.into())), None)),
             _ => Err(type_err(pos, "conditional return requires bool, int or an admitted Option/Result carrier")),
         }
@@ -6558,21 +6566,8 @@ impl<'a> FnCx<'a> {
                 Pattern::Wild => (None, None, None),
                 Pattern::Bind(n) => (None, Some(n.as_str()), Some(sty)),
                 Pattern::Adt(name, bind) => {
-                    let (tag, needed) = match (sty, name.as_str()) {
-                        (Type::ResultIntStr, "Ok") => (0, Some(Type::Int)),
-                        (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
-                        (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
-                        (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
-                        (Type::ResultError(ok), "Ok") => (0, Some(ok.ty()).filter(|ty| *ty != Type::Void)),
-                        (Type::ResultError(_), "Err") => (1, Some(Type::Error)),
-                        (Type::OptionInt | Type::OptionStr, "None") => (0, None),
-                        (Type::OptionInt, "Some") => (1, Some(Type::Int)),
-                        (Type::OptionStr, "Some") => (1, Some(Type::Str)),
-                        (Type::OptionResultIntStr, "None") => (0, None),
-                        (Type::OptionResultIntStr, "Some") => (1, Some(Type::ResultIntStr)),
-                        _ => return Err(type_err(arm.pos,
-                            format!("variant '{name}' is not part of {}", self.tn(sty)))),
-                    };
+                    let (tag, needed) = adt_variant(sty, name).ok_or_else(|| type_err(arm.pos,
+                        format!("variant '{name}' is not part of {}", self.tn(sty))))?;
                     // A tagged variant can be tested without extracting its
                     // payload: Ok() / Err() / Some() and their (_) spellings.
                     // Only *binding* a non-existent payload is an arity error.
@@ -6581,7 +6576,7 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(arm.pos, "E_ARITY",
                             format!("pattern '{name}' has no payload to bind")));
                     }
-                    (Some(tag), bind.as_deref(), needed)
+                    (Some(i64::from(tag)), bind.as_deref(), needed)
                 }
                 _ => return Err(type_err(arm.pos,
                     format!("pattern is not a variant of {}", self.tn(sty)))),
@@ -7019,21 +7014,8 @@ impl<'a> FnCx<'a> {
             ExprKind::Var(name) if name == "None" => ("None", None),
             _ => return self.consume(e),
         };
-        let (tag, payload_type) = match (want, variant) {
-            (Type::ResultIntStr, "Ok") => (0, Some(Type::Int)),
-            (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
-            (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
-            (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
-            (Type::ResultError(ok), "Ok") => (0, Some(ok.ty()).filter(|ty| *ty != Type::Void)),
-            (Type::ResultError(_), "Err") => (1, Some(Type::Error)),
-            (Type::OptionInt | Type::OptionStr, "None") => (0, None),
-            (Type::OptionInt, "Some") => (1, Some(Type::Int)),
-            (Type::OptionStr, "Some") => (1, Some(Type::Str)),
-            (Type::OptionResultIntStr, "None") => (0, None),
-            (Type::OptionResultIntStr, "Some") => (1, Some(Type::ResultIntStr)),
-            _ => return Err(type_err(e.pos,
-                format!("variant '{variant}' is not valid for {}", self.tn(want)))),
-        };
+        let (tag, payload_type) = adt_variant(want, variant).ok_or_else(|| type_err(e.pos,
+            format!("variant '{variant}' is not valid for {}", self.tn(want))))?;
         let payload = match (argument, payload_type) {
             (Some(arg), Some(ty)) => {
                 // A nested Some(Ok(...)) or Some(Err(...)) carries the
@@ -7449,7 +7431,7 @@ impl<'a> FnCx<'a> {
                 // not borrowed from a temporary. Do not turn borrow! into
                 // a general expression-copy operator for ADT temporaries.
                 if matches!(value.ty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr
-                    | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr)
+                    | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..) | Type::OptionResultIntStr)
                     && !matches!(&inner.kind, ExprKind::Var(_))
                 {
                     return Err(Diagnostic::new(pos, "E_BORROW",
@@ -7681,7 +7663,7 @@ impl<'a> FnCx<'a> {
             Type::OptionInt => ErrorOk::Int,
             Type::OptionStr => ErrorOk::Str,
             Type::ResultError(ok) => ok,
-            Type::ResultIntStr | Type::ResultIntInt => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+            Type::ResultIntStr | Type::ResultIntInt | Type::ResultScalar(..) => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
                 format!("trap! of {} needs an error type that holds both errors, which this compiler does not have yet", self.tn(source)))),
             _ => ErrorOk::of(source).ok_or_else(|| Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
                 format!("trap! supports int, bool, float, string, void and their Option or Result<T,Error> here, found {}", self.tn(source))))?,
@@ -7724,14 +7706,15 @@ impl<'a> FnCx<'a> {
         let (success, ty, message) = match recv.ty {
             Type::OptionInt => (1, Type::Int, "called Option::unwrap() on a None value"),
             Type::OptionStr => (1, Type::Str, "called Option::unwrap() on a None value"),
-            Type::ResultIntStr | Type::ResultIntInt => (0, Type::Int, "called Result::unwrap() on an Err value"),
-            Type::ResultError(ok) => (0, ok.ty(), "called Result::unwrap() on an Err value"),
-            _ => return Ok(None),
+            other => match other.result_parts() {
+                Some((ok, _)) => (0, ok, "called Result::unwrap() on an Err value"),
+                None => return Ok(None),
+            },
         };
         self.arity(if or { "unwrap_or" } else { "unwrap" }, usize::from(or), args.len(), pos)?;
         if ty == Type::Void {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
-                "Result<void,Error> has no value to unwrap; use is_ok(), is_err() or match"));
+                format!("{} has no value to unwrap; use is_ok(), is_err() or match", self.tn(recv.ty))));
         }
         let source = recv.ty;
         let tmp = self.temp(source, pos)?;
@@ -7924,7 +7907,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Propagate(inner) => {
                 let value = self.consume(inner)?;
                 let success_tag = match value.ty {
-                    Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) => 0,
+                    Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..) => 0,
                     Type::OptionInt | Type::OptionStr => 1,
                     _ => return Err(type_err(e.pos,
                         format!("postfix '?' requires Option<int> or Result<int,string>, found {}", self.tn(value.ty)))),
@@ -7935,10 +7918,12 @@ impl<'a> FnCx<'a> {
                 }
                 let payload_ty = match value.ty {
                     Type::OptionStr => Type::Str,
-                    Type::ResultError(ErrorOk::Void) => return Err(Diagnostic::new(e.pos, "E_UNSUPPORTED_TYPE",
-                        "postfix '?' on Result<void,Error> is not supported yet; use match")),
-                    Type::ResultError(ok) => ok.ty(),
-                    _ => Type::Int,
+                    Type::OptionInt => Type::Int,
+                    other => match other.result_parts() {
+                        Some((Type::Void, _)) | None => return Err(Diagnostic::new(e.pos, "E_UNSUPPORTED_TYPE",
+                            format!("postfix '?' on {} is not supported yet; use match", self.tn(other)))),
+                        Some((ok, _)) => ok,
+                    },
                 };
                 let tmp = self.temp(value.ty, e.pos)?;
                 Ok(TE { e: TExpr::AdtPropagate {
@@ -8227,7 +8212,7 @@ impl<'a> FnCx<'a> {
                             ),
                         ));
                     }
-                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr) {
+                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..) | Type::OptionResultIntStr) {
                         return Err(Diagnostic::new(
                             pos,
                             "E_UNSUPPORTED",
@@ -9351,8 +9336,8 @@ impl<'a> FnCx<'a> {
         let predicate = match (recv.ty, name) {
             (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_none") => Some(0),
             (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_some") => Some(1),
-            (Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_), "is_ok") => Some(0),
-            (Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_), "is_err") => Some(1),
+            (Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..), "is_ok") => Some(0),
+            (Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..), "is_err") => Some(1),
             _ => None,
         };
         if let Some(tag) = predicate {
@@ -9367,9 +9352,7 @@ impl<'a> FnCx<'a> {
                 Type::OptionInt => Some((1, Type::Int)),
                 Type::OptionStr => Some((1, Type::Str)),
                 Type::OptionResultIntStr => Some((1, Type::ResultIntStr)),
-                Type::ResultIntStr | Type::ResultIntInt => Some((0, Type::Int)),
-                Type::ResultError(ok) if ok != ErrorOk::Void => Some((0, ok.ty())),
-                _ => None,
+                other => other.result_parts().map(|(ok, _)| (0, ok)).filter(|(_, ok)| *ok != Type::Void),
             };
             if let Some((success_tag, ty)) = carrier {
                 self.arity("Option/Result.expect", 1, args.len(), pos)?;
@@ -10218,9 +10201,32 @@ enum ArrowSource<'e> {
     Checked,
 }
 
+/// The tag and payload type of a variant of an Option or Result type, or None
+/// when the type has no such variant.
+fn adt_variant(ty: Type, name: &str) -> Option<(u32, Option<Type>)> {
+    if let Some((ok, err)) = ty.result_parts() {
+        return match name {
+            "Ok" => Some((0, Some(ok).filter(|ok| *ok != Type::Void))),
+            "Err" => Some((1, Some(err))),
+            _ => None,
+        };
+    }
+    let some = match ty {
+        Type::OptionInt => Type::Int,
+        Type::OptionStr => Type::Str,
+        Type::OptionResultIntStr => Type::ResultIntStr,
+        _ => return None,
+    };
+    match name {
+        "None" => Some((0, None)),
+        "Some" => Some((1, Some(some))),
+        _ => None,
+    }
+}
+
 fn is_copy_scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)
-        | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr)
+        | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::ResultScalar(..) | Type::OptionResultIntStr)
 }
 
 // ---------------------------------------------------------------------------

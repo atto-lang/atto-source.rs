@@ -1230,6 +1230,10 @@ impl Parser {
                     Type::ResultIntInt
                 } else if let Some(ok) = ErrorOk::of(good).filter(|_| self.is_error_type(bad)) {
                     Type::ResultError(ok)
+                } else if let (Some(ok), Some(err)) =
+                    (ErrorOk::of(good), ErrorOk::of(bad).filter(|err| *err != ErrorOk::Void))
+                {
+                    Type::ResultScalar(ok, err)
                 } else {
                     // Intern full generic arguments in the PRODUCTION AST.
                     // Checking and ABI admission remain separate phases.
