@@ -1067,8 +1067,9 @@ impl Parser {
                 }
                 // Operator words may name a callable (`option.or`), never a
                 // variable or parameter: `a xor b` must not depend on scope.
-                if matches!(s.as_str(), "and" | "or" | "xor")
-                    && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w)) {
+                // Nor may a function be called `not`: `not (x)` negates.
+                if matches!(s.as_str(), "and" | "or" | "xor") && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w))
+                    || s == "not" && ["variable", "parameter", "binding", "local", "function"].iter().any(|w| what.contains(w)) {
                     return Err(Diagnostic::new(pos, "E_RESERVED",
                         format!("'{s}' is a Boolean operator and cannot be used as {what}")));
                 }
@@ -9361,6 +9362,7 @@ impl Parser {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Plus,
             Tok::Bang | Tok::UnicodeNot => UnOp::Not,
+            Tok::Ident(word) if word == "not" => UnOp::Not,
             Tok::Tilde => UnOp::BitNot,
             Tok::Amp | Tok::Star => return Err(Diagnostic::new(
                 pos,
