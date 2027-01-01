@@ -2,7 +2,7 @@
 # Pass the trusted compiled Java runtime classpath (including dependencies).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-: "${ORES_CLASSPATH:?set the absolute Java runtime classpath from atto-source.java PR 3980}"
+: "${ORES_CLASSPATH:?set the absolute Java runtime classpath from atto-source.java PR 3985}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cargo build --locked --bin oresc

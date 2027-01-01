@@ -85,6 +85,14 @@ public final class NativeReceiveProbe {
                         retired::incrementAndGet);
                 check(future != null);
                 futures.add(future);
+                if (i == count - 1) {
+                    var image = gate.tryCapture(scheduler, 1, () -> {
+                        check(gate.activeReceives() == 0);
+                        check(gate.tryEnter(1) == null);
+                        return retired.get();
+                    });
+                    check(image.get(30, TimeUnit.SECONDS) == count);
+                }
                 if (serial == 1) {
                     check(future.get(10, TimeUnit.SECONDS) == i + 7L);
                     drain(gate);

@@ -76,8 +76,8 @@ The driver does not claim a durable checkpoint or a second independent frontend.
 
 ## Optional OresScheduler probe
 
-Build the matching Java runtime from atto-lang/atto-source.java PR #3980
-(revision 532e8a503ba3778078c792eaf290e0c963ea1b7e). Set ORES_CLASSPATH to
+Build the matching Java runtime from atto-lang/atto-source.java PR #3985
+(revision 4c810d779bdcce32ee1ae7376bddeefaa2764e41). Set ORES_CLASSPATH to
 its absolute runtime classpath with dependencies. Run
 `bash tests/actor_receive/scheduler.sh` with the project's JDK (22 or newer).
 For isolated Java 21 scheduler tests append `--enable-preview -source 21`.
@@ -86,6 +86,10 @@ library, passes owned integers across the foreign function boundary, and
 uses OresScheduler.sleepNanos for real timers. The single scheduling worker
 runs 1,000 receives per mode. The serial driver waits for retirement before
 submitting the next message. Peak live admission includes queued frames.
+After the final submission the supervisor captures the retirement count
+through the DATA gate. The probe checks that admission is paused during
+capture and that all 1,000 physical retirements have finished. This count
+is host metadata. The V2 guest has no persistent state.
 This checks the scheduler bridge independently of full ActorCell dispatch.
 The cross-repository test requires an existing classpath and is separate
 from the Rust repository's standalone CI.
