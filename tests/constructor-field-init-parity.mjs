@@ -32,6 +32,14 @@ const cases = [
   ['branch-repeat', program(two, '    if x eq 19 then self.a = x; fi\n    self.a = x;\n    self.b = y;', 'p.a + p.b'), /E_INIT_ONCE/],
   ['branch-read', program(two, '    if x eq 19 then self.a = x; fi\n    self.b = self.a;', 'p.a + p.b'), /E_INIT_READ/],
   ['loop-fixed', program(one, '    while x eq 19 do self.a = x; done', 'p.a'), /E_INIT_FLOW/],
+  // A 'let' field needs a value before any read and may change afterwards.
+  // A 'val' field, or one with no binding word, is assigned exactly once.
+  ['let-rewrite', program('  pub let int a;', '    self.a = x;\n    self.a = self.a + y;', 'p.a'), null],
+  ['let-loop', program('  pub let int a;', '    self.a = 4;\n    for (let i = 0; i < 2; i++) { self.a = self.a + x; }', 'p.a'), null],
+  ['let-loop-only', program('  pub let int a;', '    for (let i = 0; i < 2; i++) { self.a = x; }', 'p.a'), /E_INIT:/],
+  ['val-and-bare', program('  pub val int a;\n  pub int b;', '    self.b = y;\n    self.a = x;', 'p.a + p.b'), null],
+  ['val-duplicate', program('  pub val int a;', '    self.a = x;\n    self.a = y;', 'p.a'), /E_INIT_ONCE/],
+  ['bare-duplicate', program('  pub int a;', '    self.a = x;\n    self.a = y;', 'p.a'), /E_INIT_ONCE/],
   // This is currently an unsupported runtime operation in the browser frontend;
   // its rejection is not evidence of full typed constructor effect checking.
   ['effect', program(one, '    self.a = x;\n    rt cooperate();', 'p.a'), /E_UNSUPPORTED/],

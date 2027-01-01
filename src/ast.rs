@@ -256,6 +256,12 @@ impl FieldBinding {
     pub fn rebindable(self) -> bool {
         matches!(self, Self::Let | Self::ActorState)
     }
+
+    /// Whether a class field with this binding may omit its initializer and
+    /// be assigned in the constructor instead.
+    pub fn may_defer(self) -> bool {
+        matches!(self, Self::Final | Self::Val | Self::Let)
+    }
 }
 
 #[derive(Clone, Debug)]

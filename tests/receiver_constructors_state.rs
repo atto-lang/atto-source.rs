@@ -443,13 +443,13 @@ fn deferred_final_multi_field_partial_or_duplicate_branches_fail_closed() {
 
 #[test]
 fn nonfinal_missing_initializer_never_gets_an_implicit_zero_value() {
-    // The parser rejects these now; the type checker additionally rejects
-    // unexpected missing initializers from future source transformations.
-    for declaration in [
-        "pub let int count;",
-        "pub val int count;",
-        "pub const int count;",
-        "pub int count;",
+    // Without a constructor nothing can assign the field. 'const' never
+    // leaves its value to a constructor.
+    for (declaration, code) in [
+        ("pub let int count;", "E_INIT"),
+        ("pub val int count;", "E_INIT"),
+        ("pub const int count;", "E_UNSUPPORTED"),
+        ("pub int count;", "E_INIT"),
     ] {
         let program = format!(r#"
             define class Counter as
@@ -457,7 +457,8 @@ fn nonfinal_missing_initializer_never_gets_an_implicit_zero_value() {
             end
             pub fnc main(): int {{ val c = new Counter(); return c.count; }}
         "#);
-        compile(&program).expect_err("non-final declaration without initializer must fail");
+        let error = compile(&program).expect_err("non-final declaration without initializer must fail");
+        assert_eq!(error.code, code, "{declaration}: {error}");
     }
 }
 
@@ -513,4 +514,71 @@ fn protected_state_ast_cannot_inherit_deferred_final_authority() {
         .expect_err("protected state cannot use ordinary class initialization authority");
     assert_eq!(diagnostic.code, "E_INIT", "{diagnostic}");
     assert!(diagnostic.to_string().contains("protected state field"));
+}
+
+fn class_p(fields: &str, body: &str) -> String {
+    format!(r#"
+        define class P as
+            {fields}
+            constructor(int x, int y) {{ {body} }}
+        end
+        pub fnc main(): int {{ val p = new P(19, 23); return p.a; }}
+    "#)
+}
+
+fn rejected(fields: &str, body: &str) -> &'static str {
+    let error = compile(&class_p(fields, body)).expect_err("must not publish an incomplete object");
+    error.code
+}
+
+#[test]
+fn a_let_field_needs_a_value_before_any_read_and_may_change_again() {
+    const LET: &str = "pub let int a;";
+    for body in [
+        "self.a = x;",
+        "self.a = x; self.a = y;",
+        "self.a = x; self.a = self.a + y;",
+        "if x eq 19 then self.a = x; fi self.a = y;",
+        "if x eq 19 then self.a = x; else self.a = y; fi",
+        "self.a = 0; for (let i = 0; i < 3; i++) { self.a = self.a + x; }",
+        // A write in a loop counts for reads after it in the same pass.
+        "for (let i = 0; i < 3; i++) { self.a = i; let int z = self.a; } self.a = y;",
+    ] {
+        compile(&class_p(LET, body)).unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+    for (body, code) in [
+        ("", "E_INIT"),
+        ("if x eq 19 then self.a = x; fi", "E_INIT"),
+        ("if x eq 19 then return; fi self.a = y;", "E_INIT"),
+        ("while x eq 19 do return; done self.a = y;", "E_INIT"),
+        ("self.a = self.a + x;", "E_INIT_READ"),
+        // The loop may run zero times.
+        ("for (let i = 0; i < 3; i++) { self.a = i; }", "E_INIT"),
+        ("for (let i = 0; i < 3; i++) { self.a = i; } self.a = self.a;", "E_INIT_READ"),
+        // 'continue' reaches the update step without the write.
+        ("for (let i = 0; i < 3; i = i + 1 + self.a) { if i eq 0 then continue; fi self.a = 0; } self.a = y;",
+            "E_INIT_READ"),
+    ] {
+        assert_eq!(rejected(LET, body), code, "{body}");
+    }
+}
+
+#[test]
+fn a_val_field_or_one_without_a_binding_word_is_assigned_exactly_once() {
+    for field in ["pub val int a;", "pub int a;"] {
+        for body in ["self.a = x;", "if x eq 19 then self.a = x; else self.a = y; fi"] {
+            compile(&class_p(field, body)).unwrap_or_else(|e| panic!("{field} {body}: {e}"));
+        }
+        for (body, code) in [
+            ("", "E_INIT"),
+            ("if x eq 19 then self.a = x; fi", "E_INIT"),
+            ("self.a = self.a;", "E_INIT_READ"),
+            ("self.a = x; self.a = y;", "E_INIT_ONCE"),
+            ("if x eq 19 then self.a = x; fi self.a = y;", "E_INIT_ONCE"),
+            ("while x eq 19 do self.a = x; done", "E_INIT_FLOW"),
+        ] {
+            assert_eq!(rejected(field, body), code, "{field} {body}");
+        }
+    }
+    assert_eq!(rejected("pub const int a;", "self.a = x;"), "E_UNSUPPORTED");
 }
