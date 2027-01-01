@@ -1,0 +1,20 @@
+(set-logic QF_BV)
+(declare-const witness (_ BitVec 4))
+(declare-const witness_mut (_ BitVec 4))
+(declare-const claimed (_ BitVec 4))
+(declare-const claimed_mut (_ BitVec 4))
+(declare-const recorded (_ BitVec 4))
+(declare-const recorded_mut (_ BitVec 4))
+(define-fun wf () Bool
+ (and (= (bvand witness witness_mut) witness_mut)
+      (= (bvand claimed claimed_mut) claimed_mut)
+      (= (bvand recorded recorded_mut) recorded_mut)))
+(define-fun strict () Bool
+ (and wf (= witness claimed) (= witness_mut claimed_mut)
+      (= claimed recorded) (= claimed_mut recorded_mut)))
+(push) (assert strict) (assert (distinct (bvand witness (bvnot recorded)) #x0)) (check-sat) (pop)
+(push) (assert strict) (assert (distinct (bvand recorded (bvnot witness)) #x0)) (check-sat) (pop)
+(push) (assert strict) (assert (distinct witness_mut recorded_mut)) (check-sat) (pop)
+; Coordinated mutations of both recorder lists must fail without the independent witness.
+(push) (assert wf) (assert (= claimed recorded)) (assert (= claimed_mut recorded_mut)) (assert (distinct witness_mut recorded_mut)) (check-sat) (pop)
+(push) (assert wf) (assert (= claimed recorded)) (assert (= claimed_mut recorded_mut)) (assert (distinct (bvand witness (bvnot recorded)) #x0)) (check-sat) (pop)
