@@ -69,4 +69,7 @@ fn members_and_text_keep_their_spelling() {
     let word = |t: &Tok| match t { Tok::Ident(s) | Tok::Str(s) => Some(s.clone()), _ => None };
     let words: Vec<_> = lex("x.int64 int64 \"int64\" boolean").unwrap().iter().filter_map(|t| word(&t.tok)).collect();
     assert_eq!(words, ["x", "int64", "int", "int64", "bool"]);
+    // The dot of `end.` does not make the next word a member.
+    let words: Vec<_> = lex("end. int64").unwrap().iter().filter_map(|t| word(&t.tok)).collect();
+    assert_eq!(words, ["end", "int"]);
 }
