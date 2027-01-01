@@ -1273,9 +1273,15 @@ impl Emit<'_> {
                 self.expr(array);
                 field_op(&mut self.code, v.ty, *offset, false);
             }
-            TExpr::LayoutCell { obj, index, map, store } => {
-                // Address = obj + 8 * cell; the accessor checked the index, so
-                // every step fits in 32 bits. `add` becomes the static offset.
+            TExpr::LayoutCell { obj, index, rows, map, store } => {
+                self.get(*index);
+                self.i64c(i64::from(*rows));
+                self.op(0x5A); // i64.ge_u, so a negative index fails too
+                self.open(0x04, 0x40, Frame::Other);
+                panic(&mut self.code, PANIC_INDEX);
+                self.close();
+                // Address = obj + 8 * cell. After the check, every step fits
+                // in 32 bits. `add` becomes the static offset.
                 self.expr(obj);
                 self.get(*index);
                 self.op(0xA7); // i32.wrap_i64
