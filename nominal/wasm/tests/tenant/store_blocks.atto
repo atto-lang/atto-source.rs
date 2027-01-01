@@ -1,0 +1,47 @@
+// Another version of store.atto with other state. Its upgrade fails for a count of 13, its downgrade for a total of 77.
+define class Seen as
+  pub val String text;
+  pub val int number;
+end
+define enum Step { Add { by: int }, Label { text: String }, Raise { by: int, why: String } }
+define enum Level { Low, High { by: int, why: String } }
+define actor Log as
+  receive(ActorMail<Seen> mail): void { }
+end
+define actor Store as
+  let int total = 0;
+  let String door = "?";
+  let Level level = Level.Low;
+  let String label = "";
+  let String note = "new";
+  let int seen = 40;
+  val ActorRef<Log> log;
+  upgrade from (int count, bool open, String title, ActorRef<Log> log, Level level) as |old, s| -> {
+    s.label = old.title + "+";
+    s.total = old.count * 10 + Integer.div_trunc(0, old.count - 13);
+    s.door = old.open ? "open" : "shut";
+  }
+  downgrade to (ActorRef<Log> log, String title, int count, bool open, Level level) as |cur, s| -> {
+    s.title = cur.label;
+    s.count = Integer.div_trunc(cur.total, 10) + Integer.div_trunc(0, cur.total - 77);
+    s.open = cur.door eq "open";
+    drop! cur.note;
+    drop! cur.seen;
+  }
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  receive(ActorMail<Step> mail): void using state.read, state.write {
+    do match mail.value over
+      on Add { by } -> { self.handle_state(critical-write |s| -> { set s.total <- s.total + by; set s.seen <- s.seen + 1; }); }
+      on Label { text } -> { self.handle_state(critical-write |s| -> { set s.label <- text; }); }
+      on Raise { by, why } -> { self.handle_state(critical-write |s| -> { set s.level <- Level.High { by: by, why: why }; }); }
+    end
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val text = self.handle_state(critical-read |s| -> s.label + " " + s.door + " " + s.note + to_string(s.seen)
+      + (match s.level over on Level.Low -> " low", on Level.High { by, why } -> " " + why + to_string(by) end));
+    val number = self.handle_state(critical-read |s| -> s.total);
+    log.send(new Seen("2 " + text, number));
+  }
+end
+pub fnc main(): int { return 0; }

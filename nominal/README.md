@@ -47,6 +47,9 @@ union, a string, an array, a number or a reference to another actor.
   same messages. `on_start` does not run again then. The VM of atto-source.llvm does this.
 - The custom section `atto.tenant.actors.v1` lists the actors, and the type and shape of every message.
   `src/tenant.rs` describes the functions the host calls.
+- `upgrade from` and `downgrade to` blocks of a general actor become `atto_migrate_n`, which rewrites the saved state for
+  another version. Fields that both versions have, and new ones with a literal, need no block. An actor with an array in
+  its state cannot change its fields yet, and neither can one that answers requests.
 
 Refused by name: `await`, `tear_down`, printing, clocks, channels, and streaming or HTTP actors. The sequence
 number that `send` returns is always 0.

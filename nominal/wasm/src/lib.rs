@@ -299,6 +299,8 @@ struct Lower<'a, 'b> {
     calls: BTreeSet<usize>,
     /// The kind of actor this function belongs to.
     kind: Option<usize>,
+    /// It builds the state of another version, apart from the one it reads.
+    migrates: bool,
 }
 
 /// Hooks of general actors are tasks. They are numbered after the functions.
@@ -313,9 +315,11 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
         return unsupported("a suspending function");
     }
     let kind = (function.actor).and_then(|actor| program.actor_interfaces.iter().position(|kind| kind.actor == actor));
+    let migrates = output.tenant.as_ref().is_some_and(|guest| guest.migrates(index));
     let mut lower = Lower {
         output,
         kind,
+        migrates,
         body: String::new(),
         scratch: 0,
         loops: 0,
