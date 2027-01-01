@@ -1,5 +1,6 @@
 // Enums whose variants have fields (atto-spec decisions/2026-12-31-plain-data-enums-in-actors.md,
 // 2027-01-01-enums-own-their-fields.md). Every field is a value here, so the enum is one too.
+// Type arguments: 2027-01-01-generic-enum-variants.md.
 // ATTOC=target/debug/attoc node tests/enum_fields_guest.mjs
 import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync} from 'node:fs';
@@ -19,6 +20,11 @@ fnc area(Shape s): int {
 `;
 const INNER = `define enum Color as Red Green end
 define enum Paint { Clear, Flat { color: Color }, Mixed { level: Level, color: Color } }
+`;
+const POLL = `define enum Poll<T> { Pending, Ready { value: T } }
+define enum Either<L, R> { Left { value: L }, Right { value: R } }
+define enum Reply<T, E = String> { Good { value: T }, Bad { error: E } }
+fnc got(Poll<int> p): int { return match p over on Ready { value } -> value, on Pending -> -1 end; }
 `;
 const main = body => `pub fnc main(): int { ${body} }`;
 
@@ -60,9 +66,47 @@ const RUNS = [
   [`define enum Color { Red, Green }\n` + main('val c = Color.Red; if c eq Color.Red { return 4; } return 5;'), 4],
   // Braced match, where an arm may have no arrow.
   [LEVEL + main('val x = Level.High { by: 6, note: "" }; let int r = 0; match x over { on Low { set r <- 1; } on High { by } -> { set r <- by; } } return r;'), 6],
+  // Type arguments after the enum, in a clause, from the expected type and from the fields.
+  [POLL + main('return got(Poll<int>.Ready { value: 1 }) + got(Poll<T=int>.Ready { value: 20 }) + got(Poll<int>.Pending) * 100;'), -79],
+  [POLL + main('val a = Poll.Pending with <T=int>; val b = Poll.Ready { value: 5 } with <int>; return got(a) + got(b);'), 4],
+  [POLL + main('let Poll<int> a = Poll.Pending; val b = Poll.Ready { value: 7 }; set a <- b; return got(a) + got(Poll.Pending);'), 6],
+  [POLL + 'fnc make(int n): Poll<int> { if n > 3 { return Poll.Ready { value: n }; } return Poll.Pending; }\n' + main('return got(make(2)) * 10 + got(make(9));'), -1],
+  [POLL + main('let Poll<int> a = 3 > 2 ? Poll.Ready { value: 4 } : Poll.Pending; return got(a);'), 4],
+  [POLL + main('val a = Poll.Ready { value: 3 }; let int r = 0; if a eq Poll.Ready { value: 3 } { set r <- 1; } if a neq Poll.Pending { set r <- r + 10; } return r;'), 11],
+  // One argument written, the other from the field; defaults.
+  [POLL + main('val f = Either.Left { value: 7 } with <R=String>; return match f over on Left { value } -> value, on Right { value } -> value eq "x" ? 1 : 0 end;'), 7],
+  [POLL + main('let Either<int, String> f = Either.Right { value: "x" }; return match f over on Left { value } -> value, on Right { value } -> value eq "x" ? 1 : 0 end;'), 1],
+  [POLL + 'fnc ok(Reply<int> r): int { return match r over on Good { value } -> value, on Bad { error } -> error eq "no" ? 50 : 0 end; }\n' + main('return ok(Reply.Good { value: 2 }) + ok(Reply.Bad { error: "no" });'), 52],
+  // Copies with different arguments in one program, also nested, and with enums as arguments.
+  [POLL + LEVEL + main('val a = Poll.Ready { value: "s" }; val b = Poll.Ready { value: Poll.Ready { value: 9 } }; val c = Poll.Ready { value: Level.High { by: 4, note: "" } }; val d = Poll.Ready { value: 2.5 }; let int r = 0; do match a over on Ready { value } -> { if value eq "s" { set r <- 1; } } on Pending -> { } end do match b over on Ready { value } -> { set r <- r + got(value) * 10; } on Pending -> { } end do match c over on Ready { value } -> { do match value over on High { by } -> { set r <- r + by * 100; } on Low -> { } end } on Pending -> { } end do match d over on Ready { value } -> { if value > 2.0 { set r <- r + 1000; } } on Pending -> { } end return r;'), 1491],
+  [POLL + 'define enum Pair2<A> { Both { left: Poll<A>, right: A } }\n' + main('val p = Pair2.Both { left: Poll.Ready { value: 5 }, right: 6 }; val q = Pair2.Both { left: Poll.Pending, right: 1 } with <A=int>; return match p over on Both { left, right } -> got(left) * 10 + right end;'), 56],
+  // A pattern may repeat the type arguments. A variant may have no field of type T.
+  [POLL + main('let Poll<int> a = Poll.Pending; return match a over on Poll<int>.Ready { value } -> value, on Poll.Pending -> 3 end;'), 3],
+  ['define enum Tag<T> { A, B }\n' + main('val t = Tag<String>.B; return match t over on A -> 1, on B -> 2 end;'), 2],
+  // The first value of a class field.
+  [POLL + LEVEL + 'define class C as pub let Level level = Level.High { by: 3, note: "a" }; pub let Poll<int> poll = Poll.Pending; pub let int n = 5; end\n'
+    + main('let c = new C(); val l = c.level; set c.poll <- Poll.Ready { value: 40 }; return c.n + got(c.poll) + (c.n - 5) * got(c.poll) + match_by(l);') + '\nfnc match_by(Level l): int { return match l over on High { by } -> by * 100, on Low -> 0 end; }', 345],
 ];
 
 const REFUSED = [
+  [POLL + main('val d = Poll.Pending; return 0;'), 'nothing says what T of Poll is'],
+  [POLL + main('val d = Either.Left { value: 1 }; return 0;'), 'nothing says what R of Either is'],
+  [POLL + main('let Poll<int> p = Poll.Ready { value: "a" }; return 0;'), "field 'value' of Poll.Ready must be int, found string"],
+  [POLL + main('let Poll<int> p = Poll<bool>.Pending; return 0;'), 'Poll<bool>'],
+  [POLL + main('return got(Poll<bool>.Pending);'), 'Poll<bool>'],
+  [POLL + main('val p = Poll<int, int>.Pending; return 0;'), '1 type parameter(s), found 2'],
+  [POLL + main('val p = Poll<int>.Pending with <T=int>; return 0;'), 'written twice'],
+  [POLL + 'fnc identity(int x): int { return x; }\n' + main('val p = identity(42) with <T=int>; return 0;'), 'can only follow a variant'],
+  [POLL + LEVEL + main('val p = Level.Low with <T=int>; return 0;'), "Level has no type parameter 'T'"],
+  [POLL + main('let Either<int, int> e = Either.Left { value: 7 } with <R=bool>; return 0;'), 'Either<int, bool>'],
+  [POLL + main('val p = Poll<U=int>.Pending; return 0;'), "no type parameter 'U'"],
+  [POLL + 'fnc f(Poll p): int { return 0; }\n' + main('return 0;'), 'nothing says what T of Poll is'],
+  [POLL + main('let Poll<int> a = Poll.Pending; return match a over on Poll<bool>.Pending -> 1, on _ -> 2 end;'), 'Poll<bool>'],
+  [POLL + main('val a = Poll.Ready { value: 1 }; val b = Poll.Ready { value: true }; return a eq b ? 1 : 0;'), 'same type'],
+  ['define enum Two<T, T> { A }\n' + main('return 0;'), 'declared twice'],
+  ['define enum Two<T> { A { x: U } }\n' + main('return 0;'), "unknown type 'U'"],
+  ['define enum Deep<T> { Leaf, Node { next: Deep<Deep<T>> } }\n' + main('return 0;'), 'Deep'],
+  [POLL + 'define class Crate as pub let int v = 0; end\n' + main('val p = Poll<Crate>.Pending; return 0;'), 'has type Crate'],
   [LEVEL + main('val x = Level.High { by: 4 }; return 0;'), 'needs its fields: note'],
   [LEVEL + main('val x = Level.High; return 0;'), 'needs its fields: by, note'],
   [LEVEL + main('val x = Level.High { by: 4, note: "", by: 5 }; return 0;'), "'by' is given twice"],
@@ -124,6 +168,16 @@ try {
     assert.ok((result.stderr + result.stdout).includes(expected), `expected "${expected}", got: ${result.stderr}${result.stdout}`);
     assert.ok(!existsSync(to), 'a refused program left a module');
   }));
+  // The index names the concrete type, and building a variant is not a call.
+  check('index', 'next', () => {
+    const from = join(dir, 'index.atto'), to = join(dir, 'index.json');
+    writeFileSync(from, POLL + main('val p = Poll.Ready { value: got(Poll.Pending) }; return got(p);') + '\n');
+    const result = spawnSync(compiler, ['--check', from, '--index', to, '--index-unit', 'u'], {encoding: 'utf8', timeout: 30000});
+    assert.equal(result.status, 0, result.stderr);
+    const facts = readFileSync(to, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(facts.find(fact => fact.kind === 'binding' && fact.id === 'main/0#p@0').type, 'Poll<int>');
+    assert.deepEqual(facts.filter(fact => fact.kind === 'call').map(fact => fact.callee), ['got/1', 'got/1']);
+  });
 } finally {
   rmSync(dir, {recursive: true, force: true});
 }

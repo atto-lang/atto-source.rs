@@ -717,7 +717,7 @@ impl Lower {
                 self.generated.push(function(dispatcher(index), params, want.result, body, pure, pos));
             }
             let variants = members.keys().map(|variant| (variant.clone(), pos)).collect();
-            program.enums.push(EnumDecl { name, pos, fields: vec![Vec::new(); members.len()], variants });
+            program.enums.push(EnumDecl { name, pos, params: Vec::new(), fields: vec![Vec::new(); members.len()], variants });
         }
         program.type_names = self.type_names;
         if program.funcs.len().saturating_add(self.generated.len()) > crate::parser::MAX_FUNCS {

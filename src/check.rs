@@ -37,6 +37,7 @@ pub mod error_exit_plan_v1;
 pub mod scalar_frame_events;
 pub mod lambda_types;
 mod data_enums;
+use data_enums::EnumTable;
 mod direct_lambda;
 mod function_values;
 pub(crate) use direct_lambda::lower_forwarded_scalar_callback;
@@ -724,8 +725,8 @@ struct Globals<'a> {
     names: BTreeMap<String, Vec<usize>>,
     classes: Vec<ClassInfo>,
     enums: &'a [EnumDecl],
-    /// The resolved fields of every variant of `enums`.
-    variant_fields: Vec<Vec<Vec<(String, Type)>>>,
+    /// The enums that need a record, with their type arguments.
+    data: &'a EnumTable<'a>,
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     extension_imports: &'a [crate::extension_methods::Activation],
@@ -924,6 +925,9 @@ struct FnCx<'a> {
     unwind: Option<(Option<u32>, u32, u32, u32, u32)>,
     /// > 0 while checking an isolated defer/recover body.
     cleanup_depth: u32,
+    /// The type that the next variant or ternary must have, when it is an enum
+    /// with a record. `consume_as` sets it for one expression.
+    expected_data: Option<Type>,
     /// Only a checked literal Boolean may prove a ternary arm unreachable.
     dead_division_arm: bool,
     declared_pure: bool,
@@ -978,7 +982,9 @@ impl Globals<'_> {
     fn tn(&self, t: Type) -> String {
         match t {
             Type::Class(i) => self.classes[i as usize].name.clone(),
-            Type::Enum(i) | Type::Data(i) => self.enums[i as usize].name.clone(),
+            Type::Enum(i) => self.enums[i as usize].name.clone(),
+            Type::Data(i) => self.data.get(i).name.clone(),
+            Type::EnumOf(i) => self.data.uses[i as usize].name.clone(),
             Type::ActorRef(i) => format!("ActorRef<{}>", self.actors[i as usize].name),
             Type::Named(i) | Type::NamedRef(i) | Type::Callable(i) => self.type_names[i as usize].0.clone(),
             t => t.name().to_string(),
@@ -997,27 +1003,45 @@ impl Globals<'_> {
 }
 
 /// Resolve parser type names against the declaration tables.
-fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[EnumDecl], actors: &[String]) -> R<Type> {
+fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &EnumTable, actors: &[String]) -> R<Type> {
+    resolve_with(t, &[], &TypeScope { type_names, classes, enums, actors })
+}
+
+/// The declarations that a written type can name.
+#[derive(Clone, Copy)]
+struct TypeScope<'a> {
+    type_names: &'a [(String, Pos)],
+    classes: &'a [String],
+    enums: &'a EnumTable<'a>,
+    actors: &'a [String],
+}
+
+/// `params` are the type parameters that the type is written under.
+fn resolve_with(t: Type, params: &[(&str, Type)], scope: &TypeScope) -> R<Type> {
+    let TypeScope { type_names, classes, enums, actors } = *scope;
     Ok(match t {
         // Internal Error identities are not yet an admitted source value type.
         Type::Error => return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED_TYPE",
             "first-class Error values require validated ownership and escape analysis")),
         Type::ResultError(_) if classes.iter().chain(actors).any(|name| name == "Error")
-            || enums.iter().any(|e| e.name == "Error") =>
+            || enums.decls.iter().any(|e| e.name == "Error") =>
             return Err(Diagnostic::new(Pos::default(), "E_RESERVED",
                 "Result<T,Error> uses the built-in Error, which this program redeclares")),
         Type::Named(i) => {
             let (n, pos) = &type_names[i as usize];
-            if let Some(c) = classes.iter().position(|c| c == n) {
+            if let Some((_, ty)) = params.iter().find(|(name, _)| name == n) {
+                *ty
+            } else if let Some(c) = classes.iter().position(|c| c == n) {
                 Type::Class(c as u32)
-            } else if let Some(e) = enums.iter().position(|e| e.name == *n) {
-                if enums[e].has_fields() { Type::Data(e as u32) } else { Type::Enum(e as u32) }
+            } else if let Some(e) = enums.decls.iter().position(|e| e.name == *n) {
+                if enums.decls[e].is_data() { enums.named(e as u32, &[], params, *pos, scope)? } else { Type::Enum(e as u32) }
             } else if actors.iter().any(|a| a == n) {
                 return Err(type_err(*pos, format!("'{n}' is an actor; its references have type ActorRef<{n}>")));
             } else {
                 return Err(Diagnostic::new(*pos, "E_UNKNOWN_TYPE", format!("unknown type '{n}'")));
             }
         }
+        Type::EnumOf(i) => enums.written(i, params, scope)?,
         Type::Callable(_) => {
             // function_values replaces the type of every local, parameter and
             // result. What is left is a field, a message or a type argument.
@@ -1069,6 +1093,7 @@ fn const_init(e: &Expr) -> bool {
         ExprKind::Binary(_, a, b) => const_init(a) && const_init(b),
         ExprKind::Ternary(c, a, b) => const_init(c) && const_init(a) && const_init(b),
         ExprKind::Member(base, _) => matches!(base.kind, ExprKind::Var(_)),
+        ExprKind::New(name, args) => crate::ast::variant_parts(name).is_some() && args.iter().all(const_init),
         _ => false,
     }
 }
@@ -1490,7 +1515,7 @@ pub(crate) fn resolve_machine_event_class(p: &Program, event: &str, pos: Pos) ->
     let classes: Vec<String> = p.classes.iter().map(|c| c.name.clone()).collect();
     let actors: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
     let names = [(event.to_owned(), pos)];
-    match resolve(Type::Named(0), &names, &classes, &p.enums, &actors)? {
+    match resolve(Type::Named(0), &names, &classes, &EnumTable::new(&p.enums, &p.enum_types), &actors)? {
         Type::Class(id) => {
             let class = &p.classes[id as usize];
             if !class.machine_event_eligible() {
@@ -1985,8 +2010,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     validate_nominal_declarations(p)?;
     let class_names: Vec<String> = p.classes.iter().map(|c| c.name.clone()).collect();
     let actor_names: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
-    let res = |t: Type| resolve(t, tn, &class_names, &p.enums, &actor_names);
-    let variant_fields = data_enums::resolve_fields(&p.enums, &res, &|t| tn_plain(t, tn, &class_names, &p.enums, &actor_names))?;
+    let enums = EnumTable::new(&p.enums, &p.enum_types);
+    let res = |t: Type| resolve(t, tn, &class_names, &enums, &actor_names);
+    enums.check_declarations(&TypeScope { type_names: tn, classes: &class_names, enums: &enums, actors: &actor_names })?;
 
     crate::extension_methods::check_declarations(&p.funcs)?;
 
@@ -2155,7 +2181,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     format!(
                         "field '{owner}.{}' has type {}; {} fields may be int, bool, float{} in the browser compiler",
                         f.name,
-                        tn_plain(ty, tn, &class_names, &p.enums, &actor_names),
+                        tn_plain(ty, tn, &class_names, &enums, &actor_names),
                         if actor { "actor" } else { "class" },
                         if actor { " or string" } else { ", string or an enum" }
                     ),
@@ -2315,7 +2341,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                         "E_UNSUPPORTED_TYPE",
                         format!(
                             "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool or a plain single-public-int class",
-                            tn_plain(t, tn, &class_names, &p.enums, &actor_names)
+                            tn_plain(t, tn, &class_names, &enums, &actor_names)
                         ),
                     ));
                 }
@@ -2379,7 +2405,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         names,
         classes,
         enums: &p.enums,
-        variant_fields,
+        data: &enums,
         actors,
         type_names: tn,
         extension_imports: &p.extension_imports,
@@ -2563,8 +2589,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let info = &g.classes[ci];
         let me = Type::Class(ci as u32);
         let mut field_inits = Vec::new();
+        // The locals of P.new: the object, and what the initializers need.
+        let mut new_locals = vec![me];
         for (f, fi) in c.fields.iter().zip(&info.fields) {
-            if let Some(v) = field_init(&g, f, fi.ty, &c.name, false, &mut imports, &mut data)? {
+            let first = (info.ctor_params.len() + new_locals.len()) as u32;
+            if let Some(v) = field_init(&g, f, fi.ty, &c.name, Some((first, &mut new_locals)), &mut imports, &mut data)? {
                 field_inits.push((fi.slot, fi.ty, v));
             }
         }
@@ -2644,7 +2673,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             name: format!("{}.new", c.name),
             params: info.ctor_params.clone(),
             ret: me,
-            locals: vec![me],
+            locals: new_locals,
             body,
         });
         // Generated source-independent whole-concrete-type copy plan. The
@@ -2727,7 +2756,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let owner = Owner::Actor { a: ai as u32 };
         let mut inits = Vec::new();
         for (f, fi) in a.fields.iter().zip(&info.fields) {
-            inits.push((fi.slot, field_init(&g, f, fi.ty, &a.name, true, &mut imports, &mut data)?
+            inits.push((fi.slot, field_init(&g, f, fi.ty, &a.name, None, &mut imports, &mut data)?
                 .ok_or_else(|| Diagnostic::new(f.pos, "E_INIT", "actor fields require initializers"))?));
         }
         if let (Some(r), Some(ridx)) = (&a.receive, info.receive_idx) {
@@ -3492,10 +3521,12 @@ fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
     Ok(())
 }
 
-fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &[EnumDecl], actors: &[String]) -> String {
+fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &EnumTable, actors: &[String]) -> String {
     match t {
+        Type::Data(i) => enums.get(i).name.clone(),
+        Type::EnumOf(i) => enums.uses[i as usize].name.clone(),
         Type::Class(i) => classes[i as usize].clone(),
-        Type::Enum(i) | Type::Data(i) => enums[i as usize].name.clone(),
+        Type::Enum(i) => enums.decls[i as usize].name.clone(),
         Type::ActorRef(i) => format!("ActorRef<{}>", actors[i as usize]),
         Type::Named(i) | Type::NamedRef(i) | Type::Callable(i) => tn[i as usize].0.clone(),
         t => t.name().to_string(),
@@ -3508,7 +3539,7 @@ fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
         // Arrays and pairs are part of the language, not a declaration beside the actor.
         Type::Class(_) if scalar_arrays::is_array(g, t).is_some() || pairs::is_pair(g, t).is_some() => Ok(()),
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
-        Type::Enum(i) | Type::Data(i) => Err(isolation(pos, actor, "sibling enum", &g.enums[i as usize].name)),
+        Type::Enum(_) | Type::Data(_) => Err(isolation(pos, actor, "sibling enum", &g.tn(t))),
         Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
         _ => Ok(()),
     }
@@ -3521,7 +3552,13 @@ fn may_defer(f: &Field) -> bool {
         && f.mode == if f.binding.rebindable() { FieldMode::Constructor } else { FieldMode::Final }
 }
 
-fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, imports: &mut Vec<Import>, data: &mut Vec<u8>) -> R<Option<TE>> {
+/// `locals` belongs to the function of a class that runs the initializers; its
+/// next slot comes first. An actor has none.
+fn field_init(
+    g: &Globals, f: &Field, ty: Type, owner: &str, locals: Option<(u32, &mut Vec<Type>)>,
+    imports: &mut Vec<Import>, data: &mut Vec<u8>,
+) -> R<Option<TE>> {
+    let actor = locals.is_none();
     let Some(init) = f.init.as_ref() else {
         // Defense in depth: a missing value may only represent the checked
         // ordinary-class constructor obligation. Actor/state/const fields
@@ -3551,7 +3588,9 @@ fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, import
         ));
     }
     let mut cx = FnCx::new(g, Owner::FieldInit { actor }, Type::Void, imports, data);
-    let v = cx.value(init)?;
+    if let Some((first, _)) = locals { cx.nparams = first; }
+    let v = cx.consume_expected(init, ty)?;
+    if let Some((_, all)) = locals { all.append(&mut cx.locals); }
     if v.ty != ty {
         return Err(type_err(
             init.pos,
@@ -4625,6 +4664,7 @@ impl<'a> FnCx<'a> {
             data,
             unwind: None,
             cleanup_depth: 0,
+            expected_data: None,
             dead_division_arm: false,
             declared_pure: false,
             value_region: false,
@@ -4858,7 +4898,7 @@ impl<'a> FnCx<'a> {
     fn resolve(&self, t: Type, pos: Pos) -> R<Type> {
         let classes: Vec<String> = self.g.classes.iter().map(|c| c.name.clone()).collect();
         let actors: Vec<String> = self.g.actors.iter().map(|a| a.name.clone()).collect();
-        let t = resolve(t, self.g.type_names, &classes, self.g.enums, &actors)?;
+        let t = resolve(t, self.g.type_names, &classes, self.g.data, &actors)?;
         if let Some(a) = self.actor_name() {
             actor_type_ok(self.g, a, t, pos)?;
         }
@@ -6544,7 +6584,7 @@ impl<'a> FnCx<'a> {
         let sty = subj.ty;
         let tmp = self.temp(sty, pos)?;
         let get = || TE { e: TExpr::Local(tmp), ty: sty };
-        let variants = match sty { Type::Data(e) => self.g.enums[e as usize].variants.len(), _ => 2 };
+        let variants = match sty { Type::Data(e) => self.g.data.get(e).fields.len(), _ => 2 };
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
         // A value-returning exhaustive match is a definite function exit.
@@ -7046,7 +7086,7 @@ impl<'a> FnCx<'a> {
                 (name.as_str(), Some(&args[0]))
             }
             ExprKind::Var(name) if name == "None" => ("None", None),
-            _ => return self.consume(e),
+            _ => return self.consume_as(e, want),
         };
         let (tag, payload_type) = match (want, variant) {
             (Type::ResultIntStr, "Ok") => (0, Some(Type::Int)),
@@ -8087,7 +8127,11 @@ impl<'a> FnCx<'a> {
                         work.push(Work::Visit(right));
                         work.push(Work::Visit(left));
                     }
-                    _ => values.push(self.value(node)?),
+                    // `p eq Poll.Pending`: the left side says what T is.
+                    _ => values.push(match (work.last(), values.last().map(|left: &TE| left.ty)) {
+                        (Some(Work::Combine(BinOp::Eq | BinOp::Ne, _)), Some(left @ Type::Data(_))) => self.consume_as(node, left)?,
+                        _ => self.value(node)?,
+                    }),
                 },
                 Work::Combine(op, pos) => {
                     // Both children completed or the visitor already returned Err.
@@ -8301,10 +8345,10 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline(never)]
-    fn ternary_arm(&mut self, e: &Expr, untaken: bool) -> R<TE> {
+    fn ternary_arm(&mut self, e: &Expr, want: Option<Type>, untaken: bool) -> R<TE> {
         let previous = self.dead_division_arm;
         self.dead_division_arm = previous || untaken;
-        let result = self.value(e);
+        let result = match want { Some(want) => self.consume_expected(e, want), None => self.value(e) };
         self.dead_division_arm = previous;
         result
     }
@@ -8322,11 +8366,12 @@ impl<'a> FnCx<'a> {
 
     #[inline(never)]
     fn check_value_region(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos, pure: bool) -> R<TE> {
+        let want = self.expected_data.take();
         Ok({
             let c = self.cond(c, "ternary")?;
-            let a = self.ternary_arm(a, matches!(&c.e, TExpr::Bool(false)))?;
+            let a = self.ternary_arm(a, want, matches!(&c.e, TExpr::Bool(false)))?;
             self.moved.values_mut().for_each(|origin| *origin = None);
-            let b = self.ternary_arm(b, matches!(&c.e, TExpr::Bool(true)))?;
+            let b = self.ternary_arm(b, want, matches!(&c.e, TExpr::Bool(true)))?;
             // Check resolved operands before folding. Compiler-generated joins
             // for unrelated control flow do not enter this source checker.
             if pure && ![&c, &a, &b].into_iter().all(|e| pure_expr(e, &self.g.pure_indices)) {
@@ -8599,7 +8644,7 @@ impl<'a> FnCx<'a> {
         };
         let decl = &self.g.enums[ei as usize];
         match decl.variants.iter().position(|(v, _)| v == variant) {
-            Some(i) if decl.has_fields() => self.plain_variant(ei, i, pos),
+            Some(_) if decl.is_data() => self.new_variant(&crate::ast::variant_name(enum_name, variant, &[]), &[], pos),
             Some(i) => Ok(TE {
                 e: TExpr::EnumVal(i as u32),
                 ty: Type::Enum(ei),
@@ -10314,6 +10359,8 @@ impl FnCx<'_> {
                 Type::ActorRef(a) => actor(a),
                 _ => None,
             }),
+            // Building a variant of an enum calls nothing.
+            (ExprKind::New(c, _), _) if crate::ast::variant_parts(c).is_some() => return None,
             (ExprKind::New(c, _), _) => Callee::Named(format!("{c}.constructor")),
             (ExprKind::Call(n, _), _) => Callee::Builtin(n.clone()),
             (ExprKind::MethodCall(base, m, _), _) => {

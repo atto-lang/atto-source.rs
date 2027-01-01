@@ -114,7 +114,7 @@ fn vt(t: Type) -> Option<u8> {
         Type::Str => Some(I64),
         Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::Data(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr => Some(I32),
         Type::GeneratorInt | Type::FutureInt => Some(I64),
-        Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) | Type::GenericResult(_) => unreachable!("types are resolved or rejected by the checker"),
+        Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) | Type::GenericResult(_) | Type::EnumOf(_) => unreachable!("types are resolved or rejected by the checker"),
     }
 }
 
