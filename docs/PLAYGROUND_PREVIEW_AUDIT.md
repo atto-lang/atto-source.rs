@@ -124,7 +124,7 @@ the next older one; if all decline, the original tag and message escape.
 Fail-closed limits: defer/recover bodies cannot see enclosing locals (no
 capture lifetime proof), cannot throw/raise/return/try/defer, and finally
 cannot return/throw/raise. `break`/`continue` cannot cross a handler. Methods,
-actors and generators reject. The pending `err` and cursor are not
+actors and generators reject, except that a class constructor may `throw`. The pending `err` and cursor are not
 first-class values. `throws/raises/panics(Error)` clauses are syntax-validated
 but not yet transitively effect-checked. Panics/engine traps bypass all
 handlers and cleanup (the instance is dead). Programs without these constructs
