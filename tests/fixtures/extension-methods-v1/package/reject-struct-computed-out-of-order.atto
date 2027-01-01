@@ -1,0 +1,7 @@
+// expect-error: E_UNSUPPORTED
+import type Dot from "./support/figures.atto";
+
+fnc one(): int { return 1; }
+pub fnc main(): int {
+    return Dot{y: one(), x: 2}.x;
+}
