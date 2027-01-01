@@ -29,7 +29,7 @@ fn parse_profile(
     let text = without_block_comments(source).map_err(|e| e.to_string())?;
     let mut words = Vec::new();
     for (kind, span) in Kind::lexer(&text).spanned() {
-        let word = &text[span.clone()];
+        let word = canonical(&text[span.clone()]);
         // Dot is a member separator only in this component grammar.
         if (kind.is_err() && word != "." && !(counter && word == "|")) || words.len() >= MAX_TOKENS
         {
