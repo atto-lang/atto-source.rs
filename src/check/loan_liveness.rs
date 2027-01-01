@@ -213,7 +213,7 @@ fn expr_mentions(expr: &Expr, target: &str, fuel: &mut usize) -> bool {
         | ExprKind::Str(_)
         | ExprKind::SelfRef
         | ExprKind::StateRead(_)
-        | ExprKind::Spawn(_) => false,
+        | ExprKind::Spawn(..) => false,
     }
 }
 

@@ -770,8 +770,10 @@ test('mutable scalar class methods require an exclusive caller and change the sa
     return first + second + counter.value - 83;
   }`;
   await expectResult(root);
+  // `val` is `const mut`: its object may change. That of a `const` may not.
+  await expectResult(root.replace('let counter', 'val counter'));
   const forbidden = [
-    root.replace('let counter', 'val counter'),
+    root.replace('let counter', 'const counter'),
     root.replace('let int value', 'val int value'),
     root.replace('self.value = self.value + increment;', 'set self <- new Counter();'),
     root.replace('(mut self:', '(self:'),
