@@ -39,6 +39,11 @@ fn unsupported_parts_are_refused_by_name() {
             actor(quiet, "String", "", ""),
             "a message that is not one int or bool",
         ),
+        (
+            "enum_with_fields",
+            "define enum Shape { Dot, Circle { radius: int } }\n".to_string() + &actor(quiet, "Shape", "", ""),
+            "a message that is not one int or bool",
+        ),
         ("union", actor(quiet, "int | bool", "", ""), "more than one message type"),
         (
             "sequence",

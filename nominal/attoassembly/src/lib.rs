@@ -234,7 +234,8 @@ fn first_state(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
 impl Module<'_> {
     pub(crate) fn ty(&self, ty: Ty) -> Option<Type> {
         match ty {
-            Ty::Int => Some(Type::I64),
+            // An enum without fields is the number of its case.
+            Ty::Int | Ty::Enum(_) => Some(Type::I64),
             // A reference is the number of the slot that holds it.
             Ty::Bool | Ty::ActorRef(_) => Some(Type::I32),
             Ty::Class(class) => self.records.get(&class).copied(),
