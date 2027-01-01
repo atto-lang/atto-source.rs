@@ -227,12 +227,12 @@ fn packages_reject_invalid_extension_imports() {
     assert_eq!(package(main, &[("lib.atto", module)]).unwrap_err().code, "E_SCOPE");
 }
 
-/// Class receivers need package mode: plain file imports do not link types.
+/// Class and struct receivers need package mode: plain file imports do not link types.
 #[test]
 fn package_fixtures_report_the_intended_codes() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/extension-methods-v1/package");
     let read = |path: String| std::fs::read_to_string(path).unwrap();
-    let support: Vec<(String, String)> = ["shapes", "points"].iter()
+    let support: Vec<(String, String)> = ["shapes", "points", "figures", "dots"].iter()
         .map(|name| (format!("support/{name}.atto"), read(format!("{dir}/support/{name}.atto")))).collect();
     let support: Vec<(&str, &str)> = support.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
     let (mut accepted, mut rejected) = (0, 0);
@@ -241,7 +241,12 @@ fn package_fixtures_report_the_intended_codes() {
         if !name.ends_with(".atto") { continue; }
         let source = read(format!("{dir}/{name}"));
         // The linker rejects files that nothing imports.
-        let support = if source.contains("points.atto") { &support[..] } else { &support[..1] };
+        let support = match ["points.atto", "dots.atto", "figures.atto"].map(|file| source.contains(file)) {
+            [true, ..] => &support[..2],
+            [_, true, _] => &support[2..],
+            [_, _, true] => &support[2..3],
+            _ => &support[..1],
+        };
         match source.lines().next().unwrap().strip_prefix("// expect-error: ") {
             Some(code) => {
                 let d = package(&source, support).expect_err(&name);
@@ -255,5 +260,5 @@ fn package_fixtures_report_the_intended_codes() {
             }
         }
     }
-    assert_eq!((accepted, rejected), (9, 17));
+    assert_eq!((accepted, rejected), (17, 28));
 }

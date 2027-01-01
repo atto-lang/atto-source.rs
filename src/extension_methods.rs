@@ -40,7 +40,7 @@ fn is(t: &[Token], i: usize, want: &Tok) -> bool {
 }
 
 /// The generated callable name for an admitted receiver type.
-/// `class` is the linked name of a class receiver.
+/// `class` is the linked name of a class or struct receiver.
 pub(crate) fn callable_name(receiver: Type, class: Option<&str>, method: &str) -> Option<String> {
     match receiver {
         Type::Int => Some(format!("{PREFIX}int.{method}")),
@@ -231,7 +231,7 @@ struct Header {
     name_at: usize,
     /// Receiver part of the generated name.
     receiver: String,
-    /// Tokens of an imported class path, empty for a built-in receiver.
+    /// Tokens of an imported class or struct path, empty for a built-in receiver.
     path: std::ops::Range<usize>,
     mutable: bool,
 }
@@ -292,7 +292,7 @@ fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<Header> 
         ("void" | "Option" | "Result" | "ActorRef" | "ActorMail" | "Future" | "Task" | "fnc", _) =>
             return Err(receiver_error(at(type_at), format!("'{ty}' cannot be an extension receiver"))),
         _ => return Err(Diagnostic::new(at(type_at), "E_UNSUPPORTED",
-            format!("extension methods currently support only int, bool, string and imported class receivers, not '{ty}'"))),
+            format!("extension methods currently support only int, bool, string and imported class or struct receivers, not '{ty}'"))),
     };
     if mutable && !qualified {
         return Err(receiver_error(at(type_at), format!("receiver '{receiver}' is immutable and cannot be 'mut'")));

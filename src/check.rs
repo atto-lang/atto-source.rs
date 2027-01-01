@@ -4033,11 +4033,11 @@ fn check_extension_members(p: &Program, g: &Globals) -> R<()> {
                 }
                 if accessible_member(class, name, false) {
                     return Err(Diagnostic::new(pos, "E_EXTENSION_SHADOWS_MEMBER",
-                        format!("class '{}' already has a member named '{name}'", class.name)));
+                        format!("'{}' already has a member named '{name}'", class.name)));
                 }
             }
             _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                "extension methods currently support only int, bool, string and imported class receivers")),
+                "extension methods currently support only int, bool, string and imported class or struct receivers")),
         }
     }
     Ok(())

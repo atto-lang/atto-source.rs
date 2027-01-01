@@ -1,0 +1,11 @@
+// expect-exit: 21
+import type User as Person from "./support/figures.atto";
+
+extension mtd (Person self) score(): int {
+    if self.active && self.name == "ada" { return self.points + 1; }
+    return 0;
+}
+
+pub fnc main(): int {
+    return Person{name: "ada", active: true, points: 20}.score();
+}

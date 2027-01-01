@@ -382,11 +382,11 @@ fn check_imports(path: &str, files: &BTreeMap<&str, File>) -> R<()> {
     let allowed = |target: &str, name: &str, kind: Option<Kind>, pos: Pos| -> R<()> {
         let Some(other) = files.get(target) else { return Ok(()) };
         let same = other.scope.is_some() && other.scope == file.scope;
-        let what = match kind { Some(Kind::Class) => "class", Some(Kind::Fnc) => "function", _ => "declaration" };
+        let what = match kind { Some(Kind::Class) => "class", Some(Kind::Type) => "struct", Some(Kind::Fnc) => "function", _ => "declaration" };
         let Some(decl) = other.decls.iter().find(|d| d.name == name) else {
             return Err(err(pos, "E_UNBOUND", format!("'{target}' declares no {what} '{name}'")));
         };
-        let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
+        let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Type) => decl.kind == "struct", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
         if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not a {what}"))); }
         match decl.access {
             Access::Internal => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' is internal to '{target}'"))),
@@ -414,6 +414,9 @@ fn check_imports(path: &str, files: &BTreeMap<&str, File>) -> R<()> {
         }
         for (at, count) in qualified(&file.tokens, &import.local) {
             let name = text(&file.tokens, at + count + 1).unwrap_or_default();
+            // `ints.is_even(n)`: the linker checks who may call an extension.
+            if (0..other.tokens.len()).any(|i| text(&other.tokens, i) == Some(name)
+                && crate::extension_methods::is_header_name(&other.tokens, i)) { continue; }
             allowed(&import.path, name, None, file.tokens[at].pos)?;
         }
     }
