@@ -442,6 +442,30 @@ pub struct ActorMachineInspection {
     pub machine: Option<FlatActorMachine>,
 }
 
+/// An actor written inside a spawn expression is called this and a number.
+const INLINE_ACTOR: &str = "$inline_actor_";
+
+/// The program does not contain that name, so a message does not either.
+pub(crate) fn without_inline_actor_names(mut error: Diagnostic) -> Diagnostic {
+    while let Some(at) = error.message.find(INLINE_ACTOR) {
+        let digits = error.message[at + INLINE_ACTOR.len()..].bytes().take_while(u8::is_ascii_digit).count();
+        let (mut from, mut to) = (at, at + INLINE_ACTOR.len() + digits);
+        let (before, after) = (&error.message[..from], &error.message[to..]);
+        let written = if after.starts_with('.') {
+            to += 1;
+            ""
+        } else if after.starts_with('\'') && before.ends_with("actor '") {
+            from -= "actor '".len();
+            to += 1;
+            "this inline actor"
+        } else {
+            "inline actor"
+        };
+        error.message.replace_range(from..to, written);
+    }
+    error
+}
+
 #[derive(Clone)]
 pub struct Parser {
     language_version: LanguageVersion,
@@ -2625,6 +2649,7 @@ impl Parser {
     /// with the body of a named one (atto-spec anonymous-actor-expressions-v1).
     /// Its members do not see the function around it, so they are read with
     /// that function's parser state set aside, and a captured name is unknown.
+    #[allow(clippy::mem_replace_option_with_none)] // one macro for fields of every type
     fn parse_inline_actor(&mut self) -> R<String> {
         let (start, pos) = (self.i, self.pos());
         let refused = |message: &str| Err(Diagnostic::new(pos, "E_ANONYMOUS_ACTOR_UNSUPPORTED", message));
@@ -2641,7 +2666,7 @@ impl Parser {
         }
         // '$' cannot be written in a name.
         let index = self.inline_actors.iter().position(|(at, _)| *at == start).unwrap_or(self.inline_actors.len());
-        let name = format!("$inline_actor_{index}");
+        let name = format!("{INLINE_ACTOR}{index}");
         macro_rules! set_aside {
             ($($field:ident = $value:expr),* $(,)?) => {{
                 $(let $field = std::mem::replace(&mut self.$field, $value);)*
@@ -2657,7 +2682,7 @@ impl Parser {
             in_actor = false, in_extension = false, state_binder = None, struct_target = false,
             named_stage_allowed = false, nested_set_enabled = false, nested_set_seen = 0,
             contextual_new_prefix = None,
-        )?;
+        ).map_err(without_inline_actor_names)?;
         if index == self.inline_actors.len() { self.inline_actors.push((start, actor)) } else { self.inline_actors[index].1 = actor }
         Ok(name)
     }

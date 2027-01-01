@@ -1852,7 +1852,8 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
     let (desugared, starters) = task_desugar::desugar(p)?;
     let valued = function_values::lower(&desugared, &starters)?;
     let lowered = direct_lambda::lower(&valued)?;
-    let checked=check_lowered(&lowered,bodies,origin,queries,&starters)?;
+    let checked=check_lowered(&lowered,bodies,origin,queries,&starters)
+        .map_err(crate::parser::without_inline_actor_names)?;
     if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&lowered,&checked)?;}
     Ok(checked)
 }

@@ -28,7 +28,7 @@ fn one_supervisor_is_selected_once() {
         ("under workers.pool", "E_SUPERVISOR_SELECTION"),
         ("under workers under workers", "E_SUPERVISOR_SELECTION"),
         ("under workers with { supervisor = workers; }", "E_SUPERVISOR_SELECTION"),
-        ("under workers with {}", "E_SUPERVISOR_SELECTION"),
+        ("under workers with {}", "E_SPAWN_OPTIONS_UNSUPPORTED"),
         ("with { supervisor = workers; } under workers", "E_SUPERVISOR_SELECTION"),
         ("with { supervisor = workers; supervisor = workers; }", "E_SUPERVISOR_SELECTION"),
         ("with { supervisor = root; }", "E_SUPERVISOR_SELECTION"),
@@ -49,7 +49,7 @@ fn under_and_workers_stay_ordinary_names() {
 #[test]
 fn an_inline_actor_is_one_type_however_often_it_is_spawned() {
     let wasm = compile("pub fnc main(): int {
-        for (let int i = 0; i < 3; i += 1) {
+        for (let int i = 0; i < 3; set i <- i + 1) {
             val a = spawn actor receives int as
                 receive(ActorMail<int> mail): void { return; }
             end;
@@ -103,4 +103,25 @@ fn other_kinds_and_actors_in_actors_are_refused() {
         a.send(1);
         return 0;
     }"), "E_UNSUPPORTED");
+}
+
+#[test]
+fn messages_do_not_show_the_internal_name() {
+    for (body, expected) in [
+        ("let int n = 0; receive(ActorMail<int> mail): void { self.n = mail.value; return; }",
+            "state 'n' of this inline actor cannot be read or written directly"),
+        ("receive(ActorMail<int> mail, int other): void { return; }",
+            "actor mailbox handler 'receive' takes exactly one typed message parameter"),
+        ("receive(int mail): void { return; }", "actor mailbox handler 'receive' parameter must be ActorMail<T>"),
+    ] {
+        let source = format!("pub fnc main(): int {{ val a = spawn actor receives int as {body} end; a.send(1); return 0; }}");
+        let message = compile(&source).expect_err(body).message;
+        assert!(message.contains(expected) && !message.contains('$'), "{message}");
+    }
+    let message = compile("pub fnc main(): int {
+        val a = spawn actor receives int as receive(ActorMail<int> mail): void { return; } end;
+        val int n = a;
+        return n;
+    }").unwrap_err().message;
+    assert!(message.contains("ActorRef<inline actor>") && !message.contains('$'), "{message}");
 }

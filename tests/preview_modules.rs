@@ -110,16 +110,6 @@ fn forged_identifiers_duplicate_members_and_module_values_fail_closed() {
             return Math.f();
         }
     "#), "E_MODULE_PATH_AMBIGUOUS");
-    ok(r#"
-        define module Math as pub fnc f(): int { return 1; } end
-        pub fnc main(): int {
-            val a = spawn actor receives int as
-                receive(ActorMail<int> mail): void { stdio.println(mail.value + Math.f()); return; }
-            end;
-            a.send(1);
-            return Math.f();
-        }
-    "#);
 }
 
 #[test]

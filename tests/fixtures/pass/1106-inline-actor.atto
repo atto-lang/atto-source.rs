@@ -32,7 +32,7 @@ pub fnc main(): int {
         }
     end under workers;
     flag.send(true);
-    for (let int i = 7; i < 11; i += 3) {
+    for (let int i = 7; i < 11; set i <- i + 3) {
         val each = spawn actor receives int as
             receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
         end with { supervisor = workers; };
