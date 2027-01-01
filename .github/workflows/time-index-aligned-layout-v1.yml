@@ -1,8 +1,14 @@
 name: Canonical aligned layout guest
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
-    paths: ['tests/**','src/**','.github/workflows/time-index-aligned-layout-v1.yml']
+    paths:
+      - .github/workflows/time-index-aligned-layout-v1.yml
+      - tests/run-time-index-aligned-layout-v1.sh
+  schedule:
+    - cron: 37 9 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

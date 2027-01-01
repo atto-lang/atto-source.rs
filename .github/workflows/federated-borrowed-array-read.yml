@@ -1,7 +1,16 @@
 name: Federated local scalar Array borrowed read guest
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
-    paths: ['src/**','tests/federated-borrowed-array-read.mjs','.github/workflows/federated-borrowed-array-read.yml']
+    paths:
+      - tests/federated-borrowed-array-read.mjs
+      - .github/workflows/federated-borrowed-array-read.yml
+      - tests/federated-local-array-read.mjs
+      - tests/federated-local-array-write.mjs
+  schedule:
+    - cron: 13 6 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -16,11 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Build exact candidate and execute emitted Wasm
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"

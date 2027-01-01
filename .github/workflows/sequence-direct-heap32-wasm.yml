@@ -1,8 +1,15 @@
 name: Bounded private Heap32 Wasm guest
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
-    paths: ['src/**', 'tests/sequence-direct-heap32-wasm.mjs', 'verification/formal/sequence-heap32-wasm.smt2', 'Cargo.*', '.github/workflows/sequence-direct-heap32-wasm.yml']
+    paths:
+      - tests/sequence-direct-heap32-wasm.mjs
+      - verification/formal/sequence-heap32-wasm.smt2
+      - .github/workflows/sequence-direct-heap32-wasm.yml
+  schedule:
+    - cron: 33 8 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

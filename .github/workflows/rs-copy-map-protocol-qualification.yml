@@ -1,15 +1,17 @@
 name: Rust copy Map protocol qualification
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/copy_doublebang.rs'
-      - 'tests/open_map_schema_admission.rs'
-      - 'tests/stdlib_native_guest.rs'
-      - 'stdlib/std/**'
-      - '.github/workflows/rs-copy-map-protocol-qualification.yml'
+      - tests/copy_doublebang.rs
+      - tests/open_map_schema_admission.rs
+      - tests/stdlib_native_guest.rs
+      - stdlib/std/**
+      - .github/workflows/rs-copy-map-protocol-qualification.yml
+  schedule:
+    - cron: 17 8 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -24,11 +26,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Exact head and focused regressions with real Wasm execution
         env:
-          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"

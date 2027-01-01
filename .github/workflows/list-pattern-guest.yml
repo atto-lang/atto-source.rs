@@ -1,28 +1,24 @@
 name: Restricted List pattern guest (exact source or pinned tree)
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'scripts/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain*'
-      - '.cargo/**'
-      - '.github/workflows/list-pattern-guest.yml'
   push:
     branches:
       - feat/typed-seq-fragment-admission-20261119
     paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'scripts/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain*'
-      - '.cargo/**'
-      - '.github/workflows/list-pattern-guest.yml'
+      - .github/workflows/list-pattern-guest.yml
+      - scripts/verify-list-pattern-guest.sh
+      - tests/formal/list-pattern-bounds.smt2
+      - tests/verify-list-pattern-proof.test.mjs
+  pull_request:
+    paths:
+      - .github/workflows/list-pattern-guest.yml
+      - scripts/verify-list-pattern-guest.sh
+      - tests/formal/list-pattern-bounds.smt2
+      - tests/verify-list-pattern-proof.test.mjs
+  schedule:
+    - cron: 1 7 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

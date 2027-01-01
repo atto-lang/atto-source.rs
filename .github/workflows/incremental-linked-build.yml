@@ -1,21 +1,21 @@
 name: Rust incremental linked build
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/incremental.rs'
-      - 'src/linker.rs'
-      - 'src/lexer.rs'
-      - 'src/sha256.rs'
-      - 'src/borrow_export.rs'
-      - 'stdlib/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/multihop_linker.rs'
-      - 'src/library.rs'
-      - 'src/lib.rs'
-      - 'tests/incremental_build.rs'
-      - '.github/workflows/incremental-linked-build.yml'
+      - src/incremental.rs
+      - src/linker.rs
+      - src/lexer.rs
+      - src/sha256.rs
+      - src/borrow_export.rs
+      - tests/multihop_linker.rs
+      - src/library.rs
+      - tests/incremental_build.rs
+      - .github/workflows/incremental-linked-build.yml
+  schedule:
+    - cron: 49 6 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
