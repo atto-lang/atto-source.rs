@@ -16,11 +16,6 @@ const check = (name, run) => { try { run(); console.log(`ok ${name}`); } catch (
 try {
   const fixtures = fileURLToPath(new URL('fixtures/enum-imports-v1', import.meta.url));
   cpSync(join(fixtures, 'support'), join(root, 'src/support'), { recursive: true });
-  // Each file stands alone: files of one folder would share their names.
-  for (const name of readdirSync(join(root, 'src/support'))) {
-    const path = join(root, 'src/support', name);
-    writeFileSync(path, `use namespace support.${name.replace('.atto', '')};\n${readFileSync(path, 'utf8')}`);
-  }
   writeFileSync(join(root, '.atto.pkg.toml'), '[package]\nname = "demo"\nversion = "1.0.0"\n');
   const counts = { accept: 0, reject: 0 };
   for (const name of readdirSync(fixtures).filter((name) => name.endsWith('.atto')).sort()) {

@@ -5,5 +5,6 @@ pub fnc main(): int {
   let wall = blue_wall();
   wall.repaint();
   val Color now = wall.shown();
-  return now eq Color.Red ? score(now) : 0;
+  if now eq Color.Red { return score(now); }
+  return 0;
 }

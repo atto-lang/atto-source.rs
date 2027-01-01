@@ -7,5 +7,8 @@ define enum Other as
 end
 pub fnc main(): int {
   val s = Shade.Color;
-  return (s eq Shade.Color ? 1 : 0) + (is_calm(Mood.Color) ? 0 : 2) + own_variant.paint();
+  let n = own_variant.paint();
+  if s eq Shade.Color { set n <- n + 1; }
+  if not is_calm(Mood.Color) { set n <- n + 2; }
+  return n;
 }
