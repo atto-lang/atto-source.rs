@@ -1,0 +1,33 @@
+define class Seen as
+  pub val String text;
+  pub val int number;
+end
+define enum Step { Add { by: int }, Label { text: String }, Raise { by: int, why: String } }
+define enum Level { Low, High { by: int, why: String } }
+define actor Log as
+  receive(ActorMail<Seen> mail): void { }
+end
+define actor Store as
+  let int count = 0;
+  let Level level = Level.Low;
+  let String title = "";
+  let bool open = true;
+  val ActorRef<Log> log;
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  receive(ActorMail<Step> mail): void using state.read, state.write {
+    do match mail.value over
+      on Add { by } -> { self.handle_state(critical-write |s| -> { set s.count <- s.count + by; set s.open <- by > 0; }); }
+      on Label { text } -> { self.handle_state(critical-write |s| -> { set s.title <- text; }); }
+      on Raise { by, why } -> { self.handle_state(critical-write |s| -> { set s.level <- Level.High { by: by, why: why }; }); }
+    end
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val text = self.handle_state(critical-read |s| -> s.title + " "
+      + (match s.level over on Level.Low -> "low", on Level.High { by, why } -> why + to_string(by) end));
+    val number = self.handle_state(critical-read |s| -> s.count);
+    val open = self.handle_state(critical-read |s| -> s.open);
+    log.send(new Seen("1 " + text + (open ? " open" : " shut"), number));
+  }
+end
+pub fnc main(): int { return 0; }

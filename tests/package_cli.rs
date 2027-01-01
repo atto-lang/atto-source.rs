@@ -191,8 +191,14 @@ fn package_reports_bind_original_manifest_sources_in_every_build_mode() {
     fs::write(&entry, MAIN).unwrap();
     fs::write(&provider, PROVIDER).unwrap();
     let sources = [
-        SnapshotSource { path: "lib/math.atto", source: PROVIDER },
-        SnapshotSource { path: "src/main.atto", source: MAIN },
+        SnapshotSource {
+            path: "lib/math.atto",
+            source: PROVIDER,
+        },
+        SnapshotSource {
+            path: "src/main.atto",
+            source: MAIN,
+        },
     ];
     let mut lock = format!("[lock]\nmanifest_sha256=\"{}\"\n[files]\n", hex_digest(manifest.as_bytes()));
     for unit in sources {
@@ -216,8 +222,11 @@ fn package_reports_bind_original_manifest_sources_in_every_build_mode() {
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         assert_eq!(result.stdout, clean.stdout);
         let report = fs::read_to_string(&out).unwrap();
-        if let Some(previous) = &baseline { assert_eq!(&report, previous); }
-        else { baseline = Some(report); }
+        if let Some(previous) = &baseline {
+            assert_eq!(&report, previous);
+        } else {
+            baseline = Some(report);
+        }
     }
     let report = baseline.unwrap();
     let rows: Vec<_> = report.lines().collect();
@@ -227,7 +236,9 @@ fn package_reports_bind_original_manifest_sources_in_every_build_mode() {
         let digest = hex_digest(unit.source.as_bytes());
         let actual: Vec<_> = rows.iter().filter(|row| row.contains(&path)).collect();
         assert_eq!(actual.len(), expected_count, "{report}");
-        assert!(actual.iter().all(|row| row.contains(&format!("\"sourceSha256\":\"{digest}\",\"sourceUnitId\":{expected_id},"))));
+        assert!(actual
+            .iter()
+            .all(|row| row.contains(&format!("\"sourceSha256\":\"{digest}\",\"sourceUnitId\":{expected_id},"))));
     }
     assert!(rows[0].contains("_6_helper\""));
     assert!(rows[1].contains("_6_answer\""));
@@ -236,9 +247,18 @@ fn package_reports_bind_original_manifest_sources_in_every_build_mode() {
     let snapshot = compile_locked_snapshot("src/main.atto", manifest, &lock, &trusted, &sources);
     let records = borrow_export::finish();
     assert_eq!(snapshot.unwrap(), clean.stdout);
-    assert_eq!(borrow_export::report_lines(&records, &ReportContext {
-        compiler_git_sha: SHA, source_sha256: "", source_path: "", case: None,
-    }), report);
+    assert_eq!(
+        borrow_export::report_lines(
+            &records,
+            &ReportContext {
+                compiler_git_sha: SHA,
+                source_sha256: "",
+                source_path: "",
+                case: None,
+            }
+        ),
+        report
+    );
 
     fs::write(&provider, PROVIDER.replace("42", "43")).unwrap();
     let denied = cli(&[locked.as_slice(), &flags].concat());
@@ -249,7 +269,6 @@ fn package_reports_bind_original_manifest_sources_in_every_build_mode() {
     assert!(denied_report.contains("\"mirUnavailable\":"));
     assert!(!denied_report.contains("\"mir\":"));
 }
-
 
 const PROJECT_V1: &str = r#"schema_version = "1"
 [project]
@@ -273,12 +292,24 @@ fn bounded_project_v1_package_matches_legacy_and_discovery() {
     let legacy = w.root.join("legacy.wasm");
     let explicit = w.root.join("project.wasm");
     let discovered = w.root.join("discovered.wasm");
-    let args = |out: &std::path::Path| cli(&[
-        "--package-root", w.root.to_str().unwrap(), "--entry", "src/main.atto", "-o",
-        out.to_str().unwrap(),
-    ]);
+    let args = |out: &std::path::Path| {
+        cli(&[
+            "--package-root",
+            w.root.to_str().unwrap(),
+            "--entry",
+            "src/main.atto",
+            "-o",
+            out.to_str().unwrap(),
+        ])
+    };
     assert!(args(&legacy).status.success());
-    fs::write(w.root.join(".atto.pkg.toml"), PROJECT_V1.replace("synthetic-parity-probe", "cli_fixture").replace("0.1.0", "1.0.0")).unwrap();
+    fs::write(
+        w.root.join(".atto.pkg.toml"),
+        PROJECT_V1
+            .replace("synthetic-parity-probe", "cli_fixture")
+            .replace("0.1.0", "1.0.0"),
+    )
+    .unwrap();
     let result = args(&explicit);
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let result = cli(&["--package", entry.to_str().unwrap(), "-o", discovered.to_str().unwrap()]);
@@ -305,7 +336,14 @@ fn bounded_project_v1_rejects_unsupported_metadata_and_source_authority() {
         PROJECT_V1.replace("name = \"synthetic-parity-probe\"", "name = \"../probe\""),
     ] {
         fs::write(w.root.join(".atto.pkg.toml"), &bad).unwrap();
-        let result = cli(&["--package-root", w.root.to_str().unwrap(), "--entry", "src/main.atto", "-o", out.to_str().unwrap()]);
+        let result = cli(&[
+            "--package-root",
+            w.root.to_str().unwrap(),
+            "--entry",
+            "src/main.atto",
+            "-o",
+            out.to_str().unwrap(),
+        ]);
         assert_eq!(result.status.code(), Some(1), "{bad}");
         assert!(String::from_utf8_lossy(&result.stderr).contains("E_MANIFEST"), "{bad}");
         assert!(!out.exists());
@@ -313,12 +351,24 @@ fn bounded_project_v1_rejects_unsupported_metadata_and_source_authority() {
     fs::write(w.root.join(".atto.pkg.toml"), PROJECT_V1).unwrap();
     // Existing Workspace entry imports +lib/math.atto: the project profile
     // must not widen the declared src/ source authority.
-    let result = cli(&["--package-root", w.root.to_str().unwrap(), "--entry", "src/main.atto", "-o", out.to_str().unwrap()]);
+    let result = cli(&[
+        "--package-root",
+        w.root.to_str().unwrap(),
+        "--entry",
+        "src/main.atto",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
     assert_eq!(result.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&result.stderr).contains("E_IMPORT_PATH"));
     assert!(!out.exists());
     fs::write(w.root.join("src/alternate.atto"), "pub fnc main(): int { return 42; }").unwrap();
-    let result = cli(&["--package", w.root.join("src/alternate.atto").to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    let result = cli(&[
+        "--package",
+        w.root.join("src/alternate.atto").to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
     assert_eq!(result.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&result.stderr).contains("E_MANIFEST"));
     assert!(!out.exists());
@@ -335,18 +385,29 @@ fn file_imports_are_portable_and_stay_in_their_package() {
         fs::write(ws.root.join(folder).join("lib.atto"), library).unwrap();
     }
     fs::write(ws.root.join("src/lib.atto"), library).unwrap();
-    fs::write(ws.root.join("src/dep/.atto.pkg.toml"),
-        "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n").unwrap();
+    fs::write(
+        ws.root.join("src/dep/.atto.pkg.toml"),
+        "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
     let entry = ws.root.join("src/portable.atto");
     let out = ws.root.join("portable.wasm");
     // An empty reason means that the import works.
-    for (source, reason) in [("./lib.atto", ""), ("./deep/lib.atto", ""),
-        ("./Lib.atto", "the name on disk is 'lib.atto'"), ("./Deep/lib.atto", "the name on disk is 'deep'"),
-        ("./dep/lib.atto", "nested package 'src/dep'"), ("./none.atto", "NotFound")] {
+    for (source, reason) in [
+        ("./lib.atto", ""),
+        ("./deep/lib.atto", ""),
+        ("./Lib.atto", "the name on disk is 'lib.atto'"),
+        ("./Deep/lib.atto", "the name on disk is 'deep'"),
+        ("./dep/lib.atto", "nested package 'src/dep'"),
+        ("./none.atto", "NotFound"),
+    ] {
         let accepted = reason.is_empty();
         let _ = fs::remove_file(&out);
-        fs::write(&entry, format!(
-            "import fnc twice from \"{source}\";\npub fnc main(): int {{ return twice(21); }}\n")).unwrap();
+        fs::write(
+            &entry,
+            format!("import fnc twice from \"{source}\";\npub fnc main(): int {{ return twice(21); }}\n"),
+        )
+        .unwrap();
         let result = cli(&[entry.to_str().unwrap(), "-o", out.to_str().unwrap()]);
         let error = String::from_utf8_lossy(&result.stderr);
         assert_eq!(result.status.success(), accepted, "{source}: {error}");
@@ -365,7 +426,11 @@ fn file_imports_do_not_enter_a_nested_package_through_a_symlink() {
     for (folder, marker) in [("src/dep", ".atto.pkg.toml"), ("src/old", ".ores.pkg.toml")] {
         fs::create_dir_all(ws.root.join(folder).join("inner")).unwrap();
         fs::write(ws.root.join(folder).join("inner/lib.atto"), library).unwrap();
-        fs::write(ws.root.join(folder).join(marker), "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n").unwrap();
+        fs::write(
+            ws.root.join(folder).join(marker),
+            "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
     }
     fs::create_dir_all(ws.root.join("src/own")).unwrap();
     fs::write(ws.root.join("src/own/lib.atto"), library).unwrap();
@@ -374,11 +439,18 @@ fn file_imports_do_not_enter_a_nested_package_through_a_symlink() {
     }
     let entry = ws.root.join("src/linked.atto");
     let out = ws.root.join("linked.wasm");
-    for (source, accepted) in [("./to_own/lib.atto", true), ("./to_dep/lib.atto", false),
-        ("./dep/inner/lib.atto", false), ("./old/inner/lib.atto", false)] {
+    for (source, accepted) in [
+        ("./to_own/lib.atto", true),
+        ("./to_dep/lib.atto", false),
+        ("./dep/inner/lib.atto", false),
+        ("./old/inner/lib.atto", false),
+    ] {
         let _ = fs::remove_file(&out);
-        fs::write(&entry, format!(
-            "import fnc twice from \"{source}\";\npub fnc main(): int {{ return twice(21); }}\n")).unwrap();
+        fs::write(
+            &entry,
+            format!("import fnc twice from \"{source}\";\npub fnc main(): int {{ return twice(21); }}\n"),
+        )
+        .unwrap();
         let result = cli(&[entry.to_str().unwrap(), "-o", out.to_str().unwrap()]);
         let error = String::from_utf8_lossy(&result.stderr);
         assert_eq!(result.status.success(), accepted, "{source}: {error}");

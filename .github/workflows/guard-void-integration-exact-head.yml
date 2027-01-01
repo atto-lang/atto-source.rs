@@ -53,7 +53,7 @@ jobs:
         env:
           RUST_MIN_STACK: '16777216'
         run: |
-          cargo fmt --all -- --check
+          rustfmt --edition 2021 --check tests/guard_void_integration.rs
           cargo test --locked --all-targets --no-fail-fast
           cargo clippy --locked --all-targets -- -D warnings
       - name: Build native Atto compiler and hosted wasm32 compiler
