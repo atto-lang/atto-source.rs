@@ -298,7 +298,7 @@ pub enum TExpr {
     CollectionLoad { array: Box<TE>, offset: u32 },
     /// Integer cell of a layout array at a computed address, for an index the
     /// generated accessor already checked. With `store`, writes it instead.
-    LayoutCell { obj: Box<TE>, index: u32, map: crate::layout_array_lower::CellMap, store: Option<Box<TE>> },
+    LayoutCell { obj: Box<TE>, index: u32, rows: u32, map: crate::layout_array_lower::CellMap, store: Option<Box<TE>> },
     /// Bounded source-compiled Array allocation in guest linear memory.
     CollectionAlloc(u32),
     /// Element of a `scalar_array` object, both in locals. Traps when the index
@@ -9553,25 +9553,25 @@ impl<'a> FnCx<'a> {
         Ok(Item::Typed(ty))
     }
 
-    /// `CELL(i, shift, mul, mask, add [, value])` inside a generated accessor.
+    /// `CELL(i, shift, mul, mask, add, rows [, value])` inside a generated accessor.
     fn layout_cell(&mut self, args: &[Expr], pos: Pos) -> R<TE> {
         let denied = || Diagnostic::new(pos, "E_INTERNAL", "malformed layout array accessor");
         let Owner::Class { c, ctor: false, is_static: false } = self.owner else { return Err(denied()) };
-        if !self.g.classes[c as usize].name.starts_with(crate::layout_array_lower::CLASS_PREFIX) || args.len() < 5 {
+        if !self.g.classes[c as usize].name.starts_with(crate::layout_array_lower::CLASS_PREFIX) || args.len() < 6 {
             return Err(denied());
         }
         let TExpr::Local(index) = self.expr(&args[0])?.e else { return Err(denied()) };
-        let mut part = [0u32; 4];
-        for (slot, arg) in part.iter_mut().zip(&args[1..5]) {
+        let mut part = [0u32; 5];
+        for (slot, arg) in part.iter_mut().zip(&args[1..6]) {
             let TExpr::I64(n) = self.expr(arg)?.e else { return Err(denied()) };
             *slot = u32::try_from(n).map_err(|_| denied())?;
         }
         let map = crate::layout_array_lower::CellMap { shift: part[0], mul: part[1], mask: part[2], add: part[3] };
-        let store = match args.get(5) { Some(v) => Some(Box::new(self.expr(v)?)), None => None };
+        let store = match args.get(6) { Some(v) => Some(Box::new(self.expr(v)?)), None => None };
         if store.as_ref().is_some_and(|v| v.ty != Type::Int) { return Err(denied()); }
         let ty = if store.is_some() { Type::Void } else { Type::Int };
         Ok(TE { e: TExpr::LayoutCell {
-            obj: Box::new(TE { e: TExpr::Local(0), ty: Type::Class(c) }), index, map, store }, ty })
+            obj: Box::new(TE { e: TExpr::Local(0), ty: Type::Class(c) }), index, rows: part[4], map, store }, ty })
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
