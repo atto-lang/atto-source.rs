@@ -47,6 +47,17 @@ test('editable package manifest selects the source provider and retires invalid 
   assert.equal(runPackage('missing.atto'), null);
   assert.equal(api.result_length(), 0);
   assert.equal(api.project_error_file_v1(), 0);
+  // An error names the record it is in: 1 is the first one.
+  const wrong = pack([
+    ['main.atto', "import namespace math from pkg 'demo'; pub fnc main(): int { return math.answer(); }"],
+    ['math.atto', 'use namespace math; pub fnc answer(): int { return oops; }'],
+  ]);
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n[namespaces]\nmath = "math.atto"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  assert.equal(compile(Buffer.concat([header, manifest, wrong]), invoke), null);
+  assert.equal(api.project_error_file_v1(), 2);
 });
 
 test('entry-owned records link in packages, and `internal` keeps them to the entry', async () => {
@@ -759,8 +770,10 @@ test('mutable scalar class methods require an exclusive caller and change the sa
     return first + second + counter.value - 83;
   }`;
   await expectResult(root);
+  // `val` is `const mut`: its object may change. That of a `const` may not.
+  await expectResult(root.replace('let counter', 'val counter'));
   const forbidden = [
-    root.replace('let counter', 'val counter'),
+    root.replace('let counter', 'const counter'),
     root.replace('let int value', 'val int value'),
     root.replace('self.value = self.value + increment;', 'set self <- new Counter();'),
     root.replace('(mut self:', '(self:'),

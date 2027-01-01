@@ -1,8 +1,15 @@
 name: Exact shared temporal position guest (Rust to Wasm)
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
-    paths: ['tests/fixtures/time-index-positions-guest-v1/**','tests/run-time-index-positions-guest-v1.sh','.github/workflows/time-index-positions-guest-v1.yml','src/**']
+    paths:
+      - tests/fixtures/time-index-positions-guest-v1/**
+      - tests/run-time-index-positions-guest-v1.sh
+      - .github/workflows/time-index-positions-guest-v1.yml
+  schedule:
+    - cron: 53 9 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

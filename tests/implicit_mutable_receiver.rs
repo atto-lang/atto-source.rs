@@ -18,9 +18,8 @@ define class Counter as
 end
 "#;
 const OWNER: &str = if cfg!(feature = "local-owner-permissions") { "val mut" } else { "let" };
-/// The binding that may not change its object: the feature follows the ruling
-/// that `val` is `const mut`, so there it is a plain `let`.
-const READONLY: &str = if cfg!(feature = "local-owner-permissions") { "let" } else { "val" };
+/// The binding that may not change its object. The feature refuses a plain `let` too.
+const READONLY: &str = if cfg!(feature = "local-owner-permissions") { "let" } else { "const" };
 
 fn main(body: &str) -> String {
     format!("pub fnc main(): int {{ {} }}", body.replace("let c", &format!("{OWNER} c")))

@@ -1,34 +1,39 @@
 name: Exact-head callable result guest qualification
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   push:
     branches:
       - main
       - parser/grouped-lambda-result-397
     paths:
-      - 'src/**'
-      - 'tests/callable*'
-      - 'tests/typed_partial_masks.mjs'
-      - 'tests/typed_lambda_guest.mjs'
-      - 'tests/marker-free-invocation-guest.mjs'
-      - 'tests/bare_receiver.rs'
-      - 'tests/fnc_library.rs'
-      - 'tests/inline_self_receiver_parity.rs'
-      - 'tests/inheritance_current_main.rs'
-      - 'Cargo*'
-      - '.github/workflows/callable-result-exact-head.yml'
+      - tests/callable*
+      - tests/typed_partial_masks.mjs
+      - tests/typed_lambda_guest.mjs
+      - tests/marker-free-invocation-guest.mjs
+      - tests/bare_receiver.rs
+      - tests/fnc_library.rs
+      - tests/inline_self_receiver_parity.rs
+      - tests/inheritance_current_main.rs
+      - Cargo*
+      - .github/workflows/callable-result-exact-head.yml
+      - tests/callable_guest_execution.mjs
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/callable*'
-      - 'tests/typed_partial_masks.mjs'
-      - 'tests/typed_lambda_guest.mjs'
-      - 'tests/marker-free-invocation-guest.mjs'
-      - 'tests/bare_receiver.rs'
-      - 'tests/fnc_library.rs'
-      - 'tests/inline_self_receiver_parity.rs'
-      - 'tests/inheritance_current_main.rs'
-      - 'Cargo*'
-      - '.github/workflows/callable-result-exact-head.yml'
+      - tests/callable*
+      - tests/typed_partial_masks.mjs
+      - tests/typed_lambda_guest.mjs
+      - tests/marker-free-invocation-guest.mjs
+      - tests/bare_receiver.rs
+      - tests/fnc_library.rs
+      - tests/inline_self_receiver_parity.rs
+      - tests/inheritance_current_main.rs
+      - Cargo*
+      - .github/workflows/callable-result-exact-head.yml
+      - tests/callable_guest_execution.mjs
+  schedule:
+    - cron: 5 5 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -38,7 +43,7 @@ concurrency:
 
 jobs:
   callable:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

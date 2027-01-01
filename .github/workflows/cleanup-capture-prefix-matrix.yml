@@ -1,10 +1,14 @@
 name: Actual capture prefix exceptional cleanup matrix
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/cleanup_capture_prefix_matrix.mjs'
-      - '.github/workflows/cleanup-capture-prefix-matrix.yml'
+      - tests/cleanup_capture_prefix_matrix.mjs
+      - .github/workflows/cleanup-capture-prefix-matrix.yml
+  schedule:
+    - cron: 37 5 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

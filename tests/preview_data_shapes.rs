@@ -108,12 +108,15 @@ fn dynamic_and_mismatched_generic_products_fail_without_artifacts() {
         r#"
            define struct Point as int x; int y; end
            pub fnc main(): int {
-              val p=infer struct{x:40,y:2};
+              const p=infer struct{x:40,y:2};
               p.x=99;
               return p.x;
            }
         "#,
     ] {reject(s);}
+    let write = "define struct Point as int x; int y; end
+        pub fnc main(): int { val p=infer struct{x:40,y:2}; p.x=99; return p.x; }";
+    assert!(compile(write).is_ok());
 }
 
 #[test]

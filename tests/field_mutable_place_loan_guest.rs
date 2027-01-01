@@ -31,7 +31,7 @@ fn scalar_field_mutation_uses_real_parent_storage() {
 #[test]
 fn exclusive_field_loans_fail_closed_when_proofs_are_absent() {
     for (name, src, diagnostic) in [
-        ("immutable_owner", include_str!("fixtures/fail/field-mut-ref-reject-immutable-root.atto"), "E_BORROW"),
+        ("immutable_owner", include_str!("fixtures/fail/field-mut-ref-reject-immutable-root.atto"), "E_IMMUTABLE"),
         ("immutable_field", include_str!("fixtures/fail/field-mut-ref-reject-immutable-field.atto"), "E_IMMUTABLE"),
         ("overlap_read", include_str!("fixtures/fail/field-mut-ref-reject-overlap-owner-read.atto"), "E_BORROW"),
         ("overlap_write", include_str!("fixtures/fail/field-mut-ref-reject-overlap-owner-write.atto"), "E_BORROW"),

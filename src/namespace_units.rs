@@ -94,6 +94,8 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
             Tok::LBrace => depth += 1,
             Tok::RBrace => { depth = depth.saturating_sub(1); if depth == 0 { head = i + 1; } }
             Tok::Semi if depth == 0 => head = i + 1,
+            // An actor inside a spawn expression declares no name.
+            Tok::Ident(word) if depth == 0 && word == "actor" && crate::module_names::spawned(t, i) => {}
             Tok::Ident(word) if depth == 0 => {
                 let function = matches!(word.as_str(), "fnc" | "routine");
                 let named = NAMED.contains(&word.as_str());

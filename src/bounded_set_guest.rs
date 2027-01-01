@@ -391,17 +391,16 @@ mod map_copy_guest_tests {
         }
         execute("pub fnc main(): int { let mut m=Map.of(Entry.of(-1,10)); let mut a=copy! m; let mut b=copy!! a; a.insert(-1,12); b.insert(-1,20); return m.get_or(-1,0)+a.get_or(-1,0)+b.get_or(-1,0); }",42);
     }
-    // With local-owner-permissions `val` may write and plain `let` may not.
+    // `const` may not write. With local-owner-permissions plain `let` may not either.
     #[cfg(not(feature = "local-owner-permissions"))]
-    const READ_ONLY_INSERT: &str = "val c=copy! m; c.insert(1,22); return c.get_or(1,0);";
+    const READ_ONLY_INSERT: &str = "const c=copy! m; c.insert(1,22); return c.get_or(1,0);";
     #[cfg(feature = "local-owner-permissions")]
     const READ_ONLY_INSERT: &str = "let c=copy! m; c.insert(1,22); return c.get_or(1,0);";
     #[cfg(not(feature = "local-owner-permissions"))]
-    const READ_ONLY_UPDATE: &str = "val c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);";
+    const READ_ONLY_UPDATE: &str = "const c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);";
     #[cfg(feature = "local-owner-permissions")]
     const READ_ONLY_UPDATE: &str = "let c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);";
 
-    #[cfg(feature = "local-owner-permissions")]
     #[test]
     fn fixed_map_owner_can_change_its_contents() {
         for binding in ["val", "const mut", "val mut"] {

@@ -2247,7 +2247,7 @@ mod abi {
             };
             if matches!(mode, 4..=6) {
                 let result = match mode {
-                    6 => super::browser_project_v1::compile_package_request(input).map_err(Into::into),
+                    6 => super::browser_project_v1::compile_package_request_located(input),
                     5 => super::browser_project_v1::compile_request_transitive_located(input),
                     _ => super::browser_project_v1::compile_request_located(input),
                 };

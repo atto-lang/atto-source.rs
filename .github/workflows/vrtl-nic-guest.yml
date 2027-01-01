@@ -1,19 +1,20 @@
 name: Executed Atto virtual NIC guest conformance
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   push:
-    branches: [feat/vrtl-nic-guest-conformance-v1]
+    branches:
+      - feat/vrtl-nic-guest-conformance-v1
     paths:
-      - 'tests/virtual_hardware/**'
-      - '.github/workflows/vrtl-nic-guest.yml'
-      - 'src/**'
-      - 'Cargo.lock'
-      - 'Cargo.toml'
+      - tests/virtual_hardware/**
+      - .github/workflows/vrtl-nic-guest.yml
   pull_request:
     paths:
-      - 'tests/virtual_hardware/**'
-      - '.github/workflows/vrtl-nic-guest.yml'
-      - 'src/**'
+      - tests/virtual_hardware/**
+      - .github/workflows/vrtl-nic-guest.yml
+  schedule:
+    - cron: 13 11 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
