@@ -865,6 +865,7 @@ impl Lower<'_, '_> {
                 put!(self, "{}", if op == Binary::Rem { "i64.rem_s" } else { "call mod" });
             }
             Binary::BitAnd => put!(self, "i64.and"),
+            Binary::BitOr => put!(self, "i64.or"),
             Binary::BitXor => put!(self, "i64.xor"),
             Binary::ShiftLeft | Binary::LogicalShiftRight | Binary::ArithmeticShiftRight => {
                 self.take(2);

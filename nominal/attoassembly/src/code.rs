@@ -30,6 +30,7 @@ pub const MUL64: u8 = 0x63;
 pub const DIV64: u8 = 0x64;
 pub const REM64: u8 = 0x65;
 pub const AND64: u8 = 0x66;
+pub const OR64: u8 = 0x67;
 pub const XOR64: u8 = 0x68;
 pub const SHL64: u8 = 0x69;
 pub const SHR64: u8 = 0x6a;
