@@ -1,0 +1,13 @@
+fnc either(int a, int b): int { return a | b; }
+fnc one(bool a, bool b): bool { return (a ^^ b) && (b xor a); }
+pub fnc main(): int {
+  stdio.println(either(-8, 3));
+  stdio.println(either(1 <<< 62, 1));
+  stdio.println(either(-9223372036854775807, 9223372036854775807));
+  stdio.println(either(0, 0));
+  stdio.println(one(true, false));
+  stdio.println(one(false, true));
+  stdio.println(one(true, true));
+  stdio.println(one(false, false));
+  return either(12, 3);
+}
