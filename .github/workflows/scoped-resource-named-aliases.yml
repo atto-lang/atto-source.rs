@@ -1,10 +1,14 @@
 name: Closed scoped resource named aliases
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/v2_scoped_resources.rs'
-      - '.github/workflows/scoped-resource-named-aliases.yml'
+      - tests/v2_scoped_resources.rs
+      - .github/workflows/scoped-resource-named-aliases.yml
+  schedule:
+    - cron: 25 8 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -1,10 +1,22 @@
 name: Transitive direct-function project ABI
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths: ['src/**','tests/browser_project_v1.rs','tests/browser_project_v1_wasm.test.mjs','.github/workflows/browser-transitive-project.yml']
   push:
-    branches: [main]
-    paths: ['src/**','tests/browser_project_v1.rs','tests/browser_project_v1_wasm.test.mjs','.github/workflows/browser-transitive-project.yml']
+    branches:
+      - main
+    paths:
+      - tests/browser_project_v1.rs
+      - tests/browser_project_v1_wasm.test.mjs
+      - .github/workflows/browser-transitive-project.yml
+  pull_request:
+    paths:
+      - tests/browser_project_v1.rs
+      - tests/browser_project_v1_wasm.test.mjs
+      - .github/workflows/browser-transitive-project.yml
+  schedule:
+    - cron: 57 4 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

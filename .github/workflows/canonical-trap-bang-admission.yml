@@ -1,12 +1,14 @@
 name: Canonical trap bang admission (exact-head parser)
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/canonical_trap_bang_admission.rs'
-      - '.github/workflows/canonical-trap-bang-admission.yml'
+      - tests/canonical_trap_bang_admission.rs
+      - .github/workflows/canonical-trap-bang-admission.yml
+  schedule:
+    - cron: 9 5 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -16,15 +18,15 @@ concurrency:
 
 jobs:
   admission:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify exact parser and execute admission tests
         run: |

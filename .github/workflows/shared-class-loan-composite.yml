@@ -1,8 +1,14 @@
 name: Shared class independent loan diagnostics
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
-    paths: ['src/**','Cargo.toml','Cargo.lock','tests/shared-class-loan-composite.mjs','.github/workflows/shared-class-loan-composite.yml']
+    paths:
+      - tests/shared-class-loan-composite.mjs
+      - .github/workflows/shared-class-loan-composite.yml
+  schedule:
+    - cron: 41 8 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

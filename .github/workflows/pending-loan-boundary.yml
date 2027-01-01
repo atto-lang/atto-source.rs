@@ -1,15 +1,16 @@
 name: Pending lexical loan suspension guard
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/borrow_pending_suspension.rs'
-      - 'tests/borrow_export_l3.rs'
-      - 'formal/pending-loan-boundary.smt2'
-      - '.github/workflows/pending-loan-boundary.yml'
+      - tests/borrow_pending_suspension.rs
+      - tests/borrow_export_l3.rs
+      - formal/pending-loan-boundary.smt2
+      - .github/workflows/pending-loan-boundary.yml
+  schedule:
+    - cron: 41 7 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

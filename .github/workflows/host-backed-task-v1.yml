@@ -1,10 +1,22 @@
 name: Compiled imported task backing
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths: ['src/**','Cargo.toml','Cargo.lock','tests/host_backed_task_v1.rs','tests/task_abi_v1.rs','.github/workflows/host-backed-task-v1.yml']
   push:
-    branches: [main]
-    paths: ['src/**','Cargo.toml','Cargo.lock','tests/host_backed_task_v1.rs','tests/task_abi_v1.rs','.github/workflows/host-backed-task-v1.yml']
+    branches:
+      - main
+    paths:
+      - tests/host_backed_task_v1.rs
+      - tests/task_abi_v1.rs
+      - .github/workflows/host-backed-task-v1.yml
+  pull_request:
+    paths:
+      - tests/host_backed_task_v1.rs
+      - tests/task_abi_v1.rs
+      - .github/workflows/host-backed-task-v1.yml
+  schedule:
+    - cron: 41 6 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
