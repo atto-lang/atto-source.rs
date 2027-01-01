@@ -133,6 +133,7 @@ pub mod architecture_metadata_v1;
 mod pair_local_lower;
 mod js_scalar;
 pub mod library;
+mod shared_units;
 pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;

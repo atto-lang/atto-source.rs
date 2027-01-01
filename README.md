@@ -150,6 +150,17 @@ pub fnc main(): int { return max_header(); }
 
 Limits: outside the program's own namespace, shared files can hold only functions, classes and modules, as for any import. A file that holds only a module must import what it uses from such a namespace. The browser project API cannot list a folder, so there only files that are imported share names.
 
+## Library files
+
+The library comes from [atto-common-source](https://github.com/atto-lang/atto-common-source). `vendor/atto-stdlib/lock.json` pins the exact files. A program imports one by its name there:
+
+```atto
+import module dag from "atto.core/dag";
+import fnc tcp_local_port_valid from core.net.tcp_policy;
+```
+
+This compiler embeds the files it can compile; `src/shared_units.rs` lists them. `tests/shared_library_import.rs` lists the others, mostly files with classes, which the compiler in `nominal/` takes. Write new library code in atto-common-source, not here.
+
 ## Packages that use other packages
 
 `attoc --package app/src/main.atto -o out.wasm` follows the `[dependencies]` of the nearest `.atto.pkg.toml`:
