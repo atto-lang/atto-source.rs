@@ -487,6 +487,8 @@ pub struct Parser {
     /// Nesting of keyword-delimited ifs for ownership of a following 'else'.
     keyword_if_depth: u32,
     state_method: bool,
+    /// What the callable being read declares after `using`: state.read, state.write.
+    state_effects: Option<(bool, bool)>,
     /// Parsing an actor's members, where self.handle_state(...) is compiler-owned.
     in_actor: bool,
     /// Parsing an extension method, whose `self` is its first parameter.
@@ -867,6 +869,7 @@ impl Parser {
             keyword_if_arm: false,
             keyword_if_depth: 0,
             state_method: false,
+            state_effects: None,
             in_actor: false,
             in_extension: false,
             state_binder: None,
@@ -3393,8 +3396,11 @@ impl Parser {
         let alias = receiver.as_ref().and_then(|r| r.alias.clone());
         let original = alias.as_ref().map(|name| self.rename_receiver(name));
         let start = self.i;
+        self.state_effects = self.parse_state_effects()?;
         let body = self.parse_callable_body(arrow_type, colon_type, return_first,
-            if infer { Type::Int } else { ret })?;
+            if infer { Type::Int } else { ret });
+        self.state_effects = None;
+        let body = body?;
         if let (Some(name), Some(original)) = (alias, original) {
             self.toks = original;
             if let Some(token) = self.toks[start..self.i].iter()
@@ -3450,11 +3456,53 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_TYPE",
                 format!("actor mailbox handler '{owner}.receive' must explicitly return void")));
         }
+        self.state_effects = self.parse_state_effects()?;
         self.in_suspending = suspends;
         let body = self.parse_block();
         self.in_suspending = false;
+        self.state_effects = None;
         let body = body?;
         Ok(Receive { pos, mail, payload, suspends, body })
+    }
+
+    /// `using state.read, state.write` after the return type of an actor's
+    /// receive or method (atto-spec actor-attached-state-and-lifecycle-v1).
+    /// A callable that leaves the clause out is still accepted here.
+    fn parse_state_effects(&mut self) -> R<Option<(bool, bool)>> {
+        if !self.in_actor || !self.eat_word("using") {
+            return Ok(None);
+        }
+        let (mut read, mut write) = (false, false);
+        loop {
+            let pos = self.pos();
+            self.expect_word("state")?;
+            self.expect(Tok::Dot, "'.' in a state effect")?;
+            let (name, _) = self.ident("read or write")?;
+            let seen = match name.as_str() {
+                "read" => &mut read,
+                "write" => &mut write,
+                _ => return Err(Diagnostic::new(pos, "E_EFFECT",
+                    format!("unknown state effect 'state.{name}'; use state.read or state.write"))),
+            };
+            if std::mem::replace(seen, true) {
+                return Err(Diagnostic::new(pos, "E_EFFECT", format!("state.{name} is declared twice")));
+            }
+            if !self.eat(&Tok::Comma) {
+                return Ok(Some((read, write)));
+            }
+        }
+    }
+
+    /// A guard needs its effect when the callable declares any.
+    fn require_state_effect(&self, write: bool, pos: Pos) -> R<()> {
+        match self.state_effects {
+            Some((read, writes)) if !(if write { writes } else { read }) => {
+                let mode = if write { "write" } else { "read" };
+                Err(Diagnostic::new(pos, "E_EFFECT",
+                    format!("critical-{mode} requires 'using state.{mode}' on this receive or method")))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Named callables MUST spell their return, including void. The second
@@ -5598,6 +5646,7 @@ impl Parser {
                 "nested critical scopes cannot mint a second state loan"));
         }
         let write = self.parse_state_intrinsic_mode(false)?;
+        self.require_state_effect(write, pos)?;
         // A read-only block cannot become StateWrite: that AST always
         // requests an exclusive write ticket from the trusted Worker host.
         // Reads are accepted only as nonescaping by-value s.field projections.
@@ -5649,6 +5698,7 @@ impl Parser {
             return Err(Diagnostic::new(self.pos(), "E_STATE_BORROW",
                 "critical-read cannot nest inside an active critical state write"));
         }
+        self.require_state_effect(false, self.pos())?;
         if self.parse_state_intrinsic_mode(true)? {
             return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                 "critical-read must be immutable"));
@@ -8430,6 +8480,7 @@ impl Parser {
         p.in_suspending = self.in_suspending;
         p.erlang_body = self.erlang_body;
         p.state_method = self.state_method;
+        p.state_effects = self.state_effects;
         p.state_binder = self.state_binder.clone();
         p.implicit_local_loan_profile = self.implicit_local_loan_profile;
         p.signed_alternative_budget = self.signed_alternative_budget;
