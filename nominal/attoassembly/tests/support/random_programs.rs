@@ -53,6 +53,9 @@ enum Statement {
     Store(usize, Value),
     /// Statements and their cleanup, written with `defer` or `finally`.
     Guard(bool, Vec<Statement>, Vec<Statement>),
+    /// Statements, and what runs if they throw.
+    Try(Vec<Statement>, Vec<Statement>),
+    Throw,
     Break,
     Continue,
     Return(Value),
@@ -97,6 +100,8 @@ struct Scope<'a> {
     loops: usize,
     /// Inside a cleanup, which cannot return.
     cleanup: bool,
+    /// Inside a `try` or `catch`. The checker takes no reply there if another one follows.
+    trying: bool,
     result: Option<bool>,
 }
 
@@ -104,7 +109,8 @@ struct Scope<'a> {
 fn leaves(statement: &Statement) -> bool {
     use Statement::*;
     match statement {
-        Break | Continue | Return(_) | Reply(_) | Panic => true,
+        Break | Continue | Return(_) | Reply(_) | Panic | Throw => true,
+        Try(body, catch) => body.last().is_some_and(leaves) && catch.last().is_some_and(leaves),
         Guard(_, body, cleanup) => body.last().is_some_and(leaves) || cleanup.last().is_some_and(leaves),
         _ => false,
     }
@@ -234,11 +240,15 @@ impl Scope<'_> {
         }
     }
 
+    fn may_return(&self) -> bool {
+        !self.cleanup && (!self.trying || self.result.is_some())
+    }
+
     fn way_out(&mut self) -> Statement {
         match (self.random.below(4), self.result) {
             (0 | 1, _) => Statement::Continue,
             (2, _) => Statement::Break,
-            _ if self.cleanup => Statement::Continue,
+            _ if !self.may_return() => Statement::Continue,
             (_, Some(result)) => Statement::Return(self.value(result, 1)),
             (_, None) => Statement::Reply(self.value(false, 1)),
         }
@@ -246,7 +256,7 @@ impl Scope<'_> {
 
     fn statement(&mut self, depth: usize) -> Statement {
         let truth = self.random.one_in(3);
-        match self.random.below(16) {
+        match self.random.below(18) {
             0..=2 => {
                 let value = self.value(truth, 2);
                 Statement::Declare(self.declare(truth, true), value)
@@ -302,17 +312,29 @@ impl Scope<'_> {
                     Statement::Continue
                 }
             }
-            12 if !self.cleanup && !self.random.one_in(3) => match self.result {
+            12 if self.may_return() && !self.random.one_in(3) => match self.result {
                 Some(result) => Statement::Return(self.value(result, 2)),
                 None => Statement::Reply(self.value(false, 2)),
             },
             13 if self.random.one_in(4) => Statement::Panic,
+            13 if self.random.one_in(2) => Statement::Throw,
             14 | 15 if depth > 0 => {
                 let body = self.block(depth - 1);
                 let (loops, cleanup) = (std::mem::take(&mut self.loops), std::mem::replace(&mut self.cleanup, true));
                 let after = self.block(depth - 1);
                 (self.loops, self.cleanup) = (loops, cleanup);
                 Statement::Guard(self.random.one_in(2), body, after)
+            }
+            16 | 17 if depth > 0 => {
+                let trying = std::mem::replace(&mut self.trying, true);
+                let mut body = self.block(depth - 1);
+                // Something to catch, in most of them.
+                if !body.last().is_some_and(leaves) && self.random.one_in(3) {
+                    body.push(Statement::Throw);
+                }
+                let catch = self.block(depth - 1);
+                self.trying = trying;
+                Statement::Try(body, catch)
             }
             _ => self.statement(depth),
         }
@@ -350,6 +372,7 @@ pub fn program(random: &mut Random) -> Program {
             plain,
             loops: 0,
             cleanup: false,
+            trying: false,
             result: Some(result),
         };
         let mut body: Vec<Statement> = (0..if plain { 0 } else { scope.random.below(4) }).map(|_| scope.first(2)).collect();
@@ -376,6 +399,7 @@ pub fn program(random: &mut Random) -> Program {
         plain: false,
         loops: 0,
         cleanup: false,
+        trying: false,
         result: None,
     };
     let body = (0..1 + scope.random.below(4)).map(|_| scope.first(3)).collect();
@@ -502,6 +526,14 @@ impl Text<'_> {
                 self.block(cleanup, depth + 1);
                 let _ = writeln!(self.out, "{pad}}}");
             }
+            Statement::Try(body, catch) => {
+                let _ = writeln!(self.out, "{pad}try {{");
+                self.block(body, depth + 1);
+                let _ = writeln!(self.out, "{pad}}} catch (e{depth}) {{");
+                self.block(catch, depth + 1);
+                let _ = writeln!(self.out, "{pad}}}");
+            }
+            Statement::Throw => self.out += &format!("{pad}throw! new Error(\"no\");\n"),
             Statement::Break => self.out += &format!("{pad}break;\n"),
             Statement::Continue => self.out += &format!("{pad}continue;\n"),
             Statement::Return(value) => {
@@ -579,9 +611,9 @@ impl Program {
             state: state.clone(),
         };
         let mut variables = vec![0; self.types.last().expect("the receiver").len()];
-        let reply = match run.block(&self.body, &mut variables)? {
+        let reply = match run.block(&self.body, &mut variables).ok()? {
             Flow::Return(reply) => reply,
-            _ => run.value(&self.reply, &mut variables)?,
+            _ => run.value(&self.reply, &mut variables).ok()?,
         };
         *state = run.state;
         Some(reply)
@@ -589,6 +621,15 @@ impl Program {
 }
 
 // What the program means.
+
+/// Why there is no value or no next statement.
+#[derive(Clone, Copy, PartialEq)]
+enum Failure {
+    Thrown,
+    /// Nothing catches it: the turn ends.
+    Fatal,
+}
+use Failure::*;
 
 enum Flow {
     Next,
@@ -604,8 +645,8 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    fn value(&mut self, value: &Value, variables: &mut Vec<i64>) -> Option<i64> {
-        Some(match value {
+    fn value(&mut self, value: &Value, variables: &mut Vec<i64>) -> Result<i64, Failure> {
+        Ok(match value {
             Value::Number(number) => *number,
             Value::Truth(truth) => i64::from(*truth),
             Value::Variable(index) => variables[*index],
@@ -613,15 +654,15 @@ impl Run<'_> {
             Value::State(field) => self.state[*field],
             Value::Arithmetic(op, left, right) => {
                 let (x, y) = (self.value(left, variables)?, self.value(right, variables)?);
-                let count = u32::try_from(y).ok().filter(|count| *count < 64);
+                let count = u32::try_from(y).ok().filter(|count| *count < 64).ok_or(Thrown);
                 match *op {
-                    "+" => x.checked_add(y)?,
-                    "-" => x.checked_sub(y)?,
-                    "*" => x.checked_mul(y)?,
-                    "div" => x.checked_div(y)?,
+                    "+" => x.checked_add(y).ok_or(Thrown)?,
+                    "-" => x.checked_sub(y).ok_or(Thrown)?,
+                    "*" => x.checked_mul(y).ok_or(Thrown)?,
+                    "div" => x.checked_div(y).ok_or(Thrown)?,
                     "rem" if y != 0 => x.wrapping_rem(y),
                     "mod" if y != 0 => x.wrapping_rem_euclid(y),
-                    "rem" | "mod" => return None,
+                    "rem" | "mod" => return Err(Thrown),
                     "&" => x & y,
                     "^^" => x ^ y,
                     "<<<" => x << count?,
@@ -640,7 +681,7 @@ impl Run<'_> {
                     _ => x >= y,
                 })
             }
-            Value::Negate(operand) => self.value(operand, variables)?.checked_neg()?,
+            Value::Negate(operand) => self.value(operand, variables)?.checked_neg().ok_or(Thrown)?,
             Value::Not(operand) => 1 - self.value(operand, variables)?,
             Value::And(left, right) => {
                 if self.value(left, variables)? == 0 {
@@ -664,7 +705,7 @@ impl Run<'_> {
                 let arguments = arguments
                     .iter()
                     .map(|argument| self.value(argument, variables))
-                    .collect::<Option<_>>()?;
+                    .collect::<Result<_, _>>()?;
                 self.call(*function, arguments)?
             }
             Value::Write(field, stored) => {
@@ -674,7 +715,7 @@ impl Run<'_> {
         })
     }
 
-    fn call(&mut self, index: usize, mut arguments: Vec<i64>) -> Option<i64> {
+    fn call(&mut self, index: usize, mut arguments: Vec<i64>) -> Result<i64, Failure> {
         let program = self.program;
         let function = &program.functions[index];
         loop {
@@ -684,7 +725,7 @@ impl Run<'_> {
                 unreachable!()
             };
             if let Flow::Return(value) = self.block(body, &mut variables)? {
-                return Some(value);
+                return Ok(value);
             }
             match &function.again {
                 Some(next) if variables[0] > 0 => {
@@ -699,17 +740,17 @@ impl Run<'_> {
         }
     }
 
-    fn block(&mut self, code: &[Statement], variables: &mut Vec<i64>) -> Option<Flow> {
+    fn block(&mut self, code: &[Statement], variables: &mut Vec<i64>) -> Result<Flow, Failure> {
         for statement in code {
             match self.statement(statement, variables)? {
                 Flow::Next => {}
-                flow => return Some(flow),
+                flow => return Ok(flow),
             }
         }
-        Some(Flow::Next)
+        Ok(Flow::Next)
     }
 
-    fn statement(&mut self, statement: &Statement, variables: &mut Vec<i64>) -> Option<Flow> {
+    fn statement(&mut self, statement: &Statement, variables: &mut Vec<i64>) -> Result<Flow, Failure> {
         match statement {
             Statement::Declare(index, value) | Statement::Assign(index, value) => {
                 variables[*index] = self.value(value, variables)?;
@@ -724,23 +765,33 @@ impl Run<'_> {
                     variables[*index] = round + first;
                     match self.block(body, variables)? {
                         Flow::Break => break,
-                        Flow::Return(value) => return Some(Flow::Return(value)),
+                        Flow::Return(value) => return Ok(Flow::Return(value)),
                         Flow::Next | Flow::Continue => {}
                     }
                 }
             }
             Statement::Store(field, value) => self.state[*field] = self.value(value, variables)?,
-            // A failure undoes the turn, so a cleanup after it cannot be noticed.
             Statement::Guard(_, body, cleanup) => {
-                let flow = self.block(body, variables)?;
-                self.block(cleanup, variables)?;
-                return Some(flow);
+                let flow = self.block(body, variables);
+                if !matches!(flow, Err(Fatal)) {
+                    self.block(cleanup, variables).map_err(|_| Fatal)?;
+                }
+                return flow;
             }
-            Statement::Break => return Some(Flow::Break),
-            Statement::Continue => return Some(Flow::Continue),
-            Statement::Return(value) | Statement::Reply(value) => return Some(Flow::Return(self.value(value, variables)?)),
-            Statement::Panic => return None,
+            Statement::Try(body, catch) => {
+                let flow = self.block(body, variables);
+                return if matches!(flow, Err(Thrown)) {
+                    self.block(catch, variables)
+                } else {
+                    flow
+                };
+            }
+            Statement::Break => return Ok(Flow::Break),
+            Statement::Continue => return Ok(Flow::Continue),
+            Statement::Return(value) | Statement::Reply(value) => return Ok(Flow::Return(self.value(value, variables)?)),
+            Statement::Panic => return Err(Fatal),
+            Statement::Throw => return Err(Thrown),
         }
-        Some(Flow::Next)
+        Ok(Flow::Next)
     }
 }

@@ -62,14 +62,24 @@ fn unsupported_parts_are_refused_by_name() {
         ),
         ("print", actor(quiet, "int", "stdio.println(1);", ""), "printing or a clock"),
         (
-            "caught",
+            "computed_error",
             actor(
                 quiet,
                 "int",
-                "try { if mail.value > 1 do throw! new Error(\"x\"); fi } catch (e) { return; }",
+                "try { if mail.value > 1 do throw! new Error(to_string(mail.value)); fi } catch (e) { return; }",
                 "",
             ),
-            "try",
+            "an error that is not made of constants",
+        ),
+        (
+            "error_message",
+            actor(
+                quiet,
+                "int",
+                "try { if mail.value > 1 do throw! new Error(\"x\"); fi } catch (e) { if e.code == 7 do return; fi }",
+                "",
+            ),
+            "a field of an error",
         ),
         ("end", actor(quiet, "int", "", "  tear_down(): void { }\n"), "tear_down"),
         (
