@@ -602,13 +602,102 @@ fn a_constructor_may_throw_but_not_raise_or_handle_errors() {
     ] {
         assert_eq!(rejected(VAL, body), code, "{body}");
     }
-    let method = r#"
+}
+
+#[test]
+fn a_method_may_throw_but_not_raise_or_handle_errors() {
+    let run = |method: &str| compile(&format!(r#"
         define class P as
-            pub get(): int { throw! new Error("x"); }
+            pub let int a = 1;
+            {method}
         end
-        pub fnc main(): int { val p = new P(); return p.get(); }
+        pub fnc main(): int {{ let mut P p = new P(); return p.get(1); }}
+    "#)).map(|_| ()).map_err(|e| e.code);
+    for method in [
+        "pub get(int n): int { throw! new Error(\"never\"); }",
+        "pub get(int n): int { if n < 0 then throw! new Error(\"negative\"); fi return n; }",
+        "pub get(mut self, int n): int { self.a = n; if n < 0 then throw! new Error(\"negative\"); fi return n; }",
+        "pub get(int n): int { val Option<int> o = Some(n); return o.unwrap(); }",
+    ] {
+        assert_eq!(run(method), Ok(()), "{method}");
+    }
+    for (method, code) in [
+        ("pub get(int n): int { raise! new Error(\"escalate\"); }", "E_UNSUPPORTED"),
+        ("pub get(int n): int { try { throw! new Error(\"x\"); } catch (e) { } return n; }", "E_UNSUPPORTED"),
+        ("pub get(int n): int { throw! 7; }", "E_TYPE"),
+    ] {
+        assert_eq!(run(method), Err(code), "{method}");
+    }
+}
+
+#[test]
+fn callers_see_the_throw_of_a_method() {
+    const GATE: &str = r#"
+        define class Gate as
+            pub let int a = 1;
+            pub pass(int n): int { if n < 0 then throw! new Error("negative"); fi return n; }
+            pub twice(int n): int { return self.pass(n) * 2; }
+        end
     "#;
-    assert_eq!(compile(method).unwrap_err().code, "E_UNSUPPORTED");
+    let run = |rest: &str| compile(&format!("{GATE}{rest}")).map(|_| ()).map_err(|e| e.code);
+    let main = "pub fnc main(): int { return make(1); }";
+    for method in ["pass", "twice"] {
+        for (signature, expected) in [
+            ("fnc make(int n): int throws(Error)", Ok(())),
+            ("fnc make(int n): int raises(Error)", Err("E_EFFECT")),
+        ] {
+            let source = format!("{signature} {{ val g = new Gate(); return g.{method}(n); }} {main}");
+            assert_eq!(run(&source), expected, "{signature} {method}");
+        }
+        let cleanup = format!("pub fnc main(): int {{ val g = new Gate(); try {{ stdio.println(1); }} finally {{ g.{method}(1); }} return 1; }}");
+        assert_eq!(run(&cleanup), Err("E_UNWIND_EFFECT"), "{method}");
+    }
+}
+
+#[test]
+fn an_actor_can_neither_throw_nor_reach_a_method_that_throws() {
+    const GATE: &str = r#"
+        define class Gate as
+            pub let int a = 1;
+            pub pass(int n): int { if n < 0 then throw! new Error("negative"); fi return n; }
+            pub static fnc check(int n): int { if n < 0 then throw! new Error("negative"); fi return n; }
+        end
+    "#;
+    for (helper, body, code) in [
+        ("", "throw! new Error(\"x\");", "E_UNSUPPORTED"),
+        (GATE, "val g = new Gate(); stdio.println(g.pass(mail.value));", "E_ISOLATION"),
+        (GATE, "stdio.println(Gate.check(mail.value));", "E_ISOLATION"),
+        ("fnc pass(int n): int { val g = new Gate(); return g.pass(n); }", "stdio.println(pass(mail.value));", "E_ISOLATION"),
+    ] {
+        let class = if helper.starts_with("fnc") { GATE } else { "" };
+        let source = format!(r#"
+            {class}
+            {helper}
+            define actor Worker as
+                receive(ActorMail<int> mail): void {{ {body} }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(); w.send(1); return 0; }}
+        "#);
+        assert_eq!(compile(&source).unwrap_err().code, code, "{helper} {body}");
+    }
+}
+
+#[test]
+fn protected_state_cannot_throw() {
+    for body in [
+        "throw! new Error(\"x\");",
+        "handle_state(critical-write |s| -> { throw! new Error(\"x\"); });",
+    ] {
+        let source = format!(r#"
+            define state Counter as
+              state {{ let int count: 0; }}
+              pub change(): void {{ {body} }}
+            end
+            pub fnc main(): int {{ return 0; }}
+        "#);
+        let code = compile(&source).unwrap_err().code;
+        assert!(matches!(code, "E_UNSUPPORTED" | "E_STATE_BORROW"), "{body}: {code}");
+    }
 }
 
 #[test]

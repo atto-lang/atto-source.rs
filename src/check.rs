@@ -4733,16 +4733,28 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// Whether an ordinary throw may leave this body. A class constructor or
+    /// method passes it to its caller, like a function does: objects need no
+    /// cleanup here, and no actor turn can reach it: an actor cannot name a
+    /// class (E_ISOLATION) and a file with a class cannot be imported.
+    /// Lifting either limit needs a decision about this one first.
+    /// Protected state is excluded: a throw there could leave its lease held.
+    fn may_throw(&self) -> bool {
+        match self.owner {
+            Owner::TopLevel => true,
+            Owner::Class { c, .. } => !self.g.classes[c as usize].state_container,
+            Owner::Actor { .. } | Owner::FieldInit { .. } => false,
+        }
+    }
+
     /// Lower a checked Error operand into a private immutable identity.
     /// Construction and lexical throw are admitted; general value transfer
     /// remains gated until deterministic lifetime management is available.
     fn guest_error_handle(&mut self, error: &Expr, what: &str, pos: Pos) -> R<CheckedErrorOperand> {
-        // A constructor may refuse its arguments. Nothing else can reach the
-        // object yet, no field needs cleanup, and an actor cannot name a class.
-        let constructor_throw = what == "throw" && matches!(self.owner, Owner::Class { ctor: true, .. });
-        if self.owner != Owner::TopLevel && !constructor_throw {
+        let admitted = self.owner == Owner::TopLevel || what == "throw" && self.may_throw();
+        if !admitted {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                format!("ordinary {what} in class and actor methods needs supervisor/cleanup integration")));
+                format!("ordinary {what} is not supported in this body yet: it needs supervisor/cleanup integration")));
         }
         if self.cleanup_depth > 0 {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
@@ -7711,9 +7723,9 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "'unwrap' inside a defer/recover body could replace the pending failure"));
             }
-            if self.owner != Owner::TopLevel {
+            if !self.may_throw() {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "unwrap() can throw, which class and actor methods do not support here yet; use match"));
+                    "unwrap() can throw, which actors, protected state and field initializers do not support here yet; use match"));
             }
             let failure = TStmt::Throw(self.literal_error(message, pos)?);
             let missing = TE { e: TExpr::Not(Box::new(has_value)), ty: Type::Bool };
