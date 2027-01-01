@@ -117,6 +117,8 @@ pub(crate) struct Compiled {
     pub code: Code,
     pub height: usize,
     pub host: bool,
+    /// It tells its caller when it threw.
+    pub throws: bool,
 }
 
 /// The module being written: one actor and the functions it reaches.
@@ -190,8 +192,8 @@ fn actor(program: &Program, records: &BTreeMap<usize, Type>, interface: &ActorIn
         .map(|reply| scalar(&reply.layout, "a reply"))
         .transpose()?;
     module.function(entry, reply)?;
-    // Turns overlap only where nothing is shared: the actor slots are, like the state.
-    let serial = signature.serial || !module.state.is_empty() || module.slots > 0;
+    // Turns overlap only where nothing is shared: the actor slots are, like all of the memory.
+    let serial = signature.serial || !module.state.is_empty() || module.slots > 0 || module.throws();
     Ok(Actor {
         name: interface.name.clone(),
         module: module.assemble(serial)?,
@@ -232,9 +234,19 @@ fn first_state(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
 }
 
 impl Module<'_> {
+    /// Where a function that throws says so, behind the state. Nothing reads it in another turn.
+    pub(crate) fn thrown(&self) -> code::Value {
+        code::Value::constant(Type::I32, 8 * self.state.len() as i64)
+    }
+
+    fn throws(&self) -> bool {
+        self.functions.iter().any(|function| function.throws)
+    }
+
     pub(crate) fn ty(&self, ty: Ty) -> Option<Type> {
         match ty {
-            Ty::Int => Some(Type::I64),
+            // An enum without fields is the number of its case.
+            Ty::Int | Ty::Enum(_) => Some(Type::I64),
             // A reference is the number of the slot that holds it.
             Ty::Bool | Ty::ActorRef(_) => Some(Type::I32),
             Ty::Class(class) => self.records.get(&class).copied(),
@@ -250,7 +262,7 @@ impl Module<'_> {
         if self.functions.len() > MAX_FUNCTIONS {
             return limit("functions that the actor uses", self.functions.len(), MAX_FUNCTIONS);
         }
-        let memory = kept.next_power_of_two().max(256).ilog2() as u8;
+        let memory = (kept + 8).next_power_of_two().max(256).ilog2() as u8;
         let mut out = b"ATAB".to_vec();
         out.extend([VERSION, memory, u8::from(serial), self.message.tag()]);
         out.extend((kept as u16).to_le_bytes());

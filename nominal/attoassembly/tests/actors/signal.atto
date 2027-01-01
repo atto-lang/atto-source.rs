@@ -1,0 +1,26 @@
+// An enum without fields is the number of its case, in messages, replies, state and functions.
+define enum Light { Red, Green, Blue }
+define class Go implements UnaryRequest<Now> as
+  pub val Light light;
+end
+define class Now as
+  pub val Light light;
+end
+fnc next(Light l): Light {
+  return match l over on Red -> Light.Green, on Green -> Light.Blue, on Blue -> Light.Red end;
+}
+define serial actor Signal receives Go sends Now as
+  state { let int last = 1; let int turns = 0; }
+  receive(ActorMail<Go> mail): void using state.read, state.write {
+    val Light light = mail.value.light;
+    do match light over
+      on Red -> { self.handle_state(critical-write |s| -> { s.turns += 1; }); }
+      on Green -> { if self.handle_state(critical-read |s| -> s.last) == 1 { panic! new Error("twice"); } }
+      on _ -> { }
+    end
+    self.handle_state(critical-write |s| -> { set s.last <- (if light == Light.Green then 1 else 0 fi); });
+    mail.respond_with(new Now(next(light)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }

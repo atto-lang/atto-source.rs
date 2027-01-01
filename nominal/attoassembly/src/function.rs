@@ -18,8 +18,21 @@ pub enum Callee {
     /// The receiver of a general actor, which is a task.
     Hook(usize),
     Plain(usize),
+    /// The same function, for a caller that catches what it throws: it returns and says so in memory.
+    Caught(usize),
     /// The remainder that is never negative.
     Modulo,
+    /// Whether a product does not fit.
+    LargeProduct,
+}
+
+impl Callee {
+    fn plain(self) -> Option<usize> {
+        match self {
+            Callee::Plain(index) | Callee::Caught(index) => Some(index),
+            _ => None,
+        }
+    }
 }
 
 /// Why a function could not be written.
@@ -54,9 +67,10 @@ impl Module<'_> {
         let program = self.program;
         let compiled = match callee {
             Callee::Modulo => modulo(),
+            Callee::LargeProduct => large_product(),
             Callee::Receive(index) => self.write(&program.functions[index], callee, reply)?,
             Callee::Hook(task) => self.write(&program.tasks[task].function, callee, None)?,
-            Callee::Plain(index) => {
+            Callee::Plain(index) | Callee::Caught(index) => {
                 let function = &program.functions[index];
                 if function.suspends {
                     return unsupported("a suspending function");
@@ -70,6 +84,10 @@ impl Module<'_> {
                 compiled?
             }
         };
+        // What never throws is the same for every caller.
+        if let (Callee::Caught(index), false) = (callee, compiled.throws) {
+            self.known.entry(Callee::Plain(index)).or_insert(self.functions.len());
+        }
         self.functions.push(compiled);
         self.known.insert(callee, self.functions.len() - 1);
         Ok(self.functions.len() - 1)
@@ -120,6 +138,53 @@ fn modulo() -> Compiled {
         code,
         height: 2,
         host: false,
+        throws: false,
+    }
+}
+
+/// Compares `x` with the limits divided by `y`. Dividing by -1 needs a case of its own, and 0 has none.
+fn large_product() -> Compiled {
+    let mut code = Code::default();
+    let compare = |code: &mut Code, value: i64, op| {
+        code.get(1);
+        code.constant(Type::I64, value);
+        code.op(op);
+        code.begin_if();
+    };
+    // Whether `x` is past the least int divided by `y`, or past the greatest.
+    let outside = |code: &mut Code, least, greatest| {
+        for (limit, op) in [(i64::MIN, least), (i64::MAX, greatest)] {
+            code.get(0);
+            code.constant(Type::I64, limit);
+            code.get(1);
+            code.op(DIV64);
+            code.op(op);
+        }
+        code.op(OR);
+        code.set(2);
+    };
+    compare(&mut code, 0, GT64);
+    outside(&mut code, LT64, GT64);
+    code.begin_else();
+    compare(&mut code, -1, LT64);
+    outside(&mut code, GT64, LT64);
+    code.begin_else();
+    compare(&mut code, -1, EQ64);
+    code.get(0);
+    code.constant(Type::I64, i64::MIN);
+    code.op(EQ64);
+    code.set(2);
+    code.begin_else();
+    (0..3).for_each(|_| code.end());
+    code.get(2);
+    Compiled {
+        parameters: vec![Type::I64; 2],
+        locals: vec![Type::I32],
+        result: Type::I32,
+        code,
+        height: 4,
+        host: false,
+        throws: false,
     }
 }
 
@@ -160,6 +225,8 @@ fn instruction_uses(instruction: &Instruction, out: &mut BTreeMap<usize, Uses>) 
             [init, step, body].into_iter().for_each(|code| uses(code, out));
         }
         Instruction::Loop(body, _) => uses(body, out),
+        Instruction::Try(body, _, catch) => [body, catch].into_iter().for_each(|code| uses(code, out)),
+        Instruction::Protect(body, _, _, cleanup) => [body, cleanup].into_iter().for_each(|code| uses(code, out)),
         Instruction::Return(Some(value)) | Instruction::Eval(value) => value_uses(value, out),
         _ => {}
     }
@@ -204,16 +271,13 @@ fn simple(value: &Source) -> bool {
     itself && parts(value).into_iter().all(simple)
 }
 
-/// Whether statements have to come before the instructions that push the value.
-fn needs_statements(value: &Source) -> bool {
-    let itself = match value {
-        Source::Choose(..) => true,
-        Source::Binary(Binary::And | Binary::Or, _, right) => !simple(right),
-        Source::Block(code, _) | Source::StateGuard(code, _) | Source::ActorInline(code, _) => !code.is_empty(),
-        Source::Cli(op, _) => !matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
+/// Whether all of an error is known in advance, so that making it can neither fail nor take long.
+fn plain_error(value: &Source) -> bool {
+    match value {
+        Source::Text(_) | Source::Int(_) | Source::Local(_) => true,
+        Source::Product(_, parts) => parts.iter().all(plain_error),
         _ => false,
-    };
-    itself || parts(value).into_iter().any(needs_statements)
+    }
 }
 
 /// Whether nothing after the statement in the same list ever runs.
@@ -222,6 +286,8 @@ fn leaves(instruction: &Instruction) -> bool {
         Instruction::Return(_) | Instruction::Throw(_) | Instruction::Raise(_) | Instruction::Panic(_) => true,
         Instruction::Break | Instruction::Continue => true,
         Instruction::If(_, yes, no) => yes.iter().any(leaves) && no.iter().any(leaves),
+        Instruction::Protect(body, _, _, cleanup) => body.iter().chain(cleanup).any(leaves),
+        Instruction::Try(body, _, catch) => body.iter().any(leaves) && catch.iter().any(leaves),
         _ => false,
     }
 }
@@ -230,7 +296,20 @@ fn leaves(instruction: &Instruction) -> bool {
 fn continues(code: &[Instruction]) -> bool {
     code.iter().any(|instruction| match instruction {
         Instruction::Continue => true,
-        Instruction::If(_, yes, no) => continues(yes) || continues(no),
+        Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => continues(yes) || continues(no),
+        Instruction::Protect(body, _, _, cleanup) => continues(body) || continues(cleanup),
+        _ => false,
+    })
+}
+
+/// Whether the code can go on somewhere else than after its end. `inside` says that it is in a loop of its own.
+fn jumps(code: &[Instruction], inside: bool) -> bool {
+    code.iter().any(|instruction| match instruction {
+        Instruction::Return(_) => true,
+        Instruction::Break | Instruction::Continue => !inside,
+        Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => jumps(yes, inside) || jumps(no, inside),
+        Instruction::For(_, _, _, body, _) | Instruction::Loop(body, _) => jumps(body, true),
+        Instruction::Protect(body, _, _, cleanup) => jumps(body, inside) || jumps(cleanup, inside),
         _ => false,
     })
 }
@@ -247,6 +326,25 @@ struct Loop {
 struct Targets {
     end: usize,
     next: usize,
+}
+
+/// Statements with a cleanup, while they are being written.
+struct Protected {
+    /// The loop of the module around them. To leave it is to go to the cleanup.
+    around: usize,
+    /// Holds the loop to leave after the cleanup, or 0.
+    pending: usize,
+    /// Those loops.
+    targets: BTreeSet<usize>,
+}
+
+/// What becomes of an error that is thrown.
+#[derive(Clone, Copy, PartialEq)]
+enum Handler {
+    /// A `catch`, behind this loop of the module.
+    Catch(usize),
+    /// It leaves a cleanup, and nothing catches that.
+    Cleanup,
 }
 
 struct Writer<'a, 'p> {
@@ -266,6 +364,10 @@ struct Writer<'a, 'p> {
     known: BTreeMap<usize, Value>,
     loops: Vec<Loop>,
     targets: Vec<Targets>,
+    protected: Vec<Protected>,
+    handlers: Vec<Handler>,
+    /// Says that the function throws, if it can.
+    threw: Option<usize>,
     blocks: usize,
     /// Says which loop to leave next, when that is not the innermost one.
     exit: Option<usize>,
@@ -293,6 +395,9 @@ impl<'a, 'p> Writer<'a, 'p> {
             known: BTreeMap::new(),
             loops: Vec::new(),
             targets: Vec::new(),
+            protected: Vec::new(),
+            handlers: Vec::new(),
+            threw: None,
             blocks: 0,
             exit: None,
             result: None,
@@ -301,7 +406,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             host: false,
         };
         match callee {
-            Callee::Plain(_) => {
+            Callee::Plain(_) | Callee::Caught(_) => {
                 for index in 0..function.parameters {
                     let ty = writer.local_type(index)?;
                     writer.locals.push(ty);
@@ -317,7 +422,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                     return refuse("mail.sequence");
                 }
             }
-            Callee::Receive(_) | Callee::Modulo => {}
+            Callee::Receive(_) | Callee::Modulo | Callee::LargeProduct => {}
         }
         Ok(writer)
     }
@@ -347,6 +452,10 @@ impl<'a, 'p> Writer<'a, 'p> {
             // It has no result, or never comes this far.
             (None, None) => Value::constant(result, 0),
         };
+        if let Some(threw) = self.threw {
+            let both = [self.module.thrown(), self.read(threw)];
+            self.emit(&Value::apply(&both, Type::I32, |code| code.op(STORE)));
+        }
         self.emit(&last);
         let mut locals = self.locals;
         let own = locals.split_off(parameters);
@@ -357,6 +466,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             code: self.code,
             height: self.height,
             host: self.host,
+            throws: self.threw.is_some(),
         })
     }
 
@@ -489,8 +599,14 @@ impl<'a, 'p> Writer<'a, 'p> {
         self.loops.last_mut().expect("a loop").further.append(&mut further);
     }
 
-    /// Goes on after the loop number `target`, counted from the outside and from 1.
-    fn leave(&mut self, target: usize) -> Step<()> {
+    /// Goes on after the loop number `target`, counted from the outside and from 1. Cleanups on the way there run first.
+    fn leave(&mut self, mut target: usize) -> Step<()> {
+        if let Some(protected) = self.protected.last_mut().filter(|protected| target < protected.around) {
+            protected.targets.insert(target);
+            let (pending, last) = (protected.pending, target);
+            target = protected.around;
+            self.store(pending, &Value::constant(Type::I32, last as i64));
+        }
         if target != self.loops.len() {
             let exit = match self.exit {
                 Some(exit) => exit,
@@ -535,7 +651,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             instruction_uses(instruction, &mut seen);
             let over: Vec<usize> = (self.homes.keys().copied())
                 .filter(|index| seen.get(index).is_some_and(|seen| seen.all == self.uses[index].all))
-                .filter(|index| !matches!(self.callee, Callee::Plain(_)) || *index >= self.function.parameters)
+                .filter(|index| self.callee.plain().is_none() || *index >= self.function.parameters)
                 .collect();
             for index in over {
                 let home = self.homes.remove(&index).expect("a home");
@@ -597,14 +713,129 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.leave(target)?;
             }
             Instruction::Return(value) => self.finish_with(value.as_ref(), tail, kept)?,
+            Instruction::Throw(error) => {
+                if self.catches() && !plain_error(error) {
+                    return refuse("an error that is not made of constants, where something may catch it");
+                }
+                self.throw()?;
+            }
             // Nothing can see the error: the turn is undone and the actor restarts.
-            Instruction::Throw(_) | Instruction::Raise(_) | Instruction::Panic(_) => self.code.op(FAIL),
-            Instruction::Try(..) => return refuse("try"),
-            Instruction::Protect(..) => return refuse("finally or defer"),
+            Instruction::Raise(_) | Instruction::Panic(_) => self.code.op(FAIL),
+            Instruction::Try(body, _, catch) => self.catch(body, catch)?,
+            Instruction::Protect(body, _, _, cleanup) => self.protect(body, cleanup)?,
             Instruction::For(..) | Instruction::ForEach(..) => return refuse("a loop over an array or host input"),
             Instruction::SetField(..) => return refuse("a change of a field of an object"),
             Instruction::DropArray(_) => return refuse("an array"),
         }
+        Ok(())
+    }
+
+    /// Two loops that run once. An error leaves the inner one, and the handler comes after it. All else leaves the outer.
+    fn catch(&mut self, body: &[Instruction], catch: &[Instruction]) -> Step<()> {
+        self.begin_loop()?;
+        let after = self.loops.len();
+        self.begin_loop()?;
+        self.handlers.push(Handler::Catch(self.loops.len()));
+        self.block(body)?;
+        self.handlers.pop();
+        if !body.iter().any(leaves) {
+            self.leave(after)?;
+        }
+        self.end_loop();
+        self.block(catch)?;
+        if !catch.iter().any(leaves) {
+            self.leave(after)?;
+        }
+        self.end_loop();
+        Ok(())
+    }
+
+    /// Whether something catches an error thrown here.
+    fn catches(&self) -> bool {
+        match self.handlers.last() {
+            Some(handler) => *handler != Handler::Cleanup,
+            None => matches!(self.callee, Callee::Caught(_)),
+        }
+    }
+
+    /// Throws, and runs the cleanups on the way.
+    fn throw(&mut self) -> Step<()> {
+        match self.handlers.last() {
+            Some(Handler::Catch(around)) => self.leave(*around),
+            None if matches!(self.callee, Callee::Caught(_)) => {
+                if !self.wrapped {
+                    return Err(Stop::Wrap);
+                }
+                let threw = match self.threw {
+                    Some(threw) => threw,
+                    None => self.fresh(Type::I32)?,
+                };
+                self.threw = Some(threw);
+                self.store(threw, &Value::constant(Type::I32, 1));
+                self.leave(1)
+            }
+            // The turn is undone, so nothing can see the error.
+            _ => {
+                self.code.op(FAIL);
+                Ok(())
+            }
+        }
+    }
+
+    fn throw_if(&mut self, condition: &Value) -> Step<()> {
+        self.emit(condition);
+        self.enter()?;
+        self.code.begin_if();
+        self.throw()?;
+        self.code.begin_else();
+        self.code.end();
+        self.blocks -= 1;
+        Ok(())
+    }
+
+    fn cleanup(&mut self, cleanup: &[Instruction]) -> Step<()> {
+        self.handlers.push(Handler::Cleanup);
+        self.block(cleanup)?;
+        self.handlers.pop();
+        Ok(())
+    }
+
+    /// Statements and then a cleanup. If nothing catches an error of the statements, the turn is undone, and nobody could
+    /// see what the cleanup did. So it runs on the other ways out, and there is one copy of it.
+    fn protect(&mut self, body: &[Instruction], cleanup: &[Instruction]) -> Step<()> {
+        if !jumps(body, false) && !self.catches() {
+            self.block(body)?;
+            return self.cleanup(cleanup);
+        }
+        let pending = self.local(Type::I32)?;
+        self.store(pending, &Value::constant(Type::I32, 0));
+        self.begin_loop()?;
+        self.protected.push(Protected {
+            around: self.loops.len(),
+            pending,
+            targets: BTreeSet::new(),
+        });
+        self.block(body)?;
+        let targets = self.protected.pop().expect("the cleanup's own scope").targets;
+        if !body.iter().any(leaves) {
+            self.code.constant(Type::I32, 1);
+            self.break_if();
+        }
+        self.end_loop();
+        self.cleanup(cleanup)?;
+        for target in targets {
+            self.height = self.height.max(2);
+            self.code.get(pending);
+            self.code.constant(Type::I32, target as i64);
+            self.code.op(EQ);
+            self.enter()?;
+            self.code.begin_if();
+            self.leave(target)?;
+            self.code.begin_else();
+            self.code.end();
+            self.blocks -= 1;
+        }
+        self.free.push(pending);
         Ok(())
     }
 
@@ -661,7 +892,7 @@ impl<'a, 'p> Writer<'a, 'p> {
     }
 
     fn finish_with(&mut self, value: Option<&Source>, tail: bool, kept: &mut Vec<usize>) -> Step<()> {
-        if let (Callee::Plain(own), Some(call)) = (self.callee, value)
+        if let (Some(own), Some(call)) = (self.callee.plain(), value)
             && let Some((arguments, slots)) = own_call(call, own)
         {
             return self.again(arguments, slots, tail, kept);
@@ -790,6 +1021,22 @@ impl<'a, 'p> Writer<'a, 'p> {
         matches!((self.callee, value), (Callee::Receive(_), Source::Local(0)))
     }
 
+    /// Whether statements have to come before the instructions that push the value.
+    fn needs_statements(&self, value: &Source) -> bool {
+        use Binary::*;
+        let itself = match value {
+            Source::Choose(..) => true,
+            Source::Binary(And | Or, _, right) => !simple(right),
+            // Where an error is caught, a fault has to be found before it happens.
+            Source::Binary(op, _, _) => self.catches() && !matches!(op, Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitXor),
+            Source::Unary(Unary::Negate, _) | Source::Call(..) | Source::CallOrdered(..) => self.catches(),
+            Source::Block(code, _) | Source::StateGuard(code, _) | Source::ActorInline(code, _) => !code.is_empty(),
+            Source::Cli(op, _) => !matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
+            _ => false,
+        };
+        itself || parts(value).into_iter().any(|part| self.needs_statements(part))
+    }
+
     /// A value for the next instruction. What it keeps in locals is given back at once, so nothing may come between.
     fn value(&mut self, value: &Source, ty: Type) -> Step<Value> {
         let mut kept = Vec::new();
@@ -812,7 +1059,7 @@ impl<'a, 'p> Writer<'a, 'p> {
 
     /// Operands of one instruction, in order. Those before one that needs statements go to locals.
     fn operands(&mut self, sources: &[(&Source, Option<Type>)], kept: &mut Vec<usize>) -> Step<Vec<Value>> {
-        let last = sources.iter().rposition(|(source, _)| needs_statements(source)).unwrap_or(0);
+        let last = sources.iter().rposition(|(source, _)| self.needs_statements(source)).unwrap_or(0);
         let mut values = Vec::new();
         for (at, (source, wanted)) in sources.iter().enumerate() {
             let mut value = self.operand(source, *wanted, kept)?;
@@ -844,7 +1091,12 @@ impl<'a, 'p> Writer<'a, 'p> {
             },
             Source::Unary(Unary::Not, operand) => negated(self.operand(operand, Some(Type::I32), kept)?),
             Source::Unary(Unary::Negate, operand) => {
-                let operand = self.operand(operand, Some(Type::I64), kept)?;
+                let mut operand = self.operand(operand, Some(Type::I64), kept)?;
+                if self.catches() && operand.constant.is_none() {
+                    operand = self.repeatable(operand, kept)?;
+                    let least = Value::constant(Type::I64, i64::MIN);
+                    self.throw_if(&Value::apply(&[operand.clone(), least], Type::I32, |code| code.op(EQ64)))?;
+                }
                 Value::apply(&[Value::constant(Type::I64, 0), operand], Type::I64, |code| code.op(SUB64))
             }
             Source::Unary(Unary::ToDouble | Unary::NegateDouble, _) | Source::Binary(Binary::Double(_), _, _) => {
@@ -864,6 +1116,12 @@ impl<'a, 'p> Writer<'a, 'p> {
             },
             Source::Field(_, 1, mail) if self.is_mail(mail) => self.message(),
             Source::Field(_, 2, mail) if self.is_mail(mail) => Value::constant(Type::I64, 0),
+            Source::Field(_, _, object)
+                if matches!(object.as_ref(), Source::Local(at)
+                    if matches!(self.function.local_types[*at], Ty::Error | Ty::ErrorClass(_))) =>
+            {
+                return refuse("a field of an error");
+            }
             Source::Field(class, _, object) => match self.module.records.get(class).copied() {
                 Some(ty) => self.operand(object, Some(ty), kept)?,
                 None => return refuse("an object that is not one int or bool"),
@@ -914,7 +1172,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             }
             let both = self.operands(&[(left, Some(Type::I32)), (right, Some(Type::I32))], kept)?;
             return Ok(Value::apply(&both, Type::I32, |code| {
-                code.op(if op == Binary::And { AND } else { 0x06 })
+                code.op(if op == Binary::And { AND } else { OR })
             }));
         }
         let compares = matches!(op, Binary::Eq | Binary::Ne);
@@ -922,7 +1180,10 @@ impl<'a, 'p> Writer<'a, 'p> {
             true => self.type_of(left).or_else(|| self.type_of(right)).unwrap_or(Type::I64),
             false => Type::I64,
         };
-        let both = self.operands(&[(left, Some(operand)), (right, Some(operand))], kept)?;
+        let mut both = self.operands(&[(left, Some(operand)), (right, Some(operand))], kept)?;
+        if self.catches() {
+            both = self.without_fault(op, both, kept)?;
+        }
         let (code, ty) = match (op, operand) {
             (Binary::Eq, Type::I32) => (EQ, Type::I32),
             (Binary::Ne, Type::I32) => (NE, Type::I32),
@@ -951,6 +1212,69 @@ impl<'a, 'p> Writer<'a, 'p> {
         Ok(Value::apply(&both, ty, |out| out.op(code)))
     }
 
+    /// A value that can be written more than once and is still found once.
+    fn repeatable(&mut self, value: Value, kept: &mut Vec<usize>) -> Step<Value> {
+        let read = value.code.steps == 1 && value.code.bytes[0] == GET;
+        if value.stable || read { Ok(value) } else { self.keep(&value, kept) }
+    }
+
+    /// Throws if the operation has no result for these operands. A fault of the machine could not be caught.
+    fn without_fault(&mut self, op: Binary, both: Vec<Value>, kept: &mut Vec<usize>) -> Step<Vec<Value>> {
+        use Binary::*;
+        let known = both[1].constant;
+        let fine = match op {
+            Add | Sub | Mul => false,
+            Div | Rem | Mod => known.is_some_and(|by| by != 0 && (by != -1 || op != Div)),
+            ShiftLeft | LogicalShiftRight | ArithmeticShiftRight => known.is_some_and(|by| (0..64).contains(&by)),
+            _ => true,
+        };
+        if fine {
+            return Ok(both);
+        }
+        let mut operands = Vec::new();
+        for value in both {
+            operands.push(self.repeatable(value, kept)?);
+        }
+        let (x, y) = (operands[0].clone(), operands[1].clone());
+        let number = |value| Value::constant(Type::I64, value);
+        let wide = |op, left: Value, right: Value| Value::apply(&[left, right], Type::I64, |code| code.op(op));
+        let test = |op, left: Value, right: Value| Value::apply(&[left, right], Type::I32, |code| code.op(op));
+        let fault = match (op, known) {
+            // The limit, moved by the constant.
+            (Add, Some(by)) if by >= 0 => test(GT64, x, number(i64::MAX - by)),
+            (Add, Some(by)) => test(LT64, x, number(i64::MIN - by)),
+            (Sub, Some(by)) if by >= 0 => test(LT64, x, number(i64::MIN + by)),
+            (Sub, Some(by)) => test(GT64, x, number(i64::MAX + by)),
+            (Add | Sub, _) => {
+                // Half of the exact result, rounded down. That fits, and the result does if the two highest bits agree.
+                let half = |value: &Value| wide(SHR64, value.clone(), number(1));
+                let (way, first) = match op {
+                    Add => (ADD64, x.clone()),
+                    _ => (SUB64, wide(XOR64, x.clone(), number(-1))),
+                };
+                let odd = wide(AND64, wide(AND64, first, y.clone()), number(1));
+                let sum = wide(way, wide(way, half(&x), half(&y)), odd);
+                let sum = self.keep(&sum, kept)?;
+                let twice = wide(SHL64, sum.clone(), number(1));
+                test(LT64, wide(XOR64, sum, twice), number(0))
+            }
+            (Mul, _) => {
+                let function = self.module.function(Callee::LargeProduct, None)?;
+                self.called(function, &operands)
+            }
+            (Div, _) => {
+                let zero = test(EQ64, y.clone(), number(0));
+                let large = [test(EQ64, x, number(i64::MIN)), test(EQ64, y, number(-1))];
+                let large = Value::apply(&large, Type::I32, |code| code.op(AND));
+                Value::apply(&[zero, large], Type::I32, |code| code.op(OR))
+            }
+            (Rem | Mod, _) => test(EQ64, y, number(0)),
+            _ => test(NE64, wide(SHR64_UNSIGNED, y, number(6)), number(0)),
+        };
+        self.throw_if(&fault)?;
+        Ok(operands)
+    }
+
     /// One of two values, of which only that one is found.
     fn choose(&mut self, condition: &Source, yes: &Source, no: &Source, ty: Type, kept: &mut Vec<usize>) -> Step<Value> {
         let condition = self.operand(condition, Some(Type::I32), kept)?;
@@ -974,12 +1298,17 @@ impl<'a, 'p> Writer<'a, 'p> {
     }
 
     fn call(&mut self, function: usize, arguments: &[Source], slots: Option<&[usize]>, kept: &mut Vec<usize>) -> Step<Value> {
-        let function = self.module.function(Callee::Plain(function), None)?;
+        let callee = if self.catches() {
+            Callee::Caught(function)
+        } else {
+            Callee::Plain(function)
+        };
+        let function = self.module.function(callee, None)?;
         let types = self.module.functions[function].parameters.clone();
         let Some(slots) = slots.filter(|slots| !slots.is_sorted()) else {
             let wanted: Vec<_> = arguments.iter().zip(&types).map(|(value, ty)| (value, Some(*ty))).collect();
             let values = self.operands(&wanted, kept)?;
-            return Ok(self.called(function, &values));
+            return self.returned(function, &values, kept);
         };
         // Named arguments in another order than the parameters: found as they stand, then passed in place.
         let mut placed = Vec::new();
@@ -990,7 +1319,18 @@ impl<'a, 'p> Writer<'a, 'p> {
         }
         placed.sort_by_key(|(slot, _)| *slot);
         let values: Vec<Value> = placed.into_iter().map(|(_, value)| value).collect();
-        Ok(self.called(function, &values))
+        self.returned(function, &values, kept)
+    }
+
+    /// The result of a call, after a look at whether it has one.
+    fn returned(&mut self, function: usize, arguments: &[Value], kept: &mut Vec<usize>) -> Step<Value> {
+        let result = self.called(function, arguments);
+        if !self.module.functions[function].throws {
+            return Ok(result);
+        }
+        let result = self.keep(&result, kept)?;
+        self.throw_if(&Value::apply(&[self.module.thrown()], Type::I32, |code| code.op(LOAD)))?;
+        Ok(result)
     }
 
     fn called(&mut self, function: usize, arguments: &[Value]) -> Value {
