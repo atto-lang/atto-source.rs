@@ -125,8 +125,16 @@ fn sibling_importers_resolve_the_same_local_module_name_to_their_own_provider() 
     let second_math = MATH.replace("use namespace maths;", "use namespace metrics.maths;");
     let mut units = fixture(&entry, ORDERS, MATH, "app", "billing", "billing").to_vec();
     units.extend([
-        LinkUnit { path: "metrics/orders.atto", package: "metrics", source: &metrics },
-        LinkUnit { path: "metrics/math.atto", package: "metrics", source: &second_math },
+        LinkUnit {
+            path: "metrics/orders.atto",
+            package: "metrics",
+            source: &metrics,
+        },
+        LinkUnit {
+            path: "metrics/math.atto",
+            package: "metrics",
+            source: &second_math,
+        },
     ]);
     assert!(compile_linked("src/main.atto", &units).unwrap().starts_with(b"\0asm"));
 
@@ -139,10 +147,10 @@ fn sibling_importers_resolve_the_same_local_module_name_to_their_own_provider() 
 
 #[test]
 fn imported_source_cannot_acquire_an_entry_module_by_flattening() {
-    let main = MAIN.replace("pub fnc main()", concat!(
-        "define module Local as pub fnc value(): int { return 42; } end\n",
+    let main = MAIN.replace(
         "pub fnc main()",
-    ));
+        concat!("define module Local as pub fnc value(): int { return 42; } end\n", "pub fnc main()",),
+    );
     let orders = ORDERS.replace("Math.double(x)", "Local.value()");
     reject(&fixture(&main, &orders, MATH, "app", "vendor", "other"), "E_VISIBILITY");
 }
@@ -158,7 +166,8 @@ fn namespace_in_middle_of_dependency_never_passes_as_header() {
     reject(&fixture(MAIN, &b, MATH, "app", "app", "app"), "E_DUPLICATE");
 
     // A file with only a late namespace header is misplaced, not duplicate.
-    let late = ORDERS.replace("use namespace sales;\n", "")
+    let late = ORDERS
+        .replace("use namespace sales;\n", "")
         .replace("define module Orders", "use namespace stolen;\ndefine module Orders");
     reject(&fixture(MAIN, &late, MATH, "app", "app", "app"), "E_SYNTAX");
 }
