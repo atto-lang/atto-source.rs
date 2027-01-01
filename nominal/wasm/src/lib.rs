@@ -11,9 +11,11 @@ macro_rules! put {
 
 mod asm;
 mod codec;
+mod frames;
 mod runtime;
 mod sha256;
 mod tenant;
+mod wait;
 
 use asm::{Function, Import, Kind, Module, Signature};
 use atto_nominal_source::{
@@ -301,6 +303,9 @@ struct Lower<'a, 'b> {
     kind: Option<usize>,
     /// It builds the state of another version, apart from the one it reads.
     migrates: bool,
+    /// Its number, and what it needs if it can wait.
+    index: usize,
+    resumable: Option<frames::Resumable>,
 }
 
 /// Hooks of general actors are tasks. They are numbered after the functions.
@@ -311,15 +316,20 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     if output.tenant.is_none() && function.actor.is_some() {
         return unsupported("an actor outside a tenant VM");
     }
-    if hook.is_none() && function.suspends {
+    if hook.is_none() && function.suspends && output.tenant.is_none() {
         return unsupported("a suspending function");
     }
     let kind = (function.actor).and_then(|actor| program.actor_interfaces.iter().position(|kind| kind.actor == actor));
     let migrates = output.tenant.as_ref().is_some_and(|guest| guest.migrates(index));
+    let waits = (output.waiting()).filter(|waiting| waiting.functions.contains(&index));
+    let kept = waits.map(|waiting| wait::kept(&function.body, &waiting.functions)).transpose()?;
+    let resumable = kept.map(|kept| output.resumable(kept));
     let mut lower = Lower {
         output,
         kind,
         migrates,
+        index,
+        resumable,
         body: String::new(),
         scratch: 0,
         loops: 0,
@@ -339,9 +349,11 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
         loops,
         throws,
         calls,
+        resumable,
         ..
     } = lower;
     output.throws.insert(index, (throws, calls));
+    let body = resumable.as_ref().map_or_else(String::new, |own| output.enter(own)) + &body;
     // What a hook is given becomes its locals of those numbers.
     let parameters: Vec<usize> = match hook {
         Some(hook) => hook.captures.iter().map(|(local, _)| *local).collect(),
@@ -354,6 +366,9 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     locals.extend((0..scratch).map(|index| (format!("t{index}"), Kind::I64)));
     locals.extend((0..loops).map(|index| (format!("n{index}"), Kind::I64)));
     locals.push(("p".into(), Kind::I32));
+    if resumable.is_some() {
+        locals.push(("place".into(), Kind::I32));
+    }
     Ok(Function {
         name: function_name(index),
         signature: Signature {
@@ -458,13 +473,17 @@ impl Lower<'_, '_> {
         put!(self, "local.get p i64.extend_i32_u");
     }
 
-    fn call(&mut self, function: usize) {
+    fn call(&mut self, function: usize) -> Result<(), String> {
+        if self.output.waiting().is_some_and(|waiting| waiting.functions.contains(&function)) {
+            return unsupported("this call of a function that waits");
+        }
         self.output.wanted.insert(function);
         let (thrown, other) = self.edges();
         if other.is_empty() {
             self.calls.insert(function);
         }
         put!(self, "call {} ?{function}:{thrown}:{other}", function_name(function));
+        Ok(())
     }
 
     fn import(&mut self, name: &'static str) -> Result<(), String> {
@@ -567,7 +586,7 @@ impl Lower<'_, '_> {
                 for (class, function) in targets.list() {
                     put!(self, "local.get t0 i32.wrap_i64 i64.load i64.const {} i64.eq if class", class + 1);
                     (0..count).for_each(|index| put!(self, "local.get t{index}"));
-                    self.call(function);
+                    self.call(function)?;
                     put!(self, "br {done} end");
                 }
                 put!(self, "unreachable end");
@@ -578,7 +597,7 @@ impl Lower<'_, '_> {
             }
             Value::Call(function, arguments) => {
                 self.all(arguments)?;
-                self.call(*function);
+                self.call(*function)?;
             }
             Value::CallOrdered(function, arguments, slots) => {
                 self.all(arguments)?;
@@ -587,7 +606,7 @@ impl Lower<'_, '_> {
                     let at = slots.iter().position(|known| *known == slot).ok_or("E_NOMINAL_ARGUMENT_ORDER")?;
                     put!(self, "local.get t{at}");
                 }
-                self.call(*function);
+                self.call(*function)?;
             }
             Value::ProductIndex(_, count, product, index) => {
                 self.value(product)?;
@@ -724,9 +743,20 @@ impl Lower<'_, '_> {
             Value::Await(_, pending) if matches!(&**pending, Value::Cli(CliOp::Nio(NioOp::ThreadJoin(_)), _)) => {
                 return Err(tenant::NO_THREADS.into());
             }
-            Value::SuspCall(..) | Value::HeldAwait(..) | Value::TrapAwait(..) | Value::Await(..) => {
-                return unsupported("await");
-            }
+            Value::TrapAwait(schema, operand) => self.trap(*schema, false, operand)?,
+            Value::Await(_, pending) if self.output.tenant.is_some() => match &**pending {
+                Value::SuspCall(function, arguments) if self.places_in(value) > self.places_in(pending) => {
+                    self.wait_for_call(*function, arguments)?;
+                }
+                // It never has to wait for anything.
+                Value::SuspCall(function, arguments) => {
+                    self.all(arguments)?;
+                    self.call(*function)?;
+                }
+                _ if wait::asks_host(value).is_some() => self.wait_for_host(value)?,
+                _ => return unsupported("this await"),
+            },
+            Value::SuspCall(..) | Value::HeldAwait(..) | Value::Await(..) => return unsupported("await"),
             Value::StreamSink(..) | Value::PipeOpen(..) => return unsupported("a stream"),
             Value::Row(..) => return Err("E_NOMINAL_ROW_PLACE".into()),
         }
@@ -982,6 +1012,17 @@ impl Lower<'_, '_> {
         Ok(())
     }
 
+    /// Starts code that computes this value, and is left out if the function goes on after it. False if that cannot be.
+    fn guard(&mut self, value: &Value) -> bool {
+        let skips = self.skipping();
+        if skips {
+            let count = self.places_in(value);
+            self.runs(count);
+            put!(self, "if runs");
+        }
+        skips
+    }
+
     /// The body of a loop, with `continue` leaving `round` and `break` leaving `exit`.
     fn round(&mut self, body: &[Instruction], round: &str, exit: &str) -> Result<(), String> {
         self.breaks.push(exit.into());
@@ -995,7 +1036,36 @@ impl Lower<'_, '_> {
     }
 
     fn statements(&mut self, code: &[Instruction]) -> Result<(), String> {
-        for instruction in code {
+        if !self.skipping() {
+            return code.iter().try_for_each(|instruction| self.statement(instruction));
+        }
+        // When the function goes on at a later place, everything before that is skipped.
+        let groups = code.chunk_by(|one, next| self.places_in_statement(one) + self.places_in_statement(next) == 0);
+        for group in groups.collect::<Vec<_>>() {
+            let count = self.places_in_code(group);
+            self.runs(count);
+            put!(self, "if runs");
+            self.skip(count > 0);
+            group.iter().try_for_each(|instruction| self.statement(instruction))?;
+            self.skip(true);
+            put!(self, "end");
+        }
+        Ok(())
+    }
+
+    /// Whether statements are skipped one by one. Nothing is in a function that does not wait.
+    fn skipping(&self) -> bool {
+        self.resumable.as_ref().is_some_and(|own| own.skips)
+    }
+
+    fn skip(&mut self, skips: bool) {
+        if let Some(own) = &mut self.resumable {
+            own.skips = skips;
+        }
+    }
+
+    fn statement(&mut self, instruction: &Instruction) -> Result<(), String> {
+        {
             match instruction {
                 Instruction::Cover(_) => {}
                 Instruction::Let(index, value) | Instruction::Set(index, value) => {
@@ -1028,8 +1098,9 @@ impl Lower<'_, '_> {
                     let (exit, next, round) = (self.label("exit"), self.label("next"), self.label("round"));
                     self.statements(init)?;
                     put!(self, "block {exit} loop {next}");
+                    let guarded = self.guard(condition);
                     self.condition(condition)?;
-                    put!(self, "i32.eqz br_if {exit}");
+                    put!(self, "i32.eqz br_if {exit}{}", if guarded { " end" } else { "" });
                     self.round(body, &round, &exit)?;
                     self.statements(step)?;
                     put!(self, "br {next} end end");
@@ -1039,12 +1110,26 @@ impl Lower<'_, '_> {
                     // The length when the loop starts.
                     let length = self.loops;
                     self.loops += 1;
+                    let guarded = self.guard(source);
+                    let end = if guarded { "end" } else { "" };
                     self.value(source)?;
                     put!(self, "local.tee v{array} i32.wrap_i64 i64.load local.set n{length}");
-                    put!(self, "i64.const 0 local.set v{counter} block {exit} loop {next}");
+                    put!(self, "i64.const 0 local.set v{counter} {end} block {exit} loop {next}");
+                    if guarded {
+                        put!(self, "local.get place i32.eqz if round");
+                    }
                     put!(self, "local.get v{counter} local.get n{length} i64.ge_u br_if {exit}");
-                    put!(self, "local.get v{array} local.get v{counter} call array_get local.set v{element}");
+                    put!(
+                        self,
+                        "local.get v{array} local.get v{counter} call array_get local.set v{element} {end}"
+                    );
+                    if let Some(own) = &mut self.resumable {
+                        own.lengths.push(length);
+                    }
                     self.round(body, &round, &exit)?;
+                    if let Some(own) = &mut self.resumable {
+                        own.lengths.pop();
+                    }
                     put!(
                         self,
                         "local.get v{counter} i64.const 1 i64.add local.set v{counter} br {next} end end"
@@ -1063,13 +1148,22 @@ impl Lower<'_, '_> {
                     self.output.found.errors = true;
                     let (handler, done) = (self.label("catch"), self.label("tried"));
                     put!(self, "block {done} block {handler}");
+                    let count = self.places_in_code(catch);
+                    if count > 0 {
+                        let skip = self.places_in_code(body);
+                        self.goes_on(skip, count);
+                        put!(self, "br_if {handler}");
+                    }
                     self.handlers.push(Handler::Catch(handler));
                     let tried = self.statements(body);
                     self.handlers.pop();
                     tried?;
                     put!(self, "br {done} end");
+                    if count > 0 {
+                        put!(self, "local.get place i32.eqz if caught");
+                    }
                     self.caught();
-                    put!(self, "local.set v{failure}");
+                    put!(self, "local.set v{failure}{}", if count > 0 { " end" } else { "" });
                     self.statements(catch)?;
                     put!(self, "end");
                 }
@@ -1095,7 +1189,18 @@ impl Lower<'_, '_> {
                     self.finish_return();
                 }
                 Instruction::If(condition, yes, no) => {
-                    self.condition(condition)?;
+                    let (before, count) = (self.places_in(condition), self.places_in_code(yes));
+                    if before + count + self.places_in_code(no) > 0 {
+                        // Going on in one of the two, the condition is not asked again.
+                        self.runs(before);
+                        put!(self, "if decide =>i32");
+                        self.condition(condition)?;
+                        put!(self, "else");
+                        self.goes_on(0, count);
+                        put!(self, "end");
+                    } else {
+                        self.condition(condition)?;
+                    }
                     put!(self, "if choose");
                     self.statements(yes)?;
                     if !no.is_empty() {
