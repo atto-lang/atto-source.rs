@@ -1,3 +1,4 @@
+use namespace support.paint;
 define pub enum Color as Red Green Blue end
 define pub enum Mood as Calm Color end
 define enum Hidden as Only end

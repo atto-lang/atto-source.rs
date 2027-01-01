@@ -172,11 +172,25 @@ pub fn compile_request_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnosti
 }
 
 
-/// Opt-in transitive direct-function profile; existing compile_request keeps
-/// the one-hop contract. The same ATP1 frame and diagnostic ordinals apply.
+/// Several files that also declare types or modules. The linker of packages
+/// knows those; the one for functions above refuses every such project.
+fn compile_types(entry: &str, files: &FileMap<'_>) -> Result<Vec<u8>, ProjectDiagnostic> {
+    let metadata = crate::package_resolver::parse_package_manifest("[package]\nname = \"project\"\nversion = \"0.0.0\"\n")?;
+    crate::package_resolver::compile_local_snapshot(&metadata, entry, |path| {
+        files.get(path).map(|(source, _)| (*source).to_owned())
+            .ok_or_else(|| error("E_IMPORT", &format!("project file '{path}' not supplied")))
+    }).map_err(|diagnostic| located(files, diagnostic, None))
+}
+
+/// Opt-in transitive profile; existing compile_request keeps the one-hop
+/// contract. The same ATP1 frame and diagnostic ordinals apply.
 pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
     let (entry, files) = decode_request(input)?;
-    let linked = crate::import_link::link_project_graph(entry,&files)?;
+    let linked = match crate::import_link::link_project_graph(entry,&files) {
+        Err(_) if files.len() > 1 && files.values().any(|(source, _)| crate::namespace_units::declares_types(source)) =>
+            return compile_types(entry, &files),
+        linked => linked?,
+    };
     if files.len() == 1 && crate::typed_overflow_wasm_v1::division_handler(&linked.tokens) {
         let (source, ordinal) = files.get(entry).ok_or_else(malformed)?;
         return crate::compile_inner(source, Some(Path::new(entry))).map_err(|diagnostic| {
