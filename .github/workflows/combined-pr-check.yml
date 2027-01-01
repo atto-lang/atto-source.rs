@@ -68,8 +68,15 @@ jobs:
           git init -q --bare "$history"
           base="${PULL_REQUEST_BASE:-$SINCE}"
           if [ -z "$base" ]; then
-            base="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/combined-pr-check.yml/runs?event=schedule&status=completed&per_page=20" \
-              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // ""')"
+            # The last night on which every check ran, whatever the result. After a night
+            # that was cut short, the next one covers the same changes again.
+            for night in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/combined-pr-check.yml/runs?event=schedule&status=completed&per_page=10" \
+              --jq '.workflow_runs[] | "\(.id):\(.head_sha)"'); do
+              base="${night#*:}"
+              whole="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${night%:*}/jobs?per_page=100" \
+                --jq '[.jobs[].steps[]? | select(.name == "Confirm that every check ran" and .conclusion == "success")] | length')"
+              if [ "$whole" = 8 ]; then break; fi
+            done
           fi
           if [ -z "$base" ]; then # the first nightly run
             git -C "$history" fetch -q --filter=blob:none --shallow-since='26 hours ago' "$REPOSITORY_URL" "$HEAD"
@@ -91,4 +98,8 @@ jobs:
           "$RUNNER_TEMP/workflow-replay" run --plan "$RUNNER_TEMP/plan.json" --source . \
             --repository "$GITHUB_REPOSITORY" --sha "$HEAD" --shard "$((PART - 1))/8" \
             --strict --fresh-target --step-minutes 90 --budget-minutes 100 \
-            --summary "$GITHUB_STEP_SUMMARY"
+            --summary "$GITHUB_STEP_SUMMARY" | tee "$RUNNER_TEMP/part-$PART.log"
+      - name: Confirm that every check ran
+        if: always()
+        shell: bash
+        run: tail -n 1 "$RUNNER_TEMP/part-$PART.log" | grep '^SUMMARY .* notrun=0$'
