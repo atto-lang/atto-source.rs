@@ -684,9 +684,9 @@ fn an_actor_can_neither_throw_nor_reach_a_method_that_throws() {
 
 #[test]
 fn protected_state_cannot_throw() {
-    for body in [
-        "throw! new Error(\"x\");",
-        "handle_state(critical-write |s| -> { throw! new Error(\"x\"); });",
+    for (body, code) in [
+        ("throw! new Error(\"x\");", "E_UNSUPPORTED"),
+        ("handle_state(critical |s| -> { s.count = 1; throw! new Error(\"x\"); });", "E_STATE_BORROW"),
     ] {
         let source = format!(r#"
             define state Counter as
@@ -695,8 +695,7 @@ fn protected_state_cannot_throw() {
             end
             pub fnc main(): int {{ return 0; }}
         "#);
-        let code = compile(&source).unwrap_err().code;
-        assert!(matches!(code, "E_UNSUPPORTED" | "E_STATE_BORROW"), "{body}: {code}");
+        assert_eq!(compile(&source).unwrap_err().code, code, "{body}");
     }
 }
 

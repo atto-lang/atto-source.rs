@@ -4735,10 +4735,11 @@ impl<'a> FnCx<'a> {
 
     /// Whether an ordinary throw may leave this body. A class constructor or
     /// method passes it to its caller, like a function does: objects need no
-    /// cleanup here, and no actor turn can reach it: an actor cannot name a
-    /// class (E_ISOLATION) and a file with a class cannot be imported.
-    /// Lifting either limit needs a decision about this one first.
-    /// Protected state is excluded: a throw there could leave its lease held.
+    /// cleanup here, and no actor turn can reach it: an actor cannot use a
+    /// class, a function or a module member from outside itself, imported or
+    /// not. Whoever lifts that has to decide first what a throw means in an
+    /// actor turn; tests/cross_file_linking.rs pins it for imports.
+    /// Protected state stays out as a precaution.
     fn may_throw(&self) -> bool {
         match self.owner {
             Owner::TopLevel => true,
