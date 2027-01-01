@@ -11,9 +11,11 @@ fn source(body: &str) -> String {
     format!("{DECL}\npub fnc main(): int {{ {body} }}")
 }
 #[test]
-fn constructor_forms_do_not_grant_legacy_readonly_owner_writes() {
+fn constructor_forms_do_not_let_a_const_object_change() {
     for init in ["new Cell(40)", "Cell.new(40)", "Cell.make(40)", "Cell(40)"] {
-        let readonly = source(&format!("val c = {init}; c.value = 42; return c.value;"));
+        let fixed_name = source(&format!("val c = {init}; c.value = 42; return c.value;"));
+        assert!(compile(&fixed_name).is_ok(), "{init}");
+        let readonly = source(&format!("const c = {init}; c.value = 42; return c.value;"));
         assert_eq!(compile(&readonly).unwrap_err().code, "E_OWNERSHIP", "{init}");
         let writable = source(&format!("let c = {init}; c.value = 42; return c.value;"));
         assert!(compile(&writable).is_ok(), "{init}");
