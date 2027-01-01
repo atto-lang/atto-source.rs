@@ -10,6 +10,9 @@ node nominal/run.mjs program.wasm
 
 `run.mjs` prints the value `main` returns. Add `--text` instead of `-o` to read the generated code.
 
+`--emit-borrow-report program.atto --out report.jsonl --compiler-git-sha SHA` writes what the checker decided about
+ownership, without compiling. atto-borrow-checker.rs compares it with the expected answers (`run.sh rs-nominal`).
+
 | Folder | Contents |
 | --- | --- |
 | `wasm/` | The code generator, its runtime for memory, arrays and strings, and the tests |

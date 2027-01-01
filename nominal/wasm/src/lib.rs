@@ -23,6 +23,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 pub use tenant::compile_tenant;
 
+/// What the checker decided about ownership, one JSON row for each function, in the format atto-borrow-checker.rs reads. A
+/// refused program is a result too. Nothing is compiled, so a program that this crate cannot compile yet has a report as well.
+pub fn borrow_report(source: &std::path::Path, compiler_git_sha: &str) -> Result<String, String> {
+    let report = atto_nominal_source::borrow_report_file(source, compiler_git_sha, |bytes| codec::hex(&sha256::sha256(bytes)))?;
+    // The checker is a copy from LLVM and writes that name. A quote inside a JSON string is escaped, so only the field matches.
+    let (copied, own) = (r#""backend":"llvm""#, r#""backend":"rs""#);
+    if report.lines().any(|row| row.matches(copied).count() != 1) {
+        return Err("a row of the borrow report does not name its compiler".into());
+    }
+    Ok(report.replace(copied, own))
+}
+
 /// 256 MiB. A program that needs more traps.
 const MAX_PAGES: u32 = 4096;
 const INVALID_SCALAR: &str = "invalid Unicode scalar";
