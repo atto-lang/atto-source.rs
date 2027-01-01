@@ -1,8 +1,14 @@
 name: Canonical strided storage guest
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
-    paths: ['tests/**','src/**','.github/workflows/time-index-strided-storage-v1.yml']
+    paths:
+      - .github/workflows/time-index-strided-storage-v1.yml
+      - tests/run-time-index-strided-storage-v1.sh
+  schedule:
+    - cron: 13 10 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

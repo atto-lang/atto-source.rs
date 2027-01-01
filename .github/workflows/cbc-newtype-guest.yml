@@ -1,13 +1,29 @@
 name: Checked i64 newtype Wasm guests
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
+  push:
+    branches:
+      - verify/cbc-recovery-20261228
+    paths:
+      - .github/workflows/cbc-newtype-guest.yml
+      - tests/fixtures.rs
+      - tests/newtype-runtime-guest.mjs
+      - tests/newtype-scalar-guest.mjs
+      - tests/newtype-typed-result-browser-parity.mjs
+      - verification/cbc/compile.rs
+      - verification/cbc/guest.mjs
   pull_request:
     paths:
-      - 'src/**'
-      - 'stdlib/**'
-      - 'verification/cbc/**'
-      - '.github/workflows/cbc-newtype-guest.yml'
-  push:
-    branches: ['verify/cbc-recovery-20261228']
+      - verification/cbc/**
+      - .github/workflows/cbc-newtype-guest.yml
+      - tests/fixtures.rs
+      - tests/newtype-runtime-guest.mjs
+      - tests/newtype-scalar-guest.mjs
+      - tests/newtype-typed-result-browser-parity.mjs
+  schedule:
+    - cron: 17 5 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
