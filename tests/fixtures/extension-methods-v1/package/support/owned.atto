@@ -1,0 +1,5 @@
+use namespace owned;
+
+define pub struct Owned as
+    int x;
+end

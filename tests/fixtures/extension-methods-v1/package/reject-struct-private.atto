@@ -1,0 +1,3 @@
+// expect-error: E_PRIVATE
+import type Hidden from "./support/figures.atto";
+pub fnc main(): int { return 1; }

@@ -9,6 +9,10 @@
 use crate::diag::{Diagnostic, Pos};
 #[path = "pipe_template_v1.rs"]
 mod pipe_template_v1;
+// One table for every front end; the single-file guests compile this lexer alone.
+#[allow(dead_code)]
+#[path = "../nominal/frontend/src/primitive_spelling.rs"]
+pub(crate) mod primitive_spelling;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tok {
@@ -330,7 +334,18 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
                 bump!();
                 Tok::YieldStar
             } else {
-                Tok::Ident(if s == "susp" { "suspends".to_owned() } else { s })
+                // A name after a dot is a member, never a type, and keeps its spelling.
+                // The dot of `end.` is a terminator.
+                let member = match out.as_slice() {
+                    [.., Token { tok: Tok::Ident(end), .. }, Token { tok: Tok::Dot, .. }] => end != "end",
+                    [.., Token { tok: Tok::Dot, .. }] => true,
+                    _ => false,
+                };
+                Tok::Ident(if s == "susp" {
+                    "suspends".to_owned()
+                } else {
+                    primitive_spelling::canonical_after(member.then_some("."), &s).to_owned()
+                })
             };
             out.push(Token { tok, pos });
             continue;

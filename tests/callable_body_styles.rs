@@ -74,8 +74,7 @@ fn equality_and_pair_tokens_are_not_named_argument_separators() {
     // Use the real parser, independently of the callable ABI.
     assert!(Parser::new(lexer::lex(src).unwrap()).parse_program().is_ok());
     let pair = "fnc f(int a): int { return a; } pub fnc main(): int { return f(a:=4); }";
-    let error = Parser::new(lexer::lex(pair).unwrap()).parse_program().expect_err("unsupported Pair");
-    assert_eq!(error.code, "E_UNSUPPORTED");
-    assert!(error.to_string().contains("Pair expressions"));
-    assert!(compile(pair).is_err());
+    // `a:=4` is one positional Pair<int>, not the named argument a.
+    assert!(Parser::new(lexer::lex(pair).unwrap()).parse_program().is_ok());
+    assert_eq!(compile(pair).expect_err("a pair is not an int").code, "E_TYPE");
 }
