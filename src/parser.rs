@@ -472,6 +472,10 @@ pub struct Parser {
     /// Canonically interned nominal Array<T, layout=...> type parameters.
     array_types: Vec<ArrayType>,
     scalar_arrays: u8,
+    /// The `Program::pairs` bits of the pairs read so far.
+    pairs: u8,
+    /// Whether this source declares its own type called Pair.
+    own_pair: bool,
     has_array_literal: bool,
     /// Canonical ordinary-AST Result<Ok,Err> type applications, not backend erasure.
     generic_results: Vec<GenericResultType>,
@@ -843,8 +847,11 @@ impl Parser {
     }
 
     pub fn with_version(toks: Vec<Token>, language_version: LanguageVersion) -> Self {
+        let own_pair = crate::pair_value::shadowed(&toks);
         Parser {
             language_version,
+            own_pair,
+            pairs: 0,
             toks,
             i: 0,
             depth: 0,
@@ -1168,6 +1175,10 @@ impl Parser {
                 };
                 Type::Array(idx)
             },
+            "Pair" if *self.peek() == Tok::Lt && !self.own_pair => {
+                let class = self.parse_pair_type()?;
+                Type::Named(self.type_name(class.into(), pos))
+            }
             "fnc" => {
                 if self.eat(&Tok::Pipe) {
                     return self.parse_callable_delimited(Tok::Pipe, pos, false);
@@ -1702,6 +1713,7 @@ impl Parser {
         prog.type_names = std::mem::take(&mut self.type_names);
         prog.array_types = std::mem::take(&mut self.array_types);
         prog.scalar_arrays = self.scalar_arrays;
+        prog.pairs = self.pairs;
         prog.has_array_literal = self.has_array_literal;
         prog.generic_results = std::mem::take(&mut self.generic_results);
         virtual_scalar::lower(&mut prog)?;
@@ -5916,7 +5928,7 @@ impl Parser {
         } else if let Some(ty) = prefix_ty {
             let (name, _) = self.ident("a variable name")?;
             (name, Some(ty))
-        } else if matches!(self.peek(), Tok::Ident(_))
+        } else if matches!(self.peek(), Tok::Ident(_)) && !self.pair_separator(1)
             && (*self.peek_at(1) == Tok::Colon || self.word_at(1) == Some("as"))
         {
             let (name, _) = self.ident("a variable name")?;
@@ -5925,7 +5937,7 @@ impl Parser {
         } else if matches!(self.peek(), Tok::Ident(_))
             && (matches!(self.peek_at(1), Tok::Ident(_))
                 || (self.word_at(0).is_some_and(|w| self.scalar_owners.contains(w)) && *self.peek_at(1) == Tok::Lt)
-                || (matches!(self.word_at(0), Some("Option" | "Result" | "ActorRef" | "Array" | "Future"))
+                || (matches!(self.word_at(0), Some("Option" | "Result" | "ActorRef" | "Array" | "Future" | "Pair"))
                     && *self.peek_at(1) == Tok::Lt))
         {
             // Recognize generic type-first bindings without treating
@@ -5967,6 +5979,16 @@ impl Parser {
 
     fn parse_binding_with_initializer(&mut self, incoming: Option<Expr>) -> R<Stmt> {
         let (kind, name, ty, pos, explicit_mut) = self.parse_binding_decl()?;
+        if incoming.is_none() && self.pair_separator(0) {
+            // `const y := 5;` is `const y = Pair.of("y", 5);`
+            if ty.is_some() {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    format!("write 'const Pair<V> {name} = {name} := value'; ':=' after a typed name declares nothing")));
+            }
+            let key = Expr { kind: ExprKind::Str(name.clone()), pos };
+            let init = self.parse_pair_value(key, false, false)?;
+            return Ok(self.finish_binding(kind, name, None, init, pos, explicit_mut));
+        }
         let directional = incoming.is_some() || self.double_angle(&Tok::Lt);
         let transfer = !directional && kind == BindKind::Let && self.eat(&Tok::LeftArrow);
         let mut init = if let Some(value) = incoming {
@@ -8471,6 +8493,7 @@ impl Parser {
         let mut tokens = span.to_vec();
         tokens.push(Token { tok: Tok::Eof, pos: self.toks.get(end)?.pos });
         let mut p = Self::new(tokens);
+        p.own_pair = self.own_pair;
         p.depth = self.depth;
         p.height = self.height;
         p.ascription_colon = self.ascription_colon;
@@ -8503,6 +8526,7 @@ impl Parser {
         })();
         self.signed_alternative_budget = p.signed_alternative_budget;
         self.scalar_arrays |= p.scalar_arrays;
+        self.pairs |= p.pairs;
         self.has_array_literal |= p.has_array_literal;
         result
     }
@@ -8517,6 +8541,46 @@ impl Parser {
         self.parse_bounded_expr(result_boundary, false)
     }
 
+    /// `:=`, written without a space, `n` tokens ahead.
+    fn pair_separator(&self, n: usize) -> bool {
+        crate::pair_value::separator(&self.toks, self.i + n)
+    }
+
+    /// The rest of `key := value`, from the separator. The key is a name or a
+    /// string as written, never a variable that is read. One pair per `:=`.
+    fn parse_pair_value(&mut self, key: Expr, result_boundary: bool, stop_pipe: bool) -> R<Expr> {
+        let pos = key.pos;
+        self.advance();
+        self.advance();
+        let chained = |p: &Self, n| p.pair_separator(n).then(|| Diagnostic::new(p.pos(), "E_PAIR_CHAIN",
+            "':=' makes one pair; put the inner pair in parentheses"));
+        if let Some(error) = chained(self, 1) { return Err(error); }
+        let value = self.parse_bounded_expr(result_boundary, stop_pipe)?;
+        if let Some(error) = chained(self, 0) { return Err(error); }
+        if *self.peek() == Tok::FatArrow {
+            return Err(Diagnostic::new(self.pos(), "E_PAIR_CHAIN", "':=' and '=>' cannot be mixed without parentheses"));
+        }
+        self.pairs |= crate::pair_value::bits_of(&value);
+        Ok(Expr { kind: ExprKind::New(crate::pair_value::ANY.into(), vec![key, value]), pos })
+    }
+
+    /// `<V>` or `<string, V>` after the word Pair.
+    fn parse_pair_type(&mut self) -> R<&'static str> {
+        self.expect(Tok::Lt, "'<' after Pair")?;
+        let pos = self.pos();
+        let mut value = self.parse_type()?;
+        if self.eat(&Tok::Comma) {
+            if value != Type::Str {
+                return Err(Diagnostic::new(pos, "E_TYPE", "the key of a Pair is always a string; Entry<K, V> has any key"));
+            }
+            value = self.parse_type()?;
+        }
+        self.expect(Tok::Gt, "'>' after the value type of Pair")?;
+        self.pairs |= crate::pair_value::bit(value);
+        crate::pair_value::class_for(value).ok_or_else(|| Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+            "the value of a Pair can be int, float, bool or string in this compiler"))
+    }
+
     // Only the outer argument of an unparenthesized virtual call stops
     // before |>. Nested expressions still own their internal pipelines.
     fn parse_bounded_expr(&mut self, result_boundary: bool, stop_pipe: bool) -> R<Expr> {
@@ -8524,6 +8588,16 @@ impl Parser {
         let saved = self.cond;
         self.cond = 0;
         let r = (|| -> R<Expr> {
+            let key = match self.peek() {
+                Tok::Str(s) => Some(s.clone()),
+                Tok::Ident(s) if !is_reserved(s) => Some(s.clone()),
+                _ => None,
+            };
+            if let Some(key) = key.filter(|_| self.pair_separator(1)) {
+                let key = Expr { kind: ExprKind::Str(key), pos: self.pos() };
+                self.advance();
+                return self.parse_pair_value(key, result_boundary, stop_pipe);
+            }
             let mut expr = self.parse_ternary_until_pipe(stop_pipe)?;
             let mut links = 0u32;
             loop {
@@ -9460,12 +9534,12 @@ impl Parser {
         if *self.peek() != Tok::RParen {
             loop {
                 let label = if self.struct_target && matches!(self.peek(), Tok::Ident(_))
-                    && matches!(self.peek_at(1), Tok::Colon | Tok::Assign) {
+                    && matches!(self.peek_at(1), Tok::Colon | Tok::Assign) && !self.pair_separator(1) {
                     let (label, pos) = self.ident("an argument label")?;
                     self.advance();
                     Some((label, pos))
                 } else { None };
-                if label.is_none() && matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+                if label.is_none() && matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon && !self.pair_separator(1) {
                     return Err(unsupported(self.pos(), "named arguments"));
                 }
                 if *self.peek() == Tok::Dot {
@@ -9525,13 +9599,11 @@ impl Parser {
                 // Both explicit call-label spellings belong to the same
                 // unsupported lowering slice. Do not mistake == for a label,
                 // or let equals labels fall through as positional expressions.
-                if matches!(self.peek(), Tok::Ident(w) if !RESERVED.contains(&w.as_str())) {
-                    if *self.peek_at(1) == Tok::Colon && *self.peek_at(2) == Tok::Assign {
-                        return Err(unsupported(self.pos(), "Pair expressions in call arguments"));
-                    }
-                    if matches!(self.peek_at(1), Tok::Colon | Tok::Assign) {
-                        return Err(unsupported(self.pos(), "named arguments"));
-                    }
+                if matches!(self.peek(), Tok::Ident(w) if !RESERVED.contains(&w.as_str()))
+                    && matches!(self.peek_at(1), Tok::Colon | Tok::Assign)
+                    && !self.pair_separator(1)
+                {
+                    return Err(unsupported(self.pos(), "named arguments"));
                 }
                 // Only the library resolver can consume a second-position
                 // product. The existing private markers cannot be user names.
@@ -10285,6 +10357,22 @@ impl Parser {
             let result = self.parse_comma_sequence(end.clone(), pos)?;
             self.expect(end, "sequence terminator")?;
             return Ok(result);
+        }
+        if self.is_word("Pair") && !self.own_pair
+            && (*self.peek_at(1) == Tok::LParen || *self.peek_at(1) == Tok::Dot && self.word_at(2) == Some("of"))
+        {
+            // `Pair.of(key, value)`, `Pair.of<V>(key, value)` or `Pair(key, value)`
+            self.advance();
+            let mut class = crate::pair_value::ANY;
+            if self.eat(&Tok::Dot) {
+                self.advance();
+                if *self.peek() == Tok::Lt { class = self.parse_pair_type()?; }
+            }
+            let args = self.parse_args()?;
+            if class == crate::pair_value::ANY {
+                self.pairs |= args.get(1).map_or(0, crate::pair_value::bits_of);
+            }
+            return Ok(Expr { kind: ExprKind::New(class.into(), args), pos });
         }
         let t = self.peek().clone();
         let kind = match t {
