@@ -595,9 +595,9 @@ struct FieldInfo {
     mode: FieldMode,
     /// Do not conflate Val, Final and Const with the browser storage mode.
     binding: FieldBinding,
-    /// Only final fields with no declaration initializer may be written
-    /// exactly once during construction; the CFG gate proves assignment.
-    deferred_final: bool,
+    /// Declared without an initializer, so the constructor must assign it
+    /// before any read; the CFG gate proves assignment.
+    deferred: bool,
     /// Future referent-write authorization is independent of rebinding.
     #[allow(dead_code)]
     referent_mutable: bool,
@@ -605,6 +605,15 @@ struct FieldInfo {
     implicit_binding: bool,
     /// byte offset (classes) or state global (actors)
     slot: u32,
+}
+
+impl FieldInfo {
+    /// Without an initializer, the constructor assigns this field exactly
+    /// once. A field with no binding word is 'val' here (atto-spec
+    /// class-field-binding-defaults-v2).
+    fn assign_once(&self) -> bool {
+        !self.binding.rebindable() || self.implicit_binding
+    }
 }
 
 #[derive(Clone)]
@@ -1499,7 +1508,7 @@ mod compiler_copy_descriptor_tests {
     fn field(ty: Type, referent_mutable: bool) -> FieldInfo {
         FieldInfo { name: "field".into(), ty, visibility: FieldVisibility::Public,
             mode: FieldMode::Final, binding: FieldBinding::Val,
-            deferred_final: false, referent_mutable, implicit_binding: false, slot: 0 }
+            deferred: false, referent_mutable, implicit_binding: false, slot: 0 }
     }
     fn observe_copy(source: &str) -> Vec<CopyLocalObservation> {
         COPY_LOCAL_OBSERVATIONS.with(|r| { assert!(r.replace(Some(vec![])).is_none()); });
@@ -2098,17 +2107,14 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     format!("'{owner}' already declares a field named '{}'", f.name),
                 ));
             }
-            // Defense in depth beyond the parser: only an ordinary
-            // class field with explicitly declared final binding/mode may
-            // omit its initializer. Future source rewrites, synthesized
-            // declarations, or actor lowering must never turn missing
-            // val/let/const/actor initializers into zero-filled storage.
+            // Defense in depth beyond the parser: only an ordinary class
+            // field may omit its initializer. Future source rewrites,
+            // synthesized declarations, or actor lowering must never turn
+            // missing const/actor initializers into zero-filled storage.
             // Validation precedes field_init(None) and allocation/codegen.
-            if f.init.is_none() &&
-                (actor || f.binding != FieldBinding::Final ||
-                 f.mode != FieldMode::Final) {
+            if f.init.is_none() && (actor || !may_defer(f)) {
                 return Err(Diagnostic::new(f.pos, "E_INIT",
-                    format!("field '{owner}.{}' requires a declaration initializer; only an ordinary class final field may defer initialization to a checked constructor", f.name)));
+                    format!("field '{owner}.{}' requires a declaration initializer; only an ordinary class field that is not 'const' may be initialized in a checked constructor", f.name)));
             }
             // A class 'const' is constexpr; it must not silently turn into
             // runtime initialization merely because Val/Final share a storage mode.
@@ -2148,7 +2154,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 visibility: f.visibility,
                 mode: f.mode,
                 binding: f.binding,
-                deferred_final: f.binding == FieldBinding::Final && f.init.is_none(),
+                deferred: f.init.is_none(),
                 referent_mutable: f.referent_mutable,
                 implicit_binding: f.implicit_binding,
                 slot: if actor { global_base + i as u32 } else { i as u32 * FIELD_BYTES },
@@ -2184,7 +2190,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         if c.state_container {
             // Protected state has its own initialization and publication
             // protocol. A synthesized AST must not acquire ordinary-class
-            // deferred-final authority simply by changing a field's mode.
+            // deferred initialization simply by changing a field's mode.
             if let Some(field) = c.fields.iter().find(|f| f.init.is_none() && f.mode != FieldMode::ActorState) {
                 return Err(Diagnostic::new(field.pos, "E_INIT",
                     format!("protected state field '{}.{}' requires an explicit declaration initializer", c.name, field.name)));
@@ -2541,9 +2547,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 field_inits.push((fi.slot, fi.ty, v));
             }
         }
-        if c.ctor.is_none() && info.fields.iter().any(|f| f.deferred_final) {
+        if c.ctor.is_none() && info.fields.iter().any(|f| f.deferred) {
             return Err(Diagnostic::new(c.pos, "E_INIT",
-                format!("class '{}' has deferred final fields but no constructor", c.name)));
+                format!("class '{}' has fields without an initializer but no constructor", c.name)));
         }
         if let (Some(k), Some(kidx)) = (&c.ctor, info.ctor_idx) {
             let mut named = vec![("self", me, false)];
@@ -3480,12 +3486,19 @@ fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     }
 }
 
+/// Whether a class field may leave its first value to the constructor. Binding
+/// and storage mode must agree; the parser never separates them.
+fn may_defer(f: &Field) -> bool {
+    f.binding.may_defer()
+        && f.mode == if f.binding.rebindable() { FieldMode::Constructor } else { FieldMode::Final }
+}
+
 fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, imports: &mut Vec<Import>, data: &mut Vec<u8>) -> R<Option<TE>> {
     let Some(init) = f.init.as_ref() else {
         // Defense in depth: a missing value may only represent the checked
-        // ordinary-class final initialization obligation. Actor/state/other
-        // field modes cannot silently turn absent values into allocator bytes.
-        if actor || f.binding != FieldBinding::Final || f.mode != FieldMode::Final {
+        // ordinary-class constructor obligation. Actor/state/const fields
+        // cannot silently turn absent values into allocator bytes.
+        if actor || !may_defer(f) {
             return Err(Diagnostic::new(f.pos, "E_INIT",
                 format!("field '{owner}.{}' has no valid deferred initialization authority", f.name)));
         }
@@ -3536,7 +3549,7 @@ struct ConstructorInitFlow {
     /// Every currently reachable path has assigned the field.
     definite: BTreeSet<String>,
     /// At least one reachable path has assigned the field. A subsequent
-    /// write would violate exactly-once final semantics on that path.
+    /// write would assign a fixed (not 'let') field twice on that path.
     possible: BTreeSet<String>,
 }
 
@@ -3592,10 +3605,10 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
             Err(Diagnostic::new(e.pos, "E_SUSPEND", "constructors cannot suspend or start tasks")),
         ExprKind::Duration(_) => Ok(()),
         ExprKind::Member(base, name) if matches!(base.kind, ExprKind::SelfRef) => {
-            if fields.iter().any(|f| f.deferred_final && f.name == *name)
+            if fields.iter().any(|f| f.deferred && f.name == *name)
                 && !flow.definite.contains(name) {
                 return Err(Diagnostic::new(e.pos, "E_INIT_READ",
-                    format!("read of deferred final field '{name}' before definite initialization")));
+                    format!("read of field '{name}' before definite initialization")));
             }
             Ok(())
         }
@@ -3652,9 +3665,9 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
 
 fn ctor_require_initialized(flow: &ConstructorInitFlow, fields: &[FieldInfo], pos: Pos) -> R<()> {
     for field in fields {
-        if field.deferred_final && !flow.definite.contains(&field.name) {
+        if field.deferred && !flow.definite.contains(&field.name) {
             return Err(Diagnostic::new(pos, "E_INIT",
-                format!("constructor may complete without initializing final field '{}'", field.name)));
+                format!("constructor may complete without initializing field '{}'", field.name)));
         }
     }
     Ok(())
@@ -3682,16 +3695,23 @@ fn ctor_init_stmts(
                 // Evaluate the RHS *before* assignment. self.f = self.f
                 // cannot manufacture initialization out of a prior read.
                 ctor_init_expr(value, flow, fields)?;
-                if fields.iter().any(|f| f.deferred_final && f.name == *field)
-                    && matches!(target.kind, ExprKind::SelfRef) {
-                    if ambiguous {
-                        return Err(Diagnostic::new(*pos, "E_INIT_FLOW",
-                            "deferred final write inside a loop, deferred callback, match or exceptional region is not yet proven exactly once"));
+                if let Some(f) = fields.iter().find(|f| f.deferred && f.name == *field)
+                    .filter(|_| matches!(target.kind, ExprKind::SelfRef)) {
+                    // A 'let' field may be assigned again, so only the other
+                    // bindings need a proof of exactly one write. A write in
+                    // an ambiguous region counts inside that region only:
+                    // every caller discards the flow it passed in there.
+                    if f.assign_once() {
+                        if ambiguous {
+                            return Err(Diagnostic::new(*pos, "E_INIT_FLOW",
+                                "first write to a field that is not 'let' inside a loop, deferred callback, match or exceptional region is not yet proven exactly once"));
+                        }
+                        if flow.possible.contains(field) {
+                            return Err(Diagnostic::new(*pos, "E_INIT_ONCE",
+                                format!("field '{field}' might be initialized more than once")));
+                        }
                     }
-                    if !flow.possible.insert(field.clone()) {
-                        return Err(Diagnostic::new(*pos, "E_INIT_ONCE",
-                            format!("final field '{field}' might be initialized more than once")));
-                    }
+                    flow.possible.insert(field.clone());
                     flow.definite.insert(field.clone());
                 }
                 true
@@ -3761,6 +3781,8 @@ fn ctor_init_stmts(
                 let mut nested = flow.clone();
                 ctor_init_stmts(body, &mut nested, fields, true)?;
                 if let Some(update) = update {
+                    // 'continue' reaches the update without the rest of the body.
+                    let mut nested = flow.clone();
                     ctor_init_stmts(std::slice::from_ref(update.as_ref()),
                         &mut nested, fields, true)?;
                 }
@@ -3779,8 +3801,8 @@ fn ctor_init_stmts(
             }
             Stmt::Try { body, catch, finally, .. } => {
                 // Exception edges / cleanup order are not yet part of the
-                // constructor CFG. Inspect all reads but do not allow
-                // deferred-final assignments in these ambiguous regions.
+                // constructor CFG. Inspect all reads, but no assignment in
+                // these ambiguous regions counts after them.
                 let mut nested = flow.clone();
                 ctor_init_stmts(body, &mut nested, fields, true)?;
                 if let Some((_, handler)) = catch {
@@ -3816,7 +3838,7 @@ fn ctor_init_stmts(
 
 fn constructor_definite_init(body: &[Stmt], fields: &[FieldInfo], pos: Pos) -> R<()> {
     let initial: BTreeSet<String> = fields.iter()
-        .filter(|f| !f.deferred_final).map(|f| f.name.clone()).collect();
+        .filter(|f| !f.deferred).map(|f| f.name.clone()).collect();
     let mut flow = ConstructorInitFlow {
         definite: initial.clone(),
         possible: initial,
@@ -4711,13 +4733,29 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// Whether an ordinary throw may leave this body. A class constructor or
+    /// method passes it to its caller, like a function does: objects need no
+    /// cleanup here, and no actor turn can reach it: an actor cannot use a
+    /// class, a function or a module member from outside itself, imported or
+    /// not. Whoever lifts that has to decide first what a throw means in an
+    /// actor turn; tests/cross_file_linking.rs pins it for imports.
+    /// Protected state stays out as a precaution.
+    fn may_throw(&self) -> bool {
+        match self.owner {
+            Owner::TopLevel => true,
+            Owner::Class { c, .. } => !self.g.classes[c as usize].state_container,
+            Owner::Actor { .. } | Owner::FieldInit { .. } => false,
+        }
+    }
+
     /// Lower a checked Error operand into a private immutable identity.
     /// Construction and lexical throw are admitted; general value transfer
     /// remains gated until deterministic lifetime management is available.
     fn guest_error_handle(&mut self, error: &Expr, what: &str, pos: Pos) -> R<CheckedErrorOperand> {
-        if self.owner != Owner::TopLevel {
+        let admitted = self.owner == Owner::TopLevel || what == "throw" && self.may_throw();
+        if !admitted {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                format!("ordinary {what} in class and actor methods needs supervisor/cleanup integration")));
+                format!("ordinary {what} is not supported in this body yet: it needs supervisor/cleanup integration")));
         }
         if self.cleanup_depth > 0 {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
@@ -6847,11 +6885,11 @@ impl<'a> FnCx<'a> {
                     }
                 };
                 let (offset, fty, mode) = (f.slot, f.ty, f.mode);
-                // Deferred final fields are the sole immutable exception:
-                // the separate flow-sensitive AST gate proved exactly one
-                // constructor write on all successful paths. Initialized
-                // final/val/const fields remain non-rebindable.
-                if !(f.binding.rebindable() || ctor && f.deferred_final) {
+                // Fields without an initializer are the sole immutable
+                // exception: the separate flow-sensitive AST gate proved
+                // exactly one constructor write on all successful paths.
+                // Initialized final/val/const fields remain non-rebindable.
+                if !(f.binding.rebindable() || ctor && f.deferred) {
                     return Err(Diagnostic::new(
                         pos,
                         "E_IMMUTABLE",
@@ -7686,9 +7724,9 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "'unwrap' inside a defer/recover body could replace the pending failure"));
             }
-            if self.owner != Owner::TopLevel {
+            if !self.may_throw() {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "unwrap() can throw, which class and actor methods do not support here yet; use match"));
+                    "unwrap() can throw, which actors, protected state and field initializers do not support here yet; use match"));
             }
             let failure = TStmt::Throw(self.literal_error(message, pos)?);
             let missing = TE { e: TExpr::Not(Box::new(has_value)), ty: Type::Bool };

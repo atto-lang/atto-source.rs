@@ -3153,7 +3153,8 @@ impl Parser {
         })
     }
 
-    /// `type name (":" | "=") expr` or deferred `final T name;`.
+    /// `type name (":" | "=") expr`, or `T name;` for a class field that its
+    /// constructor assigns.
     fn parse_type_first_field(
         &mut self, visibility: FieldVisibility, mode: FieldMode,
         binding: FieldBinding, referent_mutable: bool,
@@ -3164,9 +3165,9 @@ impl Parser {
             true
         } else if self.eat(&Tok::Assign) {
             false
-        } else if binding == FieldBinding::Final {
-            // No runtime fallback value is synthesized: this is an explicit
-            // constructor-owned, exactly-once initialization obligation.
+        } else if binding.may_defer() {
+            // No runtime fallback value is synthesized: the checker proves
+            // that the constructor assigns the field before any read.
             self.terminator()?;
             return Ok(TypeFirstField {
                 field: Field {
@@ -3177,7 +3178,7 @@ impl Parser {
             });
         } else {
             return Err(unsupported(self.pos(),
-                "fields without an initializer (only 'final' supports checked deferred assignment)"));
+                "'const' and actor fields without an initializer"));
         };
         let init = Some(self.parse_expr()?);
         self.terminator()?;
