@@ -5971,7 +5971,7 @@ impl Parser {
     fn parse_binding_with_initializer(&mut self, incoming: Option<Expr>) -> R<Stmt> {
         let (kind, name, ty, pos, explicit_mut) = self.parse_binding_decl()?;
         let directional = incoming.is_some() || self.double_angle(&Tok::Lt);
-        let transfer = !directional && kind == BindKind::Let && !explicit_mut && self.eat(&Tok::LeftArrow);
+        let transfer = !directional && kind == BindKind::Let && self.eat(&Tok::LeftArrow);
         let mut init = if let Some(value) = incoming {
             value
         } else if directional {

@@ -1,0 +1,20 @@
+// A computation in a function that calls itself last.
+define class N implements UnaryRequest<R> as
+  pub val int n;
+end
+define class R as
+  pub val int r;
+end
+fnc triangle(int n, int total): int {
+  if n == 0 do return total; fi
+  return triangle(n - 1, total + n);
+}
+define serial actor Worker receives N sends R as
+  state { let int turns = 0; }
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { set s.turns <- s.turns + 1; });
+    mail.respond_with(new R(triangle(mail.value.n, 0)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }
