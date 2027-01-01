@@ -98,6 +98,28 @@ fn forged_identifiers_duplicate_members_and_module_values_fail_closed() {
         define module Math as pub fnc f(): int { return 1; } end
         pub fnc main(): int { val Math = 42; return Math.f(); }
     "#), "E_MODULE_PATH_AMBIGUOUS");
+    // An actor inside a spawn expression does not end the function around it.
+    assert_eq!(code(r#"
+        define module Math as pub fnc f(): int { return 1; } end
+        pub fnc main(): int {
+            val Math = 42;
+            val a = spawn actor receives int as
+                receive(ActorMail<int> mail): void { return; }
+            end;
+            a.send(1);
+            return Math.f();
+        }
+    "#), "E_MODULE_PATH_AMBIGUOUS");
+    ok(r#"
+        define module Math as pub fnc f(): int { return 1; } end
+        pub fnc main(): int {
+            val a = spawn actor receives int as
+                receive(ActorMail<int> mail): void { stdio.println(mail.value + Math.f()); return; }
+            end;
+            a.send(1);
+            return Math.f();
+        }
+    "#);
 }
 
 #[test]

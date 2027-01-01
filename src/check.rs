@@ -3670,7 +3670,7 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
         }
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) |
         ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::SelfRef |
-        ExprKind::StateRead(_) | ExprKind::Spawn(_) => Ok(()),
+        ExprKind::StateRead(_) | ExprKind::Spawn(..) => Ok(()),
     }
 }
 
@@ -3920,7 +3920,7 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
         },
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
         | ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::StateRead(_)
-        | ExprKind::Spawn(_) => Ok(()),
+        | ExprKind::Spawn(..) => Ok(()),
     }
 }
 
@@ -7874,7 +7874,7 @@ impl<'a> FnCx<'a> {
                 ExprKind::Ternary(..) => Some("conditional expression (needs canonical joins)"),
                 ExprKind::MethodCall(..) => Some("method call (receiver effect summary not exported)"),
                 ExprKind::Lambda { .. } => Some("closure capture"),
-                ExprKind::Spawn(_) | ExprKind::SelfRef | ExprKind::StateRead(_) =>
+                ExprKind::Spawn(..) | ExprKind::SelfRef | ExprKind::StateRead(_) =>
                     Some("actor, self or protected state access"),
                 _ => Some("expression form outside structured-cfg-v1"),
             };
@@ -8494,7 +8494,11 @@ impl<'a> FnCx<'a> {
                 })
             }
             ExprKind::New(class, args) => self.new_object(class, args, pos)?,
-            ExprKind::Spawn(actor) => {
+            ExprKind::Spawn(actor, selected) => {
+                if *selected && self.lookup("workers").is_some() {
+                    return Err(Diagnostic::new(pos, "E_SUPERVISOR_SELECTION",
+                        "a variable called 'workers' hides the supervisor; rename the variable"));
+                }
                 if let Some(me) = self.actor_name() {
                     return Err(Diagnostic::new(
                         pos,
@@ -10266,8 +10270,8 @@ impl FnCx<'_> {
         let actor = |a: u32| self.g.actors.get(a as usize).map(|x| x.name.clone());
         Some(match (&e.kind, &te.e) {
             (ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::New(..), TExpr::Call(i, _)) => Callee::Func(*i),
-            (ExprKind::Spawn(_), TExpr::Spawn(a)) => Callee::Spawn(actor(*a)?),
-            (ExprKind::Spawn(n), _) => Callee::Spawn(n.clone()),
+            (ExprKind::Spawn(..), TExpr::Spawn(a)) => Callee::Spawn(actor(*a)?),
+            (ExprKind::Spawn(n, _), _) => Callee::Spawn(n.clone()),
             (ExprKind::MethodCall(..), TExpr::Send { target, .. }) => Callee::Send(match target.ty {
                 Type::ActorRef(a) => actor(a),
                 _ => None,

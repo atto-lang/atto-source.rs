@@ -1,0 +1,8 @@
+// expect-error: E_ACTOR_RECEIVES
+pub fnc main(): int {
+    val a = spawn actor receives int as
+        receive(ActorMail<bool> mail): void { return; }
+    end;
+    a.send(1);
+    return 0;
+}
