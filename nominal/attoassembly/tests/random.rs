@@ -5,6 +5,8 @@ mod machine;
 mod random_data;
 #[path = "support/random_mail.rs"]
 mod random_mail;
+#[path = "support/random_numbers.rs"]
+mod random_numbers;
 #[path = "support/random_programs.rs"]
 mod random_programs;
 

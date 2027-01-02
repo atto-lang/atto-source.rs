@@ -230,7 +230,8 @@ impl Writer<'_, '_> {
         };
         let restore = |writer: &mut Self| {
             for cell in &cells {
-                let moved = wide(SUB64, writer.kept_word(*cell), writer.read(base));
+                // An empty one may have moved to the very beginning.
+                let moved = writer.routine(Routine::Slid, &[writer.kept_word(*cell), writer.read(base), writer.read(base)])?;
                 writer.set_word(*cell, moved);
             }
             Ok(())
@@ -350,7 +351,7 @@ impl Writer<'_, '_> {
 
     /// The strings of the state and of the reply.
     fn elsewhere(&self) -> Vec<Place> {
-        let state = self.text_state.then(|| self.text_cells()).unwrap_or_default();
+        let state = if self.text_state { self.text_cells() } else { Vec::new() };
         let reply = self.reply.iter().zip(&self.module.reply.words).filter(|(_, ty)| **ty == Ty::Text);
         (state.into_iter().map(Place::State))
             .chain(reply.map(|(local, _)| Place::Local(*local)))

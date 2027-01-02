@@ -117,6 +117,7 @@ struct Run<'a> {
 }
 
 /// One turn and the words of its reply. `kept` is the state and changes only if the turn replies.
+#[allow(dead_code, reason = "the tests with strings have their own")]
 pub fn turn(program: &Program, message: &[i64], kept: &mut [u8], fuel: usize) -> Result<(Vec<i64>, Vec<Effect>), Failure> {
     run(program, &program.steps, message, false, kept, fuel)
 }
@@ -380,6 +381,7 @@ impl Run<'_> {
 }
 
 /// The bytes that an actor of this module keeps before its first turn.
+#[allow(dead_code, reason = "the tests with strings have their own")]
 pub fn empty(program: &Program) -> Vec<u8> {
     vec![0; program.kept as usize]
 }

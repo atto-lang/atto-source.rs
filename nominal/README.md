@@ -71,17 +71,23 @@ Atto host accepts untrusted code yet.
 cargo run --manifest-path nominal/attoassembly/Cargo.toml -- actors.atto -o folder
 ```
 
-`atto-nominal-attoassembly` is a second code generator behind the same checker. It writes one version 8
-[AttoAssembly](https://github.com/atto-lang/atto-assembly) module for each actor of the program, and `actors.tsv`, which
+`atto-nominal-attoassembly` is a second code generator behind the same checker. It writes one
+[AttoAssembly](https://github.com/atto-lang/atto-assembly) module for each actor of the program, version 9 if the actor has
+to do with strings and otherwise version 8, and `actors.tsv`, which
 lists them. Use `--text` instead of `-o folder` to read the code. An AttoAssembly backend compiles the modules to native code for a
 tenant VM. This is experimental: no Atto host accepts AttoAssembly from strangers yet.
 
-- Messages, replies and what an actor is started with are made of `int`, `bool`, enums, `Option` and objects of them, also
+- Messages, replies and what an actor is started with are made of `int`, `bool`, `String`, enums, `Option` and objects of them, also
   inside each other. A message and `init` can have references to actors too. Each `int`, `bool` and case is one word, a
   missing value takes the room of a present one, and there can be 16 words.
 - A reference travels as a word of its own kind, which a program cannot make from a number. If an enum has a reference in one
   case where it has a number in another, the message has a word for each, and the references come last.
-- The state is made of `int`, `bool` and, in a general actor, enums with or without fields. It cannot hold a reference yet.
+- A string is a word too, and its bytes come behind the words. Everything the language does with strings is there, except
+  `split_literal`, `codepoints` and a `double` as text.
+- The strings of one turn have 64 KiB, with all that it makes on the way, those in the state 16 KiB, and those of a start
+  16 KiB. `--turn`, `--state` and `--start` change that. Every round of a loop gives back what nobody can reach any more.
+  A turn that needs more fails, and its actor restarts.
+- The state is made of `int`, `bool`, `String` and, in a general actor, enums with or without fields. It cannot hold a reference yet.
 - They may use functions, loops, conditions, errors, cleanups and `Result`, and start, message and stop general actors. An
   object never changes, and functions take and return copies of it.
 - `init` and `on_start` of a general actor run before its first message, and `on_start` also after a restart. A start that
@@ -94,11 +100,11 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
 - A message starts with eight bytes that say how many words follow and which are references. Then come the words, eight
   little-endian bytes each. This is not the frame that the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
-- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, `double`,
+- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: arrays, `double`,
   fields that change, `init` of an actor that replies, `tear_down`, `await`, and recursion, unless a function returns the call
   of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 64 values at a time in one function, 16 functions, 15 places in an actor that start one or get one in a
-  message, and 4,096 steps with all calls expanded. A program that
+  message, and 4,096 steps with all calls expanded. With strings it is 64 functions and 16,384 steps. A program that
   needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
 
 ## What it does not do

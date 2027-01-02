@@ -34,12 +34,20 @@ fn unsupported_parts_are_refused_by_name() {
                 + &actor(quiet, "int", "val int x = again(mail.value); if x > 0 do return; fi", ""),
             "recursion",
         ),
-        ("text_state", actor("let String s = \"\";", "int", "", ""), "a state field"),
-        ("text_message", actor(quiet, "String", "", ""), "a message that holds String"),
         (
-            "text_in_a_message",
-            "define class Named as\n  pub val int n;\n  pub val String name;\nend\n".to_string() + &actor(quiet, "Named", "", ""),
-            "a message that holds String",
+            "the_parts_of_a_text",
+            actor(
+                quiet,
+                "String",
+                "val parts = mail.value.split_literal(\",\"); if parts.size > 3 do return; fi",
+                "",
+            ),
+            "an array",
+        ),
+        (
+            "a_double_as_text",
+            actor(quiet, "int", "val String s = to_string(1.5); if s == \"\" do return; fi", ""),
+            "a double",
         ),
         (
             "a_reference_or_a_number",
@@ -138,12 +146,6 @@ fn unsupported_parts_are_refused_by_name() {
                 "",
             ),
             "a field of an error",
-        ),
-        (
-            "text_option",
-            "fnc name(int n): Option<String> { if n > 1 { return Some(to_string(n)); } return None; }\n".to_string()
-                + &actor(quiet, "int", "if name(mail.value).is_some() do return; fi", ""),
-            "a string",
         ),
         (
             "error_of_a_result",
