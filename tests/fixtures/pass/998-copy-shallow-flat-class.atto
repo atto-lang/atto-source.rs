@@ -4,8 +4,8 @@ define class Parcel as
     pub let int value = 1;
 end
 pub fnc main(): int {
-    let original = new Parcel();
-    let cloned = copy! original;
+    let mut original = new Parcel();
+    let mut cloned = copy! original;
     block {
         val writer = borrow! mut original;
         writer.value = 20;

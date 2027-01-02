@@ -115,3 +115,20 @@ and every frame with one changed byte.
 `cargo test --manifest-path nominal/attoassembly/Cargo.toml` compares random actors with an evaluator of the language. With
 `-- --ignored`, a checkout of atto-source.llvm in `ATTO_LLVM_SOURCE` and a C++17 compiler, it also runs `tests/cases.tsv` in the real
 tenant VM, with both AttoAssembly backends.
+
+### Local serial requests
+
+Standalone Wasm also supports stateless serial request actors with one
+nominal UnaryRequest protocol, an explicit ActorMail handler and no
+initialization or retirement hooks. The actor turn runs synchronously in
+the module. An ask returns its own receipt, which can be awaited later.
+A successful staged reply commits when the turn returns. A missing reply
+or an aborted turn yields an error. A stopped actor refuses new requests.
+
+Use `target.ask(message)` or `target.request(message)` and
+`mail.reply(value).unwrap()` or `mail.respond_with(value).unwrap()`.
+The receiver cannot suspend. The standalone implementation supports
+awaiting completion after stop. Waiting on a live target without a runnable
+producer traps. Stateful actors, worker selection, timers and concurrent
+scheduling require additional lowering. This profile is separate from
+the tenant VM ABI.

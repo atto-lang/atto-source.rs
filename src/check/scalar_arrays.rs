@@ -231,6 +231,17 @@ impl FnCx<'_> {
     /// `a[i]`, and `a[i] = v` when `value` is there.
     pub(super) fn array_element(&mut self, base: &Expr, args: &[Expr], pos: Pos) -> R<TE> {
         let array = self.value(base)?;
+        if self.g.is_tuple(array.ty) {
+            let name = self.tn(array.ty);
+            let [index] = args else {
+                return Err(Diagnostic::new(pos, "E_IMMUTABLE", format!("the elements of {name} cannot be changed")));
+            };
+            let ExprKind::Int(Some(index)) = index.kind else {
+                return Err(Diagnostic::new(index.pos, "E_TUPLE_INDEX",
+                    format!("the index of {name} must be a number such as 0, because its elements can have different types")));
+            };
+            return self.tuple_element(array, index, pos);
+        }
         let (Type::Class(c), Some(_)) = (array.ty, is_array(self.g, array.ty)) else {
             return Err(if args.len() == 2 {
                 Diagnostic::new(pos, "E_ASSIGN_TARGET", format!(
@@ -241,6 +252,18 @@ impl FnCx<'_> {
             });
         };
         self.instance_call(array, c, if args.len() == 2 { "set" } else { "get" }, args, pos)
+    }
+
+    /// `t.1`, also written `t[1]`. The elements can have different types, so
+    /// the index has to be a number in the program text.
+    pub(super) fn tuple_element(&self, tuple: TE, index: u64, pos: Pos) -> R<TE> {
+        let Type::Class(c) = tuple.ty else { unreachable!("a tuple is stored in a class") };
+        let fields = &self.g.classes[c as usize].fields;
+        let Some(f) = usize::try_from(index).ok().and_then(|i| fields.get(i)) else {
+            return Err(Diagnostic::new(pos, "E_TUPLE_INDEX",
+                format!("{} has {} elements, so it has no element {index}", self.tn(tuple.ty), fields.len())));
+        };
+        Ok(TE { ty: f.ty, e: TExpr::FieldGet { offset: f.slot, obj: Box::new(tuple) } })
     }
 
     /// The array that `for x in a` or `for x in borrow! a` reads in place.

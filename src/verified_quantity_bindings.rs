@@ -470,7 +470,7 @@ fn loop_writes(p: &Parser<'_>) -> R<std::collections::BTreeSet<String>> {
                 if braces == 0 { return Ok(writes); }
             }
             Tok::Ident(name) if entered &&
-                p.tokens.get(i+1).is_some_and(|t|t.tok==Tok::Assign) => {
+                p.tokens.get(i+1).is_some_and(|t|matches!(t.tok,Tok::Assign|Tok::LeftArrow)) => {
                 writes.insert(name.clone());
             }
             _ => {}

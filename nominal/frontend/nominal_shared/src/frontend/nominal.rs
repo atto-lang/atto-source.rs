@@ -371,6 +371,7 @@ struct RawFunction {
 
 #[derive(Clone)]
 struct RawActor {
+    mailbox_capacity: Option<u32>,
     name: String,
     public: Visibility,
     contract: Option<(TypeSyntax, TypeSyntax)>,
@@ -2588,8 +2589,43 @@ impl Parser {
         let mut fields = Vec::new();
         let mut members = Vec::new();
         let mut migrations = Vec::new();
+        let mut mailbox_capacity = None;
         let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
         while !self.eat("end") {
+            if self.peek() == "mailbox" && self.tokens.get(self.at + 1).is_some_and(|t| t == "{") {
+                if mailbox_capacity.is_some() || contract.is_some() || pipe_contract.is_some() || unary {
+                    return Err(error("E_MAILBOX: expected one mailbox on a general actor"));
+                }
+                self.at += 2;
+                let mut reject = false;
+                while !self.eat("}") {
+                    let key = self.name()?;
+                    self.need(":")?;
+                    match key.as_str() {
+                        "capacity" if mailbox_capacity.is_none() => {
+                            let value = self.peek().parse::<u32>()
+                                .ok().filter(|v| (1..=1024).contains(v))
+                                .ok_or_else(|| error("E_MAILBOX: expected capacity 1..1024"))?;
+                            self.at += 1;
+                            mailbox_capacity = Some(value);
+                        }
+                        "overflow" if !reject => {
+                            self.need("#")?;
+                            self.need("reject")?;
+                            reject = true;
+                        }
+                        _ => return Err(error("E_MAILBOX: duplicate or unknown mailbox option")),
+                    }
+                    if !self.eat(",") {
+                        self.need("}")?;
+                        break;
+                    }
+                }
+                if mailbox_capacity.is_none() || !reject {
+                    return Err(error("E_MAILBOX: expected capacity and overflow"));
+                }
+                continue;
+            }
             if self.at_migration() {
                 migrations.push(self.migration()?);
                 continue;
@@ -2679,6 +2715,7 @@ impl Parser {
         }
         self.cover_type(None);
         Ok(RawActor {
+            mailbox_capacity,
             name,
             public,
             contract,
@@ -11719,6 +11756,37 @@ mod library_checks {
         ] {
             let failure = check(&source(body), &[]).unwrap_err();
             assert!(failure.contains("critical state take"), "{body}: {failure}");
+        }
+    }
+
+    #[test]
+    fn actor_ask_keeps_reply_ownership_and_type_checks() {
+        let source = r#"
+            define class Add implements UnaryRequest<int> as pub val int n; end
+            define serial actor Calc receives Add sends int as
+                receive(ActorMail<Add> mail): void { mail.reply(mail.value.n + 1).unwrap(); }
+            end
+            pub susp fnc main(): int {
+                val target = await spawn Calc();
+                val answer = await target.ask(new Add(41));
+                stop! target;
+                await target.get_done();
+                return answer.unwrap();
+            }
+        "#;
+        assert_eq!(check(source, &[]), Ok(()));
+        let timed = source.replace("new Add(41)", "new Add(41), timeout_ms: 5000");
+        assert_eq!(check(&timed, &[]), Ok(()));
+        for invalid in [
+            timed.replace("timeout_ms: 5000", "5000"),
+            timed.replace("timeout_ms: 5000", "timeout_ms: false"),
+            timed.replace("target.ask", "target.request"),
+            source.replace("mail.value.n + 1", "false"),
+            source.replace("new Add(41)", "41"),
+            source.replace("mail.reply", "mail.respond_with(1).unwrap(); mail.reply"),
+            source.replace("val answer = await target.ask", "target.ask").replace("return answer.unwrap()", "return 0"),
+        ] {
+            assert!(check(&invalid, &[]).is_err(), "{invalid}");
         }
     }
 

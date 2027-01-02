@@ -150,7 +150,7 @@ counter_source() {
     for ((i=1;i<=$1;i++)); do
         echo "worker.send(1); val r$i = (await worker.outputs.next()).value.unwrap(); stdio.stdout.write(r$i.value);"
     done
-    echo 'stop worker; await worker.get_done(); return; }'
+    echo 'stop! worker; await worker.get_done(); return; }'
 }
 counter_source 64 >"$work/64.atto"
 run_counter "$work/64.atto" "$(seq 4 67 | tr -d '\n')" 64
@@ -161,3 +161,14 @@ test "$status" = 1
 grep -q E_TURN_LIMIT "$work/error"
 test ! -e "$work/no.o"
 echo 'PASS serial counter, stalled and closed sockets, 64 turns and 65-turn rejection'
+
+sed 's/val worker /val stop /;s/worker[.]/stop./g;s/stop! worker/stop! stop/' "$counter" >"$work/named.atto"
+run_counter "$work/named.atto" 742 2
+for bad in 'stop worker' 'stop!worker' 'stop ! worker'; do
+    sed "s/stop! worker/$bad/" "$counter" >"$work/bad-stop.atto"
+    status=0
+    "$compiler" "$work/bad-stop.atto" "$work/bad-stop.o" 2>"$work/error" || status=$?
+    test "$status" = 1
+    test ! -e "$work/bad-stop.o"
+    grep -q E_ACTOR_APP "$work/error"
+done

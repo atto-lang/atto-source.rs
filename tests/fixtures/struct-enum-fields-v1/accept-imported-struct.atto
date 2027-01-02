@@ -1,0 +1,7 @@
+// expect: 14
+import struct Gauge, enum Level, fnc rank, fnc gauge from "./support/levels.atto";
+pub fnc main(): int {
+  val made = gauge(10);
+  val own = Gauge{level: Level.Low, count: 0};
+  return made.count + rank(made.level) + rank(own.level) + own.count;
+}
