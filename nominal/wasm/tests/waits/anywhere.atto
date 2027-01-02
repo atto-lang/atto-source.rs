@@ -1,0 +1,58 @@
+// A program waits wherever a value is computed, and goes on with everything it had. The native compilers do not take an
+// `await` inside an argument of `println` or a condition of `for`. With these written as values of their own, the LLVM
+// compiler gives the same output.
+define class Step as
+  pub val int size;
+end
+define class Late extends Error as
+  pub val int by;
+end
+susp fnc later(int value): int {
+  await process.sleep_async(1);
+  return value;
+}
+susp fnc late(int by): int {
+  await process.sleep_async(1);
+  throw! new Late("late", by);
+}
+susp fnc total(Step step, Array<int> all): int {
+  let int sum = 0;
+  for (let int i = await later(0); i < await later(all.size); set i <- i + await later(1)) {
+    set sum <- sum + await later(all[i]) * step.size;
+  }
+  return sum;
+}
+susp fnc closing(Array<int> seen): int {
+  try {
+    if await later(1) == 1 do return await later(seen.size); fi
+    return 0;
+  } finally {
+    stdio.println("closes " + to_string(await later(7)));
+  }
+}
+fnc never(): int { return 1; }
+pub susp fnc main(): int {
+  val step = new Step(2);
+  val Array<int> all = [1, 2, 3];
+  stdio.println("total " + to_string(await total(step, all)));
+  stdio.println("closing " + to_string(await closing(all)));
+  try { val n = await late(3); }
+  catch (Late e) {
+    val again = await later(e.by);
+    stdio.println(e.message + " by " + to_string(again));
+  }
+  val failed = trap! await late(4);
+  if failed.is_err() do stdio.println("trapped"); fi
+  val kept = later(5);
+  stdio.println("kept " + to_string(await kept + never()));
+  val before = process.monotonic_ns();
+  await process.sleep_async(20);
+  val slept = process.monotonic_ns() - before;
+  stdio.println(if slept >= 20000000 then "slept" else "WRONG" fi);
+  val Array<int> wrong = [-1, 86400001];
+  for (val ms of wrong) {
+    try { await process.sleep_async(ms); stdio.println("WRONG"); }
+    catch (Error e) { stdio.println(e.message); }
+  }
+  return 42;
+}

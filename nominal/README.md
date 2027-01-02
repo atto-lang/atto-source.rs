@@ -8,7 +8,9 @@ cargo run --manifest-path nominal/wasm/Cargo.toml -- program.atto -o program.was
 node nominal/run.mjs program.wasm
 ```
 
-`run.mjs` prints the value `main` returns. Add `--text` instead of `-o` to read the generated code.
+`run.mjs` prints the value `main` returns. The program can read and write only the files that options name, such as
+`--allow-read=data,settings.txt --allow-write=out`. `files.mjs` has the rules, which are those of the native programs.
+Add `--text` instead of `-o` to read the generated code.
 
 `--emit-borrow-report program.atto --out report.jsonl --compiler-git-sha SHA` writes what the checker decided about
 ownership, without compiling. atto-borrow-checker.rs compares it with the expected answers (`run.sh rs-nominal`).
@@ -104,23 +106,33 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   message, and 4,096 steps with all calls expanded. A program that
   needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
 
+## Waiting
+
+A program can `await` its own functions, `process.sleep_async`, and `fs.read_text` and `fs.write_text` of `std.fs`, wherever
+a value is computed. Since tasks and threads are refused, nothing else of the program could run meanwhile. So the host
+finishes the operation before it returns to the module, and a function that waits is compiled like any other. A host with
+other work can suspend the whole instance there instead, for example with JavaScript Promise Integration.
+
+`wasm/src/host_waits.rs` describes the imports. Actors in a tenant VM wait in another way: their turn ends, see
+`wasm/src/wait.rs`.
+
 ## What it does not do
 
-- Tasks, `await`, HTTP, files and other host input, `process.unique_id` and printing to stderr are refused
-  with `E_NOMINAL_WASM_UNSUPPORTED`, but only when `main` can reach them. So are actors, except with
+- Tasks, channels, threads, `select`, HTTP, standard input, `process.unique_id` and printing to stderr are refused
+  with `E_NOMINAL_WASM_UNSUPPORTED`, but only when `main` can reach them. So are most actors, except with
   `--tenant-vm`.
 - A `double` is calculated, compared and kept like in the native compilers, but printing one or turning one
   into text is refused with `E_NOMINAL_WASM_UNSUPPORTED`.
 - Objects and strings are not freed while the program runs. An array's old element storage is reused.
   A program that needs more than 256 MiB traps at once: `catch`, `finally` and `defer` do not run.
-- A caught error cannot be kept across an `await`.
 - The native runtime stops at 512 nested calls. Here the limit is the engine's own stack.
 - Without `--tenant-vm`, the module exports only `main` and `memory`.
 
 ## Tests
 
 `cargo test --manifest-path nominal/wasm/Cargo.toml` needs Node. The expected output in
-`wasm/tests/programs/*.out` was written by the native LLVM compiler for the same source.
+`wasm/tests/programs/*.out` and `wasm/tests/waits/*.out` is that of the native LLVM compiler for the same source. The
+programs in `waits` and `files` come from its tests, except `anywhere.atto`.
 `wasm/tests/tenant.mjs` is a small tenant VM with its own MessagePack code. It sends every shortened frame,
 and every frame with one changed byte.
 
@@ -139,7 +151,7 @@ or an aborted turn yields an error. A stopped actor refuses new requests.
 
 Use `target.ask(message)` or `target.request(message)` and
 `mail.reply(value).unwrap()` or `mail.respond_with(value).unwrap()`.
-The receiver cannot suspend. The standalone implementation supports
+The receiver cannot wait. The standalone implementation supports
 awaiting completion after stop. Waiting on a live target without a runnable
 producer traps. Stateful actors, worker selection, timers and concurrent
 scheduling require additional lowering. This profile is separate from
