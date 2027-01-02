@@ -9,7 +9,7 @@
 //! is a function with ints, bools and references only, apart from the forms that `Part` recognises.
 use crate::function::{Callee, Uses, type_name, uses};
 use crate::{Mail, Module, unsupported};
-use atto_nominal_source::{Binary, CliOp, Function, Instruction, Ty, Value as Source, Widths};
+use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Value as Source, Widths};
 use std::collections::BTreeMap;
 
 // Schemas that the checker never uses. They mark the forms that only this pass makes, as a `SumUnwrap` of them.
@@ -18,6 +18,52 @@ const CONTENT_OF: i64 = -2;
 const RETURNED: i64 = -3;
 const RETURN: i64 = -4;
 const MESSAGE: i64 = -5;
+/// The forms for arrays: these numbers and less.
+const ACCESS: i64 = -6;
+
+/// What to do with an array, or with the address of one of its elements.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    /// The address of the element, which has to be there. The operand is an `ArrayGet`.
+    At,
+    /// The same, to change the element.
+    Slot,
+    /// The same, for an element that is there for sure.
+    Inside,
+    /// The same, or 0 if it is not there.
+    Maybe,
+    /// How many elements there are.
+    Count,
+    /// Makes room for one more at the end, and gives its address.
+    Grow,
+    /// Takes the last one off, and gives its address, or 0 if there is none.
+    Pop,
+    /// An i64 from the address: this word of an element.
+    Load,
+    /// A new array with room for so many bytes. The operand is ignored.
+    New,
+}
+
+impl Access {
+    const ALL: [Access; 9] = [
+        Access::At,
+        Access::Slot,
+        Access::Inside,
+        Access::Maybe,
+        Access::Count,
+        Access::Grow,
+        Access::Pop,
+        Access::Load,
+        Access::New,
+    ];
+
+    fn mark(self) -> i64 {
+        ACCESS - self as i64
+    }
+}
+
+/// The words in front of the first element of a new array.
+const HEADER: usize = 2;
 
 /// A form that only this pass makes.
 pub enum Part<'a> {
@@ -31,6 +77,8 @@ pub enum Part<'a> {
     Return(usize, &'a Source),
     /// This word of the message, as an i64.
     Message(usize),
+    /// The number is how many words an element has, or as the kind of access says.
+    Array(Access, usize, &'a Source),
 }
 
 impl<'a> Part<'a> {
@@ -41,6 +89,10 @@ impl<'a> Part<'a> {
             Source::SumUnwrap(RETURN, word, value) => Some(Part::Return(*word as usize, value)),
             Source::SumUnwrap(RETURNED, word, _) => Some(Part::Returned(*word as usize)),
             Source::SumUnwrap(MESSAGE, word, _) => Some(Part::Message(*word as usize)),
+            Source::SumUnwrap(mark, number, value) if *mark <= ACCESS => {
+                let access = *Access::ALL.get(usize::try_from(ACCESS - mark).ok()?)?;
+                Some(Part::Array(access, *number as usize, value))
+            }
             _ => None,
         }
     }
@@ -48,7 +100,7 @@ impl<'a> Part<'a> {
     /// The value inside, if there is one.
     pub fn inside(&self) -> Option<&'a Source> {
         match self {
-            Part::Content(value) | Part::ContentOf(value) | Part::Return(_, value) => Some(value),
+            Part::Content(value) | Part::ContentOf(value) | Part::Return(_, value) | Part::Array(_, _, value) => Some(value),
             Part::Returned(_) | Part::Message(_) => None,
         }
     }
@@ -60,6 +112,25 @@ fn part(mark: i64, word: usize, value: Source) -> Source {
 
 fn word_of_message(word: usize) -> Source {
     part(MESSAGE, word, Source::Int(0))
+}
+
+fn array(access: Access, number: usize, operand: Source) -> Source {
+    part(access.mark(), number, operand)
+}
+
+fn element(array: Source, index: Source) -> Source {
+    Source::ArrayGet(Box::new(array), Box::new(index))
+}
+
+/// Stores a word behind an address.
+fn put(address: Source, word: usize, value: Source) -> Instruction {
+    let word = Source::Int(word as i64);
+    Instruction::Eval(Source::ArraySet(Box::new(address), Box::new(word), Box::new(value), Ty::Int))
+}
+
+/// Whoever moves strings and arrays has to find them, so their locals keep that type.
+fn in_memory(word: Ty) -> bool {
+    matches!(word, Ty::Text | Ty::Array(_))
 }
 
 fn is_error(ty: Ty) -> bool {
@@ -136,23 +207,30 @@ pub fn apart(module: &Module<'_>, function: &Function, callee: Callee) -> Result
         if *ty != Ty::Void && refers(&words) && (lets > 1 || sets > 0) {
             return unsupported("a variable reference to an actor");
         }
+        if let Some(word) = words
+            .iter()
+            .flat_map(|word| widths.element(*word))
+            .flatten()
+            .find(|word| !kept(**word))
+        {
+            return unsupported(&format!("an array of values that hold {}", type_name(*word)));
+        }
         if words.len() == 1 {
             // An object with nothing but a string is that string.
-            locals.push(if words[0] == Ty::Text { Ty::Text } else { *ty });
+            locals.push(if in_memory(words[0]) { words[0] } else { *ty });
             continue;
         }
         let strange = |word: &&Ty| {
             use Ty::*;
             !matches!(
                 word,
-                Int | Bool | Text | Void | Enum(_) | ActorRef(_) | SendAck | SendError | ReplyError
+                Int | Bool | Text | Array(_) | Void | Enum(_) | ActorRef(_) | SendAck | SendError | ReplyError
             ) && !is_error(**word)
         };
         if let Some(word) = words.iter().find(strange) {
             return unsupported(&format!("a value of type {}", type_name(*word)));
         }
-        // Whoever moves strings has to find them.
-        locals.extend(words.iter().map(|word| if *word == Ty::Text { Ty::Text } else { Ty::Int }));
+        locals.extend(words.iter().map(|word| if in_memory(*word) { *word } else { Ty::Int }));
     }
     if function.result != Ty::Void && refers(&widths.words(function.result)) {
         return unsupported("a function that returns a reference to an actor");
@@ -258,6 +336,10 @@ impl Apart<'_> {
             }
             Source::Choose(_, yes, no) => self.width(yes).max(self.width(no)),
             Source::Block(_, result) | Source::StateGuard(_, result) | Source::ActorInline(_, result) => self.width(result),
+            Source::ArrayGet(array, _) => self.element_words(array).unwrap_or(1),
+            Source::ArrayGetCopy(schema, ..) | Source::ArrayPop(schema, _) | Source::TextFromCodepoints(schema, _) => {
+                self.widths.of_schema(*schema)
+            }
             _ => 1,
         }
     }
@@ -267,6 +349,48 @@ impl Apart<'_> {
         let (first, count) = self.widths.part(schema, case as usize);
         let count = count.min(held.count.saturating_sub(first));
         held.part((first, count))
+    }
+
+    /// The type of an array.
+    fn array_type(&self, value: &Source) -> Result<Ty, String> {
+        let word = |schema, at| {
+            let (first, _) = self.widths.part(schema, at);
+            self.widths.word_of_schema(schema, first)
+        };
+        let found = match value {
+            Source::Local(index) => self.widths.words(self.types[*index]).first().copied(),
+            Source::Call(function, _) | Source::CallOrdered(function, _, _) => {
+                let result = self.module.program.functions[*function].result;
+                self.widths.words(result).first().copied()
+            }
+            Source::Field(class, at, object) => match word(class_schema(*class), *at) {
+                None => return self.array_type(object),
+                found => found,
+            },
+            Source::SumUnwrap(schema, case, _) => word(*schema, *case as usize),
+            Source::SumUnwrapOr(schema, ..) => word(*schema, 1),
+            Source::Choose(_, value, _) | Source::Block(_, value) | Source::StateGuard(_, value) => return self.array_type(value),
+            Source::ActorInline(_, value) | Source::ArrayView(value) => return self.array_type(value),
+            _ => None,
+        };
+        match found {
+            Some(ty @ Ty::Array(_)) => Ok(ty),
+            _ => unsupported("an array that has no name yet"),
+        }
+    }
+
+    /// How many words an element of the array has.
+    fn element_words(&self, array: &Source) -> Result<usize, String> {
+        // Another name for an array of numbers that lasts for a loop in which the array keeps its size. So it never has to be
+        // moved, and its type may say int.
+        if matches!(array, Source::Viewed(_) | Source::TextSplit(..) | Source::TextCodepoints(_)) {
+            return Ok(1);
+        }
+        if let Source::ArrayNew(values) = array {
+            return Ok(values.first().map_or(1, |value| self.width(value)));
+        }
+        let ty = self.array_type(array)?;
+        Ok(self.widths.element(ty).map_or(1, <[Ty]>::len))
     }
 
     fn calls_itself(&self, value: &Source) -> bool {
@@ -285,6 +409,11 @@ impl Apart<'_> {
 
     fn statement(&mut self, instruction: &Instruction, apart: bool, out: &mut Vec<Instruction>) -> Result<(), String> {
         let written = match instruction {
+            Instruction::ForEach(all, counter, element, values, body) => {
+                return self.each([*all, *counter, *element], values, body, apart, out);
+            }
+            // Its memory comes back when the turn or a loop around it ends.
+            Instruction::DropArray(_) => return Ok(()),
             Instruction::Let(index, value) | Instruction::Set(index, value) => {
                 let (to, first) = (self.of_local(*index), matches!(instruction, Instruction::Let(..)));
                 if to.count > 1 {
@@ -340,6 +469,125 @@ impl Apart<'_> {
         };
         out.push(written);
         Ok(())
+    }
+
+    /// A loop over the elements that an array has when it begins. Nothing in the loop can change how many there are.
+    fn each(
+        &mut self,
+        [all, counter, one]: [usize; 3],
+        values: &Source,
+        body: &[Instruction],
+        apart: bool,
+        out: &mut Vec<Instruction>,
+    ) -> Result<(), String> {
+        let ty = self.types[all];
+        let width = self.widths.element(ty).map_or(1, <[Ty]>::len);
+        let (all, counter, count, at) = (self.places[all], self.places[counter], self.fresh(Ty::Int), self.fresh(Ty::Int));
+        out.push(Instruction::Let(all, self.value(values)?));
+        out.push(Instruction::Let(count, array(Access::Count, width, Source::Local(all))));
+        let found = array(Access::Inside, width, element(Source::Local(all), Source::Local(counter)));
+        let mut inside = vec![Instruction::Let(at, found)];
+        let to = self.of_local(one);
+        inside.extend(
+            to.all()
+                .enumerate()
+                .map(|(word, to)| Instruction::Let(to, part(CONTENT_OF, 0, loaded(at, word)))),
+        );
+        inside.extend(self.code(body, apart)?);
+        out.push(Instruction::For(
+            vec![Instruction::Let(counter, Source::Int(0))],
+            both(Binary::Lt, Source::Local(counter), Source::Local(count)),
+            vec![Instruction::Set(counter, both(Binary::Add, Source::Local(counter), Source::Int(1)))],
+            inside,
+            LoopScratch::None,
+        ));
+        Ok(())
+    }
+
+    /// The value, which is found now if finding it does anything.
+    fn placed(&mut self, value: &Source, out: &mut Vec<Instruction>) -> Result<Source, String> {
+        let found = self.value(value)?;
+        if matches!(value, Source::Int(_) | Source::Local(_) | Source::Viewed(_)) {
+            return Ok(found);
+        }
+        let kept = self.fresh(Ty::Int);
+        out.push(Instruction::Let(kept, found));
+        Ok(Source::Local(kept))
+    }
+
+    /// The words of an element that an array gets, each an i64 that is there already.
+    fn element(&mut self, value: &Source, width: usize, out: &mut Vec<Instruction>) -> Result<Vec<Source>, String> {
+        if width > 1 {
+            let held = self.held(value, out)?;
+            return Ok(held.all().take(width).map(Source::Local).collect());
+        }
+        let found = self.content(value)?;
+        if matches!(value, Source::Int(_) | Source::Local(_)) {
+            return Ok(vec![found]);
+        }
+        let kept = self.fresh(Ty::Int);
+        out.push(Instruction::Let(kept, found));
+        Ok(vec![Source::Local(kept)])
+    }
+
+    /// Stores the words of an element at an address that is found last.
+    fn put(&mut self, address: Source, words: Vec<Source>, mut out: Vec<Instruction>) -> Source {
+        if let [word] = words.as_slice() {
+            out.push(put(address, 0, word.clone()));
+        } else {
+            let at = self.fresh(Ty::Int);
+            out.push(Instruction::Let(at, address));
+            out.extend(
+                words
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at_word, word)| put(Source::Local(at), at_word, word)),
+            );
+        }
+        Source::Block(out, Box::new(Source::Int(0)))
+    }
+
+    fn set_element(&mut self, all: &Source, index: &Source, value: &Source) -> Result<Source, String> {
+        let (width, mut out) = (self.element_words(all)?, Vec::new());
+        let (all, index) = (self.placed(all, &mut out)?, self.placed(index, &mut out)?);
+        let words = self.element(value, width, &mut out)?;
+        Ok(self.put(array(Access::Slot, width, element(all, index)), words, out))
+    }
+
+    fn add_element(&mut self, all: &Source, value: &Source) -> Result<Source, String> {
+        let (width, mut out) = (self.element_words(all)?, Vec::new());
+        let all = self.placed(all, &mut out)?;
+        let words = self.element(value, width, &mut out)?;
+        Ok(self.put(array(Access::Grow, width, all), words, out))
+    }
+
+    fn new_array(&mut self, values: &[Source]) -> Result<Source, String> {
+        let width = values.first().map_or(1, |value| self.width(value));
+        let (new, mut out) = (self.fresh(Ty::Int), Vec::new());
+        out.push(Instruction::Let(new, array(Access::New, 8 * width * values.len(), Source::Int(0))));
+        for (at, value) in values.iter().enumerate() {
+            let words = self.element(value, width, &mut out)?;
+            let first = HEADER + at * width;
+            out.extend(
+                words
+                    .into_iter()
+                    .enumerate()
+                    .map(|(word, value)| put(Source::Local(new), first + word, value)),
+            );
+        }
+        Ok(Source::Block(out, Box::new(Source::Local(new))))
+    }
+
+    /// `Some` with the element at the address, or `None` if that is 0.
+    fn assign_found(&mut self, to: Words, address: Source, first: bool, out: &mut Vec<Instruction>) {
+        let at = self.fresh(Ty::Int);
+        out.push(Instruction::Let(at, address));
+        let words = |found: fn(usize, usize) -> Source| to.content().enumerate().map(move |(word, to)| store(first, to, found(at, word)));
+        let some = words(loaded).chain([store(first, to.first, Source::Int(1))]).collect();
+        let none = words(|_, _| Source::Int(0))
+            .chain([store(first, to.first, Source::Int(0))])
+            .collect();
+        out.push(Instruction::If(both(Binary::Ne, Source::Local(at), Source::Int(0)), some, none));
     }
 
     /// Finds the value, and then stores all of its words.
@@ -410,6 +658,29 @@ impl Apart<'_> {
                     out.push(store(first, to.first, Source::Int(1)));
                 }
                 out.extend(to.content().map(|word| store(first, word, Source::Int(0))));
+            }
+            Source::ArrayGet(all, index) => {
+                let width = self.element_words(all)?;
+                let (all, index) = (self.value(all)?, self.value(index)?);
+                let at = self.fresh(Ty::Int);
+                out.push(Instruction::Let(at, array(Access::At, width, element(all, index))));
+                out.extend(to.all().enumerate().map(|(word, to)| store(first, to, loaded(at, word))));
+            }
+            Source::ArrayGetCopy(_, all, index) => {
+                let width = self.element_words(all)?;
+                let found = element(self.value(all)?, self.value(index)?);
+                self.assign_found(to, array(Access::Maybe, width, found), first, out);
+            }
+            Source::ArrayPop(_, all) => {
+                let found = array(Access::Pop, self.element_words(all)?, self.value(all)?);
+                self.assign_found(to, found, first, out);
+            }
+            Source::TextFromCodepoints(schema, all) => {
+                let found = self.fresh(Ty::Int);
+                out.push(Instruction::Let(found, Source::TextFromCodepoints(*schema, self.boxed(all)?)));
+                let all = |case: Source, text: Source| vec![store(first, to.first, case), store(first, to.first + 1, text)];
+                let (good, bad) = (all(Source::Int(1), Source::Local(found)), all(Source::Int(0), Source::Int(0)));
+                out.push(Instruction::If(both(Binary::Ge, Source::Local(found), Source::Int(0)), good, bad));
             }
             Source::Local(index) => {
                 let from = self.of_local(*index);
@@ -594,7 +865,17 @@ impl Apart<'_> {
             Source::Local(index) if self.widths.of(self.types[*index]) > 1 => {
                 return unsupported("an object, enum, Option or Result here");
             }
-            Source::Local(index) => Source::Local(self.places[*index]),
+            Source::Local(index) | Source::Viewed(index) => Source::Local(self.places[*index]),
+            Source::ArrayNew(values) => self.new_array(values)?,
+            Source::ArrayView(array) => self.value(array)?,
+            Source::ArraySize(all) => array(Access::Count, self.element_words(all)?, self.value(all)?),
+            Source::ArrayGet(all, index) => {
+                let found = element(self.value(all)?, self.value(index)?);
+                let address = array(Access::At, self.element_words(all)?, found);
+                part(CONTENT_OF, 0, array(Access::Load, 0, address))
+            }
+            Source::ArraySet(all, index, value, _) | Source::FlatArraySet(_, all, index, value) => self.set_element(all, index, value)?,
+            Source::ArrayAdd(all, value, _) | Source::FlatArrayAdd(_, all, value) => self.add_element(all, value)?,
             Source::Unary(op, operand) => Source::Unary(*op, self.boxed(operand)?),
             Source::Binary(op, left, right) => Source::Binary(*op, self.boxed(left)?, self.boxed(right)?),
             Source::Choose(condition, yes, no) => {
@@ -613,6 +894,8 @@ impl Apart<'_> {
                 Source::Field(*class, *field, self.boxed(object)?)
             }
             Source::TextLength(text) => Source::TextLength(self.boxed(text)?),
+            Source::TextCodepoints(text) => Source::TextCodepoints(self.boxed(text)?),
+            Source::TextSplit(text, part) => Source::TextSplit(self.boxed(text)?, self.boxed(part)?),
             Source::ToText(ty, operand) => Source::ToText(*ty, self.boxed(operand)?),
             Source::StartsWith(text, start) => Source::StartsWith(self.boxed(text)?, self.boxed(start)?),
             Source::TextContains(text, other) => Source::TextContains(self.boxed(text)?, self.boxed(other)?),
@@ -748,6 +1031,16 @@ impl Apart<'_> {
         out.extend(slots);
         Ok(out)
     }
+}
+
+/// This word of the element that begins at the address in the local.
+fn loaded(address: usize, word: usize) -> Source {
+    array(Access::Load, word, Source::Local(address))
+}
+
+/// Whether an array can have such a word in its elements.
+fn kept(word: Ty) -> bool {
+    matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_) | Ty::Text)
 }
 
 /// Whether the value is there without any work.

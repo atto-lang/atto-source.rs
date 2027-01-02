@@ -12481,6 +12481,26 @@ pub fnc main(): int { return 0; }";
     }
 
     #[test]
+    fn the_words_of_an_array_and_of_its_elements() {
+        let source = "define class Row as pub val int at; pub val String name; end
+fnc rows(): Array<Row> { let Array<Row> rows = []; return rows; }
+fnc found(): Result<Array<int>, String> { return Err(\"\"); }
+pub fnc main(): int { return 0; }";
+        let program = parse(source, &[]).unwrap();
+        let widths = &program.widths;
+        let (rows, found) = (program.functions[0].result, program.functions[1].result);
+        assert_eq!(widths.element(rows), Some([Ty::Int, Ty::Text].as_slice()));
+        // An array and a string have no word in common.
+        let [Ty::Int, numbers @ Ty::Array(_), Ty::Text] = widths.words(found)[..] else {
+            panic!("{:?}", widths.words(found));
+        };
+        assert_eq!(widths.element(numbers), Some([Ty::Int].as_slice()));
+        assert_eq!(widths.element(Ty::Int), None);
+        let schema = Declarations::sum_schema(found).unwrap();
+        assert_eq!(widths.word_of_schema(schema, 1), Some(numbers));
+    }
+
+    #[test]
     fn every_case_of_a_match_may_reply_once() {
         let actor = |body: &str| {
             format!(

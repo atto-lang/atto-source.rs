@@ -1,0 +1,209 @@
+// Arrays of numbers, bools, strings and objects, in variables, objects, arguments and results.
+define enum Kind { Small, Large }
+define class Row as
+  pub val String name;
+  pub val int size;
+  pub val Kind kind;
+end
+define class Table as
+  pub val String title;
+  pub val Array<Row> rows;
+  pub val mut Array<int> sums;
+end
+fnc squares(int count): Array<int> {
+  let mut Array<int> out = [];
+  for (let int i = 0; i < count; i++) { out.add(i * i); }
+  return out;
+}
+fnc total(Array<int> numbers): int {
+  let int sum = 0;
+  for (const n of numbers) { set sum <- sum + n; }
+  return sum;
+}
+fnc sort(mut Array<int> numbers): void {
+  for (let int i = 1; i < numbers.size; i++) {
+    let int at = i;
+    loop {
+      if at == 0 { break; }
+      val int one = numbers.get(at - 1);
+      val int other = numbers.get(at);
+      if one <= other { break; }
+      numbers.set(at - 1, other);
+      numbers.set(at, one);
+      set at <- at - 1;
+    }
+  }
+}
+fnc shown(Array<String> parts): String {
+  let String out = "";
+  for (const part of parts) { set out <- out + "[" + part + "]"; }
+  return out;
+}
+fnc row(String name): Row { return new Row(name, name.length, name.length > 3 ? Kind.Large : Kind.Small); }
+fnc fill(mut Array<Row> rows, String word, int count): void {
+  for (let int i = 0; i < count; i++) {
+    if Integer.mod(i, 3) == 2 { continue; }
+    rows.add(row(word + to_string(i)));
+  }
+}
+// Rows come and go, and no more than ten are there at once. What is made is far more than a turn has memory for.
+fnc churn(String word, int rounds): String {
+  let mut Array<Row> rows = [];
+  let mut Array<String> lost = [];
+  let mut Array<int> counts = [0, 0];
+  for (let int i = 0; i < rounds; i++) {
+    rows.add(row(word + to_string(i)));
+    counts.set(0, counts.get(0) + 1);
+    if rows.size > 10 {
+      do match rows.pop() over
+        on Some(last) -> { if lost.size == 4 { set lost <- [last.name]; } else { lost.add(last.name + "!"); } }
+        on None -> { counts.set(1, 0 - 1000); }
+      end
+      val int place = Integer.mod(i, 10);
+      rows.set(place, row(rows.get(place).name.replace_literal("1", "") + "."));
+      if rows.get(place).size > 20 { rows.set(place, row("new")); }
+      counts.set(1, counts.get(1) + 1);
+    }
+  }
+  let String out = shown(lost) + to_string(counts.get(0)) + "/" + to_string(counts.get(1));
+  for (const r of rows) {
+    set out <- out + "," + r.name + ":" + to_string(r.size);
+    if r.kind == Kind.Large { set out <- out + "L"; }
+  }
+  return out;
+}
+// Each round has a new array, and the one before is gone.
+fnc pascal(int lines): Array<int> {
+  let mut Array<int> line = [1];
+  for (let int i = 0; i < lines; i++) {
+    let mut Array<int> next = [1];
+    for (let int k = 1; k < line.size; k++) { next.add(Integer.mod(line.get(k - 1) + line.get(k), 1000)); }
+    next.add(1);
+    set line <- take! next;
+  }
+  return line;
+}
+define class Bag as
+  pub val Array<int> all;
+  pub val Array<String> names;
+end
+fnc bag(int n): Bag { return new Bag([n, n * 2], ["bag", to_string(n)]); }
+// Two names for the same arrays, which are as new as what the loop gives back.
+fnc twins(int rounds): String {
+  let Bag one = bag(0 - 1);
+  let Bag other = bag(0 - 2);
+  let String last = "";
+  for (let int i = 0; i < rounds; i++) {
+    set last <- other.names.get(1) + to_string(other.all.get(1));
+    set one <- bag(i);
+    set other <- one;
+  }
+  return last + "," + to_string(one.all.get(1)) + shown(one.names) + to_string(other.all.get(1)) + shown(other.names);
+}
+fnc reversed(String text): Result<String, Error> {
+  let mut Array<int> points = text.codepoints();
+  let int last = points.size - 1;
+  for (let int i = 0; i < last; i++) {
+    val int one = points.get(i);
+    points.set(i, points.get(last));
+    points.set(last, one);
+    set last <- last - 1;
+  }
+  return String.from_codepoints(borrow! points);
+}
+fnc picked(Array<int> numbers, int at): Result<int, String> {
+  try {
+    return Ok(numbers.get(at));
+  } catch (e) {
+    return Err("no_" + to_string(at));
+  }
+}
+define class Ask implements UnaryRequest<Answer> as
+  pub val int what;
+  pub val String text;
+  pub val int number;
+end
+define class Answer as
+  pub val String text;
+  pub val int number;
+end
+define serial actor Lists receives Ask sends Answer as
+  state { let int turns = 0; }
+  receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val int what = mail.value.what;
+    val String text = mail.value.text;
+    val int number = mail.value.number;
+    let String out = "";
+    let int found = 0;
+    self.handle_state(critical-write |s| -> { s.turns += 1; });
+    if what == 1 { set found <- total(squares(number)); }
+    if what == 2 {
+      let mut Array<int> numbers = [5, 0 - 3, number, 9, 0, 5];
+      numbers.add(7);
+      sort(borrow! mut numbers);
+      for (const n of numbers) { set out <- out + to_string(n) + "_"; }
+      set found <- numbers.size;
+    }
+    if what == 3 {
+      let mut Array<String> parts = ["first", text, ""];
+      parts.add(text + text);
+      parts.set(0, "ä" + parts.get(1));
+      set out <- shown(parts) + parts.get_copy(3).unwrap_or("none") + parts.get_copy(number).unwrap_or("none");
+      set found <- parts.size;
+    }
+    if what == 4 { set out <- churn(text, number); }
+    if what == 5 {
+      let mut Array<Row> rows = [];
+      fill(borrow! mut rows, text, number);
+      let mut Table table = new Table("rows", take! rows, [1, 2]);
+      table.sums.add(table.rows.size);
+      set out <- table.title + to_string(table.sums.get(2));
+      for (const r of table.rows) { set out <- out + "," + r.name; }
+      set found <- total(table.sums);
+    }
+    if what == 6 { set found <- total(pascal(number)); }
+    if what == 7 {
+      val Array<int> numbers = squares(5);
+      do match picked(numbers, number) over
+        on Ok(n) -> { set found <- n; }
+        on Err(why) -> { set out <- why; }
+      end
+    }
+    if what == 8 { set found <- squares(5).get(number); }
+    if what == 9 {
+      let mut Array<bool> seen = [true, number > 3];
+      seen.add(seen.get(0) && !seen.get(1));
+      let int count = 0;
+      for (const one of seen) { set count <- count * 10 + (one ? 1 : 2); }
+      loop {
+        do match seen.pop() over
+          on Some(one) -> { set out <- out + to_string(one); }
+          on None -> { break; }
+        end
+      }
+      set found <- count;
+    }
+    if what == 10 { set out <- twins(number); }
+    if what == 11 {
+      let mut Array<String> parts = text.split_literal(",_");
+      for (const part of text.split_literal("b")) { set out <- part + "." + out; }
+      for (let int i = 0; i < number; i++) { parts.set(0, parts.get(0) + "x"); }
+      set out <- out + shown(parts);
+      set found <- parts.size * 100 + text.split_literal("b").size;
+    }
+    if what == 12 {
+      do match reversed(text) over
+        on Ok(back) -> { set out <- back; }
+        on Err(e) -> { set out <- "never"; }
+      end
+      let Array<int> points = [65, number, 66];
+      do match String.from_codepoints(borrow! points) over
+        on Ok(made) -> { set out <- out + made; set found <- made.length; }
+        on Err(e) -> { set found <- 0 - 1; }
+      end
+    }
+    if what == 13 { set found <- text.split_literal("").size; }
+    mail.respond_with(new Answer(out, found));
+  }
+end
+pub fnc main(): int { return 0; }

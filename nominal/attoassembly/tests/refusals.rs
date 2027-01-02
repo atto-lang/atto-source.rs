@@ -35,16 +35,6 @@ fn unsupported_parts_are_refused_by_name() {
             "recursion",
         ),
         (
-            "the_parts_of_a_text",
-            actor(
-                quiet,
-                "String",
-                "val parts = mail.value.split_literal(\",\"); if parts.size > 3 do return; fi",
-                "",
-            ),
-            "an array",
-        ),
-        (
             "a_double_as_text",
             actor(quiet, "int", "val String s = to_string(1.5); if s == \"\" do return; fi", ""),
             "a double",
@@ -117,9 +107,24 @@ fn unsupported_parts_are_refused_by_name() {
             "mail.sequence",
         ),
         (
-            "array",
-            actor(quiet, "int", "val Array<int> a = new Array<int>(); a.add(1);", ""),
-            "an array",
+            "array_of_arrays",
+            actor(
+                quiet,
+                "int",
+                "val Array<Array<int>> a = []; if a.size > mail.value do return; fi",
+                "",
+            ),
+            "an array of values that hold Array",
+        ),
+        (
+            "array_in_a_message",
+            "define class Big as pub val Array<int> all; end\n".to_string() + &actor(quiet, "Big", "", ""),
+            "a message that holds Array",
+        ),
+        (
+            "array_in_the_state",
+            actor("state { let Array<int> a = []; }", "int", "", ""),
+            "a state field that holds Array",
         ),
         (
             "double",

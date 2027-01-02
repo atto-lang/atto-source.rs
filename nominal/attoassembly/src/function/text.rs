@@ -3,7 +3,8 @@
 //! New strings go behind all others in the memory of the turn, and nothing is given back at once. Instead every loop ends its
 //! round with a look at how much it took since it began. If that is much, it moves the strings that are still wanted down to
 //! where the first round began. They can only be in locals that the loop changes, in the state and in the reply, because all
-//! else either was there before the loop or ends with the round.
+//! else either was there before the loop or ends with the round. An array that was there can hold such strings, and its
+//! elements can have moved to new memory.
 //!
 //! The words of strings in the state are changed when a turn first looks at them, so that in between they mean the same as
 //! any other, and back at its end.
@@ -11,7 +12,7 @@ use super::*;
 
 /// What a loop needs to give memory back.
 pub(super) struct Round {
-    /// Holds how much was in use before the loop.
+    /// Holds how much was in use before the loop. The eight bytes before say how much is so much that it gives some back.
     mark: usize,
     /// Where the code of the loop begins.
     at: usize,
@@ -21,11 +22,13 @@ pub(super) struct Round {
     homes: BTreeSet<usize>,
 }
 
-/// Something that holds the word of a string.
+/// Something that holds the word of a string, or an array.
 #[derive(Clone, Copy)]
 enum Place {
     Local(usize),
     State(usize),
+    /// With the words of an element, and which of them are strings.
+    Array(usize, usize, i64),
 }
 
 fn number(value: i64) -> Value {
@@ -79,8 +82,9 @@ impl Writer<'_, '_> {
     }
 
     /// Calls one of the functions for strings.
-    fn routine(&mut self, routine: Routine, operands: &[Value]) -> Step<Value> {
+    pub(super) fn routine(&mut self, routine: Routine, operands: &[Value]) -> Step<Value> {
         self.module.text()?;
+        self.module.arrays |= matches!(routine, Routine::NewArray | Routine::Split | Routine::Codepoints);
         let function = self.module.function(Callee::Text(routine))?;
         Ok(self.called(function, operands))
     }
@@ -163,6 +167,14 @@ impl Writer<'_, '_> {
 
     /// Stores the reply and the state. Gives what the function returns, which has to be found before that.
     pub(super) fn end_turn(&mut self, mut results: Vec<Value>) -> Step<Vec<Value>> {
+        if self.module.arrays {
+            // So that no array is at 0.
+            let nothing = self.local(Type::I64)?;
+            let mut first = Value::apply(&[number(8)], Type::I64, |code| code.op(TAKE)).code;
+            first.set(nothing);
+            self.code.insert(0, first);
+            self.free.push(nothing);
+        }
         let reply = self.module.reply.clone();
         let replies = matches!(self.callee, Callee::Receive(_)) && reply.has_text();
         if !replies && !self.text_state {
@@ -251,7 +263,7 @@ impl Writer<'_, '_> {
         }
         let begin = self.keep(&used(), all)?;
         for text in &mut texts {
-            let copy = self.routine(Routine::Moved, &[text.clone(), number(0)])?;
+            let copy = self.routine(Routine::Moved, std::slice::from_ref(text))?;
             *text = self.keep(&copy, all)?;
         }
         let size = self.keep(&wide(SUB64, used(), begin.clone()), all)?;
@@ -313,17 +325,30 @@ impl Writer<'_, '_> {
     /// Comes last in the loop. Only now it is known whether the loop takes memory at all.
     pub(super) fn end_round(&mut self, round: Option<Round>, condition: Option<&Source>, code: &[&[Instruction]]) -> Step<()> {
         let Some(round) = round else { return Ok(()) };
-        if self.takes {
-            if let Some(places) = self.wanted(&round, condition, code) {
-                self.collect(round.mark, &places)?;
-            }
-            let mut mark = used().code;
-            mark.set(round.mark);
-            self.code.insert(round.at, mark);
+        if let Some(places) = self.wanted(&round, condition, code).filter(|_| self.takes) {
+            self.collect(round.mark, &places)?;
+            self.begin(&round);
         }
         self.takes |= round.took;
         self.free.push(round.mark);
         Ok(())
+    }
+
+    /// How much memory may be in use before a loop gives some back. Copying all the time could cost more than all else, so it
+    /// waits until another sixteenth of the memory is taken.
+    fn much(&self) -> Value {
+        let much = self.module.limits.expect("memory").turn / 16;
+        wide(ADD64, used(), number(much as i64))
+    }
+
+    fn begin(&mut self, round: &Round) {
+        let mut code = Value::apply(&[number(8)], Type::I64, |code| code.op(TAKE)).code;
+        code.append(&self.much().code);
+        code.op(STORE64);
+        code.op(USED);
+        code.set(round.mark);
+        self.height = self.height.max(3);
+        self.code.insert(round.at, code);
     }
 
     /// Where strings can be that the loop made and that someone may still want. Nothing if that is not clear.
@@ -334,19 +359,100 @@ impl Writer<'_, '_> {
         }
         code.iter().for_each(|code| uses(code, &mut inside));
         let mut places = Vec::new();
+        let array = |local: &usize| matches!(self.function.local_types[*local], Ty::Array(_));
+        let replaced = inside.iter().any(|(local, uses)| uses.sets > 0 && array(local));
+        if replaced {
+            // What it was before the loop may have another name, and a caller may have it. The checker refuses that today.
+            if (0..self.function.parameters).any(|local| array(&local) && self.uses.get(&local).is_some_and(|uses| uses.sets > 0)) {
+                return None;
+            }
+            let others = round.homes.iter().filter(|local| array(local));
+            others.for_each(|local| _ = inside.entry(*local).or_default());
+        }
+        let read = self.only_read(code);
         for (local, uses) in inside {
-            let (changed, all) = (uses.lets + uses.sets > 0, self.uses[&local].all);
-            // One that nothing outside names ends with the round.
-            if !changed || self.function.local_types[local] != Ty::Text || uses.all == all {
+            // A loop that only reads an array leaves it as it is.
+            if !replaced && read.get(&local) == Some(&uses.all) {
+                continue;
+            }
+            let (changed, all) = (uses.lets + uses.sets > 0, self.uses.get(&local).map_or(0, |uses| uses.all));
+            let array = array(&local);
+            // One that nothing outside names ends with the round. An array changes without a new value for its local.
+            if !changed && !array || self.function.local_types[local] != Ty::Text && !array || changed && uses.all == all {
                 continue;
             }
             match self.homes.get(&local) {
+                Some(home) if array && uses.lets == 0 && round.homes.contains(&local) => places.push(self.array_place(local, *home)),
+                _ if array => return None,
                 Some(home) if uses.lets == 0 && round.homes.contains(&local) => places.push(Place::Local(*home)),
                 _ => return None,
             }
         }
         places.extend(self.elsewhere());
         Some(places)
+    }
+
+    /// How often each array is named where nothing can happen to it or to what it holds.
+    pub(super) fn only_read(&self, code: &[&[Instruction]]) -> BTreeMap<usize, usize> {
+        let mut read = BTreeMap::new();
+        let mut note = |value: &Source| {
+            if let Source::Local(local) = value
+                && matches!(self.function.local_types[*local], Ty::Array(_))
+            {
+                *read.entry(*local).or_default() += 1;
+            }
+        };
+        let mut look = |value: &Source| match (Part::of(value), value) {
+            (Some(Part::Array(access, _, operand)), _) => {
+                let array = match operand {
+                    Source::ArrayGet(array, _) => array,
+                    operand => operand,
+                };
+                let numbers = |array: &Source| matches!(array, Source::Local(local) if self.array_texts(*local) == 0);
+                match access {
+                    Access::At | Access::Inside | Access::Maybe | Access::Count => note(array),
+                    Access::Slot if numbers(array) => note(array),
+                    _ => {}
+                }
+            }
+            (_, Source::Call(function, arguments) | Source::CallOrdered(function, arguments, _)) => {
+                let slot = |at: usize| match value {
+                    Source::CallOrdered(_, _, slots) => slots[at],
+                    _ => at,
+                };
+                let known = [Callee::Plain(*function), Callee::Caught(*function)];
+                let Some(callee) = known.iter().find_map(|callee| self.module.known.get(callee)) else {
+                    return;
+                };
+                let changes = &self.module.functions[*callee].changes;
+                let same = arguments.iter().enumerate().filter(|(at, _)| !changes[slot(*at)]);
+                same.for_each(|(_, argument)| note(argument));
+            }
+            _ => {}
+        };
+        code.iter().for_each(|code| values(code, &mut look));
+        read
+    }
+
+    /// Which parameters are arrays that the function may change, or that something has another name for.
+    pub(super) fn changes(&self) -> Vec<bool> {
+        let read = self.only_read(&[&self.function.body]);
+        let array = |local: usize| matches!(self.function.local_types[local], Ty::Array(_));
+        let named = |local| self.uses.get(&local).map_or(0, |uses| uses.all);
+        (0..self.function.parameters)
+            .map(|local| array(local) && read.get(&local).copied().unwrap_or(0) != named(local))
+            .collect()
+    }
+
+    fn array_texts(&self, local: usize) -> i64 {
+        let element = self.module.program.widths.element(self.function.local_types[local]);
+        let words = element.into_iter().flatten().enumerate();
+        words.filter(|(_, word)| **word == Ty::Text).fold(0, |mask, (at, _)| mask | 1 << at)
+    }
+
+    fn array_place(&self, local: usize, home: usize) -> Place {
+        let element = self.module.program.widths.element(self.function.local_types[local]);
+        Place::Array(home, element.map_or(1, <[Ty]>::len), self.array_texts(local))
     }
 
     /// The strings of the state and of the reply.
@@ -364,66 +470,91 @@ impl Writer<'_, '_> {
             return Ok(());
         };
         if ends_in_own_call(&self.function.body, own) {
-            let mark = self.local(Type::I64)?;
-            self.store(mark, &used());
-            self.round = Some(mark);
+            let round = Round {
+                mark: self.local(Type::I64)?,
+                at: self.code.bytes.len(),
+                took: false,
+                homes: BTreeSet::new(),
+            };
+            self.round = Some((round, false));
         }
         Ok(())
     }
 
+    pub(super) fn end_rounds(&mut self) {
+        if let Some((round, true)) = self.round.take() {
+            self.begin(&round);
+        }
+    }
+
     /// The same for the arguments of the next round.
     pub(super) fn collect_arguments(&mut self) -> Step<()> {
-        let Some(mark) = self.round.filter(|_| self.takes) else {
+        let Some((round, used)) = self.round.as_mut().filter(|_| self.takes) else {
             return Ok(());
         };
-        let arguments = (0..self.function.parameters).filter(|at| self.function.local_types[*at] == Ty::Text);
-        let places: Vec<Place> = arguments.map(Place::Local).chain(self.elsewhere()).collect();
+        *used = true;
+        let mark = round.mark;
+        let arguments = (0..self.function.parameters).filter_map(|at| match self.function.local_types[at] {
+            Ty::Text => Some(Place::Local(at)),
+            Ty::Array(_) => Some(self.array_place(at, at)),
+            _ => None,
+        });
+        let places: Vec<Place> = arguments.chain(self.elsewhere()).collect();
         self.collect(mark, &places)
     }
 
     fn held(&self, place: Place) -> Value {
         match place {
-            Place::Local(local) => self.read(local),
+            Place::Local(local) | Place::Array(local, ..) => self.read(local),
             Place::State(word) => self.kept_word(word),
         }
     }
 
     fn hold(&mut self, place: Place, value: Value) {
         match place {
-            Place::Local(local) => self.store(local, &value),
+            Place::Local(local) | Place::Array(local, ..) => self.store(local, &value),
             Place::State(word) => self.set_word(word, value),
         }
     }
 
-    /// Gives back what was taken since the mark, except for these strings. Copying them each time could cost more than all
-    /// else, so it waits until a sixteenth of the memory is taken.
+    /// Gives back what was taken since the mark, except for these strings and arrays. They are copied to new memory with the
+    /// places that they have afterwards, and then all move down together.
     fn collect(&mut self, mark: usize, places: &[Place]) -> Step<()> {
-        let much = self.module.limits.expect("memory").turn / 16;
-        let taken = wide(SUB64, used(), self.read(mark));
-        let condition = Value::apply(&[taken, number(much as i64)], Type::I32, |code| code.op(GT64));
+        let limit = wide(SUB64, self.read(mark), number(8));
+        let most = Value::apply(std::slice::from_ref(&limit), Type::I64, |code| code.op(LOAD64));
+        let condition = Value::apply(&[used(), most], Type::I32, |code| code.op(GT64));
         let collect = |writer: &mut Self| {
             let mut kept = Vec::new();
             if places.is_empty() {
                 writer.release(Some(writer.read(mark)));
                 return Ok(());
             }
-            let begin = writer.keep(&used(), &mut kept)?;
+            let by = writer.keep(&wide(SUB64, used(), writer.read(mark)), &mut kept)?;
             for place in places {
-                let copy = writer.routine(Routine::Moved, &[writer.held(*place), writer.read(mark)])?;
+                let (mut held, mark) = (writer.held(*place), writer.read(mark));
+                let routine = match *place {
+                    Place::Array(_, _, 0) => Routine::CollectedArray,
+                    Place::Array(_, words, texts) => {
+                        let operands = [held, mark.clone(), by.clone(), number(words as i64), number(texts)];
+                        held = writer.routine(Routine::CollectedElements, &operands)?;
+                        Routine::CollectedArray
+                    }
+                    _ => Routine::Collected,
+                };
+                let copy = writer.routine(routine, &[held, mark, by.clone()])?;
                 writer.hold(*place, copy);
             }
+            let begin = wide(ADD64, writer.read(mark), by.clone());
             let size = writer.keep(&wide(SUB64, used(), begin.clone()), &mut kept)?;
-            writer.emit(&Value::apply(
-                &[writer.read(mark), begin.clone(), size.clone()],
-                Type::I64,
-                |code| code.op(COPY),
-            ));
-            let by = writer.keep(&wide(SUB64, begin.clone(), writer.read(mark)), &mut kept)?;
-            for place in places {
-                let text = writer.routine(Routine::Slid, &[writer.held(*place), begin.clone(), by.clone()])?;
-                writer.hold(*place, text);
+            writer.emit(&Value::apply(&[writer.read(mark), begin, size.clone()], Type::I64, |code| {
+                code.op(COPY)
+            }));
+            for place in places.iter().filter(|place| matches!(place, Place::Array(..))) {
+                let ready = writer.routine(Routine::Ready, &[writer.held(*place)])?;
+                writer.hold(*place, ready);
             }
             writer.release(Some(wide(ADD64, writer.read(mark), size)));
+            writer.emit(&Value::apply(&[limit, writer.much()], Type::I64, |code| code.op(STORE64)));
             writer.free.append(&mut kept);
             Ok(())
         };

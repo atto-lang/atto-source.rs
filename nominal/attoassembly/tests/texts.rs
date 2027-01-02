@@ -1,6 +1,8 @@
 //! Strings in messages, replies and state, and the memory that they take.
 #[path = "support/machine.rs"]
 mod machine;
+#[path = "support/random_arrays.rs"]
+mod random_arrays;
 #[path = "support/random_numbers.rs"]
 mod random_numbers;
 #[path = "support/random_strings.rs"]
@@ -93,6 +95,116 @@ fn everything(limits: &Limits) {
     assert_eq!(ask(1, "", ""), answer("kept", 0, "log:_ä,_more,_/"));
     assert_eq!(ask(9, "round ", ""), answer("many", 0, "log:_ä,_more,_/round 1999"));
     assert_eq!(ask(0, "", ""), answer("", 0, "log:_ä,_more,_/round 1999"));
+}
+
+/// What `churn` in lists.atto gives.
+fn churned(word: &str, rounds: i64) -> String {
+    let (mut rows, mut lost): (Vec<String>, Vec<String>) = Default::default();
+    let mut gone = 0;
+    for i in 0..rounds {
+        rows.push(format!("{word}{i}"));
+        if rows.len() > 10 {
+            let last = rows.pop().expect("a row");
+            if lost.len() == 4 {
+                lost = vec![last];
+            } else {
+                lost.push(last + "!");
+            }
+            let place = i as usize % 10;
+            rows[place] = rows[place].replace('1', "") + ".";
+            if rows[place].chars().count() > 20 {
+                rows[place] = "new".into();
+            }
+            gone += 1;
+        }
+    }
+    let lost: String = lost.iter().map(|lost| format!("[{lost}]")).collect();
+    let rows = rows.iter().map(|row| {
+        let size = row.chars().count();
+        format!(",{row}:{size}{}", if size > 3 { "L" } else { "" })
+    });
+    format!("{lost}{rounds}/{gone}{}", rows.collect::<String>())
+}
+
+fn pascal(lines: i64) -> i64 {
+    let next = |line: Vec<i64>| {
+        let inner = line.windows(2).map(|two| (two[0] + two[1]) % 1000);
+        [1].into_iter().chain(inner).chain([1]).collect()
+    };
+    (0..lines).fold(vec![1], |line, _| next(line)).iter().sum()
+}
+
+#[test]
+fn an_actor_does_everything_with_arrays() {
+    for turn in [1 << 12, 1 << 14, 1 << 16] {
+        let limits = Limits { turn, ..LITTLE };
+        let actors = actors("lists", &limits);
+        let [(actor, plan)] = actors.as_slice() else { panic!("one actor") };
+        let mut kept = strings::nothing(plan);
+        let mut ask = |what: i64, text: &str, number: i64| {
+            let message = [what.into(), text.into(), number.into()];
+            strings::ask(plan, &actor.reply_words, &mut kept, &message, 50_000_000)
+        };
+        let answer = |text: &str, number: i64| Ok(vec![Item::from(text), number.into()]);
+        let failed = Err(machine::Failure::Trap);
+        assert_eq!(ask(1, "", 0), answer("", 0));
+        assert_eq!(ask(1, "", 100), answer("", 328350));
+        assert_eq!(ask(2, "", 6), answer("-3_0_5_5_6_7_9_", 7));
+        assert_eq!(ask(3, "€", 1), answer("[ä€][€][][€€]€€€", 4));
+        assert_eq!(ask(3, "ab", 4), answer("[äab][ab][][abab]ababnone", 4));
+        assert_eq!(ask(3, "", i64::MIN), answer("[ä][][][]none", 4));
+        assert_eq!(ask(3, "", i64::MAX), answer("[ä][][][]none", 4));
+        // As in cases.tsv, where the actor runs natively.
+        assert_eq!(
+            churned("row", 25),
+            "[row22][row23!][row24!]25/15,row0..:6L,row..:5L,row2..:6L,row3..:6L,row4..:6L,row5.:5L,row6.:5L,row7.:5L,row8.:5L,row9.:5L"
+        );
+        for rounds in [0, 1, 10, 11, 25, 700] {
+            assert_eq!(
+                ask(4, "row", rounds),
+                answer(&churned("row", rounds), 0),
+                "{rounds} rounds in {turn}"
+            );
+        }
+        assert_eq!(ask(5, "n", 7), answer("rows5,n0,n1,n3,n4,n6", 8));
+        assert_eq!(ask(6, "", 40), answer("", pascal(40)));
+        assert_eq!(ask(7, "", 4), answer("", 16));
+        for outside in [5, -1, i64::MAX, i64::MIN] {
+            assert_eq!(ask(7, "", outside), answer(&format!("no_{outside}"), 0));
+            assert_eq!(ask(8, "", outside), failed);
+        }
+        assert_eq!(ask(8, "", 3), answer("", 9));
+        assert_eq!(ask(9, "", 3), answer("truefalsetrue", 121));
+        assert_eq!(ask(9, "", 4), answer("falsetruetrue", 112));
+        for text in ["", "b", "a,_b,_,_c", ",_", "abcb_ä,_€", "bb"] {
+            let backwards = text.split('b').fold(String::new(), |out, part| format!("{part}.{out}"));
+            let mut parts: Vec<String> = text.split(",_").map(String::from).collect();
+            parts[0] += &"x".repeat(200);
+            let shown: String = parts.iter().map(|part| format!("[{part}]")).collect();
+            let found = parts.len() * 100 + text.split('b').count();
+            assert_eq!(ask(11, text, 200), answer(&(backwards + &shown), found as i64));
+        }
+        let letters = ["", "a", "aä€𝄞z", "\u{7f}\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}\u{10ffff}", "\0b"];
+        let points = [0, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff];
+        for text in letters {
+            let backwards: String = text.chars().rev().collect();
+            for point in points {
+                let one = char::from_u32(point).expect("a character");
+                assert_eq!(ask(12, text, point.into()), answer(&format!("{backwards}A{one}B"), 3));
+            }
+            for point in [-1, 0xd800, 0xdfff, 0x110000, i64::MAX, i64::MIN] {
+                assert_eq!(ask(12, text, point), answer(&backwards, -1));
+            }
+        }
+        assert_eq!(ask(13, "abc", 0), failed);
+        for rounds in 1..200 {
+            let (last, now) = (if rounds == 1 { -2 } else { rounds - 2 }, rounds - 1);
+            let expected = format!("{last}{},{}[bag][{now}]{}[bag][{now}]", 2 * last, 2 * now, 2 * now);
+            assert_eq!(ask(10, "", rounds), answer(&expected, 0), "{rounds} rounds in {turn}");
+        }
+        // 1,000 numbers need 8,000 bytes, and up to three times as much while the array grows.
+        assert_eq!(ask(1, "", 1000), if turn > 1 << 13 { answer("", 332833500) } else { failed });
+    }
 }
 
 /// A turn whose strings do not fit fails, and the state stays as it was.
@@ -206,4 +318,74 @@ fn random_strings_mean_what_the_language_says() {
     let [compared, refused, answers, unclear] = all.iter().fold([0; 4], |sum, run| std::array::from_fn(|at| sum[at] + run[at]));
     println!("strings: {compared} programs, {refused} too large, {answers} answers, {unclear} not clear");
     assert!(compared > 800 && answers > 3000);
+}
+
+/// Counts of programs compared and refused for their size, of answers, of turns that fail as they must, and not clear.
+fn random_with_arrays(seed: u64, count: usize, limits: &Limits) -> [usize; 5] {
+    let mut random = random_numbers::Random(seed);
+    let mut counts = [0; 5];
+    for number in 0..count {
+        let program = random_arrays::program(&mut random);
+        let source = program.source();
+        let about = || format!("program {number} of seed {seed}\n{source}");
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("arrays{seed}-{}.atto", limits.turn));
+        std::fs::write(&path, &source).expect("write");
+        let checked = atto_nominal_source::parse_file(&path).unwrap_or_else(|error| panic!("{error}: {}", about()));
+        let actor = match compile_within(&checked, limits) {
+            Ok(mut actors) => actors.remove(0),
+            Err(error) if error.contains("E_NOMINAL_ATTOASSEMBLY_LIMIT") => {
+                counts[1] += 1;
+                continue;
+            }
+            Err(error) => panic!("{error}: {}", about()),
+        };
+        let plan = plan_tenant(&actor.module).unwrap_or_else(|error| panic!("{error}: {}", about()));
+        counts[0] += 1;
+        let (mut turns, mut kept) = (0, strings::nothing(&plan));
+        for (at, n) in NUMBERS.into_iter().enumerate() {
+            let (one, two) = (TEXTS[at], TEXTS[(at * 3 + number) % 8]);
+            let Some(answer) = program.turn(n, one, two) else {
+                counts[4] += 1;
+                continue;
+            };
+            let expected = match answer {
+                Ok((all, sum, last)) => {
+                    turns += 1;
+                    counts[2] += 1;
+                    Ok(vec![all.into(), (sum + 1000 * turns).into(), last.into()])
+                }
+                Err(()) => {
+                    counts[3] += 1;
+                    Err(machine::Failure::Trap)
+                }
+            };
+            let given = strings::ask(
+                &plan,
+                &actor.reply_words,
+                &mut kept,
+                &[n.into(), one.into(), two.into()],
+                50_000_000,
+            );
+            assert_eq!(given, expected, "message {at} {n} {one:?} {two:?} of {}", about());
+        }
+    }
+    counts
+}
+
+#[test]
+fn random_arrays_mean_what_the_language_says() {
+    let limits = Limits {
+        turn: 1 << 16,
+        state: 1 << 10,
+        start: 1 << 10,
+    };
+    let all: Vec<[usize; 5]> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (1..=8u64)
+            .map(|seed| scope.spawn(move || random_with_arrays(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 150, &limits)))
+            .collect();
+        runs.into_iter().map(|run| run.join().expect("the same answers")).collect()
+    });
+    let [compared, refused, answers, failed, unclear] = all.iter().fold([0; 5], |sum, run| std::array::from_fn(|at| sum[at] + run[at]));
+    println!("arrays: {compared} programs, {refused} too large, {answers} answers, {failed} failures, {unclear} not clear");
+    assert!(compared > 800 && answers > 2000);
 }

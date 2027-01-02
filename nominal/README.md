@@ -83,8 +83,11 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
 - A reference travels as a word of its own kind, which a program cannot make from a number. If an enum has a reference in one
   case where it has a number in another, the message has a word for each, and the references come last.
 - A string is a word too, and its bytes come behind the words. Everything the language does with strings is there, except
-  `split_literal`, `codepoints` and a `double` as text.
-- The strings of one turn have 64 KiB, with all that it makes on the way, those in the state 16 KiB, and those of a start
+  a `double` as text.
+- An array is a local value: a variable, an argument, a result or a field of an object. Its elements are `int`, `bool`,
+  `String`, enums, `Option` and `Result` of those, and objects made of them. An index that is not there is an error like a
+  fault of arithmetic. An array cannot be in another array, a message, a reply or the state yet.
+- The strings and arrays of one turn have 64 KiB, with all that it makes on the way, those in the state 16 KiB, and those of a start
   16 KiB. `--turn`, `--state` and `--start` change that. Every round of a loop gives back what nobody can reach any more.
   A turn that needs more fails, and its actor restarts.
 - The state is made of `int`, `bool`, `String` and, in a general actor, enums with or without fields. It cannot hold a reference yet.
@@ -100,11 +103,11 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
 - A message starts with eight bytes that say how many words follow and which are references. Then come the words, eight
   little-endian bytes each. This is not the frame that the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
-- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: arrays, `double`,
+- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: `double`,
   fields that change, `init` of an actor that replies, `tear_down`, `await`, and recursion, unless a function returns the call
   of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 64 values at a time in one function, 16 functions, 15 places in an actor that start one or get one in a
-  message, and 4,096 steps with all calls expanded. With strings it is 64 functions and 16,384 steps. A program that
+  message, and 4,096 steps with all calls expanded. With strings or arrays it is 64 functions and 16,384 steps. A program that
   needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
 
 ## What it does not do

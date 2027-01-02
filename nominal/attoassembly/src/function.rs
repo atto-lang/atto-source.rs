@@ -9,12 +9,15 @@
 use crate::code::*;
 use crate::copies;
 use crate::routines::Routine;
-use crate::sums::{self, Part};
+use crate::sums::{self, Access, Part};
 use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, Mail, Module, limit, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Unary, Value as Source};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod arrays;
 mod text;
+
+use text::Round;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Callee {
@@ -163,6 +166,7 @@ fn modulo() -> Compiled {
         throws: false,
         takes: false,
         text_state: false,
+        changes: Vec::new(),
     }
 }
 
@@ -211,7 +215,36 @@ fn large_product() -> Compiled {
         throws: false,
         takes: false,
         text_state: false,
+        changes: Vec::new(),
     }
+}
+
+/// Calls this for every value in the code.
+fn values(code: &[Instruction], look: &mut dyn FnMut(&Source)) {
+    for instruction in code {
+        let (own, inside): (Option<&Source>, Vec<&[Instruction]>) = match instruction {
+            Instruction::Let(_, value) | Instruction::Set(_, value) => (Some(value), vec![]),
+            Instruction::Return(Some(value)) | Instruction::Eval(value) => (Some(value), vec![]),
+            Instruction::If(condition, yes, no) => (Some(condition), vec![yes, no]),
+            Instruction::For(init, condition, step, body, _) => (Some(condition), vec![init, step, body]),
+            Instruction::ForEach(_, _, _, array, body) => (Some(array), vec![body]),
+            Instruction::Loop(body, _) => (None, vec![body]),
+            Instruction::Try(body, _, other) | Instruction::Protect(body, _, _, other, _) => (None, vec![body, other]),
+            _ => (None, vec![]),
+        };
+        if let Some(value) = own {
+            value_values(value, look);
+        }
+        inside.into_iter().for_each(|code| values(code, look));
+    }
+}
+
+fn value_values(value: &Source, look: &mut dyn FnMut(&Source)) {
+    look(value);
+    if let Source::Block(code, _) | Source::StateGuard(code, _) | Source::ActorInline(code, _) = value {
+        values(code, look);
+    }
+    parts(value).into_iter().for_each(|part| value_values(part, look));
 }
 
 /// How a local of the source is used.
@@ -251,6 +284,10 @@ fn instruction_uses(instruction: &Instruction, out: &mut BTreeMap<usize, Uses>) 
             [init, step, body].into_iter().for_each(|code| uses(code, out));
         }
         Instruction::Loop(body, _) => uses(body, out),
+        Instruction::ForEach(_, _, _, array, body) => {
+            value_uses(array, out);
+            uses(body, out);
+        }
         Instruction::Try(body, _, catch) => [body, catch].into_iter().for_each(|code| uses(code, out)),
         Instruction::Protect(body, _, _, cleanup, _) => [body, cleanup].into_iter().for_each(|code| uses(code, out)),
         Instruction::Return(Some(value)) | Instruction::Eval(value) => value_uses(value, out),
@@ -276,11 +313,18 @@ pub(crate) fn parts(value: &Source) -> Vec<&Source> {
     match value {
         Source::Unary(_, operand) | Source::Field(_, _, operand) | Source::TextField(_, _, operand) => vec![operand],
         Source::TextLength(operand) | Source::ToText(_, operand) => vec![operand],
+        Source::TextCodepoints(operand) | Source::TextFromCodepoints(_, operand) => vec![operand],
+        Source::TextSplit(left, right) => vec![left, right],
         Source::Binary(_, left, right) | Source::StartsWith(left, right) | Source::TextContains(left, right) => vec![left, right],
         Source::Choose(one, two, three) | Source::Replace(one, two, three) => vec![one, two, three],
         Source::New(_, _, values) | Source::Call(_, values) | Source::CallOrdered(_, values, _) | Source::Cli(_, values) => {
             values.iter().collect()
         }
+        Source::ArrayNew(values) => values.iter().collect(),
+        Source::ArrayView(array) | Source::ArraySize(array) | Source::ArrayPop(_, array) => vec![array],
+        Source::ArrayGet(array, other) | Source::ArrayGetCopy(_, array, other) => vec![array, other],
+        Source::ArrayAdd(array, other, _) | Source::FlatArrayAdd(_, array, other) => vec![array, other],
+        Source::ArraySet(array, index, value, _) | Source::FlatArraySet(_, array, index, value) => vec![array, index, value],
         Source::Block(_, result) | Source::StateGuard(_, result) | Source::ActorInline(_, result) => vec![result],
         _ => vec![],
     }
@@ -296,7 +340,11 @@ fn simple(value: &Source) -> bool {
             matches!(op, Eq | Ne | Lt | Le | Gt | Ge | And | Or | BitAnd | BitOr | BitXor)
         }
         Source::Cli(op, _) => matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
-        _ => Part::of(value).is_some_and(|part| !matches!(part, Part::Return(..))),
+        _ => match Part::of(value) {
+            Some(Part::Return(..)) | None => false,
+            Some(Part::Array(access, ..)) => matches!(access, Access::Count | Access::Load),
+            Some(_) => true,
+        },
     };
     itself && parts(value).into_iter().all(simple)
 }
@@ -423,8 +471,8 @@ struct Writer<'a, 'p> {
     text_state: bool,
     /// Where the strings of the state begin in the memory of the turn, if this starts or ends it.
     base: Option<usize>,
-    /// How much memory was in use before a function that calls itself went round.
-    round: Option<usize>,
+    /// For a function that calls itself and goes round: what a loop has for that, and whether anything uses it.
+    round: Option<(Round, bool)>,
 }
 
 impl<'a, 'p> Writer<'a, 'p> {
@@ -525,11 +573,13 @@ impl<'a, 'p> Writer<'a, 'p> {
         if self.is_turn() {
             results = self.end_turn(results)?;
         }
+        self.end_rounds();
         results.extend(self.threw.map(|threw| self.read(threw)));
         for (below, value) in results.iter().enumerate() {
             self.height = self.height.max(below + value.height);
             self.code.append(&value.code);
         }
+        let changes = self.changes();
         let mut locals = self.locals;
         let own = locals.split_off(parameters);
         Ok(Compiled {
@@ -542,6 +592,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             throws: self.threw.is_some(),
             takes: self.takes,
             text_state: self.text_state,
+            changes,
         })
     }
 
@@ -1147,7 +1198,11 @@ impl<'a, 'p> Writer<'a, 'p> {
             self.code.append(&value.code);
         }
         (0..arguments.len()).rev().for_each(|at| self.code.set(place(at)));
-        self.collect_arguments()
+        let same = |(at, value): (usize, &Source)| matches!(value, Source::Local(local) if *local == place(at));
+        let arrays = |at: &usize| matches!(self.function.local_types[place(*at)], Ty::Array(_));
+        // Someone may still have the array that was here, and nothing here could find it.
+        let lost = (arguments.iter().enumerate()).any(|(at, value)| arrays(&at) && !same((at, value)));
+        if lost { Ok(()) } else { self.collect_arguments() }
     }
 
     fn assign(&mut self, index: usize, value: &Source, kept: &mut Vec<usize>) -> Step<()> {
@@ -1195,7 +1250,7 @@ impl<'a, 'p> Writer<'a, 'p> {
     fn type_of(&self, value: &Source) -> Option<Type> {
         use Binary::*;
         match Part::of(value) {
-            Some(Part::Content(_) | Part::Returned(_) | Part::Message(_)) => return Some(Type::I64),
+            Some(Part::Content(_) | Part::Returned(_) | Part::Message(_) | Part::Array(..)) => return Some(Type::I64),
             Some(Part::ContentOf(_)) => return None,
             Some(Part::Return(..)) => return Some(Type::I32),
             None => {}
@@ -1212,6 +1267,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 _ => Type::I64,
             }),
             Source::Text(_) | Source::ToText(..) | Source::Replace(..) | Source::TextLength(_) => Some(Type::I64),
+            Source::TextSplit(..) | Source::TextCodepoints(_) | Source::TextFromCodepoints(..) => Some(Type::I64),
             Source::Choose(_, yes, no) => self.type_of(yes).or_else(|| self.type_of(no)),
             Source::Field(_, 1, mail) if self.is_mail(mail) => Some(self.input_type(0)),
             Source::Field(_, 2, mail) if self.is_mail(mail) => Some(Type::I64),
@@ -1235,11 +1291,10 @@ impl<'a, 'p> Writer<'a, 'p> {
     /// Whether statements have to come before the instructions that push the value.
     fn needs_statements(&self, value: &Source) -> bool {
         use Binary::*;
-        if matches!(Part::of(value), Some(Part::Return(..))) {
-            return true;
-        }
         let itself = match value {
-            Source::Choose(..) => true,
+            _ if matches!(Part::of(value), Some(Part::Return(..))) => true,
+            _ if matches!(Part::of(value), Some(Part::Array(Access::At | Access::Slot, ..))) => self.catches(),
+            Source::Choose(..) | Source::ArraySet(..) => true,
             Source::Binary(And | Or, _, right) => !simple(right),
             // Where an error is caught, a fault has to be found before it happens.
             Source::Binary(op, _, _) => {
@@ -1358,6 +1413,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.operand(result, wanted, kept)?
             }
             Source::Cli(op, arguments) => self.actor_operation(op, arguments, kept)?,
+            Source::ArraySet(address, word, value, _) => self.put(address, word, value, kept)?,
             Source::Text(text) => self.literal(text)?,
             Source::Replace(text, old, new) => self.text_routine(Routine::Replace, &[text, old, new], kept)?,
             Source::TextLength(text) => self.text_routine(Routine::Length, &[text], kept)?,
@@ -1367,7 +1423,9 @@ impl<'a, 'p> Writer<'a, 'p> {
             Source::ToText(Ty::Bool, value) => self.text_routine(Routine::FromBool, &[value], kept)?,
             Source::ToText(..) => return refuse("a double"),
             Source::TextField(..) => return refuse("a string in this object"),
-            Source::TextCodepoints(_) | Source::TextFromCodepoints(..) | Source::TextSplit(..) => return refuse("an array"),
+            Source::TextSplit(text, part) => self.text_routine(Routine::Split, &[text, part], kept)?,
+            Source::TextCodepoints(text) => self.text_routine(Routine::Codepoints, &[text], kept)?,
+            Source::TextFromCodepoints(_, array) => self.text_routine(Routine::FromCodepoints, &[array], kept)?,
             Source::Product(..) | Source::ProductIndex(..) => return refuse("a tuple or error"),
             Source::Sum(..) | Source::SumTest(..) | Source::SumUnwrap(..) | Source::SumUnwrapOr(..) => {
                 return refuse("an enum, Option or Result");
@@ -1408,6 +1466,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 value
             }
             Part::Message(word) => self.input(word, false),
+            Part::Array(access, number, operand) => self.access(access, number, operand, kept)?,
             Part::Return(word, value) => {
                 let value = self.operand(value, Some(Type::I64), kept)?;
                 let local = match self.words.get(&word) {

@@ -97,10 +97,13 @@ fn value(found: &mut Source, same: &BTreeMap<usize, usize>) {
         }
         Source::SumUnwrap(_, _, operand) | Source::Unary(_, operand) | Source::Field(_, _, operand) => value(operand, same),
         Source::TextField(_, _, operand) | Source::TextLength(operand) | Source::ToText(_, operand) => value(operand, same),
-        Source::Binary(_, left, right) | Source::StartsWith(left, right) | Source::TextContains(left, right) => {
-            [left, right].into_iter().for_each(|side| value(side, same))
-        }
-        Source::Choose(one, two, three) | Source::Replace(one, two, three) => {
+        Source::TextCodepoints(operand) | Source::TextFromCodepoints(_, operand) => value(operand, same),
+        Source::Binary(_, left, right)
+        | Source::StartsWith(left, right)
+        | Source::TextContains(left, right)
+        | Source::ArrayGet(left, right)
+        | Source::TextSplit(left, right) => [left, right].into_iter().for_each(|side| value(side, same)),
+        Source::Choose(one, two, three) | Source::Replace(one, two, three) | Source::ArraySet(one, two, three, _) => {
             [one, two, three].into_iter().for_each(|part| value(part, same))
         }
         Source::New(_, _, values) | Source::Call(_, values) | Source::CallOrdered(_, values, _) | Source::Cli(_, values) => {

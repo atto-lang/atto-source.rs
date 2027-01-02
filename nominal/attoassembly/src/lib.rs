@@ -234,6 +234,8 @@ pub(crate) struct Compiled {
     /// Whether it takes memory for strings, and whether it has to do with strings in the state.
     pub takes: bool,
     pub text_state: bool,
+    /// Whether each parameter is an array that it may change.
+    pub changes: Vec<bool>,
 }
 
 /// The module being written: one actor and the functions it reaches.
@@ -249,6 +251,8 @@ pub(crate) struct Module<'a> {
     pub state: Vec<Cell>,
     /// Strings that the state starts with, other than empty ones.
     pub first_texts: Vec<(usize, String)>,
+    /// Whether the functions written so far make an array.
+    pub arrays: bool,
     /// How many actor slots the turns use.
     pub slots: usize,
     /// The step that starts the actor, and the words that it takes.
@@ -343,6 +347,7 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         reply,
         state,
         first_texts,
+        arrays: false,
         slots: 0,
         start: None,
         functions: Vec::new(),
@@ -506,7 +511,8 @@ impl Module<'_> {
 
     pub(crate) fn ty(&self, ty: Ty) -> Option<Type> {
         match ty {
-            Ty::Text => self.text().ok().map(|()| Type::I64),
+            // An array is where its header lies.
+            Ty::Text | Ty::Array(_) => self.text().ok().map(|()| Type::I64),
             // An enum without fields is the number of its case.
             Ty::Int | Ty::Enum(_) => Some(Type::I64),
             // What a function returns of one comes last. No local holds one.
