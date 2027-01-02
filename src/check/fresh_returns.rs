@@ -69,10 +69,7 @@ fn rebound(body: &[Stmt], name: &str, made: &mut bool) -> bool {
         Stmt::Defer { params, .. } => other |= params.iter().any(|(n, ..)| n == name),
         Stmt::Recover { params, err, cursor, .. } =>
             other |= err == name || cursor == name || params.iter().any(|(n, ..)| n == name),
-        Stmt::Match { arms, .. } => other |= arms.iter().any(|arm| match &arm.pattern {
-            Pattern::Bind(n) | Pattern::Adt(_, Some(n)) | Pattern::Approval { binding: n, .. } => n == name,
-            _ => false,
-        }),
+        Stmt::Match { arms, .. } => other |= arms.iter().any(|arm| arm.pattern.names().iter().any(|n| *n == name)),
         _ => {}
     });
     other
