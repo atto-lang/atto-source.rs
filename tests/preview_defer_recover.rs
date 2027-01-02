@@ -79,7 +79,7 @@ fn effect_clauses_try_finally_and_delegating_recovery_compile() {
         }
         fnc g(): int {
           let int x = 1;
-          try { try { return x; } finally { x = 2; } } finally { stdio.println("outer"); }
+          try { try { return x; } finally { set x <- 2; } } finally { stdio.println("outer"); }
         }
         pub fnc main(): int { return f() + g(); }
     "#);
@@ -901,7 +901,7 @@ fn explicit_immutable_error_local_has_observation_and_throw_only() {
         r#"pub fnc main(): int { val Error e = Error("x"); stdio.println(e); return 0; }"#,
     ] { reject("E_ERROR_ESCAPE", source); }
     reject("E_IMMUTABLE", r#"pub fnc main(): int {
-        val Error e = Error("x"); e = Error("y"); return 0;
+        val Error e = Error("x"); set e <- Error("y"); return 0;
     }"#);
 }
 

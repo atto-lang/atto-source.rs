@@ -24,9 +24,9 @@ define serial actor VirtualRouter as
         else
             let int egress = -1;
             if mail.value >= 167837696 && mail.value < 167903232 then
-                egress = 3;
+                set egress <- 3;
             elif mail.value >= 167772160 && mail.value < 184549376 then
-                egress = 2;
+                set egress <- 2;
             fi
             if egress >= 0 then
                 self.handle_state(critical-write |s| -> { s.routed = s.routed + 1; });

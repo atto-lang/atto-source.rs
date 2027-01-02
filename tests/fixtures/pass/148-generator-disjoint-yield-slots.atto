@@ -6,7 +6,7 @@ fnc *gen disjoint(): Generator<int> {
   let b = 0;
   yield 1;
   yield a;
-  b = 11;
+  set b <- 11;
   yield 2;
   yield b;
 }

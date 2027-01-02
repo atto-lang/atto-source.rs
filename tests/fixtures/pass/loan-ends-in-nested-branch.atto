@@ -9,6 +9,6 @@ pub fnc main(): int {
     let mut C c = new C();
     val v = borrow! c;
     let int k = 0;
-    if v.y > 5 { k = v.x; } else { if k > 0 { k = v.y; } else { k = 8 + eat(take! c); } }
+    if v.y > 5 { set k <- v.x; } else { if k > 0 { set k <- v.y; } else { set k <- 8 + eat(take! c); } }
     return k;
 }

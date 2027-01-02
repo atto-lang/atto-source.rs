@@ -12,7 +12,7 @@ pub fnc main(): int {
     let total = 0;
     for (let i = 0; i < 1000000; i++) {
         val n = new Node();
-        total = total + n.value;
+        set total <- total + n.value;
     }
     return total;
 }

@@ -445,7 +445,7 @@ fn rewrite_literal_tuples(tokens: &mut Vec<Token>, shapes: &mut Vec<Shape>, fact
     while i < tokens.len() {
         if tokens[i].tok != Tok::LParen
             || tokens.get(i+1).is_some_and(|t| t.tok == Tok::Gt)
-            || !(i > 0 && (word(&tokens[i-1], "return") || tokens[i-1].tok == Tok::Assign)
+            || !(i > 0 && (word(&tokens[i-1], "return") || matches!(tokens[i-1].tok, Tok::Assign | Tok::LeftArrow))
                 || factories.contains(&(tokens[i].pos.line, tokens[i].pos.col)))
             // `fnc name = (int x): int -> ...` opens a parameter list, not a tuple.
             || (i > 2 && tokens[i-1].tok == Tok::Assign && (word(&tokens[i-3], "fnc") || word(&tokens[i-3], "type")))

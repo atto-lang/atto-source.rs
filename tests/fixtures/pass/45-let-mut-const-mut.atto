@@ -3,6 +3,6 @@
 pub fnc main(): int {
   let mut x: int = 7;
   const mut y = 1;
-  x = x + y + 1;
+  set x <- x + y + 1;
   return x;
 }

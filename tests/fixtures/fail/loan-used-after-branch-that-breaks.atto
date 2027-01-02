@@ -7,7 +7,7 @@ pub fnc main(): int {
   let int k = 0;
   val v = borrow! c;
   while k < 3 {
-    k = k + 1;
+    set k <- k + 1;
     if k > 1 then c.x = 5; if k > 2 then break; fi return c.x; fi
   }
   return v.x;
