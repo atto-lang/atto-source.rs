@@ -183,6 +183,7 @@ const from = "from pkg '@acme.bar.baz';\n";
 whole('constant', 41, `import const http.limit ${from}pub fnc main(): int { return limit + 1; }\n`);
 whole('constant with an alias', 40, `import const http.limit as most ${from}pub fnc main(): int { return most; }\n`);
 whole('struct', 7, `import type http.Point ${from}pub fnc main(): int { val p = Point{x: 3, y: 4}; return p.x + p.y; }\n`);
+whole('struct by its own word', 7, `import struct http.Point ${from}pub fnc main(): int { val p = Point{x: 3, y: 4}; return p.x + p.y; }\n`);
 whole('enum', 2, `import enum http.Light ${from}pub fnc main(): int { val Light l = Light.Green; if l == Light.Green then return 2; fi return 1; }\n`);
 whole('trait', 10, `import trait http.Doubled ${from}define class A implements Doubled as\n  pub fnc f(): int { return self.doubled(5); }\nend\npub fnc main(): int { return new A().f(); }\n`);
 whole('interface', 6, `import interface http.Sized ${from}define class A implements Sized as\n  pub fnc size(): int { return 6; }\nend\npub fnc main(): int { return new A().size(); }\n`);

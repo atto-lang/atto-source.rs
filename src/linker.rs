@@ -312,14 +312,14 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         // Plain single `module`/`namespace` imports keep the established
         // branch below (it also owns '+' project-root paths); only typed
         // fnc/class selections and genuinely mixed lists use the v2 parser.
-        let kind_led = (["fnc", "class", "type", "enum", "const", "trait", "interface", "actor"].iter().any(|k| word(&t, i + 1, k))
+        let kind_led = (["fnc", "class", "struct", "type", "enum", "const", "trait", "interface", "actor"].iter().any(|k| word(&t, i + 1, k))
                 && !matches!(t.get(i + 2).map(|x| &x.tok), Some(Tok::Ident(s)) if s == "from" || s == "as"))
             || (["module", "namespace"].iter().any(|k| word(&t, i + 1, k))
                 && crate::import_v2::is_mixed(&t, i + 1))
             || crate::import_v2::extension_kind(&t, i + 1);
         let shorthand = matches!(t.get(i + 1).map(|x| &x.tok), Some(Tok::Ident(s))
                 if !matches!(s.as_str(), "fnc" | "class" | "module" | "namespace" | "pkg" | "const"
-                    | "actor" | "enum" | "type" | "trait" | "interface"))
+                    | "actor" | "enum" | "struct" | "type" | "trait" | "interface"))
             && (word(&t, i + 2, "from") || (word(&t, i + 2, "as") && word(&t, i + 4, "from")));
         if !braced_fnc && (delimited || kind_led || shorthand) {
             use crate::import_v2::Source;
@@ -341,7 +341,7 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
                     source: Source::Local(s.clone()),
                 }, from_at + 3)
             } else {
-                crate::import_v2::parse_mixed(&t, i + 1)?
+                crate::import_v2::parse_linked(&t, i + 1)?
             };
             let Source::Local(requested) = &parsed.source else {
                 return Err(err(pos, "E_UNSUPPORTED",
@@ -857,7 +857,7 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
             let mut at = i + if explicit { 2 } else { 1 };
             if !explicit && matches!(raw.get(at).map(|t| &t.tok),
                 Some(Tok::Ident(kind)) if matches!(kind.as_str(),
-                    "fnc" | "class" | "actor" | "enum" | "type" | "const" | "module" | "trait" | "interface" | "pkg")) {
+                    "fnc" | "class" | "actor" | "enum" | "struct" | "type" | "const" | "module" | "trait" | "interface" | "pkg")) {
                 return Err(err(raw[i].pos, "E_UNSUPPORTED", "manifest resolver supports namespace selections only"));
             }
             let selector = match raw.get(from + 2).map(|t| &t.tok) {
