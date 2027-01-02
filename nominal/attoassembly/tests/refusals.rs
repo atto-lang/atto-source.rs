@@ -157,6 +157,12 @@ fn unsupported_parts_are_refused_by_name() {
             "a field of an error",
         ),
         ("end", actor(quiet, "int", "", "  tear_down(): void { }\n"), "tear_down"),
+        (
+            "durable",
+            actor(quiet, "int", "", "").replace("define actor", "define durable actor"),
+            "a durable actor",
+        ),
+        ("output", actor(quiet, "int", "self.send(mail.value);", ""), "self.send"),
         ("none", main.to_string(), "declares no actor"),
     ];
     for (name, source, expected) in cases {

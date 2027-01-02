@@ -105,6 +105,16 @@ impl Guest {
 impl Actor {
     fn of(program: &Program, interface: &ActorInterface) -> Result<Actor, String> {
         let signature = &program.actors[interface.actor];
+        // The host has nowhere to keep such a state, and an actor that only looks saved would lose it without a word.
+        if let ActorKind::Mail(mail) = interface.kind {
+            let mail = &program.mail_actors[mail];
+            if mail.outputs {
+                return unsupported(&format!("self.send of actor {}", interface.name));
+            }
+            if mail.hosted {
+                return unsupported(&format!("the durable actor {}", interface.name));
+            }
+        }
         if signature.retire.is_some() {
             return unsupported(&format!("tear_down of actor {}", interface.name));
         }
