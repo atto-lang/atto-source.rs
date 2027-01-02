@@ -1,0 +1,5 @@
+// expect: 40
+
+import const max as top from "./support/limits.atto";
+define const int max = 1;
+pub fnc main(): int { return top * max; }

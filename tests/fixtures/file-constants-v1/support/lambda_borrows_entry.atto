@@ -1,0 +1,2 @@
+use namespace lambdas;
+pub fnc steal(): int { val f = |int n| -> n + of_entry; return f(1); }

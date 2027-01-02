@@ -1,0 +1,5 @@
+// expect: 45
+
+import const max from "./support/limits.atto";
+define class Gauge as pub let int top = max + 5; end
+pub fnc main(): int { val g = new Gauge(); return g.top; }

@@ -1,0 +1,4 @@
+// expect: 120
+
+import const wide, fnc low from "./support/wider.atto";
+pub fnc main(): int { return wide + low(); }
