@@ -4,7 +4,7 @@ use atto_compiler::compile;
 fn program(body: &str) -> String {
     format!(
         "define class Account as pub let int value = 0; end\n\
-         pub fnc main(): int {{ let int x = 1; let Array<int> a = [1, 2]; let b = new Account(); {body} return x; }}"
+         pub fnc main(): int {{ let int x = 1; let mut Array<int> a = [1, 2]; let b = new Account(); {body} return x; }}"
     )
 }
 
