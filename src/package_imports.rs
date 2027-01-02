@@ -46,6 +46,14 @@ fn declaration<'a>(target: &'a PackageManifest, source: &str, path: &str, kind: 
     Ok((target.select(source, "default")?.1, path.to_owned()))
 }
 
+/// The dependency that the manifest finds in `folder`, which is written from
+/// the package's own folder and lies below it.
+fn in_folder<'a>(own: &'a PackageManifest, folder: &str) -> Option<&'a str> {
+    let below = |path: &str| package_graph::join("/package", path).map(|(at, _)| at).filter(|at| at.starts_with("/package/"));
+    let wanted = below(folder)?;
+    own.dependencies.iter().find(|(_, d)| d.path.as_deref().and_then(below).as_ref() == Some(&wanted)).map(|(name, _)| name.as_str())
+}
+
 /// Rewrite the package imports of one file. `file` is its linked path.
 pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String> {
     let tokens = lexer::lex(source)?;
@@ -63,15 +71,37 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
         }
         if !word(tokens.get(at), "import") { break; }
         let end = (at..tokens.len()).find(|&i| matches!(tokens[i].tok, Tok::Semi | Tok::Eof)).unwrap_or(tokens.len() - 1);
-        let from = (at + 1..end).find(|&i| word(tokens.get(i), "from") && word(tokens.get(i + 1), "pkg"));
+        let text_at = |i: usize| match tokens.get(i).map(|t| &t.tok) { Some(Tok::Str(s)) => Some(s.as_str()), _ => None };
+        let from = (at + 1..end).find(|&i| word(tokens.get(i), "from")
+            && (word(tokens.get(i + 1), "pkg") || word(tokens.get(i + 1), "path") && text_at(i + 2).is_some()));
         let start = at;
         at = end + 1;
         let Some(from) = from else { continue };
         let pos = tokens[start].pos;
-        if matches!(tokens.get(from + 2).map(|t| &t.tok), Some(Tok::Str(s)) if is_legacy_own(s, own)) { continue; }
+        if text_at(from + 2).is_some_and(|s| is_legacy_own(s, own)) { continue; }
 
         // The shared parser wants a kind and does not know `default`.
         let mut clause = tokens[start + 1..=end].to_vec();
+        // The shared parser reads `pkg` and a plain name. The source after
+        // `pkg:`, a quoted component and `path` are read here.
+        let quoted_at = (from + 2..end).find(|&i| text_at(i).is_some());
+        let mut wanted = None;
+        if let (Some(Tok::Colon), Some(quoted_at)) = (tokens.get(from + 2).map(|t| &t.tok), quoted_at) {
+            let after = crate::linker::byte_at(source, tokens[from + 2].pos)? + 1;
+            let before = crate::linker::byte_at(source, tokens[quoted_at].pos)?;
+            wanted = Some(source[after..before].trim()).filter(|name| *name != "zed");
+            clause.drain(from + 1 - start..quoted_at - start - 1);
+        }
+        let folder = if word(tokens.get(from + 1), "path") { text_at(from + 2) } else { None };
+        let named = match folder {
+            Some(folder) => Some(in_folder(own, folder).ok_or_else(|| err(pos, "E_PACKAGE_UNDECLARED",
+                format!("'{}' lists no package in '{folder}' in [dependencies], below its own folder", own.name)))?),
+            None => quoted_at.and_then(text_at).filter(|text| package_graph::name_ok(text.split('/').next().unwrap_or(text))),
+        };
+        if named.is_some() {
+            if folder.is_some() { clause[from - start].tok = Tok::Ident("pkg".into()); }
+            clause[from + 1 - start].tok = Tok::Str("@org.project.package".into());
+        }
         if !matches!(clause[0].tok, Tok::LParen | Tok::LBracket) && !import_v2::kind_token(&clause, 0) {
             clause.insert(0, Token { tok: Tok::Ident("namespace".into()), pos });
         }
@@ -86,12 +116,14 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
         let Source::Package(text) = &import.source else {
             return Err(err(pos, "E_SYNTAX", "expected a package name after pkg"));
         };
+        let text = named.unwrap_or(text);
         let name = text.split('/').next().unwrap_or(text);
         if name == own.name {
             return Err(err(pos, "E_PACKAGE_UNDECLARED", format!("'{name}' is this package. Import its files by path, as in \"+src/file.atto\"")));
         }
-        let target = own.dependencies.get(name).filter(|d| d.source.is_none()).and_then(|_| graph.packages.get(name))
-            .ok_or_else(|| err(pos, "E_PACKAGE_UNDECLARED", format!("'{}' does not list '{}' in [dependencies]", own.name, if package_graph::name_ok(name) { name } else { text })))?;
+        let target = own.dependencies.get(name).filter(|d| d.source.as_deref() == wanted).and_then(|_| graph.packages.get(name))
+            .ok_or_else(|| err(pos, "E_PACKAGE_UNDECLARED", format!("'{}' does not list '{}' from {} in [dependencies]", own.name,
+                if package_graph::name_ok(name) { name } else { text }, wanted.unwrap_or("zed"))))?;
         let mut text_out = String::new();
         for selector in &import.selectors {
             let path = if selector.path == DEFAULT { "default" } else { &selector.path };
@@ -105,13 +137,20 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
                     let (_, file) = target.manifest.select(text, path).map_err(at_pos)?;
                     text_out.push_str(&format!("import * as {} from \"+{}\";", selector.binding, link(file)));
                 }
-                Kind::Module | Kind::Fnc | Kind::Class => {
+                Kind::Module | Kind::Fnc | Kind::Class | Kind::Type | Kind::Enum | Kind::Const | Kind::Trait | Kind::Interface | Kind::Actor | Kind::Extension => {
                     let (file, declared) = declaration(&target.manifest, text, path, selector.kind).map_err(at_pos)?;
                     let (kind, binding) = match selector.kind {
                         // A module without an alias is used by its whole path.
                         Kind::Module if !selector.explicit_alias => ("module", path),
                         Kind::Module => ("module", selector.binding.as_str()),
                         Kind::Fnc => ("fnc", selector.binding.as_str()),
+                        Kind::Type => ("type", selector.binding.as_str()),
+                        Kind::Enum => ("enum", selector.binding.as_str()),
+                        Kind::Const => ("const", selector.binding.as_str()),
+                        Kind::Trait => ("trait", selector.binding.as_str()),
+                        Kind::Interface => ("interface", selector.binding.as_str()),
+                        Kind::Actor => ("actor", selector.binding.as_str()),
+                        Kind::Extension => ("extension", selector.binding.as_str()),
                         _ => ("class", selector.binding.as_str()),
                     };
                     if selector.kind != Kind::Module && declared.contains('.') {
@@ -119,7 +158,7 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
                     }
                     text_out.push_str(&format!("import {kind} {declared} as {binding} from \"+{}\";", link(file)));
                 }
-                _ => return Err(err(pos, "E_UNSUPPORTED", "this compiler links namespace, module, fnc and class imports from packages")),
+                _ => return Err(err(pos, "E_UNSUPPORTED", "this compiler does not link this kind of import from a package")),
             }
         }
         let (from, to) = crate::linker::span(source, &tokens, start, end)?;

@@ -14,12 +14,13 @@ const add = (id, want, files, more = {}) => cases.push({ id, want, files, ...mor
 
 const table = (name, rows) => Object.keys(rows).length ? `[${name}]\n${Object.entries(rows).map(([k, v]) => `"${k}" = ${v}\n`).join('')}` : '';
 const quote = (v) => JSON.stringify(v);
-const manifest = ({ name, version = '1.0.0', namespaces = {}, exports = {}, dependencies = {} }) =>
+const manifest = ({ name, version = '1.0.0', namespaces = {}, exports = {}, dependencies = {}, sources = {} }) =>
   `[package]\nname = ${quote(name)}\nversion = ${quote(version)}\n`
   + table('namespaces', Object.fromEntries(Object.entries(namespaces).map(([k, v]) => [k, quote(v)])))
   + table('exports', Object.fromEntries(Object.entries(exports).map(([k, v]) => [k, quote(v)])))
   + table('dependencies', Object.fromEntries(Object.entries(dependencies).map(([k, v]) =>
-    [k, typeof v === 'string' ? quote(v) : Object.keys(v).length ? `{ ${Object.entries(v).map(([a, b]) => `${a} = ${quote(b)}`).join(', ')} }` : '{}'])));
+    [k, typeof v === 'string' ? quote(v) : Object.keys(v).length ? `{ ${Object.entries(v).map(([a, b]) => `${a} = ${quote(b)}`).join(', ')} }` : '{}'])))
+  + table('sources', Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, quote(v)])));
 const sha = (data) => createHash('sha256').update(data).digest();
 const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
 /** tree_sha256 of a folder: every file below it, by path. */
@@ -36,11 +37,11 @@ const lockText = ({ root, uses, usesSha256, packages }, files) => '# .atto.lock 
 const header = (namespace) => namespace === 'default' ? '' : `use namespace ${namespace};\n`;
 
 // 1. The spec's graphs. A dependency that no import uses is checked too. This
-// compiler reads only .atto.pkg.toml, which has no overrides and, here, no [sources].
-const graphs = spec.graphs.filter((c) => !(c.manifest || c.overrides || c.sources));
+// compiler reads only .atto.pkg.toml, which has no overrides.
+const graphs = spec.graphs.filter((c) => !(c.manifest || c.overrides));
 for (const c of graphs) {
   const files = { 'app/src/main.atto': 'pub fnc main(): int { return 1; }\n' };
-  for (const [folder, p] of Object.entries(c.packages)) files[`${folder}/.atto.pkg.toml`] = manifest(p);
+  for (const [folder, p] of Object.entries(c.packages)) files[`${folder}/.atto.pkg.toml`] = manifest(folder === 'app' ? { ...p, sources: c.sources } : p);
   if (c.zpkgLock !== undefined) files['app/.zpkg.lock'] = c.zpkgLock;
   if (c.lock) files['app/.atto.lock'] = lockText(c.lock, files);
   add(`graph: ${c.id}`, c.error ?? 1, files);
@@ -48,19 +49,27 @@ for (const c of graphs) {
 
 // 2. The spec's selectors. Each published file returns its own number.
 const { namespaces, exports } = spec.importTable;
-const named = (c) => c.from || spec.importTable.dependencies[c.source] === 'corp';
-const imports = spec.imports.filter((c) => !named(c));
+const sources = { corp: 'https://packages.corp.example/zed' };
+const imports = spec.imports;
 for (const c of imports) {
   const published = c.namespaces ?? namespaces;
   const number = (file) => 10 + Object.values(published).indexOf(file);
+  // The packages that come from `corp` are locked; `baz` is beside the app.
+  const corp = Object.entries(spec.importTable.dependencies).filter(([, source]) => source === 'corp').map(([name]) => name);
   const files = {
-    'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path: '../baz' } } }),
-    'app/src/main.atto': `import ${c.selector} as picked from pkg '${c.source}';\npub fnc main(): int { return picked.which(); }\n`,
+    'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', sources, dependencies: { '@acme.bar.baz': { path: '../baz' },
+      ...Object.fromEntries(corp.map((name) => [name, { version: '1.0.0', source: 'corp' }])) } }),
+    'app/src/main.atto': `import ${c.selector} as picked from pkg${c.from ? `:${c.from}` : ''} "${c.source}";\npub fnc main(): int { return picked.which(); }\n`,
     'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: published, exports: c.namespaces ? {} : exports, dependencies: { '@acme.net.http': { path: '../net' } } }),
     'net/.atto.pkg.toml': manifest({ name: '@acme.net.http', namespaces: { http: 'src/http.atto' } }),
     'net/src/http.atto': 'use namespace http;\npub fnc which(): int { return 99; }\n',
   };
   for (const [key, file] of Object.entries(published)) files[`baz/${file}`] = `${header(key)}pub fnc which(): int { return ${number(file)}; }\n`;
+  corp.forEach((name, i) => {
+    files[`app/vendor/c${i}/.atto.pkg.toml`] = manifest({ name, namespaces: published, exports: c.namespaces ? {} : exports });
+    for (const [key, file] of Object.entries(published)) files[`app/vendor/c${i}/${file}`] = `${header(key)}pub fnc which(): int { return ${number(file)}; }\n`;
+  });
+  files['app/.atto.lock'] = lockText({ root: '@acme.bar.app@1.0.0', packages: corp.map((name, i) => ({ name, version: '1.0.0', source: `vendor:vendor/c${i}`, deps: [] })) }, files);
   add(`import: ${c.id}`, c.error ?? number(c.file), files);
 }
 
@@ -148,7 +157,55 @@ add('inside the package: a class', 6, {
 add('inside the package: the program itself', 11, {
   'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }),
   'app/src/main.atto': `pub[pkg] fnc own(): int { return near(); }\n${open}pub fnc main(): int { return own() + new Parcel().n; }\n` });
-use('a kind that is not linked', 'E_UNSUPPORTED', 'import actor Worker', '1');
+// Every kind that a file can import, a package can import too.
+const kinds = { 'baz/src/net/http.atto': `use namespace http;
+define pub const int limit = 40;
+define pub struct Point as int x; int y; end
+define pub enum Light as Red Green end
+define pub trait Doubled as
+  pub fnc doubled(int n): int { return n * 2; }
+end
+define pub interface Sized as
+  size(): int;
+end
+define pub actor Worker as
+  receive(ActorMail<int> mail): void { return; }
+end
+pub extension mtd (int self) raised(): int { return self + 1; }
+define pub[pkg] enum Inner as One Two end
+define pub[pkg] const int secret = 4;
+define pub[pkg] actor Quiet as
+  receive(ActorMail<int> mail): void { return; }
+end
+` };
+const whole = (id, want, source) => add(`kinds: ${id}`, want, app(source, kinds));
+const from = "from pkg '@acme.bar.baz';\n";
+whole('constant', 41, `import const http.limit ${from}pub fnc main(): int { return limit + 1; }\n`);
+whole('constant with an alias', 40, `import const http.limit as most ${from}pub fnc main(): int { return most; }\n`);
+whole('struct', 7, `import type http.Point ${from}pub fnc main(): int { val p = Point{x: 3, y: 4}; return p.x + p.y; }\n`);
+whole('enum', 2, `import enum http.Light ${from}pub fnc main(): int { val Light l = Light.Green; if l == Light.Green then return 2; fi return 1; }\n`);
+whole('trait', 10, `import trait http.Doubled ${from}define class A implements Doubled as\n  pub fnc f(): int { return self.doubled(5); }\nend\npub fnc main(): int { return new A().f(); }\n`);
+whole('interface', 6, `import interface http.Sized ${from}define class A implements Sized as\n  pub fnc size(): int { return 6; }\nend\npub fnc main(): int { return new A().size(); }\n`);
+whole('actor', 1, `import actor http.Worker ${from}pub fnc main(): int { val w = spawn Worker(); w.send(3); return 1; }\n`);
+whole('extension method', 9, `import extension http.raised ${from}pub fnc main(): int { return 8.raised(); }\n`);
+whole('all through the namespace', 44, `import http ${from}pub fnc main(): int { val w = spawn http.Worker(); w.send(1); val p = new http.Point(1, 3); return http.limit + p.x + p.y; }\n`);
+whole("an enum for the package's own files", 'E_PRIVATE', `import enum http.Inner ${from}pub fnc main(): int { return 1; }\n`);
+whole("a constant for the package's own files", 'E_PRIVATE', `import const http.secret ${from}pub fnc main(): int { return secret; }\n`);
+whole("an actor for the package's own files", 'E_PRIVATE', `import actor http.Quiet ${from}pub fnc main(): int { return 1; }\n`);
+whole('the wrong kind', 'E_IMPORT_KIND', `import class http.Light ${from}pub fnc main(): int { return 1; }\n`);
+
+// \`from path\`: the folder of a dependency that lies below this package.
+const folder = (id, want, clause, path = 'libs/baz') => add(`from path: ${id}`, want, {
+  'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path } } }),
+  'app/src/main.atto': `import default as baz from ${clause};\npub fnc main(): int { return baz.version(); }\n`,
+  [`${path.startsWith('..') ? 'baz' : 'app/libs/baz'}/.atto.pkg.toml`]: manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto' } }),
+  [`${path.startsWith('..') ? 'baz' : 'app/libs/baz'}/src/lib.atto`]: 'pub fnc version(): int { return 3; }\n' });
+folder('a folder of this package', 3, "path './libs/baz'");
+folder('without ./', 3, "path 'libs/baz'");
+folder('a folder that the manifest does not list', 'E_PACKAGE_UNDECLARED', "path './libs/other'");
+folder('a folder beside the package', 'E_PACKAGE_UNDECLARED', "path '../baz'", '../baz');
+folder('pkg:zed is pkg', 3, "pkg:zed '@acme.bar.baz'");
+folder('a path dependency is from no other source', 'E_PACKAGE_UNDECLARED', "pkg:npm '@acme.bar.baz'");
 add('subpath', 81, app("import fnc port from pkg '@acme.bar.baz/net/http';\npub fnc main(): int { return port(); }\n"));
 add('a function import inside an imported file', 6, {
   'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }),
@@ -217,6 +274,17 @@ add('a symlink in a locked package', 'E_PACKAGE_DIGEST', vendored(), { link: ['a
 add('a lock that is not in canonical form', 'E_PACKAGE_LOCK', vendored((f) => ({ ...f, 'app/.atto.lock': f['app/.atto.lock'].replace('offline = ', 'offline  = ') })));
 add('an old lock header', 'E_PACKAGE_LOCK', vendored((f) => ({ ...f, 'app/.atto.lock': f['app/.atto.lock'].replace('# .atto.lock v1: generated from .zpkg.lock;', '# atto.lock v1: generated;') })));
 add('the lock of a dependency is not read', 3, vendored((f) => f, { 'app/vendor/baz/.atto.lock': 'not a lock' }));
+add('an npm package', 3, ((files) => ({ ...files, 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { version: '1.0.0', source: 'npm' } } }),
+  'app/src/main.atto': "import fnc version from pkg:npm '@acme.bar.baz';\npub fnc main(): int { return version(); }\n" }))(vendored()));
+add('a source of a dependency that the root does not define', 'E_PACKAGE_MANIFEST', app('pub fnc main(): int { return 1; }\n', {
+  'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', sources, dependencies: { '@acme.net.http': { version: '1.0.0', source: 'corp' } } }) }));
+add('a place in a package with a quoted name', "@acme.'project.1'.foo/src/lib.atto: 1:33", ((files) => {
+  const all = { ...files, 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', sources, dependencies: { "@acme.'project.1'.foo": { version: '1.0.0', source: 'corp' } } }),
+    'app/src/main.atto': "import fnc version from pkg:corp \"@acme.'project.1'.foo\";\npub fnc main(): int { return version(); }\n",
+    'app/vendor/baz/.atto.pkg.toml': manifest({ name: "@acme.'project.1'.foo", namespaces: { default: 'src/lib.atto' } }),
+    'app/vendor/baz/src/lib.atto': 'pub fnc version(): int { return oops; }\n' };
+  return { ...all, 'app/.atto.lock': lockText({ root: '@acme.bar.app@1.0.0', packages: [{ name: "@acme.'project.1'.foo", version: '1.0.0', source: 'vendor:vendor/baz', deps: [] }] }, all) };
+})(vendored()), { starts: true });
 use('an npm package is not a Zed package', 'E_PACKAGE_UNDECLARED', 'import default as baz', 'baz.version()', {
   ...vendored(), 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { version: '1.0.0', source: 'npm' } } }),
   'app/src/main.atto': "import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.version(); }\n" });
@@ -269,7 +337,7 @@ const run = (c, index) => new Promise((done) => {
     try {
       const guest = new WebAssembly.Module(readFileSync(wasm));
       const imports = {};
-      for (const { module, name } of WebAssembly.Module.imports(guest)) (imports[module] ??= {})[name] = () => { throw Error('host call'); };
+      for (const { module, name } of WebAssembly.Module.imports(guest)) (imports[module] ??= {})[name] = (...given) => { if (name === 'actor_spawn') return 0; if (name !== 'actor_send') throw Error(`host call ${name} ${given}`); };
       const got = Number(new WebAssembly.Instance(guest, imports).exports.main());
       done(got === c.want ? null : `${c.id}: wanted ${c.want}, got ${got}`);
     } catch (e) { done(`${c.id}: ${e}`); }
@@ -280,6 +348,6 @@ if (treeDigest(Object.fromEntries(Object.entries(spec.treeDigest.files).map(([p,
 const queue = cases.entries();
 await Promise.all(Array.from({ length: 4 }, async () => { for (const [i, c] of queue) { const bad = await run(c, i); if (bad) wrong.push(bad); } }));
 rmSync(top, { recursive: true });
-if (graphs.length !== 64 || imports.length !== 21) wrong.push(`the shared cases changed: ${graphs.length} graphs, ${imports.length} imports`);
+if (graphs.length !== 78 || imports.length !== 27) wrong.push(`the shared cases changed: ${graphs.length} graphs, ${imports.length} imports`);
 console.log(`${cases.length} cases, ${wrong.length} wrong`);
 if (wrong.length) { console.error(wrong.join('\n')); process.exit(1); }

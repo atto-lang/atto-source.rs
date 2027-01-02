@@ -95,7 +95,7 @@ fn ident(t: &[Token], i: usize) -> R<String> {
 
 /// Token positions are Unicode scalar columns, not bytes. Calculate the
 /// original byte offset explicitly; never byte-slice using a column directly.
-fn byte_at(source: &str, pos: Pos) -> R<usize> {
+pub(crate) fn byte_at(source: &str, pos: Pos) -> R<usize> {
     let (mut line, mut col) = (1u32, 1u32);
     for (offset, c) in source.char_indices() {
         if line == pos.line && col == pos.col {

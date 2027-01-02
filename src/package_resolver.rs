@@ -55,6 +55,8 @@ pub struct PackageManifest {
     namespaces: BTreeMap<String, String>,
     exports: BTreeMap<String, String>,
     pub dependencies: BTreeMap<String, Dependency>,
+    /// The names in `[sources]`. Only those of the root package count.
+    pub(crate) sources: BTreeSet<String>,
     project_v1: bool,
 }
 
@@ -240,7 +242,7 @@ fn parse_project_v1(manifest: &str) -> R<PackageManifest> {
         return Err(error("E_MANIFEST", "invalid package name, version or identity length"));
     }
     Ok(PackageManifest {
-        name, version, namespaces: BTreeMap::new(), exports: BTreeMap::new(), dependencies: BTreeMap::new(), project_v1: true,
+        name, version, namespaces: BTreeMap::new(), exports: BTreeMap::new(), dependencies: BTreeMap::new(), sources: BTreeSet::new(), project_v1: true,
     })
 }
 
@@ -265,13 +267,14 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
     let mut namespaces = BTreeMap::new();
     let mut exports = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
+    let mut sources = BTreeSet::new();
     for (i, raw) in manifest.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') { continue; }
         if line.starts_with('[') {
             section = match line {
                 "[package]" => "package", "[namespaces]" => "namespaces", "[exports]" => "exports",
-                "[dependencies]" => "dependencies",
+                "[dependencies]" => "dependencies", "[sources]" => "sources",
                 _ => return Err(error("E_MANIFEST", format!("unsupported table at line {}", i + 1))),
             };
             if !tables.insert(section) { return Err(error("E_MANIFEST", "duplicate manifest table")); }
@@ -295,6 +298,12 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
         }
         let value = manifest_string(value)?;
         match section {
+            "sources" => {
+                package_graph::check_source(key, value)?;
+                if sources.len() >= package_graph::MAX_PACKAGES || !sources.insert(key.to_string()) {
+                    return Err(error("E_PACKAGE_MANIFEST", format!("source '{key}' is listed twice, or there are too many")));
+                }
+            },
             "package" => match key {
                 "name" if name.is_none() => name = Some(value.to_string()),
                 "version" if version.is_none() => version = Some(value.to_string()),
@@ -328,7 +337,7 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
     if exports.values().any(|name| !namespaces.contains_key(name)) {
         return Err(error("E_MANIFEST", "public subpath must reference a declared namespace"));
     }
-    Ok(PackageManifest { name, version, namespaces, exports, dependencies, project_v1: false })
+    Ok(PackageManifest { name, version, namespaces, exports, dependencies, sources, project_v1: false })
 }
 
 pub fn parse_package_identity(manifest: &str) -> R<String> {
