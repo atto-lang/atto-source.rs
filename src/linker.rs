@@ -1052,7 +1052,7 @@ fn check_import_visibility(imp: &Import, public: bool, provider: &str, entry_pac
     Ok(())
 }
 
-fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
+fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, files: &BTreeMap<&str, &LinkUnit<'_>>, entry_package: &str) -> R<String> {
     let hdr = header(dependency.source, dependency.path)?;
     if imp.namespace {
         // A namespace is a file-scoped source declaration, not an implicit
@@ -1116,9 +1116,9 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // hidden bindings of this file's own imports.
         let bridge = Header { namespace: None, explicit_namespace: false, imports: Vec::new(), selected: Vec::new(),
             extensions: Vec::new(), braced: Vec::new(), body: bridged };
-        return linked_module(&synthetic_import, &bridge, 1, &hdr.imports, dependency, entry_package);
+        return linked_module(&synthetic_import, &bridge, 1, &hdr.imports, dependency, files, entry_package);
     }
-    linked_module(imp, &hdr, 0, &hdr.imports, dependency, entry_package)
+    linked_module(imp, &hdr, 0, &hdr.imports, dependency, files, entry_package)
 }
 
 /// The token after the literal that `t[open]` starts, as in `P{x: 1}`.
@@ -1139,7 +1139,7 @@ fn struct_literal_end(t: &[Token], open: usize) -> Option<usize> {
 /// another file, which the check of a single file does not see. An enum's
 /// variant follows its name: `Import.Enum.Variant`. The literals of a struct
 /// become `new` calls: only the linked program knows the fields.
-fn name_imported_types(tokens: Vec<Token>, imports: &[Import]) -> Vec<Token> {
+fn name_imported_types(tokens: Vec<Token>, imports: &[Import], files: &BTreeMap<&str, &LinkUnit<'_>>) -> Vec<Token> {
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
@@ -1154,7 +1154,7 @@ fn name_imported_types(tokens: Vec<Token>, imports: &[Import]) -> Vec<Token> {
         };
         match pair {
             Some(name) => {
-                i = push_imported_type(&mut out, &tokens, i, name);
+                i = push_imported_type(&mut out, &tokens, i, name, imports, files);
             }
             None => { out.push(tokens[i].clone()); i += 1; }
         }
@@ -1197,22 +1197,39 @@ fn type_arguments_end(tokens: &[Token], mut at: usize) -> Option<usize> {
     }
 }
 
+/// Does the file behind the import `owner` declare a constant `name`?
+fn is_imported_constant(owner: &Tok, name: &Tok, imports: &[Import], files: &BTreeMap<&str, &LinkUnit<'_>>) -> bool {
+    let Tok::Ident(owner) = owner else { return false };
+    let source = imports.iter().find(|import| &import.local == owner || &import.name == owner)
+        .and_then(|import| files.get(import.path.as_str())).and_then(|unit| unit_memo::lex_body(unit.source).ok());
+    source.is_some_and(|t| (1..t.len()).any(|i| word(&t, i, "const") && (word(&t, i - 1, "define") || word(&t, i - 1, "pub"))
+        && t.get(i + 2).is_some_and(|t| &t.tok == name)))
+}
+
 /// Write the type of an import at `tokens[i..i + 3]` as `name`. Returns the next
 /// token. The file that declares a generic enum knows its type parameters, so
-/// the arguments are checked after linking and left out here.
-fn push_imported_type(out: &mut Vec<Token>, tokens: &[Token], i: usize, name: String) -> usize {
+/// the arguments are checked after linking and left out here. A constant has
+/// none: `limits.LOW < limits.HIGH, limits.HIGH > 3` are two comparisons.
+fn push_imported_type(
+    out: &mut Vec<Token>, tokens: &[Token], i: usize, name: String, imports: &[Import],
+    files: &BTreeMap<&str, &LinkUnit<'_>>,
+) -> usize {
     let pos = tokens[i].pos;
     let mut push = |tok| out.push(Token { tok, pos });
     let Some(end) = struct_literal_end(tokens, i + 3) else {
         push(Tok::Ident(name));
-        return type_arguments_end(tokens, i + 3).unwrap_or(i + 3);
+        return type_arguments_end(tokens, i + 3)
+            .filter(|_| !is_imported_constant(&tokens[i].tok, &tokens[i + 2].tok, imports, files)).unwrap_or(i + 3);
     };
     for tok in [Tok::Ident("new".into()), Tok::Ident(name), Tok::LParen, Tok::RParen] { push(tok); }
     end
 }
 
 /// `added` lines stand before the file's own text in `hdr.body`.
-fn linked_module(imp: &Import, hdr: &Header, added: u32, imports: &[Import], dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
+fn linked_module(
+    imp: &Import, hdr: &Header, added: u32, imports: &[Import], dependency: &LinkUnit<'_>,
+    files: &BTreeMap<&str, &LinkUnit<'_>>, entry_package: &str,
+) -> R<String> {
     // An error in the imported text belongs to that file. One about the import
     // itself has `imp.pos`, which the caller places in the importing file.
     let here = |mut d: Diagnostic| {
@@ -1240,7 +1257,7 @@ fn linked_module(imp: &Import, hdr: &Header, added: u32, imports: &[Import], dep
             format!("import '{}' does not match exactly one declared module in its source", imp.name),
         ));
     }
-    let parsed = crate::shape_lower::lower(without_dyn(name_imported_types(lowered.tokens, imports)))
+    let parsed = crate::shape_lower::lower(without_dyn(name_imported_types(lowered.tokens, imports, files)))
         .and_then(|tokens| parser::Parser::new(tokens).parse_program()).map_err(here)?;
     // Its body would see the constants of the entry and not those of this file.
     if let Some(actor) = parsed.actors.iter().find(|a| parser::is_inline_actor(&a.name)) {
@@ -1408,12 +1425,12 @@ fn visit_file<'a>(
             .ok_or_else(|| err(imp.pos, "E_UNBOUND", format!("missing imported source '{}'", imp.path)))?;
         // Module visibility and real ownership must be checked on every
         // edge, even when another parent already traversed this dependency.
-        imported_module(imp, dep, unit.package)?;
+        imported_module(imp, dep, files, unit.package)?;
         visit(dep.path, files, states, providers, ordered, edges, entry, joined)?;
     }
     states.insert(path, 2);
     if let Some(provider) = provider {
-        ordered.push((path.to_string(), imported_module(&provider, unit, unit.package)?));
+        ordered.push((path.to_string(), imported_module(&provider, unit, files, unit.package)?));
         providers.insert(path, provider.name);
     }
     Ok(())
@@ -1719,7 +1736,7 @@ fn compile_linked_impl(
         if folds {
             // A class may implement several, and names each of them once.
             let name = if in_parent_list(&local.tokens, k) { format!("ImportedLinkType{k}") } else { "ImportedLinkType".into() };
-            k = push_imported_type(&mut pre, &local.tokens, k, name);
+            k = push_imported_type(&mut pre, &local.tokens, k, name, &hdr.imports, &files);
         } else {
             pre.push(local.tokens[k].clone());
             k += 1;
