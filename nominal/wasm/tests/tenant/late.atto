@@ -1,0 +1,25 @@
+// An error that leaves a `finally` inside an actor: caught when it is the only one, else the turn fails at once.
+define class Told as
+  pub val String text;
+end
+define actor Listener as
+  state { let int heard = 0; }
+  receive(ActorMail<Told> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { s.heard += 1; });
+  }
+end
+define class Ask as
+  pub val ActorRef<Listener> to;
+  pub val bool first;
+end
+fnc late(bool first): void {
+  try { if first { throw! new Error("first"); } } finally { throw! new Error("late"); }
+}
+define actor Late as
+  state { let int turns = 0; }
+  receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val to = mail.value.to;
+    try { late(mail.value.first); } catch (e) { to.send(new Told("caught " + e.message)); } finally { to.send(new Told("finally")); }
+  }
+end
+pub fnc main(): int { return 0; }

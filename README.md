@@ -555,6 +555,7 @@ The compiler does not define any syntax of its own:
 | Output | `stdio.print(x)` / `stdio.println(x)` for `int`, `bool`, `float` (Java `Double.toString`: `3.5`, `1.0E7`, `1.0E-4`, `NaN`, `Infinity`, `-0.0`), strings and objects (`P{a=1, b=true}`) |
 | Classes | `[pub] define class Name as … end`. Fields of type int, bool, float, string or an enum: `T name: e`, `mut T name = e`, `let T name = e` (assignable in the constructor) and `name: T = e`, `final …`, `val`/`const` (fixed). One `constructor(…)`; instance methods `[pub] [fnc] name(…)`; `[pub] static fnc name(…)`, always called qualified as `Name.f(…)`. Construction is `new Name(…)` |
 | Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable; `T` is `int`, `bool`, `float` or `string`) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence` (`susp receive` may `await`, see [TASK_ABI_V1](docs/TASK_ABI_V1.md#receives-that-wait)), and helper methods called as `self.f(…)`. Every actor, `define serial actor` included, reads and writes its state with `self.handle_state(critical-read \|s\| -> s.f)` and `self.handle_state(critical-write \|s\| -> { s.f = e; })`; a direct `self.field` is `E_SEALED`. A receive or method may declare `using state.read, state.write` after its return type; then each guard needs its effect (`E_EFFECT`). The specification requires the clause; leaving it out is still accepted here. `val r = spawn Name();` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail. A spawn may name its supervisor, `spawn Name() under workers` or `spawn Name() with { supervisor = workers; }`; `workers` is the only one, and also what a plain spawn uses (`E_SUPERVISOR_SELECTION`). `spawn [serial] actor receives int as … end` spawns an actor without a name: the body is that of a named actor, it cannot use the variables of the function around it, and its reference cannot be passed on, because its type has no name |
+| Structs, records | `define struct Name as T name; … end`, `define record …`, written `Name{field: value, …}`. Up to 8 fields of type int, bool, float, string, or an enum whose fields are plain values. Computed values stand in the order of the declaration. |
 | Enums | `define enum Name as A B C end` and `Name.A` values compared with `eq`/`neq`. This spelling comes from an earlier LLVM design contract (`contracts/v1/design/enum_pattern_cases.json`). The Java parser does not admit it yet, and the fixtures record that |
 
 ### Confirmed callable body syntax (accepted by atto-spec #19)
@@ -599,7 +600,7 @@ be backed by actual Rust/Wasm guest tests rather than syntax acceptance.
 - Instance methods see a read-only `self`. Only the constructor assigns fields (`E_OWNERSHIP`), and fixed fields reject even that (`E_IMMUTABLE`).
 - Objects move. `val b = a`, passing `a` as an argument and `return a` all transfer ownership. Using `a` afterwards is `E_MOVED`, and so is moving an outer object inside a loop. Field reads, method calls on `a` and printing `a` do not move it.
 - Explicit prefix `borrow! owner` and `borrow! mut owner` admit lexical class loans with simultaneous immutable readers or one exclusive mutable writer; `copy! value` and `share! value` accept only verified immutable scalars; `take! owner` invalidates named locals. Parenthesized operands (e.g. `borrow!(owner)`) remain accepted for compatibility, but the formatter's canonical syntax omits grouping around a bare name. Owned class loans cannot escape by return, argument, assignment or take. A shared loan can be copied with `copy!!`, and a method called on a loan may return an object when every `return` in it provably gives a new one. Moves from loop-external locals are checked in every repeated position, including `while` conditions and `for` condition/update expressions; a `for` initializer executes once and may transfer ownership. This is a bounded native/browser Wasm subset, **not** generalized inter-actor sharing, mutable scalar loans, Arc, suspension, or callable lifetime inference.
-- Actors are isolated. Their bodies cannot reach file-level functions, sibling classes or enums (`E_ISOLATION`). Actor state is private and changes only through mail.
+- Actors are isolated. Their bodies cannot reach classes of their file, or enums that can hold an object or an array (`E_ISOLATION`). They can call its functions, and those it imports, if nothing such a function reaches throws or handles an error, has cleanup to run, waits, starts an actor or sends to one. Parameters and results are plain values, text, such an enum, `Option<int>` and the like, or arrays. Actor state is private and changes only through mail.
 - `spawn` takes no positional arguments and actors have no constructor (`E_ACTOR`). One actor per module may declare `init { int seed; }` with 1 to 32 `int` fields. Its `on_start()` begins with `const data = self.take_init();` and sets its one `int` field in a critical write. Each `spawn Name() with { init { seed = 1; } }` in `main` evaluates its values once, in source order. Such a module imports `actor_spawn_init(type, values…)` instead of `actor_spawn`, and `actor_init` takes the same values. A host keeps them to restart the actor. The playground host does not provide this import yet, so it refuses the module. `receive` is actor-local: it cannot be `pub`, takes exactly one `ActorMail<T>` and returns `void`.
 
 The following are rejected, with the code shown:
@@ -611,8 +612,9 @@ The following are rejected, with the code shown:
 - `f32`, sized integers, unsupported generic ADT instantiations, arrays and collections give `E_UNSUPPORTED_TYPE`. Admitted profiles are `Option<int>`, `Result<int,string>`, and `Option<Result<int,string>>`.
 - `string + int` is `E_TYPE`, as in Java (no implicit conversion). `string.replace_literal`, `split_literal`, `is_identifier` and `is_route_segment` give `E_UNSUPPORTED`; unknown string members are `E_UNBOUND`.
 - `maybe ... else ... end` remains reserved and rejected with `E_UNSUPPORTED` until typed matching and `defer` unwind semantics are compiled. A failed `?=` must not become `throw`, and `else` must not become `catch`.
+- Enums can have fields: `define enum Level { Low, High { by: int, note: String } }`. A field is an `int`, `bool`, `float`, `string` or another enum. `Level.High { by: 1, note: "a" }` builds a value, `on High { by } -> …` reads it, and `eq` compares all fields. Such an enum is a value, like a string. An enum can have type parameters, `define enum Poll<T> { Pending, Ready { value: T } }`: write `Poll<int>.Pending` or `Poll.Pending with <T=int>`, or let the expected type or the fields decide. A field can also be an object, an array or the enum itself, as in `define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }`. The enum then owns its fields: building a variant takes them (`take! x` for a named object), `match x` lends them to the arm, and `match take! x` moves them into the arm. Such an enum moves like an object; `eq`, `copy!` and printing refuse it, and a class field, a suspending function or a ternary cannot hold or choose one yet. Methods in an enum give an error. An actor can use an enum without objects and arrays in its code; one without fields can also be its mail and its state.
 - Match patterns other than the admitted scalar/enum patterns and v1 ADT constructor variants (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) give `E_UNSUPPORTED`. Tuple and type patterns remain unsupported; wrong-family or non-exhaustive ADT patterns fail with typed diagnostics. Negative literal patterns, `1 | 4` alternatives and `name when …` remain `E_SYNTAX`.
-- `switch`, value `match<T>`, imports, lambdas, non-v1 generic ADT instantiations, `for … of`, `try`, `defer`, abstract classes, inheritance, generic classes, static fields, enum payloads and values, `spawn` inside actors, and calling actor methods directly all give `E_UNSUPPORTED`.
+- `switch`, value `match<T>`, imports, lambdas, non-v1 generic ADT instantiations, `for … of`, `try`, `defer`, abstract classes, inheritance, generic classes, static fields, enum variants with parentheses or explicit values, `spawn` inside actors, and calling actor methods directly all give `E_UNSUPPORTED`.
 - Comparing object or actor references, a `self` value (`return self`), ternaries choosing between objects, and class-typed fields give `E_UNSUPPORTED`. Fields need an initializer, and field initializers must be constant expressions.
 
 ### Known divergences from the Java reference
@@ -699,6 +701,30 @@ its recursive path (operators, member and method chains) in small
 `#[inline(never)]` frames. At 256 levels every worst case, member and method
 chains included, fits in 1.5 MiB of stack in a debug build (measured with
 `examples/stackprobe.rs`), so `compile()` is safe on a default 2 MiB thread.
+
+## Local owner permissions
+
+The default build follows [chapter 27](https://github.com/atto-lang/atto-spec/blob/main/spec/27-implicit-const-and-const-mut.md) for ordinary local class owners and scalar arrays. A plain `let` allows replacing a binding. Use `let mut` when the program also writes through it. A fixed `val` owner permits interior writes under the same ownership checks as `const mut`.
+
+```atto
+define class Counter as
+  pub let int n = 40;
+  pub add(int by): void { set self.n <- self.n + by; }
+end
+pub fnc main(): int {
+  let mut counter = new Counter();
+  counter.add(2);
+  return counter.n;
+}
+```
+
+To build with the old writable `let` rule while retaining all three browser export groups, use
+
+```sh
+cargo build --locked --no-default-features --features browser-strict-export,browser-js-export,browser-index-export
+```
+
+Cargo combines features. Enabling `local-owner-permissions` on any dependency edge selects the current rule. See [the migration notes](docs/local-binding-permissions-phase1.md) for the binding table.
 
 ## Build and test
 

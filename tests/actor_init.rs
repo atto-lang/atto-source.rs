@@ -54,7 +54,7 @@ console.log(outcome + ' | ' + line);
 const SOURCE: &str = r#"
 define actor Worker as
   init { int seed; int step; }
-  let int total;
+  state { let int total; }
   on_start(): void {
     const data = self.take_init();
     self.handle_state(critical-write |s| -> { s.total = data.seed - data.step; });
@@ -71,7 +71,7 @@ fnc calculate(int x): int { return x + 2; }
 pub fnc main(): int {
   let int step = 2;
   val a = spawn Worker() with { init { step = mark(step); seed = mark(calculate(42)); } };
-  step = 9;
+  set step <- 9;
   a.send(0);
   return 0;
 }

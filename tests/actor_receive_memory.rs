@@ -71,7 +71,7 @@ fn run(source: &str, turns: u32) -> String {
 
 const JOIN: &str = r#"
 define actor Log as
-  let int count = 0;
+  state { let int count = 0; }
   receive(ActorMail<int> mail): void {
     val String kind = mail.value < 500 ? "low" : "high";
     self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
@@ -96,7 +96,7 @@ fn a_receive_that_reads_its_string_after_many_turns_sees_its_own_text() {
 define actor Grow as
   receive(ActorMail<int> mail): void {
     let String s = "x";
-    for (let int i = 0; i < 40; i = i + 1) { s = s + "ab"; }
+    for (let int i = 0; i < 40; set i <- i + 1) { set s <- s + "ab"; }
     stdio.println(s);
   }
 end
@@ -113,7 +113,7 @@ fn one_receive_still_fails_when_it_needs_more_than_the_memory() {
 define actor Big as
   receive(ActorMail<int> mail): void {
     let String s = "0123456789abcdef";
-    for (let int i = 0; i < 20; i = i + 1) { s = s + s; }
+    for (let int i = 0; i < 20; set i <- i + 1) { set s <- s + s; }
     stdio.println("unreachable");
   }
 end
@@ -185,11 +185,7 @@ pub fnc main(): int {{ val a = spawn Log(); a.send(1); return 0; }}"#)).unwrap_e
 
 const TEXT_STATE: &str = r#"
 define actor Keep as
-  let String first = "start";
-  let int turns = 0;
-  let String second = "";
-  let float ratio = 0.5;
-  let String third = "é";
+  state { let String first = "start"; let int turns = 0; let String second = ""; let float ratio = 0.5; let String third = "é"; }
   receive(ActorMail<int> mail): void {
     val int step = Integer.mod(mail.value, 7);
     val String a = self.handle_state(critical-read |s| -> s.first);
@@ -260,10 +256,10 @@ fn a_replaced_text_gives_its_memory_back() {
     // 2,000 texts of 64 KiB through a 1 MiB memory.
     let source = r#"
 define actor Last as
-  let String text = "";
+  state { let String text = ""; }
   receive(ActorMail<int> mail): void {
     let String s = Integer.mod(mail.value, 2) == 0 ? "even....even....even....even...." : "odd.....odd.....odd.....odd.....";
-    for (let int i = 0; i < 11; i = i + 1) { s = s + s; }
+    for (let int i = 0; i < 11; set i <- i + 1) { set s <- s + s; }
     val String made = s;
     self.handle_state(critical-write |s| -> { s.text = made; });
     val String now = self.handle_state(critical-read |s| -> s.text);
@@ -279,7 +275,7 @@ pub fnc main(): int { val a = spawn Last(); a.send(1); return 0; }
 fn state_text_that_no_longer_fits_fails_the_receive() {
     let source = r#"
 define actor Grow as
-  let String text = "0123456789abcdef";
+  state { let String text = "0123456789abcdef"; }
   receive(ActorMail<int> mail): void {
     val String old = self.handle_state(critical-read |s| -> s.text);
     val String made = old + old;

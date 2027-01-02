@@ -9,12 +9,14 @@
 // A positive admission reserves one of four actor-owned slots.
 // This is NOT a driver, buffer parser, DMA queue or host authentication.
 define serial actor VirtualNic as
-    let int used = 0;
-    let int drops = 0;
-    let int link_up = 1;
-    let int generation = 1;
-    let int next_sequence = 1;
-    let int oldest_sequence = 1;
+    state {
+      let int used = 0;
+      let int drops = 0;
+      let int link_up = 1;
+      let int generation = 1;
+      let int next_sequence = 1;
+      let int oldest_sequence = 1;
+    }
 
     receive(ActorMail<int> mail): void {
         val generation = self.handle_state(critical-read |s| -> s.generation);

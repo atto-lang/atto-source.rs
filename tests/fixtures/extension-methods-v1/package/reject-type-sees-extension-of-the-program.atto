@@ -1,0 +1,4 @@
+// expect-error: E_TYPE
+import class Blind from "./support/blind.atto";
+extension mtd (int self) grown(): int { return self + 1; }
+pub fnc main(): int { val b = new Blind(); return b.read(1) + 1.grown(); }

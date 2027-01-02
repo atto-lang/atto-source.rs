@@ -284,7 +284,15 @@ fn check(t: &[Token], actor_lowering: bool) -> R<()> {
         if is(t, j, "implements") {
             j += 1;
             loop {
-                let contract = identifier(t, j)?;
+                let mut contract = identifier(t, j)?;
+                // `shapes.Area`, from another file.
+                while t.get(j + 1).map(|x| &x.tok) == Some(&Tok::Dot) {
+                    contract = format!("{contract}.{}", identifier(t, j + 2)?);
+                    j += 2;
+                }
+                if contract.contains('.') && matches!(kind, Kind::Actor | Kind::Struct) {
+                    return Err(err(t[j].pos, "E_UNSUPPORTED", "an actor or struct can only implement a trait or interface of its own file here"));
+                }
                 if contracts.contains(&contract) { return Err(err(t[j].pos, "E_DUPLICATE", "duplicate implements entry")); }
                 contracts.push(contract); j += 1;
                 if t.get(j).map(|x| &x.tok) != Some(&Tok::Comma) { break; }

@@ -110,7 +110,7 @@ impl<'a> Effects<'a> {
                     self.mark("explicit failure");
                     self.value(value);
                 }
-                Instruction::Protect(body, _, _, cleanup) => {
+                Instruction::Protect(body, _, _, cleanup, _) => {
                     self.statements(body);
                     self.statements(cleanup);
                 }
@@ -248,7 +248,7 @@ impl<'a> Effects<'a> {
                     self.mark("hosted capability effect");
                 }
                 match op {
-                    CliOp::MailSpawn(actor, _, site) => {
+                    CliOp::MailSpawn(actor, _, site, _) => {
                         self.mail.push((self.site, *site));
                         self.placed.push((self.site, Reach::Spawn(*actor)));
                     }

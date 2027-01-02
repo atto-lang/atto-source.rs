@@ -4,7 +4,7 @@ use atto_compiler::compile;
 const PERSON: &str = "define class Person as\n pub let int age = 30;\n pub let int size = 1;\n pub get(): int { return self.age; }\nend\nfnc id(int x): int { return x; }\n";
 
 fn code(body: &str) -> &'static str {
-    match compile(&format!("{PERSON}pub fnc main(): int {{\n let person = new Person();\n{body}\n}}")) {
+    match compile(&format!("{PERSON}pub fnc main(): int {{\n let mut person = new Person();\n{body}\n}}")) {
         Ok(_) => "ok",
         Err(d) => d.code,
     }
@@ -13,9 +13,9 @@ fn code(body: &str) -> &'static str {
 #[test]
 fn live_field_loans_allow_loops_calls_and_sibling_reads() {
     for body in [
-        "let a = borrow! mut person.age;\n while a < 42 { a = a + 1; }\n return person.age;",
+        "let a = borrow! mut person.age;\n while a < 42 { set a <- a + 1; }\n return person.age;",
         "let a = borrow! mut person.age;\n a += 12;\n return id(a);",
-        "let a = borrow! mut person.age;\n if person.size eq 1 { a = 42; }\n return a;",
+        "let a = borrow! mut person.age;\n if person.size eq 1 { set a <- 42; }\n return a;",
         "let a = borrow! mut person.age;\n a = 42;\n return person.get();",
     ] {
         assert_eq!(code(body), "ok", "{body}");

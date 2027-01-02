@@ -153,7 +153,7 @@ pass.push(...[
   none+'fnc observe(int n): bool { stdio.println("unexpected guard"); return n eq 0; } '+program('value()','Some(n) when observe(n) -> 0, Some() -> 1, None -> 42'),
   opt+'fnc observe(int n): bool { stdio.println("unexpected guard"); return n eq 42; } '+program('value()','Some(n) when n eq 42 -> n, Some(n) when observe(n) -> 1, Some() -> 0, None -> 0'),
   opt+program('value()','on Some() -> 42, on None -> 0'),
-  opt+'pub fnc main(): int { let result = 0; match value() over Some(n) when n eq 42 -> { result = n; } Some(n) when n > 0 -> { result = 99; } Some() -> { result = 1; } None -> { result = 2; } end return result; }'
+  opt+'pub fnc main(): int { let result = 0; match value() over Some(n) when n eq 42 -> { set result <- n; } Some(n) when n > 0 -> { set result <- 99; } Some() -> { set result <- 1; } None -> { set result <- 2; } end return result; }'
 ]);
 fail.push(...[
   opt+program('value()','Some() -> n, None -> 0'),

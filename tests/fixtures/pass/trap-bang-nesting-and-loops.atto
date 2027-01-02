@@ -18,8 +18,8 @@ pub fnc main(): int {
   let int i = 0;
   while i < 4 do
     val Result<int, Error> r = trap! (i eq 2 ? Integer.div_trunc(1, 0) : i);
-    sum = sum + r.unwrap_or(38);
-    i = i + 1;
+    set sum <- sum + r.unwrap_or(38);
+    set i <- i + 1;
   done
   return sum;
 }

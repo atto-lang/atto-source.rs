@@ -107,11 +107,11 @@ impl Table {
         Some(self.values[&found].literal(pos))
     }
 
-    /// The scope of the method of `class` whose name is at `pos`: an inherited
-    /// one still means the constants of the file it was written in.
-    pub(crate) fn method_scope(&self, class: &str, pos: Pos) -> Scope {
+    /// The type that the method of `class` whose name is at `pos` was written
+    /// in: an inherited one still means the names of that type's file.
+    pub(crate) fn method_home<'a>(&'a self, class: &'a str, pos: Pos) -> &'a str {
         let from = self.inherited.iter().find(|(at, _)| (at.line, at.col) == (pos.line, pos.col));
-        Scope::of(from.map_or(class, |(_, from)| from))
+        from.map_or(class, |(_, from)| from)
     }
 
     /// The same program with constants in the initializers of fields, where no
@@ -122,7 +122,10 @@ impl Table {
             let scope = Scope::of(&class.name);
             for init in class.fields.iter_mut().filter_map(|f| f.init.as_mut()) { self.replace(init, &scope); }
         }
-        for init in p.actors.iter_mut().flat_map(|a| &mut a.fields).filter_map(|f| f.init.as_mut()) { self.replace(init, &Scope::File); }
+        for actor in &mut p.actors {
+            let scope = Scope::of(&actor.name);
+            for init in actor.fields.iter_mut().filter_map(|f| f.init.as_mut()) { self.replace(init, &scope); }
+        }
         p
     }
 

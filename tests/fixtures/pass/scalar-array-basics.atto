@@ -3,13 +3,13 @@
 // expect-stdout: 14
 // Literals, `add`, element reads and writes, and growth past the first cells.
 pub fnc main(): int {
-  let Array<int> a = [1, 2, 3];
+  let mut Array<int> a = [1, 2, 3];
   a.add(4);
   a[0] = 10;
   stdio.println(a.size);
   stdio.println(a[0] + a.get(3));
   let mut Array<int> squares = new Array<int>();
-  for (let int i = 0; i < 100; i = i + 1) { squares.add(i * i); }
+  for (let int i = 0; i < 100; set i <- i + 1) { squares.add(i * i); }
   a.set(1, squares[99]);
   return a[1] + squares.size;
 }

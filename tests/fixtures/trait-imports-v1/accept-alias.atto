@@ -1,0 +1,9 @@
+// expect: 14
+import trait Scaled as Bigger, interface Area as Surface from "./support/shapes.atto";
+define trait Scaled as
+  pub fnc more(int n): int { return n + 1; }
+end
+define class Tile implements Surface, Bigger, Scaled as
+  pub fnc area(): int { return self.scaled(5) + self.more(1); }
+end
+pub fnc main(): int { val t = new Tile(); return t.area(); }

@@ -1,0 +1,22 @@
+// A failed `unwrap()` is an ordinary throw: cleanups run, and `catch` and `trap!` take it.
+fnc option(bool some): Option<int> { if some { return Some(7); } return None; }
+fnc result(bool ok): Result<String, int> { if ok { return Ok("text"); } return Err(3); }
+fnc cleaned(): int { try { return option(false).unwrap(); } finally { stdio.println("cleanup"); } }
+fnc odd(int n): Option<int> { if Integer.rem(n, 2) == 1 { return Some(n); } return None; }
+pub fnc main(): int {
+  try { val n = cleaned(); stdio.println("WRONG"); } catch (e) { stdio.println(e.message); }
+  try { val s = result(false).unwrap(); stdio.println("WRONG"); } catch (e) { stdio.println(e.message); }
+  val r = trap! option(false).unwrap();
+  do match r over
+    on Ok(v) -> { stdio.println("WRONG"); }
+    on Err(e) -> { stdio.println("trapped " + e.message); }
+  end
+  let int sum = 0;
+  for (let int i = 1; i <= 5; i++) {
+    try { set sum <- sum + odd(i).unwrap(); } catch (e) { stdio.println("caught " + to_string(i)); }
+  }
+  stdio.println(to_string(sum) + " " + to_string(option(true).unwrap()) + " " + result(true).unwrap());
+  val n = option(false).unwrap();
+  stdio.println("WRONG");
+  return n;
+}

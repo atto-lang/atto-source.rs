@@ -2,8 +2,8 @@
 //
 // std/time decides when something is due: Duration, Instant, Deadline, Interval.
 // This unit adds the two things it leaves to the host, the clock and the wakeup,
-// and builds the timed stream operators from them. No second timer policy lives
-// here.
+// and builds from them: timed stream operators, a time limit and retries. No
+// second timer policy lives here.
 //
 // A backend must supply process.monotonic_ns() and sleep(ms).
 //
@@ -15,6 +15,7 @@
 //   stream.from_pull ignores that, so its next item or its end has to come first.
 import module time from "atto.std/time";
 import module stream from "atto.std/stream";
+import module backoff from "atto.core/backoff";
 
 define module timer as
   // The clock_id of every Instant made here.
@@ -77,9 +78,9 @@ define module timer as
         val bool ours = held.size > 0 && (due_ns == 0 || quiet_until <= due_ns);
         let mut stream.Step<T> step = stream.ended<T>();
         if ours && bell.is_none(); do
-          set step = await source.next_until(quiet_until);
+          set step <- await source.next_until(quiet_until);
         else
-          set step = await source.next_for(due_ns, bell);
+          set step <- await source.next_for(due_ns, bell);
         fi
         if step.late && ours && process.monotonic_ns() >= quiet_until; do
           return stream.yielded<T>(held.pop().unwrap());
@@ -100,6 +101,74 @@ define module timer as
       if held.size > 0; do return stream.yielded<T>(held.pop().unwrap()); fi
       return stream.ended<T>();
     });
+  }
+
+  // Runs `step` and gives it at most `limit`. If that passes first, `step` is
+  // cancelled and the result fails with E_TIMEOUT. The result settles only when
+  // `step` has ended, so nothing of it is still running afterwards: a step that
+  // never waits cannot be stopped early. A value that it returns after the limit
+  // is dropped. Cancelling the result cancels `step`.
+  pub fnc within<T: Sendable>(time.Duration limit, Sendable<fnc() -> T> step): Future<T> {
+    val int due_ns = due_in(limit.nanos);
+    return task {
+      val Channel<T> result = Channel.new<T>(1);
+      // true: the step has ended. false: the time is up. Room for both.
+      val Channel<bool> first = Channel.new<bool>(2);
+      task scope {
+        val Future<void> work = task {
+          val T value = step();
+          if now().ticks_ns < due_ns; do val kept = try writech result, take! value; fi
+          val told = try writech first, true;
+          return;
+        };
+        val Future<void> alarm = task {
+          await wake_at(due_ns);
+          val told = try writech first, false;
+          return;
+        };
+        if readch first; do alarm.cancel(); else work.cancel(); fi
+      }
+      val Option<T> value = try readch result;
+      if value.is_none(); do throw new Error("E_TIMEOUT: the time limit has passed"); fi
+      return value.unwrap();
+    };
+  }
+
+  // Runs `step` until it succeeds, at most `attempts` times. After a failure it
+  // waits `first_wait`, then twice as long each time, up to `longest_wait`. Each
+  // wait is shortened by up to half, so that callers that failed together do not
+  // all come back together. Fails with the last error.
+  //
+  // Only for a step that may safely run twice. A cancelled or panicking step is
+  // not tried again. Give each attempt a limit by putting `within` inside `step`.
+  pub fnc retry<T: Sendable>(int attempts, time.Duration first_wait, time.Duration longest_wait,
+      Sendable<fnc() -> T> step): Future<T> {
+    return tried_again<T>(attempts, first_wait.nanos, longest_wait.nanos, |Error cause| : bool -> true, step);
+  }
+
+  // The same, but a failure for which `again` returns false is final.
+  pub fnc retry<T: Sendable>(int attempts, time.Duration first_wait, time.Duration longest_wait,
+      Sendable<fnc(Error) -> bool> again, Sendable<fnc() -> T> step): Future<T> {
+    return tried_again<T>(attempts, first_wait.nanos, longest_wait.nanos, again, step);
+  }
+
+  fnc tried_again<T: Sendable>(int attempts, int first_ns, int longest_ns,
+      Sendable<fnc(Error) -> bool> again, Sendable<fnc() -> T> step): Future<T> {
+    return task {
+      if attempts < 1 || backoff.wait_after(1, first_ns, longest_ns) < 0; do
+        throw new Error("E_RETRY_POLICY: needs at least one attempt, and a longest wait that is not below the first");
+      fi
+      let mut int failures = 0;
+      while true {
+        try { return step(); }
+        catch (e) {
+          set failures <- failures + 1;
+          if failures >= attempts || !again(e); do throw! e; fi
+        }
+        val int wait_ns = backoff.spread(backoff.wait_after(failures, first_ns, longest_ns), process.monotonic_ns());
+        await wake_at(due_in(wait_ns));
+      }
+    };
   }
 
   fnc positive(int period_ns): int {
@@ -128,7 +197,7 @@ define module timer as
     let mut int left = left_ms(due_ns);
     while left > 0 {
       await sleep(if left > 86400000 then 86400000 else left fi);
-      set left = left_ms(due_ns);
+      set left <- left_ms(due_ns);
     }
     return;
   }
