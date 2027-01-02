@@ -169,7 +169,7 @@ impl Checker<'_> {
             return Ok(None);
         };
         let lent = Some(vec![Ty::Class(class)]);
-        let Some(Ty::Function(index)) = self.literal_type(scope, key, 1, lent, None)? else {
+        let Some(Ty::Function(index)) = self.literal_type(scope, key, 1, lent, None, None)? else {
             return Err(error(
                 "E_SORT_KEY: sort_by_key takes a function of one row, such as |row| -> row.id",
             ));

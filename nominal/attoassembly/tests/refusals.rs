@@ -168,6 +168,11 @@ fn unsupported_parts_are_refused_by_name() {
             include_str!("actors/begins.atto").replace("s.all.add(s.total);", "let Array<int> a = take! s.all; set s.all <- take! a;"),
             "an array that leaves the state",
         ),
+        (
+            "a_tuple",
+            actor(quiet, "int", "val (int, bool) t = (mail.value, mail.value > 3); if t[1] do return; fi", ""),
+            "a tuple",
+        ),
         ("none", main.to_string(), "declares no actor"),
     ];
     for (name, source, expected) in cases {

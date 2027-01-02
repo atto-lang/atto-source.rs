@@ -30,7 +30,6 @@ pub struct MailActorSignature {
     pub(super) message_layouts: Vec<ActorValueLayout>,
     pub(super) init_layouts: Vec<ActorValueLayout>,
     mail_name: String,
-    converses: bool,
     /// Initial state in declaration order, then a second start hook when the
     /// actor declares both init(...) and on_start().
     defaults: Vec<Option<Expr>>,
@@ -524,7 +523,10 @@ impl Declarations {
         };
         let kind = |ty: &Ty| match ty {
             Ty::Int | Ty::Double | Ty::Bool | Ty::Enum(_) => Ok(STATE_ARRAY),
-            Ty::Text => Ok(STATE_TEXT_ARRAY),
+            Ty::Text => {
+                self.text_in_state.set(true);
+                Ok(STATE_TEXT_ARRAY)
+            }
             _ => Err(error(
                 "E_STATE: an array in actor state holds int, double, bool, String or plain enum values",
             )),
@@ -831,7 +833,6 @@ impl Declarations {
                 defaults,
                 on_start,
                 init_once,
-                converses: actor.converses,
                 durable: actor.durable,
                 outputs: actor.outputs,
                 methods,
@@ -1096,6 +1097,7 @@ impl Checker<'_> {
                 body,
             },
             captures,
+            handed: 0,
             layout: Some(self.declarations.actor_value_layout(Ty::Void)?),
         })
     }
@@ -1487,6 +1489,7 @@ impl Checker<'_> {
             root: Some(root),
             place: Some(root),
             writable: mutable && write,
+            temporary: false,
         })
     }
     /// The statements before a loan, which name the arrays and objects that it

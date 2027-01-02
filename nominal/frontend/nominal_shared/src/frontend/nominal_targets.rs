@@ -818,6 +818,7 @@ impl Checker<'_> {
         else {
             return Ok(None);
         };
+        self.await_workers(scope, value)?;
         let mut steps = Steps {
             whole: true,
             moved: ran,

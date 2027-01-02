@@ -1,0 +1,69 @@
+// Receives that wait while they keep a tuple that owns an object, or a function value that does.
+import namespace fs from std.fs;
+define class Line as
+  pub val String text;
+end
+define actor Log as
+  receive(ActorMail<Line> mail): void { }
+end
+define class Ask as
+  pub val ActorRef<Log> to;
+  pub val String what;
+  pub val String path;
+  pub val int number;
+end
+define class Box as
+  pub let int n;
+  pub let String label;
+  pub constructor(int n, String label) { self.n = n; self.label = label; }
+  pub fnc add(mut self)(int by): void { self.n = self.n + by; self.label = self.label + "+"; return; }
+end
+fnc split(int n): (Box, Array<String>, Option<int>) { return (new Box(n, "b"), ["x", "y"], if n > 5 then Some(n) else None fi); }
+susp fnc with_tuple(String path, int n): String {
+  let mut (box, names, odd) = split(n);
+  val (int, String) plain = (n, "p");
+  val one = await fs.read_text(path);
+  box.add(10);
+  names.add(one);
+  val whole = (take! box, take! names);
+  val two = await fs.read_text(one);
+  let String all = plain[1] + to_string(plain[0]) + two + whole[0].label + to_string(whole[0].n);
+  for (const name of whole[1]) { set all <- all + "," + name; }
+  return all + "," + to_string(odd.unwrap_or(0));
+}
+fnc counting(int start): (susp fnc(String) => String) {
+  let mut Box total = new Box(start, "t");
+  let mut Array<int> seen = new Array<int>();
+  return susp |String path| : String -> {
+    total.add(1);
+    val text = await fs.read_text(path);
+    seen.add(total.n);
+    if text == "C" do set total <- new Box(100, text); fi
+    return total.label + to_string(total.n) + "/" + to_string(seen.size) + text;
+  };
+}
+susp fnc with_function(int n): String {
+  val count = counting(n);
+  val other = counting(50);
+  val a = await count("a");
+  val b = await count("b");
+  val c = await other("a");
+  val d = await count("c");
+  val e = await count("a");
+  return a + " " + b + " " + c + " " + d + " " + e;
+}
+define actor Reader as
+  state { let int seen = 0; }
+  susp receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val what = mail.value.what;
+    val path = mail.value.path;
+    val number = mail.value.number;
+    val log = mail.value.to;
+    let String said = "?";
+    if what eq "tuple" do set said <- await with_tuple(path, number); fi
+    if what eq "function" do set said <- await with_function(number); fi
+    val seen = self.handle_state(critical-write |s| -> { s.seen += 1; return s.seen; });
+    log.send(new Line(to_string(seen) + " " + said));
+  }
+end
+pub fnc main(): int { return 0; }

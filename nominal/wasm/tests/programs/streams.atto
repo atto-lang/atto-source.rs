@@ -1,0 +1,19 @@
+// The streams of std.stream: made from a function, changed, joined, shortened and added up.
+import module stream from std.stream;
+fnc count_from(int start, int limit): stream.Stream<int> {
+  let int at = start;
+  return stream.from_pull<int>(susp || : stream.Step<int> -> {
+    if at >= limit do return stream.ended<int>(); fi
+    set at <- at + 1;
+    return stream.yielded<int>(at - 1);
+  });
+}
+pub susp fnc main(): int {
+  let mut doubled = stream.map<int, int>(count_from(1, 100), |int x| : int -> x * 2);
+  let mut few = stream.take<int>(stream.filter<int>(take! doubled, |int x| : bool -> Integer.mod(x, 3) == 0), 3);
+  // 6 + 12 + 18
+  val sum = await few.fold<int>(0, |int a, int b| : int -> a + b);
+  let mut rest = stream.skip<int>(count_from(0, 5), 3);
+  val list = (await rest.collect(10)).unwrap();
+  return sum + list[0] * list.size;
+}

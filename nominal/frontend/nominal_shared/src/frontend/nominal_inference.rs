@@ -37,6 +37,7 @@ const SIMPLE: &[&str] = &[
     "int",
     "double",
     "bool",
+    "void",
     "String",
     "Bytes",
     "NioListener",
@@ -126,7 +127,10 @@ impl Declarations {
     /// The head of a type with parts, and the parts in written order.
     fn parts(&self, ty: Ty) -> Option<(&'static str, Vec<Ty>)> {
         Some(match ty {
-            Ty::Array(at) => ("Array", vec![self.array_types.borrow()[at]]),
+            Ty::Array(at) => {
+                let head = if self.is_list(ty) { "List" } else { "Array" };
+                (head, vec![self.array_types.borrow()[at]])
+            }
             Ty::Option(at) => ("Option", vec![self.option_types.borrow()[at]]),
             Ty::Result(at) => {
                 let (success, failure) = self.result_types.borrow()[at];
@@ -136,11 +140,10 @@ impl Declarations {
             Ty::TaskFuture(at) => ("TaskFuture", vec![self.future_types.borrow()[at]]),
             Ty::Channel(at) => ("Channel", vec![self.channel_types.borrow()[at]]),
             Ty::Shared(class) => ("Shared", vec![Ty::Class(class)]),
-            Ty::Product(at) => {
-                let (element, count) = self.product_types.borrow()[at];
-                ("$product", vec![element; count])
+            Ty::Product(at) | Ty::OwningProduct(at) => {
+                ("$product", self.product_types.borrow()[at].clone())
             }
-            Ty::Function(at) => self.function_parts(at),
+            Ty::Function(at) | Ty::Worker(at) => self.function_parts(at),
             Ty::Class(at) => {
                 let rows = self.classes[at].rows?;
                 ("InvertedArray", vec![Ty::Class(rows)])
@@ -248,6 +251,15 @@ impl Declarations {
         }
         let parts = match self.parts(ty) {
             Some((head, parts)) if pattern.name == [head] => Some(parts),
+            // A started task is a Future too.
+            Some(("TaskFuture", parts)) if pattern.name == ["Future"] => Some(parts),
+            // A lambda, or the name of a function, where a `Sendable` one is expected.
+            Some((_, mut parts)) if function::takes_literal(pattern, ty) => {
+                if !function::gives_future(pattern) {
+                    parts[0] = self.awaited(parts[0]);
+                }
+                Some(parts)
+            }
             _ => self
                 .generic_named(known.owner, &pattern.name)
                 .and_then(|generic| self.arguments_of(ty, &generic)),
@@ -256,7 +268,15 @@ impl Declarations {
             return;
         };
         for (pattern, part) in pattern.args.iter().zip(parts) {
-            self.learn(known, pattern, part);
+            // A Future may give nothing, which is no value of its own.
+            match known.parameter(pattern) {
+                Some(name)
+                    if part == Ty::Void && matches!(ty, Ty::Future(_) | Ty::TaskFuture(_)) =>
+                {
+                    known.types.entry(name).or_insert(part);
+                }
+                _ => self.learn(known, pattern, part),
+            }
         }
     }
     /// `pattern` with the known type arguments in place, where all are known.
@@ -325,7 +345,7 @@ impl Declarations {
     }
     fn goes_to_tasks(&self, name: &str, ty: &TypeSyntax) -> Result<(), String> {
         let argument = self.resolve_type(0, ty)?;
-        if self.must_use(argument).is_some() || self.actor_value_layout(argument).is_err() {
+        if self.must_use(argument).is_some() || self.task_value_layout(argument).is_err() {
             return Err(error(format!(
                 "E_GENERIC_BOUND: {name} needs a Sendable type, and {} cannot go to a task",
                 generics::shown(ty)
@@ -461,9 +481,13 @@ impl Checker<'_> {
                 if imported {
                     return Ok(None);
                 }
-                let loans = self.temporary_loans.clone();
+                let reads = self.temporary_loans.clone();
+                let fields = self.temporary_field_loans.clone();
+                let writes = self.temporary_exclusive.clone();
                 let value = self.expression(&mut scope.clone(), receiver)?;
-                self.temporary_loans = loans;
+                self.temporary_loans = reads;
+                self.temporary_field_loans = fields;
+                self.temporary_exclusive = writes;
                 value.ty
             }
         }))
@@ -579,6 +603,23 @@ impl Checker<'_> {
                 functions.push((&parameter.ty, arg));
                 continue;
             }
+            // A list without a declared type is read item by item.
+            if let (Expr::List(items), [element]) = (arg, parameter.ty.args.as_slice())
+                && matches!(parameter.ty.name.as_slice(), [name] if name == "List" || name == "Array")
+            {
+                for item in items {
+                    // Its lambdas take their parameter types from the other arguments too.
+                    if function::is_function(element) && self.function_literal(scope, item) {
+                        functions.push((element, item));
+                        continue;
+                    }
+                    match self.expression(scope, item) {
+                        Ok(value) => declarations.learn(&mut known, element, value.ty),
+                        Err(message) => problem = problem.or(Some(message)),
+                    }
+                }
+                continue;
+            }
             match self.expression(scope, arg) {
                 Ok(value) => declarations.learn(&mut known, &parameter.ty, value.ty),
                 Err(message) => problem = problem.or(Some(message)),
@@ -590,7 +631,8 @@ impl Checker<'_> {
                 .map(|ty| declarations.close(&known, ty))
                 .collect::<Option<Vec<_>>>();
             let result = declarations.close(&known, &pattern.args[0]);
-            match self.literal_type(scope, arg, pattern.args.len() - 1, params, result) {
+            let worker = function::is_sendable(pattern).then(|| function::gives_future(pattern));
+            match self.literal_type(scope, arg, pattern.args.len() - 1, params, result, worker) {
                 Ok(Some(ty)) => declarations.learn(&mut known, pattern, ty),
                 Ok(None) => {}
                 Err(message) => problem = problem.or(Some(message)),

@@ -25,12 +25,12 @@
 -    pub(crate) state_kinds: Vec<u64>,
 +    pub state_kinds: Vec<u64>,
      /// Each state field and its first runtime cell; an enum takes several, and an
-@@ -49,3 +49,3 @@
+@@ -48,3 +48,3 @@
  /// version of the actor that it has the same messages, arguments and state.
 -pub(crate) struct MailActorContract {
 +pub struct MailActorContract {
      pub messages: String,
-@@ -55,16 +55,16 @@
+@@ -54,16 +54,16 @@
  /// One descriptor of the compiled general actor table. Hooks index `tasks`.
 -pub(crate) struct MailActorProgram {
 -    pub(crate) name: String,
@@ -57,7 +57,7 @@
 +    pub answers: Vec<ActorValueLayout>,
 +    pub init: Vec<ActorValueLayout>,
      /// "customer:String,number:int" for an operator who chooses a rollout's
-@@ -72,11 +72,11 @@
+@@ -71,11 +71,11 @@
      /// differ only in the names are compatible.
 -    pub(crate) arguments: String,
 -    pub(crate) state_kinds: Vec<u64>,
@@ -77,12 +77,12 @@
 +    pub fields: Vec<MailField>,
 +    pub migrations: Vec<MailMigration>,
  }
-@@ -100,3 +100,3 @@
+@@ -99,3 +99,3 @@
  impl MailActorProgram {
 -    pub(crate) fn state_arrays(&self) -> usize {
 +    pub fn state_arrays(&self) -> usize {
          let kinds = self.state_kinds.iter();
-@@ -624,2 +624,7 @@
+@@ -626,2 +626,7 @@
              ));
 +        }
 +        if (actor.durable || actor.outputs) && actor.mailbox_capacity.is_some() {
@@ -90,16 +90,7 @@
 +                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
 +            )));
          }
-@@ -836,2 +841,3 @@
-             unary: false,
-+            converses: actor.converses,
-             function,
-@@ -2106,3 +2112,3 @@
-                     hosted: mail.durable || mail.outputs,
--                    converses: mail.converses,
-+                    converses: actor.converses,
-                     outputs: mail.outputs,
-@@ -2133,3 +2139,3 @@
+@@ -2137,3 +2142,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

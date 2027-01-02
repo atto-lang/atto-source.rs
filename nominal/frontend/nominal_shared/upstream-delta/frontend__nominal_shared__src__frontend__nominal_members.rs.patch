@@ -1,21 +1,26 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_members.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_members.rs
 @@ -15,3 +15,3 @@
+         Of::Future,
+-        include_str!("../../stdlib/std/future_with.atto"),
++        include_str!("../../../../stdlib/std/future_with.atto"),
+     ),
+@@ -19,3 +19,3 @@
          Of::Function,
 -        include_str!("../../stdlib/alloc/callable.atto"),
 +        include_str!("../../../../stdlib/alloc/callable.atto"),
      ),
-@@ -19,3 +19,3 @@
+@@ -23,3 +23,3 @@
          Of::Array,
 -        include_str!("../../stdlib/alloc/array_with.atto"),
 +        include_str!("../../../../stdlib/alloc/array_with.atto"),
      ),
-@@ -23,3 +23,3 @@
+@@ -27,3 +27,3 @@
          Of::Option,
 -        include_str!("../../stdlib/alloc/option_with.atto"),
 +        include_str!("../../../../stdlib/alloc/option_with.atto"),
      ),
-@@ -27,3 +27,3 @@
+@@ -31,3 +31,3 @@
          Of::Result,
 -        include_str!("../../stdlib/alloc/result_with.atto"),
 +        include_str!("../../../../stdlib/alloc/result_with.atto"),
