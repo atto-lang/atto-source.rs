@@ -1634,9 +1634,21 @@ impl Expander {
             }
         }
         let written = ty.name.join(".");
-        let key = self
-            .place(unit, &ty.name)
-            .ok_or_else(|| error(format!("unknown type {written}")))?;
+        let place = self.place(unit, &ty.name);
+        // A program may have a class of its own with this name.
+        if written == "List"
+            && !place
+                .as_ref()
+                .is_some_and(|key| self.types.contains_key(key))
+        {
+            let args = ty.args.iter().map(|ty| self.resolved(unit, ty));
+            return Ok(TypeSyntax {
+                name: ty.name.clone(),
+                args: args.collect::<Result<_, _>>()?,
+                lifetime: None,
+            });
+        }
+        let key = place.ok_or_else(|| error(format!("unknown type {written}")))?;
         if self.actors.contains(&key) {
             return Err(error("E_GENERIC: an actor cannot be a type argument yet"));
         }

@@ -680,6 +680,23 @@ const checks = {
     same(w.said().map(text => text.slice(2)).sort(), ['b2+q2|c2+r2', 'c,bc', 's3a11,s3b22,s3c33,', 's4a11,s4b22,s4c33,']);
   },
 
+  'a tuple and a function value that own objects are kept while a receive waits'() {
+    const files = { a: 'b', b: 'c', c: 'C' };
+    const said = (what, path, number) => {
+      const w = new Waits(files, 'owners');
+      same(w.ask(what, path, number), undefined);
+      return w.all().map(text => text.slice(2));
+    };
+    same(said('tuple', 'a', 3), ['p3cb+13,x,y,b,0']);
+    same(said('tuple', 'b', 8), ['p8Cb+18,x,y,c,8']);
+    same(said('function', '', 5), ['t+6/1b t++7/2c t+51/1b C100/3C C+101/4b']);
+    // Receives of one actor do not share them.
+    const w = new Waits(files, 'owners');
+    w.ask('function', '', 5), w.ask('tuple', 'a', 3), w.ask('function', '', 7);
+    while (w.asked.length) w.next(w.asked.length >> 1);
+    same(w.said().map(text => text.slice(2)).sort(), ['p3cb+13,x,y,b,0', 't+6/1b t++7/2c t+51/1b C100/3C C+101/4b', 't+8/1b t++9/2c t+51/1b C100/3C C+101/4b']);
+  },
+
   'a receive waits for the host, and others run meanwhile'() {
 
     const w = new Waits({ a: 'A', b: 'B' });

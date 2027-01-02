@@ -22,12 +22,12 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 | `attoassembly/` | A second code generator, for actors only |
 | `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
-| `stdlib/` | The ten library files the checker embeds, also unchanged copies |
+| `stdlib/` | The eleven library files the checker embeds, also unchanged copies |
 | `nominal-compiler/` | The one program that the checker's own tests include, also an unchanged copy |
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `c9fcced8335fcd8cb204154f725b849a41d0b39b`. Fix the checker there, not here.
+come from atto-source.llvm at `704244dc3b0b5510e6001572ae0453b103a74f5e`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh

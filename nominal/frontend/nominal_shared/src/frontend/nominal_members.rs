@@ -10,7 +10,11 @@
 use super::*;
 use std::sync::OnceLock;
 
-const FILES: [(Of, &str); 4] = [
+const FILES: [(Of, &str); 5] = [
+    (
+        Of::Future,
+        include_str!("../../../../stdlib/std/future_with.atto"),
+    ),
     (
         Of::Function,
         include_str!("../../../../stdlib/alloc/callable.atto"),
@@ -33,6 +37,7 @@ const FILES: [(Of, &str); 4] = [
 pub(super) enum Of {
     Array,
     Function,
+    Future,
     Option,
     Result,
 }
@@ -164,6 +169,12 @@ impl ModuleGraph {
             return Ok(());
         }
         for (of, source) in FILES {
+            if of == Of::Future {
+                let library = self.units.len();
+                for unit in self.units.iter_mut().filter(|unit| unit.calls_futures) {
+                    unit.imports.entry(future::NAME.into()).or_insert(library);
+                }
+            }
             let mut unit = Parser::new(source, &[])?.unit(false, true)?;
             unit.built_in = true;
             unit.members_of = Some(of);
@@ -177,9 +188,10 @@ impl Checker<'_> {
     /// The unit with the body of `ty.name(...)`, if that is a shared function.
     pub(super) fn shared_member(&self, ty: Ty, name: &str, arity: usize) -> Option<(Of, usize)> {
         let of = match ty {
-            Ty::Array(_) => Of::Array,
+            Ty::Array(_) if !self.declarations.is_list(ty) => Of::Array,
             Ty::Option(_) => Of::Option,
             Ty::Result(_) => Of::Result,
+            Ty::Future(_) | Ty::TaskFuture(_) => Of::Future,
             _ => return None,
         };
         self.shared_function(of, name, arity)

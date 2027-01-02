@@ -191,6 +191,7 @@ impl Audit {
                 | Ty::Option(_)
                 | Ty::Result(_)
                 | Ty::Owning(_)
+                | Ty::OwningProduct(_)
         ) {
             self.unsupported("owner type outside nominal borrow observation profile");
         }

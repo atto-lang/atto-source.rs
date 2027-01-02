@@ -237,7 +237,7 @@ impl Checker<'_> {
                         "HTTP client {name} requires an admitted suspendable HTTP actor in this native profile",
                     )));
                 }
-                let tuple = self.declarations.product_type(Ty::Text, 2);
+                let tuple = self.declarations.product_type(vec![Ty::Text; 2]);
                 let Ty::Product(product) = tuple else {
                     unreachable!()
                 };

@@ -276,6 +276,7 @@ impl Checker<'_> {
                 "E_BORROW: {name} cannot be set while {borrower} borrows it"
             )));
         }
+        let kept = self.kept_variables.contains(&index);
         // `f(b, try set b <- c; 1 catch (e) 2 end)`: the call already holds the old
         // value, and setting an array frees it.
         let (reads, fields, writes) = &self.enclosing_loans;
@@ -289,6 +290,11 @@ impl Checker<'_> {
         }
         let root = match value.access {
             Access::Own => None,
+            Access::Read if kept => {
+                return Err(error(format!(
+                    "E_BORROW: {name} belongs to a function value, so it cannot keep a loan; use take! or copy!"
+                )));
+            }
             Access::Read if matches!(&value.value, Value::Call(..)) => {
                 return Err(error(
                     "E_LIFETIME: returned field loan requires a fixed local binding",
@@ -320,7 +326,8 @@ impl Checker<'_> {
         {
             return Err(error(format!("{unused} before {name} is set")));
         }
-        if matches!(ty, Ty::Array(_)) && old.access == Access::Own && !old.moved {
+        // The store into the record of a function value retires the old array itself.
+        if matches!(ty, Ty::Array(_)) && old.access == Access::Own && !old.moved && !kept {
             // The right side may still read the old array.
             let new = self.locals;
             if new >= MAX_LOCALS {

@@ -17,7 +17,7 @@ pub(super) enum Provider {
 impl Provider {
     /// Whether its unit is a file of the library, and the compiler only adds to it.
     pub(super) fn has_source(self) -> bool {
-        matches!(self, Self::Fs | Self::HttpClient)
+        matches!(self, Self::Fs | Self::HttpClient | Self::Stream)
     }
     pub(super) fn ty(self, name: &str) -> Option<Ty> {
         match (self, name) {
@@ -78,8 +78,11 @@ pub enum CliOp {
     ActorStop,
     ActorAwaitDone,
     TaskAwait,
-    TaskCancel,
+    /// Of a handle whose type says that it is a task, or of a Future.
+    TaskCancel(bool),
     TaskDiscard,
+    /// The task is stored in another value, and comes back.
+    TaskKeep,
     TaskScopeOpen,
     /// The scope and how its body ended. Only the last cleanup of a scope.
     TaskScopeClose,
@@ -92,6 +95,11 @@ pub enum CliOp {
     ChannelTryRead(i64),
     ChannelTryReadResult(i64, i64),
     /// `nb readch` and `nb writech`. Each gives the handle that `TaskAwait` takes.
+    /// Of a list of Futures, or of one.
+    FutureWatch(bool),
+    FutureState,
+    EndCancelled,
+    ChannelIsClosed,
     ChannelStartRead,
     ChannelStartWrite,
     ChannelDepth,
@@ -387,7 +395,7 @@ impl Checker<'_> {
             return Err(error("Channel type expected"));
         };
         let payload = self.declarations.channel_types.borrow()[id];
-        let layout = self.declarations.actor_value_layout(payload)?;
+        let layout = self.declarations.task_value_layout(payload)?;
         let capacity = self.expression(scope, capacity)?.expect(Ty::Int, false)?;
         self.uses_cli = true;
         Ok(TypedValue::plain(
