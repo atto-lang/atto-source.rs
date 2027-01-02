@@ -1443,7 +1443,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 let target = self.operand(target, Some(Type::I32), kept)?;
                 self.host(vec![target], |code| code.op(STOP), kept)?
             }
-            CliOp::MailSpawn(actor, _, _) => {
+            CliOp::MailSpawn(actor, _, _, None) => {
                 if !arguments.is_empty() {
                     return refuse("an actor started with arguments");
                 }

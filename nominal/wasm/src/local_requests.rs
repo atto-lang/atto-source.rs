@@ -2,9 +2,13 @@
 //! resumes. The returned future owns a distinct receipt, so awaiting in a
 //! different order cannot read another request's response.
 use super::{CliOp, Lower, Value, function_name, unsupported};
-use atto_nominal_source::{ActorSignature, MAIL_SCHEMA, REQUEST_ERROR_SCHEMA, SupervisorSelection};
+use atto_nominal_source::{SEND_ERROR_SCHEMA, ActorSignature, MAIL_SCHEMA, REQUEST_ERROR_SCHEMA, SupervisorSelection};
 
 pub(super) fn supported(actor: &ActorSignature) -> bool {
+    if let Some(mail) = &actor.mail {
+        return actor.serial && !actor.isolated && actor.fields.is_empty() && actor.retire.is_none()
+            && mail.messages.len() == 1 && mail.init_types.is_empty();
+    }
     actor.generic.as_ref().is_some_and(|contract| contract.protocols.len() == 1)
         && !actor.isolated
         && actor.serial
@@ -17,7 +21,42 @@ impl Lower<'_, '_> {
     pub(super) fn local_request(&mut self, op: &CliOp, args: &[Value]) -> Result<(), String> {
         let program = self.output.program;
         let actors = || program.actors.iter().filter(|actor| actor.generic.is_some());
+        let mail = |index: usize| program.actors.iter().filter(|actor| actor.mail.is_some())
+            .nth(index).is_some_and(supported);
         match op {
+            CliOp::MailSpawn(index, SupervisorSelection::InheritedLegacy, _, capacity)
+                if args.is_empty() && mail(*index) => {
+                let start = program.functions.len() + program.mail_actors[*index].start;
+                self.output.wanted.insert(start);
+                // One local turn at a time. The actor owns its closed bit,
+                // next sequence, capacity and number of occupied slots.
+                put!(self, "call {} drop i64.const 0 i64.const 0 i64.const {} i64.const 0",
+                    function_name(start), capacity.unwrap_or(512));
+                self.object(*index as i64, 4);
+            }
+            CliOp::MailSend(index, 0, schema, _) if args.len() == 2 && mail(*index) => {
+                self.all(args)?;
+                self.take(2);
+                self.scratch = self.scratch.max(3);
+                let receive = program.functions.len() + program.mail_actors[*index].receive;
+                self.output.wanted.insert(receive);
+                let closed = self.output.text("terminated");
+                let full = self.output.text("full");
+                put!(self, "local.get t0 i32.wrap_i64 local.tee p i64.load offset=8 i64.eqz
+                    if open =>i64
+                    local.get p i64.load offset=32 local.get p i64.load offset=24 i64.ge_u
+                    if full =>i64 i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA} i64.const 1 i64.const {full} call sum call sum
+                    else
+                    local.get p local.get p i64.load offset=32 i64.const 1 i64.add i64.store offset=32
+                    local.get p local.get p i64.load offset=16 local.tee t2 i64.const 1 i64.add i64.store offset=16
+                    local.get t1 local.get t2 i64.const 0 call {} drop
+                    local.get p local.get p i64.load offset=32 i64.const 1 i64.sub i64.store offset=32
+                    global.get failed if failed_turn local.get p i64.const 1 i64.store offset=8
+                    i32.const 0 global.set failed i32.const 0 global.set error end
+                    i64.const {schema} i64.const 1 local.get t2 call sum end
+                    else i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA} i64.const 3 i64.const {closed} call sum call sum end",
+                    function_name(receive));
+            }
             CliOp::ActorSpawn(index, SupervisorSelection::InheritedLegacy)
             | CliOp::ActorSpawnV2(index, SupervisorSelection::InheritedLegacy)
                 if args.is_empty() && actors().nth(*index).is_some_and(supported) =>

@@ -371,6 +371,7 @@ struct RawFunction {
 
 #[derive(Clone)]
 struct RawActor {
+    mailbox_capacity: Option<u32>,
     name: String,
     public: Visibility,
     contract: Option<(TypeSyntax, TypeSyntax)>,
@@ -2583,8 +2584,43 @@ impl Parser {
         let mut fields = Vec::new();
         let mut members = Vec::new();
         let mut migrations = Vec::new();
+        let mut mailbox_capacity = None;
         let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
         while !self.eat("end") {
+            if self.peek() == "mailbox" && self.tokens.get(self.at + 1).is_some_and(|t| t == "{") {
+                if mailbox_capacity.is_some() || contract.is_some() || pipe_contract.is_some() || unary {
+                    return Err(error("E_MAILBOX: expected one mailbox on a general actor"));
+                }
+                self.at += 2;
+                let mut reject = false;
+                while !self.eat("}") {
+                    let key = self.name()?;
+                    self.need(":")?;
+                    match key.as_str() {
+                        "capacity" if mailbox_capacity.is_none() => {
+                            let value = self.peek().parse::<u32>()
+                                .ok().filter(|v| (1..=1024).contains(v))
+                                .ok_or_else(|| error("E_MAILBOX: expected capacity 1..1024"))?;
+                            self.at += 1;
+                            mailbox_capacity = Some(value);
+                        }
+                        "overflow" if !reject => {
+                            self.need("#")?;
+                            self.need("reject")?;
+                            reject = true;
+                        }
+                        _ => return Err(error("E_MAILBOX: duplicate or unknown mailbox option")),
+                    }
+                    if !self.eat(",") {
+                        self.need("}")?;
+                        break;
+                    }
+                }
+                if mailbox_capacity.is_none() || !reject {
+                    return Err(error("E_MAILBOX: expected capacity and overflow"));
+                }
+                continue;
+            }
             if self.at_migration() {
                 migrations.push(self.migration()?);
                 continue;
@@ -2674,6 +2710,7 @@ impl Parser {
         }
         self.cover_type(None);
         Ok(RawActor {
+            mailbox_capacity,
             name,
             public,
             contract,

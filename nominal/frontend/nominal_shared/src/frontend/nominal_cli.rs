@@ -94,7 +94,7 @@ pub enum CliOp {
     PipeAwaitDone(i64),
     PipeEmit,
     /// Spawns and sends end with their statement, if the source has a plan.
-    MailSpawn(usize, SupervisorSelection, Option<u32>),
+    MailSpawn(usize, SupervisorSelection, Option<u32>, Option<u32>),
     /// The actor, the position of the message in its mail type, and the schema.
     MailSend(usize, usize, i64, Option<u32>),
     MailReserve(usize),
