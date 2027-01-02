@@ -21,8 +21,8 @@ pub fnc main(): int {
   let n = 0;
   let x = 0.5;
   while x < 4.0 do
-    x = x * 2.0;
-    n = n + 1;
+    set x <- x * 2.0;
+    set n <- n + 1;
   done
   return n;
 }

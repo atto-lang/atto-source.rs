@@ -8,6 +8,6 @@ pub fnc main(): int {
   val reader = borrow! person.age;
   let writer = borrow! mut person.age;
   stdio.println(reader);
-  writer = 42;
+  set writer <- 42;
   return 0;
 }

@@ -12,7 +12,7 @@ pub fnc main(): int {
   let age_ref = borrow! mut person.age;
   person.name = "Alice";
   stdio.println(person.name);
-  age_ref = 42;
+  set age_ref <- 42;
   stdio.println(age_ref);
   return person.age;
 }

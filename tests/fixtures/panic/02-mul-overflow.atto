@@ -2,7 +2,7 @@
 fnc pow2(int n): int {
   let r = 1;
   for (let i = 0; i < n; i++) do
-    r = r * 2;
+    set r <- r * 2;
   done
   return r;
 }

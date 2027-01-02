@@ -17,8 +17,8 @@ pub fnc main(): int {
   a.x = a.x + 1;
   let mut C b = given(take! a);
   let int k = b.grow();
-  k = k + bump(borrow! b);
-  a = either(take! b, 0);
+  set k <- k + bump(borrow! b);
+  set a <- either(take! b, 0);
   a.x = a.x + 1;
   let mut C d = either(take! a, 1);
   return k + d.grow() + 20;

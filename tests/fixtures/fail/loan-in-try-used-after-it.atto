@@ -10,7 +10,7 @@ pub fnc main(): int {
   try {
     c.x = 5;
   } catch (Error e) {
-    k = 1;
+    set k <- 1;
   }
   return k + v.x;
 }

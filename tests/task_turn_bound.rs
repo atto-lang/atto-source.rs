@@ -18,7 +18,7 @@ fn checked_task_bound_counts_duplicate_calls_and_preserves_guest(){
 fn transitive_recursion_loop_and_host_work_fail_closed_only_in_bound_profile(){
     for src in [
         "fnc leaf(int x): int { return leaf(x); } fnc mid(int x): int { return leaf(x); } pub susp fnc main(): int { return mid(40); }",
-        "fnc leaf(int x): int { let n = x; while n < 42 do n = n+1; done return n; } fnc mid(int x): int { return leaf(x); } pub susp fnc main(): int { return mid(40); }",
+        "fnc leaf(int x): int { let n = x; while n < 42 do set n <- n+1; done return n; } fnc mid(int x): int { return leaf(x); } pub susp fnc main(): int { return mid(40); }",
         "fnc leaf(int x): int { stdio.println(x); return x; } pub susp fnc main(): int { return leaf(42); }",
     ]{
         assert!(compile(src).is_ok(),"ordinary compile must not change");
@@ -28,7 +28,7 @@ fn transitive_recursion_loop_and_host_work_fail_closed_only_in_bound_profile(){
 }
 #[test]
 fn actual_scalar_task_loop_and_independent_child_get_bounds(){
-    let src="susp fnc child(int x): int { await sleeper(1ms); return x+1; } pub susp fnc main(): int { let n = 0; while n < 10000 do n = n+1; done return await child(n); }";
+    let src="susp fnc child(int x): int { await sleeper(1ms); return x+1; } pub susp fnc main(): int { let n = 0; while n < 10000 do set n <- n+1; done return await child(n); }";
     let (wasm,bounds)=compile_with_task_turn_bound(src).unwrap();
     assert_eq!(wasm,compile(src).unwrap());assert_eq!(bounds.len(),2);
     assert!(bounds.iter().all(|b|b.max_typed_node_visits>0&&b.dispatcher_visits<=8388608));
@@ -45,7 +45,7 @@ fn exponential_shared_callee_multiplicity_cannot_bypass_cap(){
 #[test]
 fn actual_checked_task_wait_sites_distinguish_call_timer_and_cooperation() {
     use atto_compiler::{compile_with_task_wait_sites_v1, task_turn_bound::TaskWaitSiteKind as K};
-    let src = "susp fnc child(int x): int { await sleeper(1ms); return x+1; } pub susp fnc main(): int { let n = 0; while n < 10000 do n = n+1; done return await child(n); }";
+    let src = "susp fnc child(int x): int { await sleeper(1ms); return x+1; } pub susp fnc main(): int { let n = 0; while n < 10000 do set n <- n+1; done return await child(n); }";
     let (wasm, sites) = compile_with_task_wait_sites_v1(src).unwrap();
     assert_eq!(wasm, compile(src).unwrap());
     let timer = sites.iter().find(|s| s.kind == K::Timer).expect("actual typed timer site");
@@ -90,7 +90,7 @@ fn compiler_certificate_refuses_external_timer_and_cooperative_loop() {
     use atto_compiler::compile_with_direct_task_call_order_v1;
     for source in [
         "pub susp fnc main(): int { await sleeper(1ms); return 42; }",
-        "pub susp fnc main(): int { let n = 0; while n < 42 do n = n+1; done return n; }",
+        "pub susp fnc main(): int { let n = 0; while n < 42 do set n <- n+1; done return n; }",
     ] {
         assert!(compile(source).is_ok());
         assert_eq!(compile_with_direct_task_call_order_v1(source).unwrap_err().code,"E_TASK_WORK_UNPROVEN");

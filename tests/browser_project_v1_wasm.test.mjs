@@ -354,7 +354,7 @@ test('a project imports enums from other files', async () => {
       counts.reject += 1;
     }
   }
-  assert.deepEqual(counts, {accept: 8, reject: 15});
+  assert.deepEqual(counts, {accept: 14, reject: 18});
 });
 
 test('a project shares constants between its files', async () => {

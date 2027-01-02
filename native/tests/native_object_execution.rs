@@ -397,7 +397,7 @@ fn native_abi_preserves_full_signed_i64_after_mutable_rebind() {
          i64::MIN + 1),
         ("pub fnc scalar_value(): int { let x = 9007199254740993; let old = x; x -= 1; return old - x; }",
          1),
-        ("pub fnc scalar_value(): int { mut x = -42; x = -x; return x; }", 42),
+        ("pub fnc scalar_value(): int { mut x = -42; set x <- -x; return x; }", 42),
     ] {
         run_full_width_scalar_guest(source, expected);
     }
@@ -420,7 +420,7 @@ fn mutable_locals_preserve_immutable_and_version_boundaries() {
         );
     }
     assert!(oreslang_source_rs::compile_explicit_ssa_i64(
-        "pub fnc main(): int { mut int x = 1; x = 2; return x; }"
+        "pub fnc main(): int { mut int x = 1; set x <- 2; return x; }"
     )
     .is_err());
 }
