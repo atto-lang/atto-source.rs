@@ -969,12 +969,21 @@ fn type_err(pos: Pos, msg: impl Into<String>) -> Diagnostic {
 impl Globals<'_> {
     fn tn(&self, t: Type) -> String {
         match t {
+            Type::Class(i) if self.is_tuple(t) => {
+                let parts: Vec<_> = self.classes[i as usize].fields.iter().map(|f| self.tn(f.ty)).collect();
+                format!("Tuple<{}>", parts.join(", "))
+            }
             Type::Class(i) => self.classes[i as usize].name.clone(),
             Type::Enum(i) => self.enums[i as usize].name.clone(),
             Type::ActorRef(i) => format!("ActorRef<{}>", self.actors[i as usize].name),
             Type::Named(i) | Type::NamedRef(i) | Type::Callable(i) => self.type_names[i as usize].0.clone(),
             t => t.name().to_string(),
         }
+    }
+
+    /// Whether this is the class that stores a tuple.
+    fn is_tuple(&self, t: Type) -> bool {
+        matches!(t, Type::Class(c) if self.classes[c as usize].name.starts_with(crate::tuple_binding_lower::PREFIX))
     }
 
     fn class(&self, name: &str) -> Option<u32> {
