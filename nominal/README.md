@@ -40,7 +40,7 @@ folder deeper, and a few parts say how the AttoAssembly generator takes values a
 `ErrorLayout` in `nominal_error.rs` and `Layout` in `nominal_interface.rs`, and `starts_again` in `nominal.rs`. In
 `nominal_mail.rs` a lowered `match` ends with its last arm, so that helpers with one can stand in `a ? b : c`; `nominal_purity.rs`
 has the test (atto-source.cranelift #1515). Layouts say what a function value, a kept call or an object behind an interface can
-be: node kind 12 in `nominal_actor.rs`, with `Record` in `nominal.rs`, `nominal_held.rs` and `nominal_function.rs`. A new copy has to keep all this, unless LLVM has it by then.
+be: node kind 12 in `nominal_actor.rs`, with `Record` in `nominal.rs`, `nominal_held.rs` and `nominal_function.rs` (#1518 there). A new copy has to keep all this, unless LLVM has it by then.
 
 `src/event_sourced_reader/` is only here, and `Cargo.toml` and `Cargo.lock` lack one dependency (`src/lib.rs` names the folder). In LLVM the checker uses the
 `event_sourced` module of `frontend/`, which is a whole compiler. This folder has that module and the two it needs. `SOURCE` names
