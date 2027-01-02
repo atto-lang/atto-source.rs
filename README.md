@@ -4,12 +4,21 @@
 
 ## Local class ownership
 
-The default build enables `local-owner-permissions`. For a fresh local class
-owner, `let` allows rebinding the name and `mut` permits writing through it.
-Use `val mut` for a fixed name with writable fields, or `let mut` when both
-operations are needed. A live loan, a moved owner or a final field still
-blocks writes. Use `cargo build --locked --no-default-features --bin attoc`
-to check legacy binding behavior during migration.
+The default build enables `local-owner-permissions`. For a fresh class owner,
+`val` and `const mut` fix the name and permit writing to mutable fields.
+`let` permits rebinding, and `let mut` permits both operations. A live loan,
+a moved owner or a final field still blocks writes. To check legacy binding
+behavior while keeping the full browser ABI, build with
+`--no-default-features --features browser-strict-export,browser-js-export,browser-index-export`.
+
+For a shared result, use `fnc view(Item x): Borrow<Item> { return x; }` or
+`fnc view<lt! a>(Borrow<Item, lt=a> x): Borrow<Item, lt=a> { return x; }`.
+Both `lt!` and `lifetime!` bind names in a generic parameter list.
+Calling either spelling in a function body produces `E_LIFETIME_CONTEXT`.
+In this compiler, pure private helpers may forward the result of an earlier
+checked helper to a straight-line caller. The original owner stays borrowed
+until the last read. Recursive calls and arbitrary effectful bodies are
+outside this lowering.
 
 The shared-return workflow checks both profiles and runs the borrowing
 corpus on the default release compiler. From the pinned platform checkout,

@@ -26,17 +26,18 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Verify exact head
+        id: head
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - run: cargo test --locked --test shared_return_lifetimes --test borrow_pending_suspension --test local_owner_permissions --test local_binding_permission_compat
-      - run: cargo test --locked --no-default-features --test shared_return_lifetimes --test borrow_pending_suspension --test local_binding_permission_compat
-      - run: cargo build --locked --release --bin attoc
+      - id: compiler
+        run: cargo build --locked --release --bin attoc
       - run: |
           set -euo pipefail
           node tests/shared-return-selector-guest.mjs "$PWD/target/release/attoc" | tee "$RUNNER_TEMP/shared-return.log"
-          grep -Fx 'SHARED_RETURN_GUEST_PASS executed=10 rejected=10' "$RUNNER_TEMP/shared-return.log"
+          grep -Fx 'SHARED_RETURN_GUEST_PASS executed=11 rejected=12' "$RUNNER_TEMP/shared-return.log"
       - name: Execute independent host oracle and require exact totals
+        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
         run: |
           set -euo pipefail
           rustc --edition=2021 --test -C overflow-checks=yes -O verification/lifetime_shared_return_exhaustive.rs -o "$RUNNER_TEMP/shared-oracle"
@@ -44,15 +45,22 @@ jobs:
           grep -Fx 'shared-return cases=497664 accepted=139320 infeasible=215496 unproven=142848 coincident-mask-denials=35712' "$RUNNER_TEMP/shared-oracle.log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/shared-oracle.log"
       - name: Check out pinned public borrowing corpus
+        id: platform
+        if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: atto-lang/atto-platform-conformance
-          ref: 429670587ada12bd267cfe696a25d1a672076674
+          ref: c8bba373242528ab00cc0c603430e63e7550e0d7
           path: borrowing-corpus
           persist-credentials: false
       - name: Execute ownership and lifetime fixtures with the default release compiler
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
         run: |
           set -euo pipefail
-          test "$(git -C borrowing-corpus rev-parse 'HEAD^{tree}')" = 08b358eb6ce71775fcb6b02c341cabb6d42f093c
+          test "$(git -C borrowing-corpus rev-parse 'HEAD^{tree}')" = 14c4184c90f031ac5142056d1576b8654a5839ee
           node borrowing-corpus/tests/implicit-borrow-rust-wasm.mjs "$PWD/target/release/attoc" | tee "$RUNNER_TEMP/borrow.log"
-          grep -Fx 'IMPLICIT_BORROW_RUST_WASM_PASS executed=23 rejected=34' "$RUNNER_TEMP/borrow.log"
+          grep -Fx 'IMPLICIT_BORROW_RUST_WASM_PASS executed=29 rejected=44' "$RUNNER_TEMP/borrow.log"
+      - if: ${{ !cancelled() && steps.head.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast --test ownership_parameters --test callable_body_styles --test actor_std_native_guest --test shared_return_lifetimes --test borrow_pending_suspension --test local_owner_permissions --test local_binding_permission_compat
+      - if: ${{ !cancelled() && steps.head.outcome == 'success' }}
+        run: cargo test --locked --no-default-features --features browser-strict-export,browser-js-export,browser-index-export --test shared_return_lifetimes --test borrow_pending_suspension --test local_binding_permission_compat

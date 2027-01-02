@@ -20,6 +20,7 @@ use crate::checked_const_i64::{self, Scalar as ConstScalar};
 
 mod generator_lower;
 mod actor_loan_escape;
+mod borrow_projections;
 mod binding_permissions;
 use binding_permissions::BindingPermissions;
 
@@ -2208,6 +2209,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
                 _ => false,
             };
             if !ok {
+                if !actor { borrow_projections::reject(p, owner, f, ty, &res)?; }
                 return Err(Diagnostic::new(
                     f.pos,
                     "E_UNSUPPORTED_TYPE",
@@ -9847,6 +9849,14 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        let named = crate::parser::Parser::has_named_arguments(args);
+        if named && (!self.g.names.contains_key(name)
+            || self.g.overloads.contains_key(&(name.to_string(), args.len()))
+            || self.g.presence_families.contains_key(name))
+        {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "named arguments require a direct function with an unambiguous signature"));
+        }
         if crate::bounded_sequence_guest::is_marker(name) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "expected a bounded local collection with valid static keys and persistent operations"));
@@ -10221,7 +10231,11 @@ impl<'a> FnCx<'a> {
             }
         };
         self.actor_call(idx, name, &params, ret, pos)?;
-        let targs = self.args_of(idx, None, name, args, &params)?;
+        let targs = if named {
+            self.named_args_of(idx, name, args, &params, pos)?
+        } else {
+            self.args_of(idx, None, name, args, &params)?
+        };
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: ret,

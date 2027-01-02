@@ -889,31 +889,21 @@ fn lower_readonly_forwarding_guest(tokens: &[Token]) -> Option<Vec<Token>> {
     let class_end=p;
     // A helper maps to its already-proven leaf expression, with all
     // receiver occurrences replaced by the eventual single loan binding.
-    let mut helpers=BTreeMap::<&str,(usize,Vec<Token>)>::new();
+    let mut helpers=BTreeMap::<&str,Vec<Token>>::new();
     while w(p)==Some("fnc") {
         let name=ident(p+1)?;
         if helpers.len()>=8 || name==class || name=="main" || helpers.contains_key(name)
-            || at(p+2)!=Some(&Tok::LParen) {return None;}
-        p+=3;
-        // All formals in this closed chain must resolve to the same root.
-        // Keep the arity so a missing or extra argument cannot be erased.
-        let mut formals=BTreeSet::new();
-        loop {
-            if !bang(p) || w(p+2)!=Some(class) || formals.len()>=8 {return None;}
-            let id=ident(p+3)?;
-            if id==class || id==name || helpers.contains_key(id) || !formals.insert(id){return None;}
-            p+=4;
-            if at(p)!=Some(&Tok::Comma){break;}
-            p+=1;
-        }
-        if at(p)!=Some(&Tok::RParen) || !result(p+1) || at(p+3)!=Some(&Tok::LBrace)
-            || w(p+4)!=Some("return"){return None;}
-        p+=5;
-        let leaf=if formals.contains(w(p)?) {
+            || at(p+2)!=Some(&Tok::LParen) || !bang(p+3)
+            || w(p+5)!=Some(class) || at(p+7)!=Some(&Tok::RParen)
+            || !result(p+8) || at(p+10)!=Some(&Tok::LBrace) || w(p+11)!=Some("return"){return None;}
+        let formal=ident(p+6)?;
+        if formal==class || formal==name || helpers.contains_key(formal){return None;}
+        p+=12;
+        let leaf=if w(p)==Some(formal) {
             let mut expr=Vec::new();
             let mut count=0;
             loop {
-                if !formals.contains(w(p)?) || at(p+1)!=Some(&Tok::Dot) || !fields.contains(w(p+2)?)
+                if w(p)!=Some(formal) || at(p+1)!=Some(&Tok::Dot) || !fields.contains(w(p+2)?)
                     || count>=8 {return None;}
                 let mut receiver=tokens[p].clone();
                 receiver.tok=Tok::Ident(loan_name.into());
@@ -925,23 +915,15 @@ fn lower_readonly_forwarding_guest(tokens: &[Token]) -> Option<Vec<Token>> {
             expr
         } else {
             let target=w(p)?;
-            let (arity,expr)=helpers.get(target)?.clone(); // backward edges only
+            let expr=helpers.get(target)?.clone(); // excludes forward refs and recursion
             if at(p+1)!=Some(&Tok::LParen){return None;}
             p+=2;
-            for i in 0..arity {
-                if i!=0 {
-                    if at(p)!=Some(&Tok::Comma){return None;}
-                    p+=1;
-                }
-                if bang(p){p+=2;}
-                if !formals.contains(w(p)?){return None;}
-                p+=1;
-            }
-            if at(p)!=Some(&Tok::RParen){return None;}
-            p+=1;expr
+            if bang(p){p+=2;}
+            if w(p)!=Some(formal) || at(p+1)!=Some(&Tok::RParen){return None;}
+            p+=2;expr
         };
         if at(p)!=Some(&Tok::Semi) || at(p+1)!=Some(&Tok::RBrace){return None;}
-        helpers.insert(name,(formals.len(),leaf));p+=2;
+        helpers.insert(name,leaf);p+=2;
     }
     if helpers.is_empty() || w(p)!=Some("pub") || w(p+1)!=Some("fnc") || w(p+2)!=Some("main")
         || at(p+3)!=Some(&Tok::LParen) || at(p+4)!=Some(&Tok::RParen)
@@ -962,7 +944,7 @@ fn lower_readonly_forwarding_guest(tokens: &[Token]) -> Option<Vec<Token>> {
         || w(p+5)!=Some(owner) || at(p+6)!=Some(&Tok::RParen)
         || at(p+7)!=Some(&Tok::Semi) || at(p+8)!=Some(&Tok::RBrace)
         || at(p+9)!=Some(&Tok::Eof) || p+10!=tokens.len(){return None;}
-    let (1,expr)=helpers.get(w(p+1)?)? else {return None;};
+    let expr=helpers.get(w(p+1)?)?;
     let pos=tokens[p].pos;
     let mut out=tokens[..class_end].to_vec();
     out.extend_from_slice(&tokens[main_start..root_start]);
