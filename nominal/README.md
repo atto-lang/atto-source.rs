@@ -77,7 +77,7 @@ union, a string, an array, a number or a reference to another actor.
 - A receive can wait for files of `std.fs` and for web pages (`await http.get(url)` of `std.http`), in any function that it calls, also in function values, kept calls and methods behind an
   interface. What the code needs again is kept with the state. A function value that can keep one of its own type cannot be.
 
-Refused by name: `await` of anything else, `tear_down`, printing, clocks, the environment, channels, `durable` actors, `self.send`, and streaming, HTTP and protocol actors, and requests to general actors. `http.get` is refused too. The sequence
+Refused by name: `await` of anything else, `tear_down`, printing, clocks, the environment, channels, `durable` actors, `self.send`, and streaming, HTTP and protocol actors, and requests to general actors. The sequence
 number that `send` returns is always 0.
 
 Compiling a program this way does not make it safe to run code from strangers. That also needs the VM, and no
