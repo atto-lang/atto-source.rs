@@ -1724,4 +1724,5 @@ mod tests {
 
 pub mod actor_application;
 pub mod actor_receive;
+pub mod actor_recovery;
 pub mod checkpoint;

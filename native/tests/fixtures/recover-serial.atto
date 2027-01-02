@@ -1,0 +1,34 @@
+define serial actor Meter as
+    state { let int units = 7; }
+    susp fnc immediate(int k): int { return k; }
+    susp receive(ActorMail<int> event): void using state.read, state.write {
+        val int code = event.value;
+        if code eq 8 do
+            self.handle_state(critical-write |v| -> { set v.units <- v.units + 5; });
+            val int amount = await self.immediate(90);
+            self.handle_state(critical-write |v| -> { set v.units <- v.units + amount; });
+            throw! new Error("lost");
+        fi
+        stdio.println(to_string(self.handle_state(critical-read |r| -> r.units)));
+        if code eq 4 do
+            self.handle_state(critical-write |v| -> { set v.units <- v.units + 3; });
+            await process.sleep_async(15);
+            self.handle_state(critical-write |v| -> { set v.units <- v.units + 7; });
+            throw! new Error("timeout");
+        fi
+        if code eq 9 do
+            self.handle_state(critical-write |v| -> { set v.units <- v.units + 6; });
+            return;
+        fi
+        return;
+    }
+end
+
+pub fnc main(): int {
+    val worker = spawn Meter();
+    worker.send(8);
+    worker.send(4);
+    worker.send(9);
+    worker.send(5);
+    return 0;
+}

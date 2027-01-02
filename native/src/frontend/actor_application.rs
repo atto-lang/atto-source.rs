@@ -11,7 +11,7 @@ use logos::Logos;
 
 // Keep this standalone native crate independent of the browser compiler.
 // Includes the shared parser's reserved words and profile-specific names.
-const RESERVED: &[&str] = &[
+pub(super) const RESERVED: &[&str] = &[
     "state",
     "handle_state",
     "ActorMail",

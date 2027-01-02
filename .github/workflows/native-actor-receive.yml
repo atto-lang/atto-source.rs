@@ -30,6 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           rustc --version
           cargo test --locked --lib
+          cargo test --locked --test actor_recovery
           bash tests/actor_receive/run.sh
           bash tests/actor_receive/application.sh
           bash tests/actor_receive/multi.sh
