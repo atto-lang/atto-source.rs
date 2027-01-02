@@ -143,7 +143,6 @@ pub fnc main(): int { val m = spawn Meter(); m.send(Other.Low); return 0; }`, 'E
   refused('a change of a field inside state', `${actor('int', 'self.handle_state(critical-write |s| -> { s.step.by = 2; });', 'state { let Step step = Step.Wait; }')}${spawned}`, /^E_/);
   for (const op of ['borrow!', 'take!']) refused(`${op} of an enum in state`, `${actor('int', `val x = self.handle_state(critical-read |s| -> ${op} s.step); stdio.println(steps(x));`, 'state { let Step step = Step.Wait; }')}${spawned}`, /^E_/);
   refused('another enum as the value of state', `define enum Other as Low Mid High end\n${actor('int', 'stdio.println(1);', 'state { let Level level = Other.Low; }')}${spawned}`, 'E_TYPE');
-  refused('an enum with fields as mail', `${actor('Step', 'stdio.println(1);')}pub fnc main(): int { return 0; }`, 'E_UNSUPPORTED_TYPE');
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

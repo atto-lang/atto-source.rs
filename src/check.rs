@@ -123,6 +123,8 @@ pub enum Import {
     ActorSpawn,
     /// `actor_send(ref: i32, value: i64)`: enqueue one message
     ActorSend,
+    /// `actor_send_bytes(ref: i32, offset << 32 | length)`: the same for text and records
+    ActorSendBytes,
     /// Private Worker-owned state-container creation/lexical admission hooks.
     StateRegister,
     StateEnter,
@@ -132,7 +134,7 @@ pub enum Import {
 }
 
 impl Import {
-    pub const ALL: [Import; 12] = [
+    pub const ALL: [Import; 13] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
@@ -140,6 +142,7 @@ impl Import {
         Import::PrintF64,
         Import::ActorSpawn,
         Import::ActorSend,
+        Import::ActorSendBytes,
         Import::StateRegister,
         Import::StateEnter,
         Import::StateLeave,
@@ -155,6 +158,7 @@ impl Import {
             Import::PrintF64 => "print_f64",
             Import::ActorSpawn => "actor_spawn",
             Import::ActorSend => "actor_send",
+            Import::ActorSendBytes => "actor_send_bytes",
             Import::StateRegister => "state_register",
             Import::StateEnter => "state_enter",
             Import::StateLeave => "state_leave",
@@ -570,6 +574,17 @@ pub enum ArithErrors {
     Records([i64; 3]),
 }
 
+/// Enums with fields that leave a turn: the fields of every variant, by `Type::Data`.
+#[derive(Clone, Debug, Default)]
+pub struct Records {
+    /// What actor state can reach.
+    pub state: BTreeMap<u32, Vec<Vec<Type>>>,
+    /// What mail can reach.
+    pub mail: BTreeMap<u32, Vec<Vec<Type>>>,
+    /// The number of variants of each `Type::Enum`.
+    pub enum_sizes: Vec<u32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct TProgram {
     pub funcs: Vec<TFunc>,
@@ -585,8 +600,7 @@ pub struct TProgram {
     pub heap: bool,
     /// Types of the actor-state globals, indexed by `TExpr::GlobalGet`.
     pub globals: Vec<Type>,
-    /// The fields of every variant, for each `Type::Data` that actor state can reach.
-    pub state_records: BTreeMap<u32, Vec<Vec<Type>>>,
+    pub records: Records,
     pub actors: Vec<TActor>,
     /// String values exist: the module carries memory and the string helpers.
     pub strings: bool,
@@ -649,6 +663,9 @@ struct MethodInfo {
 /// The v2 guest mailbox carries one i64. A nominal envelope may expose a
 /// single public integer projection, never the sender's object address.
 /// Keep the nominal type through admission and compare it before lowering.
+/// Mail that the host carries as bytes, since every actor has its own memory.
+fn is_byte_mail(ty: Type) -> bool { matches!(ty, Type::Str | Type::Data(_)) }
+
 fn integer_mail_field(classes: &[ClassInfo], ty: Type) -> Option<&FieldInfo> {
     let Type::Class(id) = ty else { return None };
     let class = classes.get(id as usize)?;
@@ -2376,12 +2393,12 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
                 if let Type::Class(index) = t {
                     actor_loan_escape::reject(p, &a.name, &class_names[index as usize])?;
                 }
-                if !matches!(t, Type::Int | Type::Bool | Type::Enum(_)) && integer_mail_field(&classes, t).is_none() {
+                if !matches!(t, Type::Int | Type::Bool | Type::Enum(_)) && !is_byte_mail(t) && integer_mail_field(&classes, t).is_none() {
                     return Err(Diagnostic::new(
                         r.pos,
                         "E_UNSUPPORTED_TYPE",
                         format!(
-                            "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool, an enum without fields or a plain single-public-int class",
+                            "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool, string, an enum of plain values or a plain single-public-int class",
                             tn_plain(t, tn, &class_names, enums, &actor_names)
                         ),
                     ));
@@ -2809,7 +2826,8 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         }
         if let (Some(r), Some(ridx)) = (&a.receive, info.receive_idx) {
             let label = format!("{}.receive", a.name);
-            let named = [("$value", Type::Int, false), ("$sequence", Type::Int, false)];
+            let value = if is_byte_mail(info.payload) { info.payload } else { Type::Int };
+            let named = [("$value", value, false), ("$sequence", Type::Int, false)];
             let body = body_check(
                 &g,
                 BodyCheckInput {
@@ -2821,7 +2839,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
             )?;
             let tfunc = TFunc {
                 name: label,
-                params: vec![Type::Int, Type::Int],
+                params: vec![value, Type::Int],
                 ret: Type::Void,
                 locals: body.1,
                 body: body.0,
@@ -3025,27 +3043,35 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         }
         Some(ArithErrors::Records(packed))
     };
-    let mut state_records = BTreeMap::new();
-    let mut reached: Vec<Type> = globals.clone();
-    while let Some(ty) = reached.pop() {
-        let Type::Data(i) = ty else { continue };
-        if state_records.contains_key(&i) { continue; }
-        let variants: Vec<Vec<Type>> = g.data.get(i).fields().iter().map(|fields| fields.iter().map(|f| f.1).collect()).collect();
-        reached.extend(variants.iter().flatten());
-        state_records.insert(i, variants);
-    }
+    let reach = |mut reached: Vec<Type>| {
+        let mut records = BTreeMap::new();
+        while let Some(ty) = reached.pop() {
+            let Type::Data(i) = ty else { continue };
+            if records.contains_key(&i) { continue; }
+            let variants: Vec<Vec<Type>> = g.data.get(i).fields().iter().map(|fields| fields.iter().map(|f| f.1).collect()).collect();
+            reached.extend(variants.iter().flatten());
+            records.insert(i, variants);
+        }
+        records
+    };
+    let records = Records {
+        state: reach(globals.clone()),
+        mail: reach(tactors.iter().map(|a| a.payload).collect()),
+        enum_sizes: p.enums.iter().map(|e| e.variants.len() as u32).collect(),
+    };
+    let byte_mail = tactors.iter().any(|a| is_byte_mail(a.payload));
     globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
         funcs,
         main,
         imports,
         data,
-        heap: !p.classes.is_empty() || !state_records.is_empty() || concat || adt_memory_access || matches!(arith_errors, Some(ArithErrors::Records(_))) || !generators.is_empty() || !tasks.is_empty(),
+        heap: !p.classes.is_empty() || !records.state.is_empty() || byte_mail || concat || adt_memory_access || matches!(arith_errors, Some(ArithErrors::Records(_))) || !generators.is_empty() || !tasks.is_empty(),
         generators,
         tasks,
         task_main,
         globals,
-        state_records,
+        records,
         actors: tactors,
         strings,
         guest_eh,
@@ -9119,7 +9145,7 @@ impl<'a> FnCx<'a> {
                         }
                         "value" => Ok(TE {
                             e: TExpr::Local(0),
-                            ty: Type::Int,
+                            ty: if is_byte_mail(payload) { payload } else { Type::Int },
                         }),
                         "sequence" => Ok(TE {
                             e: TExpr::Local(1),
@@ -9654,7 +9680,7 @@ impl<'a> FnCx<'a> {
                 }
                 let (payload, actor_name) = (actor.payload, actor.name.clone());
                 self.arity("ActorRef.send", 1, args.len(), pos)?;
-                let v = self.value(&args[0])?;
+                let v = if matches!(payload, Type::Data(_)) { self.consume_as(&args[0], payload)? } else { self.value(&args[0])? };
                 if v.ty != payload {
                     return Err(type_err(
                         args[0].pos,
@@ -9674,7 +9700,7 @@ impl<'a> FnCx<'a> {
                     }
                     self.field_get(v, &field.name, args[0].pos)?
                 } else { v };
-                self.imports.push(Import::ActorSend);
+                self.imports.push(if is_byte_mail(payload) { Import::ActorSendBytes } else { Import::ActorSend });
                 Ok(TE {
                     e: TExpr::Send {
                         target: Box::new(recv),

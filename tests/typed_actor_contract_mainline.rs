@@ -48,12 +48,16 @@ fn external_senders_are_not_constrained_by_destination_never() {
 fn scalar_only_transport_is_preserved() {
     let bool_source = BASE.replace("receives int", "receives bool").replace("ActorMail<int>", "ActorMail<bool>");
     assert!(compile(&bool_source).unwrap().starts_with(b"\0asm"));
-    // A variant without fields travels as its number. A record would have to be
-    // copied into the memory of the receiver, which is not implemented.
+    // A variant without fields travels as its number. Text and an enum with
+    // fields travel as bytes, which the module declares in a section of its own.
     let nominal = |variant: &str| compile(&format!("define enum Msg {{ {variant} }}\n{}",
         BASE.replace("receives int", "receives Msg").replace("ActorMail<int>", "ActorMail<Msg>")));
     assert!(nominal("Ready, Busy").unwrap().starts_with(b"\0asm"));
-    assert_eq!(nominal("Ready, Busy { by: int }").unwrap_err().code, "E_UNSUPPORTED_TYPE");
+    let declares_bytes = |module: &[u8]| module.windows(18).any(|part| part == b"atto.mail_bytes.v1");
+    assert!(!declares_bytes(&nominal("Ready, Busy").unwrap()));
+    assert!(declares_bytes(&nominal("Ready, Busy { by: int }").unwrap()));
+    let other = BASE.replace("receives int", "receives float").replace("ActorMail<int>", "ActorMail<float>");
+    assert_eq!(compile(&other).unwrap_err().code, "E_UNSUPPORTED_TYPE");
     let mut forged = parse(BASE);
     forged.actors[0].receives = Some(Type::Bool);
     assert_eq!(check::check(&forged).unwrap_err().code, "E_ACTOR_RECEIVES");
