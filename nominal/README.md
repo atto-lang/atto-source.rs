@@ -24,11 +24,20 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
 come from atto-source.llvm at `daa364c893997e7d77a26b0a58df242d4b1bffba`. Fix the checker there, not here.
-To verify the copies:
+This checkout also applies the ownership and loop change from LLVM PR #2985 to
+`nominal_shared/src/frontend/nominal.rs`. The following commands reproduce the
+import in a temporary checkout of atto-source.llvm and verify the copies. Run
+them from the root of the Rust repository with both LLVM commits available.
 
 ```sh
-diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shared
-cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
+llvm=../atto-source.llvm
+tmp=$(mktemp -d)
+git -C "$llvm" worktree add --detach "$tmp" daa364c893997e7d77a26b0a58df242d4b1bffba
+git -C "$llvm" diff a1d5eca267b0afbccda186815b5e03d2f16c7f65 1c69486402be14c45f8bfadf496c4b582dae8e13 -- frontend/nominal_shared/src/frontend/nominal.rs | git -C "$tmp" apply
+diff -r -x target nominal/frontend/nominal_shared "$tmp/frontend/nominal_shared"
+cmp nominal/frontend/src/primitive_spelling.rs "$tmp/frontend/src/primitive_spelling.rs"
+git -C "$tmp" restore frontend/nominal_shared/src/frontend/nominal.rs
+git -C "$llvm" worktree remove "$tmp"
 ```
 
 `diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
