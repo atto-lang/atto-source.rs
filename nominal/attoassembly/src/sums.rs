@@ -122,6 +122,7 @@ pub fn apart(module: &Module<'_>, function: &Function, own: Option<usize>) -> Re
         routine: function.routine,
         suspends: function.suspends,
         spawns_tasks: function.spawns_tasks,
+        gives_task: function.gives_task,
         actor: function.actor,
         result: if apart { Ty::Int } else { function.result },
         parameters: (function.local_types[..function.parameters].iter()).map(|ty| widths.of(*ty)).sum(),

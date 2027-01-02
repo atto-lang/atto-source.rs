@@ -1,6 +1,6 @@
 define class Ticker as
   let (fnc(int) => int) f;
-  pub constructor(rebind (fnc(int) => int) f) { set self.f <- take! f; }
+  pub constructor(rebind (fnc(int) => int) f) { self.f = take! f; }
   pub fnc tick(int by): int { return self.f(by); }
 end
 fnc ticker(): Ticker {

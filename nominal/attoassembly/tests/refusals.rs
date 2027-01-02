@@ -16,7 +16,7 @@ fn unsupported_parts_are_refused_by_name() {
     let main = "pub fnc main(): int { return 0; }\n";
     let actor = |state: &str, message: &str, body: &str, more: &str| {
         format!(
-            "define actor A as\n  {state}\n  receive(ActorMail<{message}> mail): void using state.read, state.write {{ {body} }}\n{more}end\n{main}"
+            "define actor A as\n  state {{ {state} }}\n  receive(ActorMail<{message}> mail): void using state.read, state.write {{ {body} }}\n{more}end\n{main}"
         )
     };
     let quiet = "let int n = 0;";

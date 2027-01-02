@@ -20,10 +20,11 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 | `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
 | `stdlib/` | The five library files the checker embeds, also unchanged copies |
+| `nominal-compiler/` | The one program that the checker's own tests include, also an unchanged copy |
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `0770df3f619ba456467d5e24a727e2c5d3b479e5`. Fix the checker there, not here.
+come from atto-source.llvm at `b67523f3e598cd543228df5e04136df2197e43f4`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
@@ -31,8 +32,8 @@ diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shar
 cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
 ```
 
-`diff` must report two lines. `build.rs` reads the vendored standard library from `../../..`, because this
-copy is one folder deeper, and `lib.rs` also exports `Widths`, which the generators here use. That library is smaller here than in atto-source.llvm, so importing one of the
+`diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
+copy is one folder deeper. That library is smaller here than in atto-source.llvm, so importing one of the
 files it lacks is refused here.
 
 ## Actors for a tenant VM
@@ -82,8 +83,8 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
 - `catch` takes what is thrown and every fault of arithmetic, here or in a function that is called. The handler cannot look at
   the error yet, and an error that something may catch has to be made of constants.
 - `trap!` and `trap!?` work, and `match` can take the value, but not look at the error. An enum with fields can be in the state of a
-  general actor, but not in a message yet, and an enum with an `Option` in a field is refused. The checker takes no `Option`
-  in the state.
+  general actor, but not in a message yet, and an enum with an `Option` in a field is refused. An `Option`
+  of these can be in the state too, and starts as `None`.
 - Such a value takes one of the 16 places for its case and one for each int, bool or plain enum in it. Cases share places.
 - A message is eight little-endian bytes for an `int` or an enum and four for a `bool`, without the frame
   the WebAssembly modules use.

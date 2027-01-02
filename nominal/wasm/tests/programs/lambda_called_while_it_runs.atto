@@ -1,6 +1,6 @@
 define class Holder as
   let (fnc(Holder, int) => int) f;
-  pub constructor(rebind (fnc(Holder, int) => int) f) { set self.f <- take! f; }
+  pub constructor(rebind (fnc(Holder, int) => int) f) { self.f = take! f; }
   pub fnc run(Holder other, int depth): int { return self.f(other, depth); }
 end
 pub fnc main(): int {

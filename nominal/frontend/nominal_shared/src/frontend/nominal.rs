@@ -549,7 +549,7 @@ fn leaves_guard(body: &[Stmt]) -> bool {
         _ => false,
     }
 }
-const TASK_OWNER: &str = "E_TASK_OWNER: a task stays with the function that started it, so it cannot become this Future; await it there";
+const IN_TASK_SCOPE: &str = "E_TASK_OWNER: a `task scope` waits for its tasks before it ends, so a Future cannot leave it; return the Future after the block";
 fn task_as_future(found: Ty, expected: Ty) -> bool {
     matches!((found, expected), (Ty::TaskFuture(at), Ty::Future(wanted)) if at == wanted)
 }
@@ -4135,7 +4135,10 @@ pub fn loop_can_exit(body: &[Instruction]) -> bool {
 pub struct Function {
     pub routine: bool,
     pub suspends: bool,
+    /// It starts tasks itself, or gets one from a call, so it has a scope.
     pub spawns_tasks: bool,
+    /// Its result is a task, which its caller takes over.
+    pub gives_task: bool,
     pub actor: Option<usize>,
     pub result: Ty,
     pub parameters: usize,
@@ -4294,8 +4297,8 @@ impl TypedValue {
             if (self.ty, expected) == (Ty::Double, Ty::Int) {
                 return Err(error(double::NO_INT));
             }
-            if task_as_future(self.ty, expected) {
-                return Err(error(TASK_OWNER));
+            if task_as_future(self.ty, expected) && self.access == Access::Own {
+                return Ok(self.value);
             }
             return Err(error(format!(
                 "type mismatch: expected {expected:?}, found {:?}",
@@ -4466,6 +4469,7 @@ impl Signature {
             routine: self.routine,
             suspends: self.suspends,
             spawns_tasks: false,
+            gives_task: false,
             actor: None,
             result: self.result,
             parameters: self.params.len(),
@@ -4682,7 +4686,13 @@ impl Declarations {
         let copy = |ty: Ty| {
             matches!(
                 ty,
-                Ty::Int | Ty::Double | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_)
+                Ty::Int
+                    | Ty::Double
+                    | Ty::Bool
+                    | Ty::Text
+                    | Ty::Enum(_)
+                    | Ty::Data(_)
+                    | Ty::ActorRef(_)
             ) || self.copy_sum(ty)
         };
         match ty {
@@ -4766,11 +4776,15 @@ impl Declarations {
                 };
                 return Ok(Ty::TryWrite(id));
             }
-            if name == "Future" {
+            if name == "Future" || name == "TaskFuture" {
                 let [payload] = ty.args.as_slice() else {
-                    return Err(error("Future requires one payload"));
+                    return Err(error(format!("{name} requires one payload")));
                 };
-                return Ok(self.future_type(self.resolve_sent(unit, payload)?));
+                let future = self.future_type(self.resolve_sent(unit, payload)?);
+                return Ok(match future {
+                    Ty::Future(payload) if name == "TaskFuture" => Ty::TaskFuture(payload),
+                    future => future,
+                });
             }
             if name == "ActorRef" {
                 let [actor] = ty.args.as_slice() else {
@@ -6592,6 +6606,10 @@ struct Checker<'a> {
     /// Inside a cleanup, which may not return from its function.
     in_cleanup: bool,
     loan_control_depth: usize,
+    /// How many `task scope` blocks the code is in.
+    task_blocks: usize,
+    /// The value is a name that moves to another name.
+    moves_controls: bool,
     temporary_loans: HashSet<usize>,
     temporary_field_loans: HashSet<(usize, usize)>,
     temporary_exclusive: HashSet<usize>,
@@ -6708,6 +6726,8 @@ impl<'d> Checker<'d> {
             uses_cleanup: false,
             in_cleanup: false,
             loan_control_depth: 0,
+            task_blocks: 0,
+            moves_controls: false,
             temporary_loans: HashSet::new(),
             temporary_field_loans: HashSet::new(),
             temporary_exclusive: HashSet::new(),
@@ -6811,8 +6831,8 @@ impl<'d> Checker<'d> {
         {
             return Ok(TypedValue::owned(expected, value.value));
         }
-        if task_as_future(value.ty, expected) {
-            return Err(error(TASK_OWNER));
+        if task_as_future(value.ty, expected) && value.access == Access::Own {
+            return Ok(TypedValue::owned(expected, value.value));
         }
         if matches!(value.ty, Ty::Row(_)) {
             return Err(error(inverted::ESCAPE));
@@ -7480,7 +7500,10 @@ impl<'d> Checker<'d> {
             suspends: true,
             finally: false,
         };
-        self.protect(scope, body, &cleanup, Some(handle), result)
+        self.task_blocks += 1;
+        let returns = self.protect(scope, body, &cleanup, Some(handle), result);
+        self.task_blocks -= 1;
+        returns
     }
     /// `return p` of a local that owns its value means `return take! p`, also
     /// inside `Some`, `Ok`, `Err` or the variant of an enum, and in the arms of a
@@ -7560,6 +7583,11 @@ impl<'d> Checker<'d> {
             return Ok(list);
         }
         let binding = Self::local(scope, name)?.clone();
+        // The controls that are left may move to another name here. Everyone else
+        // would expect the result too.
+        if binding.task_result_consumed && !self.moves_controls {
+            return Err(error("task result already consumed"));
+        }
         // `take!` ends the use of a value too, such as a string or an int.
         if binding.access == Access::Copy
             && (self.signature.copy
@@ -8628,7 +8656,7 @@ impl<'d> Checker<'d> {
                 if let Some(value) = self.pipe_mail_member(scope, receiver, name, false)? {
                     return Ok(value);
                 }
-                if let Some(value) = self.old_state(receiver, name) {
+                if let Some(value) = self.old_state(receiver, name)? {
                     return Ok(value);
                 }
                 if let Some(value) = self.mail_member(scope, receiver, name, false)? {
@@ -9840,7 +9868,11 @@ impl<'d> Checker<'d> {
                     }
                     if matches!(
                         receiver.ty,
-                        Ty::ActorRef(_) | Ty::GenericMail(_) | Ty::UnionMail(_) | Ty::TaskFuture(_)
+                        Ty::ActorRef(_)
+                            | Ty::GenericMail(_)
+                            | Ty::UnionMail(_)
+                            | Ty::TaskFuture(_)
+                            | Ty::Future(_)
                     ) {
                         return self.generic_actor_method(scope, receiver, name, args);
                     }
@@ -10963,7 +10995,12 @@ impl<'d> Checker<'d> {
                         .as_ref()
                         .map(|ty| self.declarations.resolve_type(self.signature.unit, ty))
                         .transpose()?;
-                    let value = self.expression_expected(scope, expression, annotation)?;
+                    self.moves_controls = !matches!(annotation, Some(Ty::Future(_)))
+                        && matches!(expression, Expr::Prefix(op, task)
+                            if op == "take!" && matches!(task.as_ref(), Expr::Name(_)));
+                    let value = self.expression_expected(scope, expression, annotation);
+                    self.moves_controls = false;
+                    let value = value?;
                     // The name keeps the task, and with it every rule about where
                     // a task may go. It only loses the controls.
                     let as_future = annotation.is_some_and(|ty| fresh_task_as_future(&value, ty));
@@ -11583,6 +11620,12 @@ impl<'d> Checker<'d> {
                                 &self.returned(scope, value),
                                 Some(self.signature.result),
                             )?;
+                            if self.task_blocks > 0
+                                && matches!(value.ty, Ty::Future(_) | Ty::TaskFuture(_))
+                                && held::target(&value.value).is_none()
+                            {
+                                return Err(error(IN_TASK_SCOPE));
+                            }
                             Some(
                                 self.share_copy_sum(value)
                                     .expect(self.signature.result, true)?,
@@ -11726,10 +11769,11 @@ impl<'d> Checker<'d> {
                         {
                             return Err(error("cannot discard a borrowed Future"));
                         }
-                        result.push(Instruction::Eval(
-                            self.http_value(Ty::Void, HttpOp::FutureDiscard, vec![value.value])
-                                .value,
-                        ));
+                        // A task when it turns out that the call returned one.
+                        result.push(Instruction::Eval(Value::Http(
+                            HttpOp::FutureDiscard,
+                            vec![value.value],
+                        )));
                     } else {
                         result.push(Instruction::Eval(value.value));
                     }
@@ -12199,6 +12243,7 @@ fn checked_units(
             routine: signature.routine,
             suspends: signature.suspends,
             spawns_tasks: !checker.tasks.is_empty(),
+            gives_task: false,
             actor: signature.actor.filter(|_| method_effects.is_none()),
             result: signature.result,
             parameters: signature.operands(),
@@ -12240,8 +12285,11 @@ fn checked_units(
     uses_dispatch |= declarations.link_lambdas(lambdas, &mut functions);
     let kept = held::resolve(&mut functions, &mut tasks)?;
     uses_cli |= kept.awaits;
-    uses_http |= awaits_future && kept.awaits_runtime;
+    uses_cli |= kept.awaits_task || kept.discards_task;
+    uses_nio |= kept.discards_task;
+    uses_http |= awaits_future && kept.awaits_runtime || kept.discards_response;
     uses_dispatch |= kept.dispatch;
+    purity::task_scopes(&declarations, &mut functions, &mut tasks, entry)?;
     purity::check(&declarations, &functions, &tasks)?;
     // A suspending main without HTTP is a CLI root even if nothing in it
     // names a CLI operation.

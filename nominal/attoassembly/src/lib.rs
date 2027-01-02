@@ -238,6 +238,12 @@ fn first_state(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
 fn first_values(default: &Source, state: &mut [Cell]) -> Result<(), String> {
     const WHAT: &str = "a first value of a state field that is not a constant";
     let computed = || unsupported(WHAT);
+    // An `Option` can only start as `None`, and its cells are 0 then, as every cell is that has no first value.
+    if let Source::Block(code, _) = default
+        && let [Instruction::Let(_, Source::Sum(_, 0, None)), Instruction::If(..)] = code.as_slice()
+    {
+        return Ok(());
+    }
     let (cells, writes) = match default {
         Source::Cli(..) => (None, vec![default]),
         Source::Block(code, last) => {
