@@ -8,7 +8,7 @@ const dir=mkdtempSync(join(tmpdir(),'atto-durable-actor-'));
 const source=`define durable actor Counter as
     state count: int = 0;
     receive(ActorMail<int> mail) -> void {
-        self.count = self.count + mail.value;
+        self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
     }
 end
 `;
@@ -109,12 +109,14 @@ try {
         source.replace('durable actor','persistent actor'),
         source.replace('= 0;','= 1;'),
         source.replace('state count','pub state count'),
-        source.replace('self.count + mail.value','self.count - mail.value'),
+        source.replace('s.count + mail.value','s.count - mail.value'),
         source.replace('mail.value','9'),
         source.replace('ActorMail<int>','ActorMail<bool>'),
-        source.replace('self.count =','self.unknown ='),
+        source.replace('s.count =','s.unknown ='),
         source.replace('receive(','pub receive('),
-        source.replace('self.count = self.count + mail.value;','self.count = self.count + mail.value; self.count = 0;'),
+        source.replace('s.count = s.count + mail.value;','s.count = s.count + mail.value; s.count = 0;'),
+        // Ordinary actors reach their state only through handle_state.
+        source.replace('self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });','self.count = self.count + mail.value;'),
         source+'\npub fnc main()->int {return 0;}',
     ]) compile(invalid,true,false);
     // The regular compiler must still fail closed on durable actors.

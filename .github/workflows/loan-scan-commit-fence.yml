@@ -7,6 +7,11 @@ on:
     paths: ['formal/LoanScanCommitFence.smt2', '.github/workflows/loan-scan-commit-fence.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: loan-scan-commit-fence-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   proof:
     runs-on: ubuntu-24.04

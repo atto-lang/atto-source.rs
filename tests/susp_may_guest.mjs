@@ -131,8 +131,8 @@ try {
   const handle=api.atto_task_main();
   assert.equal(typeof handle,'bigint');
   assert.notEqual(handle,0n);
-  assert.equal(api.atto_task_resume(handle,0n),6,'ready pipeline await cooperates exactly once');
-  assert.equal(api.atto_task_resume(handle,0n),0,'ready pipeline await then finishes');
+  // A ready operand forces no scheduler turn (atto-spec susp-effect-shorthand-v1).
+  assert.equal(api.atto_task_resume(handle,0n),0,'ready pipeline await finishes in one turn');
   assert.equal(api.atto_task_result(handle),42n);
   api.atto_task_close(handle);
   assert.equal(api.panic_code.value,0);

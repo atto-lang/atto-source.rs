@@ -1,0 +1,16 @@
+// expect-exit: 123
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 3
+fnc trace(int x): int {
+    stdio.println(x);
+    return x;
+}
+
+extension mtd (int self) digits(int a, int b): int {
+    return self * 100 + a * 10 + b;
+}
+
+pub fnc main(): int {
+    return trace(1).digits(trace(2), trace(3));
+}

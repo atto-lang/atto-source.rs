@@ -61,6 +61,39 @@ fn module_classes_are_linked_as_module_qualified_types() {
         "E_PRIVATE");
 }
 
+/// An actor turn has no rule yet for an ordinary throw from a class, so no
+/// import may bring one in. Each target works from `main`, which shows that
+/// the refusal is about the actor.
+#[test]
+fn an_actor_cannot_reach_an_imported_throw() {
+    const GATE: &str = "pub define class Gate as
+    pub let int a = 1;
+    pub pass(int n): int { if n < 0 then throw! new Error(\"negative\"); fi return n; }
+  end
+  pub fnc bad(int n): int { if n < 0 then throw! new Error(\"negative\"); fi return n; }
+  pub fnc uses(int n): int { val g = new Gate(); return g.pass(n); }
+";
+    let module = format!("export pub module Lib;\ndefine module Lib as\n  {GATE}end\n");
+    const MODULE: &str = "import module Lib from \"./lib.atto\";";
+    for (lib, import, body, codes) in [
+        (module.as_str(), MODULE, "val g = new Lib.Gate(); stdio.println(g.pass(n));", &["E_ISOLATION"][..]),
+        // E_PRIVATE is about the name lookup. Should that start to work, the
+        // isolation check has to refuse these.
+        (module.as_str(), MODULE, "stdio.println(Lib.bad(n));", &["E_PRIVATE", "E_ISOLATION"][..]),
+        (module.as_str(), MODULE, "stdio.println(Lib.uses(n));", &["E_PRIVATE", "E_ISOLATION"][..]),
+        (GATE, "import class Gate from \"./lib.atto\";", "val g = new Gate(); stdio.println(g.pass(n));", &["E_ISOLATION"][..]),
+        (GATE, "import fnc bad from \"./lib.atto\";", "stdio.println(bad(n));", &["E_ISOLATION"][..]),
+        (GATE, "import * as lib from \"./lib.atto\";", "stdio.println(lib.uses(n));", &["E_ISOLATION"][..]),
+    ] {
+        accepts(lib, &format!("{import}\npub fnc main(): int {{ val int n = 1; {body} return 0; }}\n"));
+        let actor = format!("{import}\ndefine actor Worker as\n  receive(ActorMail<int> mail): void {{ val int n = mail.value; {body} }}\nend\npub fnc main(): int {{ val w = spawn Worker(); w.send(1); return 0; }}\n");
+        match link(lib, &actor) {
+            Ok(_) => panic!("an actor reached a throw: {import} {body}"),
+            Err(e) => assert!(codes.iter().any(|c| e.starts_with(c)), "{import} {body}: {e}"),
+        }
+    }
+}
+
 #[test]
 fn every_import_form_resolves() {
     accepts(LIB, "import module Lib as L from \"./lib.atto\";\npub fnc main(): int { return L.twice(21); }\n");

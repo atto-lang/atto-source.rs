@@ -1,0 +1,11 @@
+[package]
+name = "atto-nominal-source"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Pinned backend-neutral checked Atto nominal and HTTP source graph"
+
+[dependencies]
+libc = "=0.2.191"
+toml = { version = "=0.8.23", default-features = false, features = ["parse"] }

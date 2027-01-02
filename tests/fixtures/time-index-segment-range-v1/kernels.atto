@@ -21,10 +21,10 @@ pub fnc time_segment_range_right(int width, int lo, int hi) -> Option<int> {
 pub fnc time_segment_range_next_lo(int width, int lo, int hi) -> Option<int> {
   if !time_segment_range_valid(width, lo, hi) then return None; fi
   if lo eq hi || width eq 1 then return Some(0); fi
-  return Some(lo / 2 + (lo & 1));
+  return Some(Integer.div_trunc(lo, 2) + (lo & 1));
 }
 pub fnc time_segment_range_next_hi(int width, int lo, int hi) -> Option<int> {
   if !time_segment_range_valid(width, lo, hi) then return None; fi
   if lo eq hi || width eq 1 then return Some(0); fi
-  return Some(hi / 2);
+  return Some(Integer.div_trunc(hi, 2));
 }

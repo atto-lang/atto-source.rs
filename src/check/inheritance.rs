@@ -44,6 +44,8 @@ fn type_name(ty: Type, program: &Program) -> String {
     }
 }
 
+/// receiver_effects has already checked receivers between a class and its
+/// bases; only a contract, which has no class body, states its own.
 fn compatible(a: &Method, b: &Method, program: &Program) -> bool {
     !a.is_static && !b.is_static && a.params.len() == b.params.len()
         && type_name(a.ret, program) == type_name(b.ret, program)
@@ -239,6 +241,11 @@ impl Resolver<'_> {
                         format!("class '{}' does not implement '{}.{}'",
                             class.name, interface, required.name)));
                 };
+                if found.value.mutable_receiver != required.mutable_receiver {
+                    return Err(fail(found.value.pos, "E_INTERFACE", super::receiver_effects::interface_mismatch(
+                        &format!("{}.{}", class.name, required.name),
+                        &format!("{interface}.{}", required.name), required.mutable_receiver)));
+                }
                 if !compatible(&found.value, required, self.program) || !found.value.public {
                     return Err(fail(class.pos, "E_INTERFACE",
                         format!("class '{}' has an incompatible method for '{}.{}'",

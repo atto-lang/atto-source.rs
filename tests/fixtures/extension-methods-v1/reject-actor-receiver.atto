@@ -1,0 +1,9 @@
+// expect-error: E_EXTENSION_RECEIVER:2
+extension mtd (Worker self) poke(): void { }
+define actor Worker as
+    receive(ActorMail<int> mail): void { }
+end
+
+pub fnc main(): int {
+    return 0;
+}

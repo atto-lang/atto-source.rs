@@ -1,0 +1,66 @@
+// Actor-local three-sample trailing average; no implicit file callable.
+// Each branch has a positive literal divisor: used is 2 or 3 after append,
+// and stays 3 during replacement. The signed i16 history bounds sum to
+// [-98304, 98301], so neither addition nor division can overflow.
+// Signed i16 messages are samples; -65536 resets. Other inputs are rejected.
+// Replies are truncated signed averages, 65536 on reset, 65537 on invalid input.
+// All history is actor-owned; no caller can nominate an oldest sample.
+define serial actor VirtualMovingAverage as
+    let int first = 0;
+    let int second = 0;
+    let int third = 0;
+    let int used = 0;
+    let int sum = 0;
+    receive(ActorMail<int> mail): void {
+        if mail.value == -65536 then
+            self.handle_state(critical-write |s| -> {
+                s.first = 0;
+                s.second = 0;
+                s.third = 0;
+                s.used = 0;
+                s.sum = 0;
+            });
+            stdio.println(65536);
+            return;
+        fi
+        if mail.value < -32768 || mail.value > 32767 then
+            stdio.println(65537);
+            return;
+        fi
+        if self.handle_state(critical-read |s| -> s.used) == 0 then
+            self.handle_state(critical-write |s| -> {
+                s.first = mail.value;
+                s.sum = mail.value;
+                s.used = 1;
+            });
+            stdio.println(self.handle_state(critical-read |s| -> s.sum));
+            return;
+        fi
+        if self.handle_state(critical-read |s| -> s.used) == 1 then
+            self.handle_state(critical-write |s| -> {
+                s.second = mail.value;
+                s.sum = s.sum + mail.value;
+                s.used = 2;
+            });
+            stdio.println(Integer.div_trunc(self.handle_state(critical-read |s| -> s.sum), 2));
+            return;
+        fi
+        if self.handle_state(critical-read |s| -> s.used) == 2 then
+            self.handle_state(critical-write |s| -> {
+                s.third = mail.value;
+                s.sum = s.sum + mail.value;
+                s.used = 3;
+            });
+            stdio.println(Integer.div_trunc(self.handle_state(critical-read |s| -> s.sum), 3));
+            return;
+        fi
+        self.handle_state(critical-write |s| -> {
+            s.sum = s.sum - s.first + mail.value;
+            s.first = s.second;
+            s.second = s.third;
+            s.third = mail.value;
+        });
+        stdio.println(Integer.div_trunc(self.handle_state(critical-read |s| -> s.sum), 3));
+        return;
+    }
+end

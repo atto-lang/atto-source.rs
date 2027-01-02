@@ -1,0 +1,39 @@
+--- a/src/nominal_actor_native.rs
++++ b/src/nominal_actor_native.rs
+@@ -4,4 +4,4 @@
+ use crate::nominal_frontend::{
+-    ActorValueShape, CliOp, MAIL_SCHEMA, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
+-    SupervisorSelection,
++    ActorValueShape, CliOp, SupervisorSelection, MAIL_SCHEMA, REPLY_ERROR_SCHEMA,
++    REQUEST_ERROR_SCHEMA,
+ };
+@@ -20,3 +20,3 @@
+ impl GenericActorImports<FuncId> {
+-    pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
++    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
+         let mut import = |symbol, argc| declare(module, symbol, Linkage::Import, argc, &[I32]);
+@@ -36,3 +36,3 @@
+         &self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         ctx: &mut cranelift_codegen::Context,
+@@ -153,3 +153,3 @@
+ fn receive_wrapper(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     imports: &Imports<FuncId>,
+@@ -250,3 +250,3 @@
+ pub(super) fn emit_descriptors(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     imports: &Imports<FuncId>,
+@@ -413,3 +413,3 @@
+ impl TaskImports<FuncId> {
+-    pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
++    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
+         let mut import = |symbol, argc| declare(module, symbol, Linkage::Import, argc, &[I32]);
+@@ -425,3 +425,3 @@
+         &self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         ctx: &mut cranelift_codegen::Context,

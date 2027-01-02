@@ -1,0 +1,13 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_stream.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_stream.rs
+@@ -9,6 +9,6 @@
+ #[derive(Clone)]
+-pub(crate) struct StreamStage {
+-    pub(crate) local: usize,
+-    pub(crate) expression: Value,
+-    pub(crate) filter: bool,
++pub struct StreamStage {
++    pub local: usize,
++    pub expression: Value,
++    pub filter: bool,
+ }

@@ -1,7 +1,7 @@
 //! Closed durable Counter ABI. No dynamic calls, references, or state loans
 //! survive the critical region. PC 1 consumes the invocation-owned result,
 //! never a fresh read of shared state. Only the supervisor may resume it.
-use super::{without_block_comments, Kind, MAX_SOURCE_BYTES};
+use super::{canonical, without_block_comments, Kind, MAX_SOURCE_BYTES};
 use cranelift::{
     codegen::{
         ir::{condcodes::IntCC, types, AbiParam, MemFlagsData},
@@ -26,7 +26,9 @@ fn checked(source: &str) -> Result<Update, String> {
         return Err(deny.into());
     }
     let text = without_block_comments(source).map_err(|e| e.to_string())?;
-    let mut words = Kind::lexer(&text).spanned().map(|(_, span)| &text[span]);
+    let mut words = Kind::lexer(&text)
+        .spanned()
+        .map(|(_, span)| canonical(&text[span]));
     let mut take = |expected: &str| -> Result<(), String> {
         for w in expected.split_ascii_whitespace() {
             if words.next() != Some(w) {

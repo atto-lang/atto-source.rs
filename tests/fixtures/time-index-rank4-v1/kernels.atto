@@ -20,7 +20,7 @@ fnc time_rank4_search(int length, int a, int b, int c, int d, int query_tick, bo
   let mut int lo = 0;
   let mut int hi = length;
   while lo < hi do
-    const int mid = lo + (hi - lo) / 2;
+    const int mid = lo + Integer.div_trunc(hi - lo, 2);
     const int tick = time_rank4_sample(mid, a, b, c, d);
     if tick < query_tick || (upper_bound && tick eq query_tick) then
       set lo <- mid + 1;

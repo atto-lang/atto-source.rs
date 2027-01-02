@@ -1,0 +1,34 @@
+// expect-exit: 42
+// expect-stdout: once
+// expect-stdout: original
+// An existing Result<T, Error> passes through with the same Error, and the
+// operand runs once. Rethrowing the caught Error keeps its identity too.
+fnc rejected(): Result<int, Error> { stdio.println("once"); return Err(new Error("original")); }
+fnc forward(): Result<int, Error> {
+  val int value = rejected()?;
+  return Ok(value + 1);
+}
+fnc again(Result<int, Error> outcome): int {
+  match outcome over
+    on Ok(value) -> { return value; }
+    on Err(problem) -> { throw! problem; }
+  end
+}
+pub fnc main(): int {
+  val Result<int, Error> one = trap! forward();
+  val Result<int, Error> two = trap! again(one);
+  val Result<int, Error> three = trap! two;
+  match one over
+    on Ok(value) -> { return 1; }
+    on Err(a) -> {
+      match three over
+        on Ok(value) -> { return 2; }
+        on Err(b) -> {
+          stdio.println(b.message);
+          if a.is_same_instance(b) do return 42; fi
+          return 3;
+        }
+      end
+    }
+  end
+}

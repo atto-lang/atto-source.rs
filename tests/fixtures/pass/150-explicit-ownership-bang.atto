@@ -2,7 +2,7 @@
 // expect-stdout: 84
 // expect-stdout: 43
 // java: rejects
-// Explicit ownership: class loans and scalar take/copy/share.
+// Explicit ownership: class loans and scalar take/copy.
 define class Parcel as
   pub let int value = 42;
 end
@@ -21,7 +21,7 @@ pub fnc main(): int {
   val copied = copy! source_number;
   val moved = take! parcel;
   stdio.println(moved.value);
-  val shared_number = share! 42;
+  val shared_number = 42; // share! gives Shared<T>, not a number
   val grouped_compatibility = copy! (0); // grouped operands need the separator (#658)
   return copied + shared_number + grouped_compatibility;
 }

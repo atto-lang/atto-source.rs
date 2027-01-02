@@ -6,22 +6,23 @@ define enum Light as
 end
 
 fnc next(Light l): Light {
-  if l eq Light.Red then
+  if l eq Light.Red do
     return Light.Green;
-  elif l eq Light.Green then
+  elif l eq Light.Green do
     return Light.Yellow;
   fi
   return Light.Red;
 }
 
+fnc advance(Light current, int steps): Light {
+  if steps eq 0 do return current; fi
+  return advance(next(current), steps - 1);
+}
+
 pub fnc main(): int {
-  let l = Light.Red;
-  let changes = 0;
-  for (let i = 0; i < 7; i++) {
-    l = next(l);
-    changes = changes + 1;
-  }
-  if l eq Light.Green then
+  val changes = 7;
+  val light = advance(Light.Red, changes);
+  if light eq Light.Green do
     stdio.println("green after 7 changes");
   fi
   return changes;

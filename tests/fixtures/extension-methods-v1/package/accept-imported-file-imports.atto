@@ -1,0 +1,9 @@
+// expect-exit: 20
+import class Point from "./support/shapes.atto";
+
+import fnc twice from "./support/points.atto";
+
+pub fnc main(): int {
+    const p = new Point(5);
+    return twice(p);
+}

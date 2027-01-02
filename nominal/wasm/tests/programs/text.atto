@@ -1,0 +1,11 @@
+pub fnc main(): int {
+  let s = "héllo wörld 🌍";
+  stdio.println(s); stdio.println(s.length); stdio.println("a" + s + to_string(12));
+  stdio.println(s == "héllo wörld 🌍"); stdio.println(s != "x"); stdio.println(s.contains_literal("wör")); stdio.println(s.starts_with("hé")); stdio.println(s.contains_literal(""));
+  stdio.println(s.replace_literal("l", "LL")); stdio.println(s.replace_literal("zz", "y"));
+  let parts6 = "a,b,,c".split_literal(","); for (const p of parts6) { stdio.println(p); }
+  let parts7 = ",".split_literal(","); for (const p of parts7) { stdio.println(p); }
+  let parts8 = "".split_literal(","); for (const p of parts8) { stdio.println(p); }
+  stdio.println(-9223372036854775807 - 1); stdio.println(0); stdio.println(true);
+  return s.length;
+}

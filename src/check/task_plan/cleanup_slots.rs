@@ -133,12 +133,13 @@ mod tests {
     }
     #[test]
     fn all_fixed_slots_are_aligned_and_disjoint() {
-        assert_eq!(TASK_FRAME_BYTES, 552);
+        let max_frame = TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * MAX_TASK_SLOTS as u32;
+        assert_eq!(max_frame, 552);
         for slot in 0..MAX_TASK_SLOTS {
             let offset=task_slot_offset(slot).unwrap();
             assert_eq!(offset, 40 + 8 * slot as u32);
             assert_eq!(offset % 8, 0);
-            assert!(offset + 8 <= TASK_FRAME_BYTES);
+            assert!(offset + 8 <= max_frame);
             if slot > 0 {
                 assert_eq!(task_slot_offset(slot-1).unwrap()+8, offset);
             }

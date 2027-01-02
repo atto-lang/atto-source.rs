@@ -3,7 +3,7 @@ const PRE:&str="type Index = int where self >= 0 and self <= 1; ";
 #[test]
 fn fixed_array_cells_have_independent_facts_and_no_heap_escape() {
     for body in [
-        "val a=Array.of(1,0); if a[0]!=0 { return 42/a[1]; } return 42;",
+        "val a=Array.of(1,0); if a[0]!=0 { return Integer.div_trunc(42, a[1]); } return 42;",
         "val a=Array.of(42,9223372036854775807+1); return a[0];",
         "val a=Array.of(42,7); let int i=0; i=2; return a[i];",
     ] {

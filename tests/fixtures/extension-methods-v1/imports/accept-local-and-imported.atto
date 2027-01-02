@@ -1,0 +1,10 @@
+// expect-exit: 7
+import extension to_int from "./support/bools.atto";
+
+extension mtd (int self) is_big(): bool {
+    return self > 9;
+}
+
+pub fnc main(): int {
+    return 10.is_big().to_int() * 7 + 1.is_big().to_int();
+}

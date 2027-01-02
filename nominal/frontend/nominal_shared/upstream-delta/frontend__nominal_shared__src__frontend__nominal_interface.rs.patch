@@ -1,0 +1,36 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_interface.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_interface.rs
+@@ -6,7 +6,7 @@
+ /// actor's upgrade contract, so equal names mean equal types in any build.
+-pub(crate) struct ActorType {
+-    pub(crate) name: String,
+-    pub(crate) layout: ActorValueLayout,
++pub struct ActorType {
++    pub name: String,
++    pub layout: ActorValueLayout,
+ }
+-pub(crate) enum ActorKind {
++pub enum ActorKind {
+     /// `receive(ActorMail<T>): void`. Its position among the general actors.
+@@ -16,13 +16,13 @@
+ }
+-pub(crate) struct ActorInterface {
++pub struct ActorInterface {
+     /// Position in `Program::actors`.
+-    pub(crate) actor: usize,
+-    pub(crate) name: String,
+-    pub(crate) kind: ActorKind,
+-    pub(crate) init: Vec<ActorType>,
+-    pub(crate) messages: Vec<ActorType>,
++    pub actor: usize,
++    pub name: String,
++    pub kind: ActorKind,
++    pub init: Vec<ActorType>,
++    pub messages: Vec<ActorType>,
+     /// One for each message of a request actor, none for a general actor.
+-    pub(crate) replies: Vec<ActorType>,
++    pub replies: Vec<ActorType>,
+     /// One for each state field, in order. `None` if its values cannot leave the actor.
+-    pub(crate) state: Vec<Option<ActorType>>,
++    pub state: Vec<Option<ActorType>>,
+ }

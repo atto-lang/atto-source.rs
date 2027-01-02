@@ -21,18 +21,17 @@ fn class_receivers_accept_all_five_bodies_and_canonical_aliases() {
             x + 2
         end
         mtd (mut self: Calculator) e() -> int :: let int x = 3, x + 2 end
+        mtd (mut Calculator self) f() -> int { return 5; }
         pub fnc main(): int { return 0; }
     "#;
     let p = parse(src).unwrap();
     assert_eq!(p.classes, vec!["Calculator"]);
     assert_eq!(p.class_definitions.len(), 1);
     assert_eq!(p.class_definitions[0].methods.len(), 1);
-    assert_eq!(p.receivers.len(), 5);
     assert!(p.receivers.iter().all(|m| m.owner == "Calculator"));
-    assert!(p.receivers[4].mutable);
-    assert!(p.receivers[..4].iter().all(|m| !m.mutable));
-    assert_eq!(compile(src).unwrap_err().code, "E_UNSUPPORTED",
-        "recognized class receiver syntax is not executable");
+    let written: Vec<_> = p.receivers.iter().map(|m| (m.mutable, m.readonly)).collect();
+    assert_eq!(written, [(false, true), (false, true), (false, false), (false, false), (true, false), (true, false)]);
+    compile(src).unwrap();
 }
 
 #[test]

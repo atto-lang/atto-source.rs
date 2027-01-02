@@ -1,0 +1,7 @@
+// expect-error: E_DUPLICATE:3
+extension mtd (int self) describe(): int { return 1; }
+extension mtd (int self) describe(int extra): int { return extra; }
+
+pub fnc main(): int {
+    return 0;
+}

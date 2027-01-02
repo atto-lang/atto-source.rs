@@ -1,0 +1,10 @@
+// expect-exit: 13
+// `val` is `const mut`: the name stays on this array, and its elements may change.
+pub fnc main(): int {
+  val a = [1];
+  val mut Array<int> b = new Array<int>();
+  a.add(3);
+  a[0] = 7;
+  b.add(a.size);
+  return a[0] + a[1] + b[0] + b.size;
+}

@@ -1,7 +1,7 @@
 use atto_compiler::compile_verified_strict;
 const PRE:&str="type Bounded = int where self >= 1 and self <= 42; ";
 fn source(annotations:&str,clauses:&str,open:&str,close:&str,args:&str)->String {
-    format!("{PRE}{annotations}fnc divide(int a, int b) -> int {clauses}{open} return a / b; {close} pub fnc main() -> int {{ return divide({args}); }}")
+    format!("{PRE}{annotations}fnc divide(int a, int b) -> int {clauses}{open} return Integer.div_trunc(a, b); {close} pub fnc main() -> int {{ return divide({args}); }}")
 }
 #[test]
 fn annotations_and_keyword_contracts_share_typed_proofs() {

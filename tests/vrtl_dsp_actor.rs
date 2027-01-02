@@ -103,7 +103,7 @@ console.log('VHW_ACTOR_EXECUTED '+lines.length+' lines panic=0 actors='+actors.l
 "#;
     let expected = expected_lines.join(",");
     let dispatch = format!("[{}]", schedule.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
-    let mut child = Command::new("node").args(["-e", script, &expected, &dispatch])
+    let mut child = Command::new("node").args(["-e", script, "--", &expected, &dispatch])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().expect("Node.js is required for real actor WebAssembly tests");
     child.stdin.take().unwrap().write_all(&wasm).unwrap();

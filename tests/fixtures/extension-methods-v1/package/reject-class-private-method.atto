@@ -1,0 +1,5 @@
+// expect-error: E_PRIVATE
+import class Point from "./support/shapes.atto";
+
+extension mtd (Point self) peek(): int { return self.secret(); }
+pub fnc main(): int { return 1; }

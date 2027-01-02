@@ -1,0 +1,12 @@
+// expect-error: E_UNSUPPORTED
+define struct Cell {
+  n: int;
+  m: int;
+}
+pub fnc main(): int {
+  let a: Array<Cell, layout=soa> = [Cell{n: 1, m: 2}];
+  if a.length > 0 do
+    let a: Array<Cell, layout=aos> = [Cell{n: 1, m: 2}];
+  fi
+  return 0;
+}

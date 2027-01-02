@@ -1,16 +1,29 @@
 name: Named integer remainder actual Rust compiler guests
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths: ['src/**','Cargo.toml','Cargo.lock','tests/named_integer_remainder.rs','tests/named_integer_remainder_guest.rs','.github/workflows/named-integer-remainder-guests.yml']
   push:
-    branches: [main]
-    paths: ['src/**','Cargo.toml','Cargo.lock','tests/named_integer_remainder.rs','tests/named_integer_remainder_guest.rs','.github/workflows/named-integer-remainder-guests.yml']
+    branches:
+      - main
+    paths:
+      - tests/named_integer_remainder.rs
+      - tests/named_integer_remainder_guest.rs
+      - .github/workflows/named-integer-remainder-guests.yml
+  pull_request:
+    paths:
+      - tests/named_integer_remainder.rs
+      - tests/named_integer_remainder_guest.rs
+      - .github/workflows/named-integer-remainder-guests.yml
+  schedule:
+    - cron: 13 7 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
-  group: named-integer-remainder-guests-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: named-integer-remainder-guests-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   guest:
     runs-on: ubuntu-24.04

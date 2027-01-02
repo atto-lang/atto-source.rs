@@ -47,7 +47,7 @@ fnc has_quorum(int voters, int acknowledgements): bool {
         on n when n < 1 -> false,
         on n when acknowledgements < 1 -> false,
         on n when acknowledgements > n -> false,
-        on n when acknowledgements > n / 2 -> true,
+        on n when acknowledgements > Integer.div_trunc(n, 2) -> true,
         on _ -> false
     end;
 }

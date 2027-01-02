@@ -502,8 +502,6 @@ try {
     ['immutable-capture','const offset = 5+5; const f = |x| -> x+offset; return f(32);','E_CAPTURE'],
     ['capture-repeat','const offset = 5+5; const f = |x| -> offset+x+offset; return f(22);','E_CAPTURE'],
     ['capture-two','const a = 4*5; const b = 3; const f = |x| -> b-a+x; return f(34);','E_CAPTURE'],
-    ['mutable-binding','let f = -> 42; return f();','E_UNSUPPORTED'],
-    ['escaping-const','const f = -> 42; val g = f; return 0;','E_UNSUPPORTED'],
   ]) {
     const source = join(work,'inferred-closed-reject-'+id+'.atto');
     const out = source+'.wasm';
@@ -513,6 +511,19 @@ try {
     assert.equal(built.status,1,id+': '+built.stderr);
     assert.ok(built.stderr.includes(diagnostic),id+': '+built.stderr);
     await assert.rejects(stat(out),{code:'ENOENT'});
+  }
+  // A lambda can also be a value: a let binding, or a second name.
+  for (const [id, body] of [
+    ['mutable-binding','let f = -> 42; return f();'],
+    ['second-name','const f = -> 42; val g = f; return g();'],
+  ]) {
+    const source = join(work,'function-value-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { '+body+' }');
+    const built = run(source,out);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const guest = new WebAssembly.Instance(new WebAssembly.Module(await readFile(out)),{});
+    assert.equal(guest.exports.main(),42n,id);
   }
   // Separately compile and execute each current-main intrinsic spelling.
   for (const [index,sig,lambda,args,tuple] of [

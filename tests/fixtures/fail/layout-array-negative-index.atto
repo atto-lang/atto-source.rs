@@ -1,0 +1,10 @@
+// expect-error: E_LAYOUT_BOUNDS
+define struct Cell {
+  n: int;
+  m: int;
+}
+pub fnc main(): int {
+  let a: Array<Cell, layout=soa> = [Cell{n: 1, m: 2}];
+  a[-1].n = 2;
+  return 0;
+}

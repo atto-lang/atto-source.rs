@@ -1,0 +1,55 @@
+// Gives back what it got, built anew from every part. So a reply shows exactly what was read.
+define enum Colour { Red, Green, Blue }
+define enum Shape { Dot, Line { length: int, colour: Colour }, Label { text: String } }
+define class Point as
+  pub val int x;
+  pub val int y;
+end
+define class Everything implements UnaryRequest<Everything> as
+  pub val int number;
+  pub val bool flag;
+  pub val String text;
+  pub val Colour colour;
+  pub val Shape shape;
+  pub val Point point;
+  pub val Option<int> maybe;
+  pub val Option<Option<String>> nested;
+  pub val Result<int, String> outcome;
+  pub val Array<int> numbers;
+  pub val Array<String> texts;
+end
+fnc number(Option<int> value): Option<int> {
+  do match value over
+    on Some(known) -> { return Some(known); }
+    on None -> { return None; }
+  end
+}
+fnc word(Option<String> value): Option<String> {
+  do match value over
+    on Some(known) -> { return Some(known); }
+    on None -> { return None; }
+  end
+}
+fnc words(Option<Option<String>> value): Option<Option<String>> {
+  do match value over
+    on Some(known) -> { return Some(word(known)); }
+    on None -> { return None; }
+  end
+}
+fnc result(Result<int, String> value): Result<int, String> {
+  do match value over
+    on Ok(known) -> { return Ok(known); }
+    on Err(why) -> { return Err(why); }
+  end
+}
+define unary actor Echo receives Everything sends Everything as
+  receive(ActorMail<Everything> mail): Everything {
+    val Array<int> numbers = new Array<int>();
+    for (let int i = 0; i < mail.value.numbers.size; i++) { numbers.add(mail.value.numbers[i]); }
+    val Array<String> texts = new Array<String>();
+    for (let int i = 0; i < mail.value.texts.size; i++) { texts.add(mail.value.texts[i]); }
+    return new Everything(mail.value.number, mail.value.flag, mail.value.text, mail.value.colour, mail.value.shape,
+      new Point(mail.value.point.x, mail.value.point.y), number(mail.value.maybe), words(mail.value.nested), result(mail.value.outcome), take! numbers, take! texts);
+  }
+end
+pub fnc main(): int { return 0; }

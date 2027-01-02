@@ -1,0 +1,50 @@
+// A class field can start as a variant, and every object gets a fresh one.
+define enum Color as Red, Green end
+define enum Poll<T> { Ready { value: T }, Pending }
+define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }
+define enum Both<A, B> { Two { left: A, right: B } }
+fnc insert(mut Tree<int> tree, int key): Tree<int> {
+  return match take! tree over
+    on Leaf -> Tree<int>.Node { left: Tree<int>.Leaf, value: key, right: Tree<int>.Leaf },
+    on Node { left, value, right } -> key < value
+      ? Tree<int>.Node { left: insert(take! left, key), value: value, right: right }
+      : Tree<int>.Node { left: left, value: value, right: insert(take! right, key) }
+  end;
+}
+fnc total(Tree<int> tree): int {
+  return match tree over on Leaf -> 0, on Node { left, value, right } -> total(left) + value + total(right) end;
+}
+define class Hold as
+  pub let Tree<int> tree = Tree.Leaf;
+  pub let int n = 0;
+  pub add(int key): void { set self.n <- self.n + 1; set self.tree <- insert(Tree.Leaf, key); }
+end
+define class Mixed as
+  pub let Poll<int> poll = Poll<int>.Ready { value: 7 };
+  pub let Both<Poll<Color>, int> both = Both.Two { left: Poll.Ready { value: Color.Green }, right: -5 };
+  pub let int n;
+  pub constructor(int n) { self.n = n; }
+end
+fnc loops(): int {
+  let mut b = new Array<int>(); b.add(1); b.add(2);
+  let a <- b; let int n = 0;
+  for (val x of a) { set n <- n + x; }
+  b.add(3);
+  return n * 10 + b[2];
+}
+pub fnc main(): int {
+  val a = new Hold(); val b = new Hold();
+  a.add(3); a.add(4);
+  stdio.println(total(a.tree));
+  stdio.println(total(b.tree));
+  stdio.println(a.n);
+  val h = new Mixed(3);
+  stdio.println(h.n);
+  stdio.println(match h.poll over on Ready { value } -> value, on Pending -> 0 end);
+  stdio.println(match h.both over on Two { left, right } ->
+    (match left over on Ready { value } -> value == Color.Green ? 9 : 1, on Pending -> 2 end) + right end);
+  val t = insert(insert(Tree.Leaf, 3), 4);
+  stdio.println(total(t));
+  stdio.println(loops());
+  return 0;
+}

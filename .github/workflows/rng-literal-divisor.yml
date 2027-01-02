@@ -1,18 +1,32 @@
 name: Literal-divisor RNG guest candidates
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
+  push:
+    branches:
+      - test/rng-literal-divisor-guest-v1
+    paths:
+      - .github/workflows/rng-literal-divisor.yml
+      - tests/fixtures/philox-word-at-literal-divisor.atto
+      - tests/fixtures/random-u32-map-literal-divisor.atto
+      - tests/run-rng-literal-divisor.mjs
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/fixtures/*literal-divisor.atto'
-      - 'tests/run-rng-literal-divisor.mjs'
-      - '.github/workflows/rng-literal-divisor.yml'
-  push:
-    branches: [test/rng-literal-divisor-guest-v1]
+      - tests/fixtures/*literal-divisor.atto
+      - tests/run-rng-literal-divisor.mjs
+      - .github/workflows/rng-literal-divisor.yml
+      - tests/fixtures/philox-word-at-literal-divisor.atto
+      - tests/fixtures/random-u32-map-literal-divisor.atto
+  schedule:
+    - cron: 9 8 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
-  group: rng-literal-divisor-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: rng-literal-divisor-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -28,8 +42,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/fixtures/random-u32-map-literal-divisor.atto)" = 23d79613b3a8d8358bf7327d849d9c7195bac1ff
-          test "$(git hash-object tests/fixtures/philox-word-at-literal-divisor.atto)" = a9b13dba458d45359a6ae7de6d7afa3882317d7b
+          test "$(git hash-object tests/fixtures/random-u32-map-literal-divisor.atto)" = e08c85d844157203e718e80197f83d9301cf7df3
+          test "$(git hash-object tests/fixtures/philox-word-at-literal-divisor.atto)" = 770683bb38f72bcce3fc7d9c690aa9aae24fd0bb
           cargo build --locked --bin attoc
           for name in random-u32-map-literal-divisor philox-word-at-literal-divisor; do
             target/debug/attoc "tests/fixtures/$name.atto" > "$RUNNER_TEMP/$name.wasm"

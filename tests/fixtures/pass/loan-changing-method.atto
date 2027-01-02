@@ -1,0 +1,13 @@
+// expect-exit: 12
+// An exclusive loan may call the methods that change the object.
+define class Counter as
+  pub let int n = 0;
+  pub bump(mut self)(int by): void { self.n = self.n + by; }
+end
+fnc twice(mut Counter c): void { c.bump(5); c.bump(c.n); }
+pub fnc main(): int {
+  let mut Counter c = new Counter();
+  twice(borrow! c);
+  c.bump(2);
+  return c.n;
+}

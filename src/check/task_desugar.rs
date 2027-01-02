@@ -14,6 +14,13 @@
 //!    `while (await c) do .. done` becomes `loop { val t = await c; if !t
 //!    break; .. }`, re-evaluating the operand before every iteration.
 //!
+//! 3. An ordinary `fnc` that starts a task, or calls one that does, is a
+//!    *task starter* (see [`starters`]). It may not wait: `await` and calls of
+//!    susp callables stay errors in it. The host owns scheduling, so it is
+//!    compiled as a resumable callable and each call of it becomes an awaited
+//!    call. Calls run first and a starter resumes first, so its body still runs
+//!    straight through to its `return`.
+//!
 //! Nothing here emits code; the checker types the result and the task
 //! planner proves which statements can cross a suspension point.
 use crate::ast::*;
@@ -28,12 +35,21 @@ fn err(pos: Pos, code: &'static str, m: impl Into<String>) -> Diagnostic {
     Diagnostic::new(pos, code, m)
 }
 
-pub(super) fn desugar(p: &Program) -> R<Program> {
-    let any = p.funcs.iter().any(|f| f.is_suspending || mentions_suspension(&f.body));
-    if !any {
-        return Ok(p.clone());
-    }
+/// Name and parameter count of each ordinary callable that starts a task.
+pub(super) type Starters = BTreeSet<(String, usize)>;
+
+pub(super) fn desugar(p: &Program) -> R<(Program, Starters)> {
+    let awaits = |r: &Receive| r.suspends && mentions_suspension(&r.body);
+    let any = p.funcs.iter().any(|f| f.is_suspending || mentions_suspension(&f.body))
+        || p.actors.iter().any(|a| a.receive.as_ref().is_some_and(awaits));
     let mut out = p.clone();
+    for r in out.actors.iter_mut().filter_map(|a| a.receive.as_mut()) {
+        r.suspends = awaits(r);
+    }
+    if !any {
+        return Ok((out, Starters::new()));
+    }
+    let starters = starters(p)?;
     // Ret types of declared callables, for capture type inference.
     let mut rets: BTreeMap<(String, usize), Type> = BTreeMap::new();
     for f in &p.funcs {
@@ -42,8 +58,23 @@ pub(super) fn desugar(p: &Program) -> R<Program> {
     let mut cx = Cx { rets, generated: Vec::new(), temps: 0 };
     let mut i = 0;
     while i < out.funcs.len() {
-        if out.funcs[i].is_suspending {
+        let starter = is_starter(&out.funcs[i], &starters);
+        if out.funcs[i].is_suspending || starter {
             let mut f = out.funcs[i].clone();
+            if f.ret == Type::FutureInt && !starter {
+                return Err(err(f.pos, "E_UNSUPPORTED", "susp callables currently return int, bool or void"));
+            }
+            if starter {
+                if let Some(pos) = first_await(&f.body) {
+                    return Err(needs_susp(&f, pos));
+                }
+                if !matches!(f.ret, Type::FutureInt | Type::Int | Type::Bool | Type::Void) {
+                    return Err(err(f.pos, "E_UNSUPPORTED", format!(
+                        "'{}' starts a task, so for now it can only return Future<int>, int, bool or void", f.name)));
+                }
+                f.is_suspending = true;
+            }
+            await_starter_calls(&mut f, &starters, p)?;
             cx.function(&mut f)?;
             out.funcs[i] = f;
             // Synthetic task callables are processed by this same loop.
@@ -56,12 +87,171 @@ pub(super) fn desugar(p: &Program) -> R<Program> {
                 out.funcs.push(g);
             }
         } else if let Some(pos) = first_suspension(&out.funcs[i].body) {
-            return Err(err(pos, "E_SUSPEND", format!(
-                "'{}' must be declared susp/suspends to await or start a task", out.funcs[i].name)));
+            return Err(needs_susp(&out.funcs[i], pos));
         }
         i += 1;
     }
-    Ok(out)
+    for r in out.actors.iter_mut().filter_map(|a| a.receive.as_mut()).filter(|r| r.suspends) {
+        // A child task could outlive the message, whose memory is reclaimed.
+        if let Some(pos) = first_task(&r.body) {
+            return Err(err(pos, "E_UNSUPPORTED", "task { } inside an actor's receive is not supported by the browser compiler yet; await a susp fnc instead"));
+        }
+        let locals = local_names(std::iter::once(&r.mail), &r.body);
+        let starts = |e: &Expr| matches!(&e.kind, ExprKind::Call(name, args)
+            if !locals.contains(name) && starters.contains(&(name.clone(), args.len())));
+        if let Some(pos) = first_expr(&r.body, &starts) {
+            return Err(err(pos, "E_UNSUPPORTED", "this call starts a task, which an actor's receive cannot do yet; await a susp fnc instead"));
+        }
+        let body = std::mem::take(&mut r.body);
+        r.body = cx.hoist_block(body, 0)?;
+    }
+    Ok((out, starters))
+}
+
+fn needs_susp(f: &Func, pos: Pos) -> Diagnostic {
+    err(pos, "E_SUSPEND", format!("'{}' must be declared susp/suspends to await{}", f.name,
+        if can_start_tasks(f) { "" } else { " or start a task" }))
+}
+
+// ---------- task starters ----------
+
+/// `main` needs `susp` so that the module exports the task ABI.
+fn can_start_tasks(f: &Func) -> bool {
+    !f.is_suspending && !f.is_generator && !f.is_pure && f.name != "main"
+}
+
+fn is_starter(f: &Func, starters: &Starters) -> bool {
+    can_start_tasks(f) && starters.contains(&(f.name.clone(), f.params.len()))
+}
+
+/// Ordinary callables that start a task themselves or through a call.
+fn starters(p: &Program) -> R<Starters> {
+    let mut found = Starters::new();
+    loop {
+        let before = found.len();
+        for f in p.funcs.iter().filter(|f| can_start_tasks(f)) {
+            let key = (f.name.clone(), f.params.len());
+            if found.contains(&key) { continue; }
+            let locals = local_names(f.params.iter().map(|q| &q.name), &f.body);
+            let starts = |e: &Expr| match &e.kind {
+                ExprKind::Task { .. } | ExprKind::SpawnTask { .. } => true,
+                ExprKind::Call(name, args) => !locals.contains(name)
+                    && found.contains(&(name.clone(), args.len())),
+                _ => false,
+            };
+            if first_expr(&f.body, &starts).is_some() {
+                if p.funcs.iter().filter(|g| g.name == f.name && g.params.len() == key.1).count() > 1 {
+                    return Err(err(f.pos, "E_UNSUPPORTED", format!(
+                        "'{}' starts a task and has an overload with as many parameters; rename one", f.name)));
+                }
+                found.insert(key);
+            }
+        }
+        if found.len() == before { return Ok(found); }
+    }
+}
+
+/// Every name bound in a callable, which hides a callable of the same name.
+fn local_names<'a>(params: impl Iterator<Item = &'a String>, body: &[Stmt]) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = params.cloned().collect();
+    visit_stmts(body, &mut |s| {
+        if let Stmt::Bind { name, .. } = s { names.insert(name.clone()); }
+        names.extend(special_capture_binders(s).into_iter().map(str::to_owned));
+    });
+    names
+}
+
+/// Turn each starter call in `f` into an awaited call. Task and lambda bodies
+/// are separate callables: task bodies get here once they are extracted, and
+/// the checker refuses a starter call in a lambda.
+fn await_starter_calls(f: &mut Func, starters: &Starters, p: &Program) -> R<()> {
+    if starters.is_empty() { return Ok(()); }
+    let cx = StarterCalls { locals: local_names(f.params.iter().map(|q| &q.name), &f.body), starters, p };
+    let mut body = std::mem::take(&mut f.body);
+    cx.block(&mut body)?;
+    f.body = body;
+    Ok(())
+}
+
+struct StarterCalls<'a> { locals: BTreeSet<String>, starters: &'a Starters, p: &'a Program }
+
+impl StarterCalls<'_> {
+    fn block(&self, body: &mut [Stmt]) -> R<()> {
+        for s in body.iter_mut() {
+            let mut fail = None;
+            let mut seen = Vec::new();
+            map_stmt_exprs(s, &mut |e| if fail.is_none() {
+                match self.expr(e) {
+                    Ok(calls) => seen.push((calls, settled(e), e.pos)),
+                    Err(d) => fail = Some(d),
+                }
+            });
+            if let Some(d) = fail { return Err(d); }
+            if matches!(s, Stmt::FieldAssign { .. }) { in_order(&seen)?; }
+            for nested in nested_bodies_mut(s) { self.block(nested)?; }
+        }
+        Ok(())
+    }
+
+    /// Returns whether `e` now holds an awaited starter call.
+    fn expr(&self, e: &mut Expr) -> R<bool> {
+        let mut fail = None;
+        let mut seen = Vec::new();
+        map_child_exprs(e, &mut |c| if fail.is_none() {
+            match self.expr(c) {
+                Ok(calls) => seen.push((calls, settled(c), c.pos)),
+                Err(d) => fail = Some(d),
+            }
+        });
+        if let Some(d) = fail { return Err(d); }
+        in_order(&seen)?;
+        let inner = seen.iter().any(|(calls, ..)| *calls);
+        if inner && matches!(e.kind, ExprKind::Trap(..)) {
+            return Err(err(e.pos, "E_UNSUPPORTED", "trap around a call that starts a task is not lowered yet"));
+        }
+        let ExprKind::Call(name, args) = &e.kind else { return Ok(inner) };
+        if self.locals.contains(name) { return Ok(inner); }
+        if !self.starters.contains(&(name.clone(), args.len())) {
+            // A shorter call would be completed with omitted arguments later.
+            let omits = self.starters.iter().any(|(n, count)| n == name && *count > args.len())
+                && !self.p.funcs.iter().any(|f| f.name == *name && f.params.len() == args.len());
+            if omits {
+                return Err(err(e.pos, "E_UNSUPPORTED", format!(
+                    "'{name}' starts a task: pass every argument, omitted ones are not lowered yet")));
+            }
+            return Ok(inner);
+        }
+        let pos = e.pos;
+        let call = std::mem::replace(e, Expr { kind: ExprKind::Bool(false), pos });
+        e.kind = ExprKind::Await(Box::new(call));
+        Ok(true)
+    }
+}
+
+/// Awaited calls are hoisted in front of their statement. An operand written
+/// before one must therefore not have effects that would then happen too late.
+fn in_order(operands: &[(bool, bool, Pos)]) -> R<()> {
+    let late = operands.iter().position(|(_, settled, _)| !settled);
+    match operands.iter().enumerate().find(|(i, (calls, ..))| *calls && late.is_some_and(|l| l < *i)) {
+        Some((_, (_, _, pos))) => Err(err(*pos, "E_UNSUPPORTED",
+            "a call that starts a task follows an operand with effects; bind the operands in order first")),
+        None => Ok(()),
+    }
+}
+
+/// Evaluating `e` after a later starter call gives the same result.
+fn settled(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Var(_) => true,
+        ExprKind::Unary(_, a) | ExprKind::Ascribe(a, _, _) => settled(a),
+        ExprKind::Binary(_, a, b) => settled(a) && settled(b),
+        ExprKind::Await(op) => match &op.kind {
+            ExprKind::Call(_, args) => args.iter().all(settled),
+            ExprKind::Await(_) => settled(op),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 struct Cx {
@@ -179,7 +369,7 @@ impl Cx {
                 return Err(err(e.pos, "E_TASK_CAPTURE", format!(
                     "cannot infer the type of captured '{name}'; annotate its binding")));
             };
-            params.push(Param { name: name.clone(), ty, mutable: false, pos: e.pos, omittable: false, none_default: None, omission_default: None });
+            params.push(Param { name: name.clone(), ty, mutable: false, pos: e.pos, omittable: false, none_default: None, receives: None, omission_default: None });
             args.push(Expr { kind: ExprKind::Var(name.clone()), pos: e.pos });
         }
         if let Some(name) = assigned.iter().find(|a| !bound.contains(*a) && env.contains_key(*a)) {
@@ -271,8 +461,8 @@ impl Cx {
                 captures.push((c.clone(), ty));
             }
             let synthetic = format!("{parent}__susplambda{}", index + 1);
-            let mut fparams: Vec<Param> = typed.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, omission_default: None }).collect();
-            fparams.extend(captures.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, omission_default: None }));
+            let mut fparams: Vec<Param> = typed.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, receives: None, omission_default: None }).collect();
+            fparams.extend(captures.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, receives: None, omission_default: None }));
             self.generated.push(Func {
                 name: synthetic.clone(), pos, is_generator: false, is_suspending: true, is_pure: false,
                 declared_effects: None, params: fparams, ret, body: lambda_body,
@@ -322,10 +512,10 @@ impl Cx {
             Stmt::Return(Some(e), pos) => Stmt::Return(Some(self.top(e, out, true)?), pos),
             Stmt::Throw(e, pos) => Stmt::Throw(self.top(e, out, false)?, pos),
             Stmt::Raise(e, pos) => Stmt::Raise(self.top(e, out, false)?, pos),
-            Stmt::FieldAssign { target, field, value, pos } => {
+            Stmt::FieldAssign { target, field, value, arrow, pos } => {
                 let target = self.top(target, out, false)?;
                 let value = self.top(value, out, false)?;
-                Stmt::FieldAssign { target, field, value, pos }
+                Stmt::FieldAssign { target, field, value, arrow, pos }
             }
             Stmt::If { arms, otherwise, pos } => {
                 let mut new_arms = Vec::with_capacity(arms.len());
@@ -335,7 +525,7 @@ impl Cx {
                     } else {
                         if contains_await(&cond) {
                             return Err(err(cond.pos, "E_UNSUPPORTED",
-                                "await in an elif condition; bind it before the if"));
+                                "await, or a call that starts a task, in an elif condition; bind it before the if"));
                         }
                         cond
                     };
@@ -365,7 +555,7 @@ impl Cx {
                     || init.as_deref().is_some_and(stmt_contains_await)
                     || update.as_deref().is_some_and(stmt_contains_await) {
                     return Err(err(pos, "E_UNSUPPORTED",
-                        "await in a for header; use a while or loop with await in its body"));
+                        "await, or a call that starts a task, in a for header; use a while or loop and put it in the body"));
                 }
                 Stmt::For { init, cond, update, body: self.hoist_block(body, depth)?, pos }
             }
@@ -379,7 +569,7 @@ impl Cx {
                 let mut new_arms = Vec::with_capacity(arms.len());
                 for mut a in arms {
                     if a.guard.as_ref().is_some_and(contains_await) {
-                        return Err(err(a.pos, "E_UNSUPPORTED", "await in a match guard"));
+                        return Err(err(a.pos, "E_UNSUPPORTED", "await, or a call that starts a task, in a match guard"));
                     }
                     a.body = self.hoist_block(std::mem::take(&mut a.body), depth)?;
                     new_arms.push(a);
@@ -389,7 +579,7 @@ impl Cx {
             other => {
                 if stmt_contains_await(&other) {
                     return Err(err(stmt_pos(&other), "E_UNSUPPORTED",
-                        "await inside try/defer/recover/critical scopes needs continuation unwind lowering"));
+                        "await, or a call that starts a task, inside try/defer/recover/critical scopes needs continuation unwind lowering"));
                 }
                 other
             }
@@ -411,9 +601,14 @@ impl Cx {
         match &e.kind {
             ExprKind::Binary(BinOp::And | BinOp::Or, _, b) if contains_await(b) =>
                 return Err(err(e.pos, "E_UNSUPPORTED",
-                    "await on the right of a short-circuit operator; bind it first")),
+                    "await, or a call that starts a task, on the right of a short-circuit operator; bind it first")),
             ExprKind::Ternary(_, a, b) if contains_await(a) || contains_await(b) =>
-                return Err(err(e.pos, "E_UNSUPPORTED", "await inside a ternary arm or behind a short-circuit operator; bind it first or use if/else")),
+                return Err(err(e.pos, "E_UNSUPPORTED", "await, or a call that starts a task, inside a ternary arm; bind it first or use if/else")),
+            // The await would be hoisted out of the trap, which then could not
+            // catch its error. The spec wants the trap to span the suspension.
+            ExprKind::Trap(..) if contains_await(&e) =>
+                return Err(err(e.pos, "E_UNSUPPORTED",
+                    "trap cannot catch an error from an await yet; use trap inside the awaited function, or await first if only later code can throw")),
             ExprKind::Lambda { .. } if contains_await(&e) =>
                 return Err(err(e.pos, "E_UNSUPPORTED",
                     "suspending lambdas are not lowered yet; declare a susp fnc")),
@@ -469,7 +664,7 @@ fn take_susp_lambda_binds(body: &mut Vec<Stmt>, out: &mut Vec<SuspLambdaBind>, d
             if out.iter().any(|(n, ..)| n == name) {
                 return Err(err(*pos, "E_DUPLICATE", format!("suspending lambda '{name}' is bound twice")));
             }
-            out.push((name.clone(), *pos, std::mem::take(params), *ret, std::mem::take(lb), *kind == BindKind::Let));
+            out.push((name.clone(), *pos, std::mem::take(params), *ret, std::mem::take(lb), kind.can_rebind()));
             continue;
         }
         for nested in nested_bodies_mut(&mut s) {
@@ -503,7 +698,7 @@ fn nested_bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
 }
 
 /// Deep mutable walk over every expression, entering task bodies.
-fn walk_exprs_mut(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
+pub(super) fn walk_exprs_mut(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     for s in body.iter_mut() {
         map_stmt_exprs(s, &mut |e| walk_expr_mut(e, f));
         for nested in nested_bodies_mut(s) {
@@ -548,7 +743,7 @@ fn collect_bindings(body: &[Stmt], env: &mut BTreeMap<String, Option<Binding>>,
     rets: &BTreeMap<(String, usize), Type>, depth: usize) -> R<()> {
     let mut binds = Vec::new();
     visit_stmts(body, &mut |s| if let Stmt::Bind { kind, name, ty, init, .. } = s {
-        binds.push((name.clone(), *kind == BindKind::Let, *ty, init.clone()));
+        binds.push((name.clone(), kind.can_rebind(), *ty, init.clone()));
     });
     let _ = depth;
     // These binders do not have a flat, function-wide capture identity.
@@ -603,11 +798,21 @@ fn infer(e: &Expr, env: &BTreeMap<String, Option<Binding>>,
 
 fn mentions_suspension(body: &[Stmt]) -> bool { first_suspension(body).is_some() }
 
-fn first_suspension(body: &[Stmt]) -> Option<Pos> {
+fn first_suspension(body: &[Stmt]) -> Option<Pos> { first_expr(body, &is_suspension) }
+
+fn first_await(body: &[Stmt]) -> Option<Pos> {
+    first_expr(body, &|e| matches!(e.kind, ExprKind::Await(_)))
+}
+
+fn first_task(body: &[Stmt]) -> Option<Pos> {
+    first_expr(body, &|e| matches!(e.kind, ExprKind::Task { .. } | ExprKind::SpawnTask { .. }))
+}
+
+fn first_expr(body: &[Stmt], wanted: &dyn Fn(&Expr) -> bool) -> Option<Pos> {
     let mut found = None;
     visit_stmts(body, &mut |s| {
         if found.is_none() {
-            for_stmt_exprs(s, &mut |e| if found.is_none() { found = find_expr(e, &is_suspension, 0); });
+            for_stmt_exprs(s, &mut |e| if found.is_none() { found = find_expr(e, wanted, 0); });
         }
     });
     found
@@ -624,6 +829,19 @@ fn find_expr(e: &Expr, pred: &dyn Fn(&Expr) -> bool, depth: usize) -> Option<Pos
     if depth > MAX_DEPTH * 4 { return None; }
     let mut found = None;
     for_child_exprs(e, &mut |c| if found.is_none() { found = find_expr(c, pred, depth + 1); });
+    found
+}
+
+/// Visit every expression of a callable body until `f` returns true. Task and
+/// lambda bodies are separate callables and are not entered.
+pub(super) fn any_method_expr(body: &[Stmt], f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    fn walk(e: &Expr, f: &mut dyn FnMut(&Expr) -> bool, found: &mut bool) {
+        if *found { return; }
+        if f(e) { *found = true; return; }
+        for_child_exprs(e, &mut |c| walk(c, f, found));
+    }
+    let mut found = false;
+    visit_stmts(body, &mut |s| for_stmt_exprs(s, &mut |e| walk(e, f, &mut found)));
     found
 }
 
@@ -682,7 +900,7 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
-        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
+        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(..) |
         ExprKind::Lambda { .. } | ExprKind::Task { .. } | ExprKind::Duration(_) |
         ExprKind::SuspLambda { .. } => {}
     }
@@ -812,7 +1030,7 @@ fn stmt_pos(s: &Stmt) -> Pos {
 }
 
 /// Pre-order visit of every statement, including nested bodies.
-fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
+pub(super) fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
     for s in body {
         f(s);
         match s {
@@ -886,7 +1104,7 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
-        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
+        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(..) |
         ExprKind::Lambda { .. } | ExprKind::Task { .. } | ExprKind::Duration(_) |
         ExprKind::SuspLambda { .. } => {}
     }
@@ -913,7 +1131,7 @@ mod capture_shadow_tests {
     #[test]
     fn disjoint_local_names_preserve_transitive_capture() {
         let source = "pub susp fnc main(): int { val x=21; val t=task { val u=task { val y=x; return y; }; return await u; }; return await t; }";
-        let lowered = desugar(&parsed(source)).unwrap();
+        let (lowered, _) = desugar(&parsed(source)).unwrap();
         let captures: Vec<_> = lowered.funcs.iter().filter(|f| f.name.contains("__task"))
             .map(|f| f.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()).collect();
         assert_eq!(captures, vec![vec!["x"], vec!["x"]]);

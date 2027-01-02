@@ -1,0 +1,17 @@
+// expect-exit: 21
+// expect-stdout: 8
+// expect-stdout: 21
+// java: not-tested
+// The call under trap happens once, and its output comes before the result is read.
+fnc checked_value(int v): Result<int, Error> {
+  stdio.println(v);
+  return Ok(v + 13);
+}
+
+pub fnc main(): int {
+  val Result<int, Error> outcome = trap checked_value(8);
+  match outcome over
+    on Ok(v) -> { stdio.println(v); return v; }
+    on Err(problem) -> { stdio.println(problem.message); return 0; }
+  end
+}

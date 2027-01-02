@@ -1,0 +1,45 @@
+// expect-exit: 42
+// The guest program of stdlib/core/slice.atto in atto-common-source.
+import module slice from "atto.core/slice";
+
+fnc is_value(Option<int> got, int expected): bool { return got.unwrap_or(-99) == expected; }
+
+pub fnc main(): int {
+  // Ranges, with ends that would overflow if they were added.
+  val int huge = 9223372036854775807;
+  if !slice.valid_range(0, 0, 0) || !slice.valid_range(3, 2, 5) || !slice.valid_range(5, 0, 5) do return 2; fi
+  if slice.valid_range(3, 3, 5) || slice.valid_range(-1, 1, 5) || slice.valid_range(0, -1, 5) do return 3; fi
+  if slice.valid_range(huge, huge, 5) || slice.valid_range(1, huge, huge) || slice.valid_range(0, 0, -1) do return 4; fi
+  if !slice.valid_index(4, 5) || slice.valid_index(5, 5) || slice.valid_index(-1, 5) do return 5; fi
+  if !slice.can_split_at(5, 5) || slice.can_split_at(5, 6) || !slice.is_empty(0) do return 6; fi
+  if !is_value(slice.subslice_offset(2, 3, 5, 1, 2), 3) || slice.subslice_offset(2, 3, 5, 2, 2).is_some() do return 7; fi
+
+  let Array<int> data = Array.of(9, 4, 4, 7, 12, 4);
+  if !is_value(slice.get_int(data, 1, 3, 2), 7) || slice.get_int(data, 1, 3, 3).is_some() do return 8; fi
+  if !is_value(slice.first_int(data, 3, 2), 7) || !is_value(slice.last_int(data, 3, 2), 12) do return 9; fi
+  if slice.first_int(data, 6, 0).is_some() || slice.last_int(data, 0, 0).is_some() || slice.last_int(data, 0, 7).is_some() do return 10; fi
+
+  // Results count from the start of the range and stop at its end.
+  if !is_value(slice.find_int(data, 2, 4, 4), 0) || !is_value(slice.find_int(data, 3, 3, 4), 2) do return 11; fi
+  if slice.contains_int(data, 1, 3, 9) || slice.contains_int(data, 1, 3, 12) || !slice.contains_int(data, 0, 1, 9) do return 12; fi
+  if !is_value(slice.count_int(data, 0, 6, 4), 3) || !is_value(slice.count_int(data, 2, 3, 4), 1) || slice.count_int(data, 0, 7, 4).is_some() do return 13; fi
+
+  let Array<int> other = Array.of(4, 7, 12, 5);
+  if !slice.equal_int(data, 2, 3, other, 0, 3) || slice.equal_int(data, 2, 4, other, 0, 4) || slice.equal_int(data, 2, 3, other, 0, 2) do return 14; fi
+  if !slice.starts_with_int(data, 2, 4, other, 0, 3) || slice.starts_with_int(data, 2, 2, other, 0, 3) || !slice.starts_with_int(data, 0, 0, other, 4, 0) do return 15; fi
+  if !slice.ends_with_int(data, 0, 5, other, 0, 3) || slice.ends_with_int(data, 0, 6, other, 0, 3) || slice.ends_with_int(data, 0, 5, other, 0, 9) do return 16; fi
+
+  if !is_value(slice.compare_int(data, 2, 3, other, 0, 3), 0) || !is_value(slice.compare_int(data, 2, 2, other, 0, 3), -1) do return 17; fi
+  if !is_value(slice.compare_int(data, 2, 4, other, 0, 4), -1) || !is_value(slice.compare_int(data, 0, 1, other, 0, 4), 1) do return 18; fi
+  if !is_value(slice.compare_int(data, 2, 3, other, 0, 2), 1) || slice.compare_int(data, 0, 7, other, 0, 1).is_some() do return 19; fi
+
+  if !slice.is_sorted_int(data, 1, 4) || slice.is_sorted_int(data, 0, 2) || slice.is_sorted_int(data, 1, 5) do return 20; fi
+  if !slice.is_sorted_int(data, 6, 0) || slice.is_sorted_int(data, 6, 1) do return 21; fi
+
+  // 4, 4, 7, 12: every gap, both ends and the repeated value.
+  if !is_value(slice.lower_bound_int(data, 1, 4, 3), 0) || !is_value(slice.lower_bound_int(data, 1, 4, 4), 0) do return 22; fi
+  if !is_value(slice.lower_bound_int(data, 1, 4, 5), 2) || !is_value(slice.lower_bound_int(data, 1, 4, 7), 2) do return 23; fi
+  if !is_value(slice.lower_bound_int(data, 1, 4, 12), 3) || !is_value(slice.lower_bound_int(data, 1, 4, 13), 4) do return 24; fi
+  if !is_value(slice.lower_bound_int(data, 1, 0, 13), 0) || slice.lower_bound_int(data, 1, 6, 13).is_some() do return 25; fi
+  return 42;
+}

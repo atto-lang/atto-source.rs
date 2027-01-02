@@ -7,6 +7,11 @@ on:
     paths: ['src/physical_reservation_ledger_v1.rs', 'tests/physical_ledger_dual_u64_v1.rs', '.github/workflows/physical-ledger-dual-u64-v1.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: physical-ledger-dual-u64-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   host:
     runs-on: ubuntu-24.04

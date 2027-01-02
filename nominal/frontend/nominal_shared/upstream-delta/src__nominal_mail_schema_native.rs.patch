@@ -1,0 +1,27 @@
+--- a/src/nominal_mail_schema_native.rs
++++ b/src/nominal_mail_schema_native.rs
+@@ -36,3 +36,3 @@
+         &mut self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         name: &str,
+@@ -47,3 +47,3 @@
+     }
+-    fn describe(mut self, module: &mut ObjectModule) -> DataDescription {
++    fn describe(mut self, module: &mut IrModule) -> DataDescription {
+         self.bytes.resize(self.bytes.len().max(8), 0);
+@@ -62,3 +62,3 @@
+     }
+-    fn local(self, module: &mut ObjectModule, name: &str) -> Result<DataId, String> {
++    fn local(self, module: &mut IrModule, name: &str) -> Result<DataId, String> {
+         let table = self.describe(module);
+@@ -74,3 +74,3 @@
+ 
+-fn fields(module: &mut ObjectModule, name: &str, fields: &[MailField]) -> Result<DataId, String> {
++fn fields(module: &mut IrModule, name: &str, fields: &[MailField]) -> Result<DataId, String> {
+     let mut table = Table::records(fields.len(), FIELD);
+@@ -95,3 +95,3 @@
+ pub(super) fn emit(
+-    module: &mut ObjectModule,
++    module: &mut IrModule,
+     graph: &FunctionGraph<'_>,

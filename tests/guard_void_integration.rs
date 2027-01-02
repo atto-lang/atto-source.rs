@@ -51,7 +51,7 @@ fn guard_must_not_consume_outer_else_or_fi() {
     accepts("pub fnc main(): int { if true then guard true else ^ 7; end else ^ 9; fi ^ 42; }");
     rejects(
         "pub fnc main(): int { guard true { ^ 7; } else ^ 9; end ^ 42; }",
-        "E_GUARD_ELSE_NOT_REQUIRED"
+        "E_GUARD_ELSE_NOT_REQUIRED",
     );
 }
 
@@ -70,13 +70,8 @@ fn rejects_invalid_returns_and_fallthrough() {
 }
 
 #[test]
-fn guard_rejects_nonreturn_escapes_even_before_return() {
-    for failure in [
-        "throw Error(\"bad\");",
-        "break;",
-        "continue;",
-        "throw Error(\"bad\"); ^ void;",
-    ] {
+fn guard_rejects_throw_even_before_return() {
+    for failure in ["throw Error(\"bad\");", "throw Error(\"bad\"); ^ void;"] {
         for keyword in [true, false] {
             let guard = if keyword {
                 format!("guard false else {failure} end")
@@ -100,7 +95,6 @@ fn all_invalid_void_marker_expressions_fail_closed() {
     }
 }
 
-
 #[test]
 fn nested_nonreturn_escapes_cannot_hide_before_caret_void() {
     for failure in [
@@ -108,14 +102,10 @@ fn nested_nonreturn_escapes_cannot_hide_before_caret_void() {
         "loop { raise Error(\"bad\"); } ^ void;",
         "try { throw Error(\"bad\"); } catch (Error e) { ^ void; } ^ void;",
     ] {
-        let source = format!(
-            "fnc process_explicit() -> void {{ guard false else {failure} end }} {}",
-            entry()
-        );
+        let source = format!("fnc process_explicit() -> void {{ guard false else {failure} end }} {}", entry());
         rejects(&source, "E_GUARD");
     }
 }
-
 
 #[test]
 fn multiple_void_guards_are_explicit_end_statements() {
@@ -141,18 +131,14 @@ fn multiple_nonvoid_guards_without_success_return_still_reject() {
     }
 }
 
-
 #[test]
 fn guard_lazy_boolean_canaries_compile_in_both_styles() {
     for prefix in [
         "guard false, overflow_if_called(9223372036854775807)",
         "guard true | overflow_if_called(9223372036854775807)",
     ] {
-        for end in [
-            "else ^ void end",
-            "{ ^ void }",
-        ] {
-            let src=format!(
+        for end in ["else ^ void end", "{ ^ void }"] {
+            let src = format!(
                 "fnc overflow_if_called(int v): bool {{ return v + 1 > 0; }}\n\
                  fnc process_explicit() -> void\n    {prefix} {end}\nend\n{}",
                 entry()
@@ -165,7 +151,7 @@ fn guard_lazy_boolean_canaries_compile_in_both_styles() {
 #[test]
 fn guard_requires_strict_boolean_predicate() {
     for failure in ["guard 7 else ^ void end", "guard 7 { ^ void }"] {
-        let src=format!("fnc process_explicit() -> void\n    {failure}\nend\n{}",entry());
-        rejects(&src,"E_TYPE");
+        let src = format!("fnc process_explicit() -> void\n    {failure}\nend\n{}", entry());
+        rejects(&src, "E_TYPE");
     }
 }

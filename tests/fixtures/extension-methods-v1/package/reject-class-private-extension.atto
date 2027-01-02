@@ -1,0 +1,4 @@
+// expect-error: E_PRIVATE
+import extension quiet from "./support/points.atto";
+
+pub fnc main(): int { return 1; }

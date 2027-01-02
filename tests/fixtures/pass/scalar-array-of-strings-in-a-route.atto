@@ -1,0 +1,9 @@
+// expect-exit: 2
+// expect-stdout: users/42
+pub fnc main(): int {
+  val pieces = ["users", "42"];
+  stdio.print(pieces[0]);
+  stdio.print("/");
+  stdio.println(pieces[1]);
+  return pieces.size;
+}

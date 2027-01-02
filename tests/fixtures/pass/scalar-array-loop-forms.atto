@@ -1,0 +1,24 @@
+// expect-exit: 54
+// Every element loop of spec chapter 27, including `break` and `continue`.
+fnc sum(Array<int> v): int {
+  let int t = 0;
+  for x in v { t = t + x; }
+  for (x in v) { t = t + x; }
+  for (let x of v) { x = x + 0; t = t + x; }
+  for (int x : v) { t = t + x; }
+  for (val x: int of v) { t = t + x; }
+  for (int x in v) { t = t + x; }
+  for x in v do t = t + x; done
+  for x in v {
+    if (x == 1) { continue; }
+    for y in v { if (y == 2) { break; } t = t + x * y; }
+  }
+  return t;
+}
+pub fnc main(): int {
+  let a = [1, 2, 3];
+  let int t = sum(a);
+  for x in [1, 2] { t = t + x; }
+  for (let b = [1]; t < 53; t = t + 3) { t = t + b[0]; }
+  return t;
+}

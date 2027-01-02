@@ -7,6 +7,11 @@ on:
     paths: ['formal/TaskRequestState.smt2','verification/formal/downward-task-checked-wake.smt2','verification/formal/task-admission-atomic.smt2','src/wasm.rs','src/wasm/task_runtime.rs','tests/task_abi_v1.rs','.github/workflows/task-request-state-proof.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: task-request-state-proof-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   abstract-only:
     runs-on: ubuntu-24.04

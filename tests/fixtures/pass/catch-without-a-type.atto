@@ -1,0 +1,11 @@
+// expect-exit: 42
+// expect-stdout: plain
+// expect-stdout: 7
+// `catch (name)` takes every ordinary error, like `catch (Error name)`.
+fnc fail(): int { throw! new Error("plain"); }
+pub fnc main(): int {
+  val Array<int> slots = [1, 2];
+  try { stdio.println(fail()); } catch (err) { stdio.println(err.message); slots[0] = 7; }
+  stdio.println(slots[0]);
+  return 42;
+}

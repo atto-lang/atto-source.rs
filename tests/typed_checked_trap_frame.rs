@@ -51,8 +51,8 @@ fn checked_trap_exit_is_distinct_and_bytes_unchanged(){
 }
 #[test]
 fn rejected_profiles_do_not_omit_effects(){
- let div="pub fnc main(): int { val a=42; val b=0; return a/b; }";
- assert!(compile(div).is_err());assert!(compile_with_checked_trap_frame(div).is_err());
+ let div="pub fnc main(): int { val a=42; val b=0; return Integer.div_trunc(a, b); }";
+ assert!(compile(div).is_ok());assert!(compile_with_checked_trap_frame(div).is_err());
  for src in ["pub fnc main(): int { let a=1; while a<2 { a=a+1; } return a; }","fnc f(): int { return 1; } pub fnc main(): int { val a=f(); return a; }","pub susp fnc main(): int { val a=3; return await a; }"]{
   assert!(compile(src).is_ok());assert_eq!(compile_with_checked_trap_frame(src).unwrap_err().code,"E_FRAME_EVENTS");
  }

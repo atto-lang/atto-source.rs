@@ -1,0 +1,7 @@
+// expect-error: E_UNBOUND:5
+extension mtd (string self) is_yes(): bool { return self == "yes"; }
+
+pub fnc main(): int {
+    if "yes".is_no() { return 1; }
+    return 0;
+}

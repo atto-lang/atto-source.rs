@@ -235,28 +235,33 @@ fn conditional_ternary_only_evaluates_selected_branch_once() {
     execute_guest_with_trace(&bytes, 42, "0\n42\n");
 }
 
+/// Whether the program divides with the helper that checks its operands. The
+/// plain Wasm instruction would trap past every catch, so it needs a proof.
+fn divides_checked(source: &str) -> bool {
+    let wasm = compile(source).unwrap_or_else(|e| panic!("{source}: {e}"));
+    wasm.windows(12).any(|name| name == b"atto.int_div")
+}
+
 #[test]
-fn conditional_return_does_not_bypass_static_division_admission() {
-    // A literal-false arm is statically dead and may hold an unproven
-    // division (#739/#2078). A runtime condition keeps both arms live.
-    let source = "fnc pick(bool c): int { ^? c ? 1 / 0 : 42; return 7; } pub fnc main(): int { return pick(false); }";
-    let error = compile(source).expect_err("both live branches remain statically checked");
-    assert_eq!(error.code, "E_UNSUPPORTED", "{error}");
-    let dead = "pub fnc main(): int { ^? false ? 1 / 0 : 42; return 7; }";
+fn conditional_return_checks_a_live_division() {
+    // Only the chosen arm is evaluated, so only a chosen division can fail.
+    let source = "fnc pick(bool c): int { ^? c ? Integer.div_trunc(1, 0) : 42; return 7; } pub fnc main(): int { return pick(false); }";
+    assert!(divides_checked(source));
+    execute_guest(&compile(source).unwrap(), 42);
+    let dead = "pub fnc main(): int { ^? false ? Integer.div_trunc(1, 0) : 42; return 7; }";
     assert!(compile(dead).is_ok(), "{:?}", compile(dead).err());
     // Merged #739/#2078 permit literal-dead division only, after checking
     // types, names and ownership. Keep the old fixture as a real execution
-    // witness; live and nonliteral conditions still require proof.
-    let source = "pub fnc main(): int { ^? false ? 1 / 0 : 42; return 7; }";
+    // witness; live and nonliteral conditions are checked while running.
+    let source = "pub fnc main(): int { ^? false ? Integer.div_trunc(1, 0) : 42; return 7; }";
     execute_guest(&compile(source).unwrap(), 42);
     for source in [
-        "pub fnc main(): int { ^? true ? 1 / 0 : 42; return 7; }",
-        "fnc f(bool flag): int { ^? flag ? 1 / 0 : 42; return 7; } pub fnc main(): int { return f(false); }",
+        "pub fnc main(): int { ^? true ? Integer.div_trunc(1, 0) : 42; return 7; }",
+        "fnc f(bool flag): int { ^? flag ? Integer.div_trunc(1, 0) : 42; return 7; } pub fnc main(): int { return f(false); }",
     ] {
-        let error = compile(source).expect_err("live or unproved division must reject");
-        assert_eq!(error.code, "E_UNSUPPORTED", "{error}");
+        assert!(divides_checked(source), "{source}");
     }
-    assert!(compile("pub fnc main(): int { ^? false ? missing / 0 : 42; return 7; }").is_err(),
+    assert!(compile("pub fnc main(): int { ^? false ? Integer.div_trunc(missing, 0) : 42; return 7; }").is_err(),
         "dead branch must still be name checked");
 }
 
@@ -267,7 +272,7 @@ fn immutable_positive_divisor_guard_executes() {
         fnc extent(int origin, int period, int count): bool {
           if origin < 0 || period <= 0 || count < 0 then return false; fi
           if count == 0 then return true; fi
-          return count - 1 <= (9223372036854775807 - origin) / period;
+          return count - 1 <= Integer.div_trunc(9223372036854775807 - origin, period);
         }
         pub fnc main(): int {
           if extent(0, 0, 1) then return 1; fi
@@ -277,26 +282,25 @@ fn immutable_positive_divisor_guard_executes() {
           return 42;
         }
     "#;
+    assert!(!divides_checked(source), "the guard proves this divisor");
     execute_guest(&compile(source).expect("positive immutable divisor"), 42);
 }
 
 #[test]
 fn immutable_positive_divisor_guard_does_not_leak() {
-    let denied = [
-        "fnc f(int mut d): int { if d <= 0 then return 0; fi return 7 / d; } pub fnc main(): int { return f(1); }",
-        "fnc f(int mut d): int { if d <= 0 then return 0; fi set d <- 0; return 7 / d; } pub fnc main(): int { return f(1); }",
-        "fnc f(int d, bool x): int { if x || false then return 0; fi return 7 / d; } pub fnc main(): int { return f(1,false); }",
-        "fnc f(int d): int { return 7 / d; } pub fnc main(): int { return f(1); }",
-        "fnc f(int d): int { if d < 0 then return 0; fi return 7 / d; } pub fnc main(): int { return f(1); }",
-        "fnc f(int d, bool x): int { if d <= 0 && x then return 0; fi return 7 / d; } pub fnc main(): int { return f(1,true); }",
-        "fnc f(int d, bool x): int { if x then if d <= 0 then return 0; fi fi return 7 / d; } pub fnc main(): int { return f(1,true); }",
-        "fnc f(int d): int { if d <= 0 then val x = 1; fi return 7 / d; } pub fnc main(): int { return f(1); }",
-        "fnc f(int d): int { if d <= 0 then return 0; fi val int e = 0; return 7 / e; } pub fnc main(): int { return f(1); }",
+    let unproven = [
+        "fnc f(int mut d): int { if d <= 0 then return 0; fi return Integer.div_trunc(7, d); } pub fnc main(): int { return f(1); }",
+        "fnc f(int mut d): int { if d <= 0 then return 0; fi set d <- 0; return Integer.div_trunc(7, d); } pub fnc main(): int { return f(1); }",
+        "fnc f(int d, bool x): int { if x || false then return 0; fi return Integer.div_trunc(7, d); } pub fnc main(): int { return f(1,false); }",
+        "fnc f(int d): int { return Integer.div_trunc(7, d); } pub fnc main(): int { return f(1); }",
+        "fnc f(int d): int { if d < 0 then return 0; fi return Integer.div_trunc(7, d); } pub fnc main(): int { return f(1); }",
+        "fnc f(int d, bool x): int { if d <= 0 && x then return 0; fi return Integer.div_trunc(7, d); } pub fnc main(): int { return f(1,true); }",
+        "fnc f(int d, bool x): int { if x then if d <= 0 then return 0; fi fi return Integer.div_trunc(7, d); } pub fnc main(): int { return f(1,true); }",
+        "fnc f(int d): int { if d <= 0 then val x = 1; fi return Integer.div_trunc(7, d); } pub fnc main(): int { return f(1); }",
+        "fnc f(int d): int { if d <= 0 then return 0; fi val int e = 0; return Integer.div_trunc(7, e); } pub fnc main(): int { return f(1); }",
     ];
-    for src in denied {
-        let err = compile(src).expect_err(src);
-        assert_eq!(err.code, "E_UNSUPPORTED", "{src}: {err}");
-        assert!(err.to_string().contains("checked integer division"), "{src}: {err}");
+    for src in unproven {
+        assert!(divides_checked(src), "{src}");
     }
 }
 

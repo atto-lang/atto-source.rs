@@ -5,6 +5,7 @@ mod checked_i64_admission;
 pub mod codegen;
 pub mod durable_inbox;
 pub mod effects;
+pub mod execution_boundary_v1;
 pub mod flow;
 pub mod frontend;
 pub mod lifecycle;
@@ -15,6 +16,7 @@ pub mod ref_codegen;
 pub mod ref_layout;
 pub mod safety;
 mod scalar_wrapper_elision;
+pub mod separate;
 mod source_identity;
 pub mod static_facts;
 pub mod tiering;
@@ -60,15 +62,42 @@ pub fn compile_checked_i64(source: &str) -> Result<Vec<u8>, String> {
 
 /// Checked signed-i64 compilation with an explicit managed-reference layout.
 /// The same validated MIR and overflow-trapping emitter are used in both modes.
+/// Select an explicit managed-reference layout without changing checked arithmetic
+/// or publishing an effect certificate for unsupported overflow edges.
 pub fn compile_checked_i64_with_ref_layout(
     source: &str,
     managed_refs: ref_layout::ManagedRefLayout,
 ) -> Result<Vec<u8>, String> {
     let ast = frontend::parse(source).map_err(|e| e.to_string())?;
+    lower_and_emit_checked_i64(ast, managed_refs, CheckedI64Admission::Runtime)
+}
+
+// This policy belongs to the semantic profile, not the parser or code generator.
+// Do not silently strengthen runtime-only admission into static admission.
+#[derive(Clone, Copy)]
+enum CheckedI64Admission {
+    Runtime,
+    RejectProvenOverflow,
+}
+
+// Single checked-i64 native lowering boundary. Both frontend forms must pass
+// through the same MIR construction, traversal guard and checked emitter.
+// The guard's v1 facts do not model overflow edges: never publish them as a
+// checked arithmetic effect certificate.
+fn lower_and_emit_checked_i64(
+    ast: frontend::Program,
+    managed_refs: ref_layout::ManagedRefLayout,
+    admission: CheckedI64Admission,
+) -> Result<Vec<u8>, String> {
     let module = mir::lower_with_ref_layout(ast, managed_refs).map_err(|e| e.to_string())?;
-    // Reuse the bounded traversal guard only; its v1 facts do not model
-    // checked overflow edges and must not be published as a certificate.
-    let _ = effects::export_effect_ir_checked(&module)?;
+    match admission {
+        CheckedI64Admission::Runtime => effects::check_tree_budget(&module)?,
+        // Static admission also refuses conditionals, which v1 facts cannot encode.
+        CheckedI64Admission::RejectProvenOverflow => {
+            let _ = effects::export_effect_ir_checked(&module)?;
+            checked_i64_admission::admit(&module)?;
+        }
+    }
     codegen::emit_object_checked_i64(&module)
 }
 
@@ -78,10 +107,11 @@ pub fn compile_checked_i64_with_ref_layout(
 /// Ordinary wrapping, unsigned, i32 and effect-certificate paths are unchanged.
 pub fn compile_static_admitted_i64(source: &str) -> Result<Vec<u8>, String> {
     let ast = frontend::parse(source).map_err(|e| e.to_string())?;
-    let module = mir::lower(ast).map_err(|e| e.to_string())?;
-    let _ = effects::export_effect_ir_checked(&module)?;
-    checked_i64_admission::admit(&module)?;
-    codegen::emit_object_checked_i64(&module)
+    lower_and_emit_checked_i64(
+        ast,
+        ref_layout::ManagedRefLayout::default(),
+        CheckedI64Admission::RejectProvenOverflow,
+    )
 }
 
 /// Compatibility spelling for the same bounded static checked-i64 profile.
@@ -96,10 +126,11 @@ pub fn compile_preflight_checked_i64(source: &str) -> Result<Vec<u8>, String> {
 /// No effect certificate, implicit assignment, or control-flow joins.
 pub fn compile_explicit_ssa_i64(source: &str) -> Result<Vec<u8>, String> {
     let ast = frontend::parse_explicit_ssa_i64(source).map_err(|e| e.to_string())?;
-    let module = mir::lower(ast).map_err(|e| e.to_string())?;
-    let _ = effects::export_effect_ir_checked(&module)?;
-    checked_i64_admission::admit(&module)?;
-    codegen::emit_object_checked_i64(&module)
+    lower_and_emit_checked_i64(
+        ast,
+        ref_layout::ManagedRefLayout::default(),
+        CheckedI64Admission::RejectProvenOverflow,
+    )
 }
 
 /// Opt-in checked-i64 native identity wrapper elimination. Returns the object
@@ -131,7 +162,10 @@ pub fn compile_with_ref_layout(
     let ast = frontend::parse(source).map_err(|e| e.to_string())?;
     let module = mir::lower_with_ref_layout(ast, managed_refs).map_err(|e| e.to_string())?;
     // Preserve mainline admission before ordinary code generation.
-    effects::export_effect_ir_checked(&module)?;
+    effects::check_tree_budget(&module)?;
+    if !mir::uses_typed_conditionals(&module) {
+        effects::export_effect_ir_checked(&module)?;
+    }
     codegen::emit_object(&module)
 }
 /// Compile the native object AND verify a checked-in routine source registry

@@ -107,7 +107,7 @@ try {
     assert.ok(!existsSync(denied.output));
     assert.equal(compileBrowser(source),null);
   }
-  const rejectedSource='@noalloc\nfnc f(x:int):int { return x/2; } pub fnc main():int { return f(42); }';
+  const rejectedSource='@noalloc\nfnc f(x:int):int { return Integer.div_trunc(x, 2); } pub fnc main():int { return f(42); }';
   const denied=compile(rejectedSource);
   assert.equal(compileBrowser(rejectedSource),null,'browser compiler must deny division');
   const recovered=compileBrowser('@noalloc\npub fnc main():int { return 42; }');

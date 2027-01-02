@@ -1,0 +1,149 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_coverage.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_coverage.rs
+@@ -11,10 +11,10 @@
+ 
+-pub(crate) struct CoverSite {
+-    pub(crate) kind: &'static str,
+-    pub(crate) function: String,
+-    pub(crate) key: String,
+-    pub(crate) line: usize,
+-    pub(crate) column: usize,
++pub struct CoverSite {
++    pub kind: &'static str,
++    pub function: String,
++    pub key: String,
++    pub line: usize,
++    pub column: usize,
+     /// The innermost guard around the site, by its number in the function.
+-    pub(crate) guard: Option<usize>,
++    pub guard: Option<usize>,
+ }
+@@ -22,13 +22,13 @@
+ /// The condition of an arm, a loop or a match: `<fn>/g<number>`.
+-pub(crate) struct CoverGuard {
+-    pub(crate) function: String,
+-    pub(crate) number: usize,
+-    pub(crate) parent: Option<usize>,
+-    pub(crate) form: &'static str,
+-    pub(crate) arm: usize,
+-    pub(crate) line: usize,
+-    pub(crate) column: usize,
+-    pub(crate) text: String,
++pub struct CoverGuard {
++    pub function: String,
++    pub number: usize,
++    pub parent: Option<usize>,
++    pub form: &'static str,
++    pub arm: usize,
++    pub line: usize,
++    pub column: usize,
++    pub text: String,
+     /// The earlier arms of the same `if`, which must have failed.
+-    pub(crate) negates: Vec<usize>,
++    pub negates: Vec<usize>,
+ }
+@@ -36,13 +36,13 @@
+ /// A function as it was declared.
+-pub(crate) struct Signature {
+-    pub(crate) function: String,
++pub struct Signature {
++    pub function: String,
+     /// `class` or `actor`, and its name.
+-    pub(crate) owner: Option<(&'static str, String)>,
+-    pub(crate) receiver: Option<String>,
++    pub owner: Option<(&'static str, String)>,
++    pub receiver: Option<String>,
+     /// Name and type of each parameter.
+-    pub(crate) params: Vec<(String, String)>,
+-    pub(crate) result: String,
++    pub params: Vec<(String, String)>,
++    pub result: String,
+     /// The line of the last token.
+-    pub(crate) end: usize,
+-    pub(crate) suspends: bool,
++    pub end: usize,
++    pub suspends: bool,
+ }
+@@ -51,3 +51,3 @@
+     /// Whether this is the `receive` handler of an actor.
+-    pub(crate) fn receives(&self) -> bool {
++    pub fn receives(&self) -> bool {
+         matches!(&self.owner, Some(("actor", name)) if self.function == format!("{name}.receive/1"))
+@@ -57,12 +57,12 @@
+ /// A call as it is written. What it reaches is only known after checking.
+-pub(crate) struct CoverCall {
+-    pub(crate) function: String,
++pub struct CoverCall {
++    pub function: String,
+     /// `<name>/<arity>`, `<Class>.constructor/<arity>` or `spawn <Actor>`.
+-    pub(crate) written: String,
++    pub written: String,
+     /// The statement that it belongs to, as an index of the sites.
+     site: Option<usize>,
+-    pub(crate) arity: usize,
+-    pub(crate) line: usize,
+-    pub(crate) column: usize,
+-    pub(crate) guard: Option<usize>,
++    pub arity: usize,
++    pub line: usize,
++    pub column: usize,
++    pub guard: Option<usize>,
+ }
+@@ -71,14 +71,14 @@
+ /// other sites.
+-pub(crate) struct Inventory {
++pub struct Inventory {
+     /// It has functions and calls, but no statements and guards.
+-    pub(crate) declarations: bool,
++    pub declarations: bool,
+     /// The sites of the source come first, then the function entries of files
+     /// that it imports.
+-    pub(crate) own: usize,
++    pub own: usize,
+     /// The first site of each imported file.
+     files: Vec<(usize, PathBuf)>,
+-    pub(crate) sites: Vec<CoverSite>,
+-    pub(crate) guards: Vec<CoverGuard>,
+-    pub(crate) signatures: Vec<Signature>,
+-    pub(crate) calls: Vec<CoverCall>,
++    pub sites: Vec<CoverSite>,
++    pub guards: Vec<CoverGuard>,
++    pub signatures: Vec<Signature>,
++    pub calls: Vec<CoverCall>,
+ }
+@@ -589,3 +589,3 @@
+ /// The same program as `parse`, with an `Instruction::Cover` at every site.
+-pub(crate) fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
++pub fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
+     let (tokens, starts) = lex_at(source)?;
+@@ -602,3 +602,3 @@
+ /// A `library` has no `main`. The program is only for `resolved_calls`.
+-pub(crate) fn parse_linked(
++pub fn parse_linked(
+     source: &str,
+@@ -753,3 +753,3 @@
+ /// sites: each of them can spawn, send or fail. Empty for other programs.
+-pub(crate) fn actor_sites(program: &Program, sites: &[CoverSite]) -> Result<Vec<u32>, String> {
++pub fn actor_sites(program: &Program, sites: &[CoverSite]) -> Result<Vec<u32>, String> {
+     let mut used = std::collections::BTreeSet::new();
+@@ -775,3 +775,3 @@
+ /// itself have none.
+-pub(crate) fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
++pub fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
+     let entry = |instruction: &Instruction| match instruction {
+@@ -806,7 +806,7 @@
+ #[derive(Clone, PartialEq)]
+-pub(crate) struct CallTarget {
++pub struct CallTarget {
+     /// `call`, `spawn` or `send`.
+-    pub(crate) kind: &'static str,
++    pub kind: &'static str,
+     /// More than one for an interface method.
+-    pub(crate) reached: Vec<(Option<PathBuf>, String)>,
++    pub reached: Vec<(Option<PathBuf>, String)>,
+ }
+@@ -835,3 +835,3 @@
+ /// only when all calls of its name in the statement reach the same functions.
+-pub(crate) fn resolved_calls(
++pub fn resolved_calls(
+     program: &Program,

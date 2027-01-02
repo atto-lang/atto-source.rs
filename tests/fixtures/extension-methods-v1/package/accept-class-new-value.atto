@@ -1,0 +1,5 @@
+// expect-exit: 8
+import class Point from "./support/shapes.atto";
+import extension doubled, move_by from "./support/points.atto";
+
+pub fnc main(): int { return new Point(4).doubled(); }

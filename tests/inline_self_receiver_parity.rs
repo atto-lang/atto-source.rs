@@ -68,7 +68,7 @@ fn explicit_self_at_call_site_is_still_a_supplied_argument() {
 fn unsupported_receiver_mutability_and_malformed_declarations_fail_closed() {
     for (method, expected) in [
         ("static fnc bad(self, int n): int { return n; }", "E_UNSUPPORTED"),
-        ("bad(mut self, int n): int { return n; }", "E_UNSUPPORTED"),
+        ("bad(mut self, self): int { return 0; }", "E_DUPLICATE_RECEIVER"),
         ("bad(self,): int { return 0; }", "E_SYNTAX"),
     ] {
         let source = format!("define class Counter as {method} end pub fnc main(): int {{ return 0; }}");

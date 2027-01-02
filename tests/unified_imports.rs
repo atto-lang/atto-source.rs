@@ -219,3 +219,23 @@ fn canonical_pkg_imports_remain_unlinked_in_executable_relative_file_compiler() 
 
 
 
+
+/// A file that selects functions and classes can itself be imported.
+#[test]
+fn an_imported_file_may_import_classes_and_functions() {
+    use atto_compiler::linker::{compile_linked, LinkUnit};
+    let shapes = "use namespace shapes;\ndefine pub class P as\n  pub let int x = 1;\n  pub constructor(int a) { self.x = a; }\nend\n\
+        pub fnc read(P p): int { return p.x; }\n";
+    let main = "import class P from './shapes.atto';\nimport fnc grow, fnc show from './middle.atto';\n\
+        pub fnc main(): int { const p = grow(20); return show(p); }\n";
+    for middle in [
+        "use namespace middle;\nimport class P, fnc read from './shapes.atto';\n\
+         pub fnc show(P p): int { return read(p) * 2; }\npub fnc grow(int n): P { return new P(n + 1); }\n",
+        "use namespace middle;\nimport namespace shapes from './shapes.atto';\n\
+         pub fnc show(shapes.P p): int { return shapes.read(p) * 2; }\npub fnc grow(int n): shapes.P { return new shapes.P(n + 1); }\n",
+    ] {
+        let units = [("main.atto", main), ("middle.atto", middle), ("shapes.atto", shapes)]
+            .map(|(path, source)| LinkUnit { path, source, package: "demo@1.0.0" });
+        compile_linked("main.atto", &units).unwrap_or_else(|d| panic!("{middle}: {d}"));
+    }
+}

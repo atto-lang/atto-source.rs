@@ -1,11 +1,17 @@
 // expect-error: E_BORROW
 // java: rejects
+// A limit of this compiler, not a rule: it follows a new object through one
+// function only.
 define class Person as
   pub let string name = "Alice";
   pub let int age = 30;
 end
-fnc make_person(): Person {
+fnc new_person(): Person {
   return new Person();
+}
+fnc make_person(): Person {
+  let person = new_person();
+  return person;
 }
 pub fnc main(): int {
   let person = make_person();

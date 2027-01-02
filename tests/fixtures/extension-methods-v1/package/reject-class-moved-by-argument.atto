@@ -1,0 +1,10 @@
+// expect-error: E_BORROW
+import class Point from "./support/shapes.atto";
+
+fnc eat(rebind Point p): int { return p.x; }
+extension mtd (Point self) add(int n): int { return n; }
+
+pub fnc main(): int {
+    const p = new Point(1);
+    return p.add(eat(take! p));
+}

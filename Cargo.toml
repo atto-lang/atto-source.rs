@@ -55,6 +55,18 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))',
 
 
 [features]
-# Direct local class owners under local-binding-mutability-v1.
+# Preserve the complete existing ABI by default. Reduced profiles are explicit
+# measurement candidates only, not compatible replacements for full artifacts.
+default = ["browser-strict-export", "browser-js-export", "browser-index-export"]
+browser-strict-export = []
+browser-js-export = []
+browser-index-export = []
+# Direct local class owners under local bindings v2 (`val` is `const mut`).
 local-owner-permissions = []
 isolated-scalar-abi = []
+# Requires separately built canonical native provider; never enabled by browser defaults.
+sqlite-native-host-v1 = []
+
+[[example]]
+name = "ordered_compile"
+path = "verification/ordered_compile.rs"

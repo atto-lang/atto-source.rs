@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 const POSITIVE: &str = include_str!("fixtures/pass/174-routing-scalar-wasm.atto");
-const ARRAY_FAIL: &str = include_str!("fixtures/fail/174-routing-array-unlowered.atto");
+const ARRAY_FAIL: &str = include_str!("fixtures/fail/174-routing-array-of-objects.atto");
 
 #[test]
 fn real_atto_scalar_route_wasm_guest_exits_42() {
@@ -45,8 +45,8 @@ process.stdout.write('ATTO_SCALAR_ROUTE_GUEST_EXECUTED exit=42 panic=0\n');
 }
 
 #[test]
-fn compiler_fails_closed_on_unlowered_general_arrays() {
-    let d = compile(ARRAY_FAIL).expect_err("general Array values must be unsupported");
+fn compiler_fails_closed_on_arrays_of_objects() {
+    let d = compile(ARRAY_FAIL).expect_err("arrays of objects must be unsupported");
     assert_eq!(d.code, "E_UNSUPPORTED", "{d}");
     println!("ATTO_ROUTE_BLOCKER array={}", d.code);
 }

@@ -25,7 +25,7 @@ define module option as
     end
   }
   pub fnc from_bool(bool present, int value): Option<int> {
-    if present then return Some(value); fi
+    if present do return Some(value); fi
     return None;
   }
   pub fnc ok_or(Option<int> subject, int code): Result<int, int> {

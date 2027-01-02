@@ -1,0 +1,29 @@
+// A state block is sealed: handle_state is the only way to reach it.
+// expect-exit: 0
+// expect-stdout: main done
+// expect-stdout: 1
+// expect-stdout: 2
+define actor Calls as
+    state {
+        let int calls = 0;
+        let bool busy = false;
+    }
+
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> {
+            s.calls = s.calls + 1;
+            s.busy = mail.value > 0;
+        });
+        val calls = self.handle_state(critical-read |s| -> s.calls);
+        stdio.println(calls);
+        return;
+    }
+end
+
+pub fnc main(): int {
+    val c = spawn Calls();
+    c.send(1);
+    c.send(0);
+    stdio.println("main done");
+    return 0;
+}

@@ -44,7 +44,8 @@ pub fnc main(): int { return 0; }`,'E_UNSUPPORTED');
 rejects(`pub fnc helper(): int { return 1; }
 declare actor Foo;
 mtd (mut self: Foo) set(int n): void {}`,'E_UNSUPPORTED');
-rejects('use namespace workers; pub fnc main(): int {return 1;}','E_UNSUPPORTED');
+// A namespace header only names the file, so ordinary functions still compile.
+assert.equal(compile('use namespace workers; pub fnc main(): int {return 1;}').ok,true);
 rejects('declare actor Foo; declare actor Foo;','E_DUPLICATE');
 rejects('declare actor Foo; mtd (Other self) foo(): void {}','E_UNBOUND');
 rejects('declare actor Foo; mtd (Foo self) foo(): void {} mtd (self: Foo) foo(): void {}','E_DUPLICATE');

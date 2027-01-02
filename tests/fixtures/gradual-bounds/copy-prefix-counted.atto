@@ -1,0 +1,26 @@
+type PrefixCount = int where self >= 0 and self <= 2;
+
+fnc copy_prefix(PrefixCount count) -> int {
+    val source = Array.of(19, 23);
+    let int destination0 = 0;
+    let int destination1 = 0;
+    let PrefixCount i = 0;
+    while i < count {
+        if i == 0 {
+            destination0 = source[i];
+        } else {
+            destination1 = source[i];
+        }
+        i = i + 1;
+    }
+    val destination = Array.of(destination0, destination1);
+    return destination[0] + destination[1];
+}
+
+fnc checked_copy(int count) -> int {
+    if count < 0 { return 99; }
+    if count > 2 { return 99; }
+    return copy_prefix(count as PrefixCount);
+}
+
+pub fnc main() -> int { return checked_copy(2); }

@@ -1,0 +1,7 @@
+// expect-error: E_SEALED
+define actor Counter as
+    let int total = 0;
+    seen(): int { return self.total; }
+    receive(ActorMail<int> mail): void { stdio.println(self.seen()); return; }
+end
+pub fnc main(): int { return 0; }

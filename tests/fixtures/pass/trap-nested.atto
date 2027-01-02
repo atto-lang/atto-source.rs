@@ -1,0 +1,8 @@
+// expect-exit: 42
+// The inner trap already gives a Result<int, Error>, so the outer one adds nothing.
+fnc answer(): int { return 42; }
+
+pub fnc main(): int {
+  val Result<int, Error> outcome = trap trap! answer();
+  return outcome.unwrap();
+}

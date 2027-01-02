@@ -1,0 +1,11 @@
+// expect-exit: 6
+import class Point from "./support/shapes.atto";
+
+extension mtd (Point self) tripled(): int { return self.get() * 3; }
+extension mtd (mut self: Point) grow(): void { self.x = self.tripled(); }
+
+pub fnc main(): int {
+    let mut p = new Point(2);
+    p.grow();
+    return p.x;
+}

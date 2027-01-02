@@ -1,0 +1,13 @@
+[package]
+name = "atto-nominal-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Compiles Atto programs with classes, interfaces and generics to WebAssembly"
+
+[dependencies]
+atto-nominal-source = { path = "../frontend/nominal_shared" }
+
+[profile.release]
+overflow-checks = true

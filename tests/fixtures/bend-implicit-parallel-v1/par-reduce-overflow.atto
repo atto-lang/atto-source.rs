@@ -1,0 +1,11 @@
+// PROPOSED AttoLang source for candidate fixture par-reduce-overflow.
+// NOT PARSEABLE by any current compiler; NOT EXECUTED.
+// Target: the admitted reduction must report integer_overflow, not wrap.
+pub fnc total(Sequence<int> xs): int {
+  return par reduce 0 over xs with
+    |a: int, b: int| : int -> Integer.checked_add(a, b);
+}
+
+pub fnc main(): int {
+  return total([9223372036854775807, 1]);
+}

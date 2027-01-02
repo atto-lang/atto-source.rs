@@ -1,0 +1,36 @@
+define enum Poll<T> {
+  Ready { value: T },
+  Pending
+}
+define enum Either<L, R> { Left { value: L }, Right { value: R } }
+define class Box<T> as
+  pub val T item;
+  pub fnc paired<U>(U other): Either<T, U> { return Either.Right { value: other }; }
+end
+fnc or_else<T>(Poll<T> poll, T other): T {
+  return match poll over
+    on Ready { value } -> value,
+    on Pending -> other
+  end;
+}
+pub fnc main(): int {
+  val first = Poll.Ready { value: 40 };
+  val before = Poll<int>.Pending;
+  val after = Poll.Pending with <T=int>;
+  let Poll<String> known = Poll.Pending;
+  stdio.println(or_else(known, "nothing yet"));
+  set known <- Poll.Ready { value: "a word" };
+  stdio.println(or_else(known, "nothing yet"));
+  val either = Either.Left { value: 7 } with <R=String>;
+  val left = match either over
+    on Left { value } -> value,
+    on Right { value } -> value.length
+  end;
+  stdio.println(left);
+  val right = match new Box<int>(1).paired("four") over
+    on Left { value } -> value,
+    on Right { value } -> value.length
+  end;
+  stdio.println(right);
+  return or_else(first, 0) + or_else(before, 1) + or_else(after, 1);
+}

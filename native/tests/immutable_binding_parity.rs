@@ -79,8 +79,8 @@ fn invalid_or_mutable_declarations_fail_closed() {
         "int x; return 1;",
         "const x; return 1;",
         "val x = ; return 1;",
-        "let x = 42; return x;",
-        "mut int x = 42; return x;",
+        "let x; return 1;",
+        "mut int x; return 1;",
         "const val x = 42; return x;",
         "const x: bool = true; return 1;",
     ] {

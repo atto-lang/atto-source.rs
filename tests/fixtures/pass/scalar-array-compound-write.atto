@@ -1,0 +1,9 @@
+// expect-exit: 16
+// `a[i] += x` reads and writes one element.
+pub fnc main(): int {
+  let counts = [1, 2, 3];
+  let int i = 0;
+  counts[i + 1] += 5;
+  for x in [0, 2, 2] { counts[x] += 1; }
+  return counts[0] + counts[1] + counts[2] + 2;
+}

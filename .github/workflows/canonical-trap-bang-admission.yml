@@ -1,25 +1,32 @@
 name: Canonical trap bang admission (exact-head parser)
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/canonical_trap_bang_admission.rs'
-      - '.github/workflows/canonical-trap-bang-admission.yml'
+      - tests/canonical_trap_bang_admission.rs
+      - .github/workflows/canonical-trap-bang-admission.yml
+  schedule:
+    - cron: 9 5 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: canonical-trap-bang-admission-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   admission:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify exact parser and execute admission tests
         run: |
@@ -27,13 +34,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/parser.rs)" = ab6b466fedd68547f9543683793a29eb13e3b32c
-          test "$(git hash-object src/lexer.rs)" = 7fd964d4446cd7ce8e700d240a2fd1e538157322
-          test "$(git hash-object tests/canonical_trap_bang_admission.rs)" = 1334d076625a32d693bad3dcc48bf60cdbcefd1b
+          test "$(git hash-object tests/canonical_trap_bang_admission.rs)" = 1e1e56f3f098973e41dd3848c2e7f5c24bd579d4
           rustup toolchain install 1.85.1 --profile minimal
           CARGO_TARGET_DIR="$RUNNER_TEMP/trap-admission-build" cargo +1.85.1 test --locked --offline --test canonical_trap_bang_admission -- --nocapture | tee "$RUNNER_TEMP/trap-admission.log"
           grep -E 'test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$RUNNER_TEMP/trap-admission.log"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
-          echo 'CANONICAL_TRAP_BANG_ADMISSION_GUARD_EXECUTED canonical_Result=NOT_IMPLEMENTED'
+          echo 'CANONICAL_TRAP_BANG_ADMISSION_EXECUTED canonical_Result=IMPLEMENTED'

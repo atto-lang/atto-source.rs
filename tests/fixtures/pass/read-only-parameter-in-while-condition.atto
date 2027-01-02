@@ -1,0 +1,13 @@
+// expect-exit: 1
+// A class parameter without a marker only reads its value, so the caller keeps it.
+define class Parcel as
+  pub int value: 42;
+end
+fnc positive(Parcel parcel): bool { return parcel.value > 0; }
+pub fnc main(): int {
+  let parcel = new Parcel();
+  while positive(parcel) {
+    break;
+  }
+  return 1;
+}

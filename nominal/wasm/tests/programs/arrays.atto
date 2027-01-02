@@ -1,0 +1,8 @@
+pub fnc main(): int {
+  let mut a = new Array<int>();
+  for (let mut i = 0; i < 1000; i = i + 1) { a.add(i * 3); }
+  let mut s = 0;
+  for (const x of a) { s = s + x; }
+  a.set(10, 5); stdio.println(a[10]); stdio.println(a.size); stdio.println(s);
+  return a[999];
+}

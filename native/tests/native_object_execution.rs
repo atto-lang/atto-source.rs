@@ -324,6 +324,9 @@ fn native_guest_executes_explicit_mutable_scalar_rebindings() {
     for (body, expected) in [
         ("let int x = 7; x = x * 6; return x;", 42),
         ("mut int x = 7; x += 35; return x;", 42),
+        ("let int x = 42; return x;", 42),
+        ("mut int x = 40; set x += 2; return x;", 42),
+        ("let x = 7; set x = x * 6; return x;", 42),
         ("let x: int = 43; x -= 1; return x;", 42),
         ("let x = 2; x = x * 2; x = x * 10; x += 2; return x;", 42),
         ("let x = 7; let y = x; x = 35; return x + y;", 42),

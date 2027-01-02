@@ -1,0 +1,11 @@
+// expect-exit: 42
+// A class parameter without a marker only reads its value, so the caller keeps it.
+define class Parcel as
+  pub let int value = 42;
+end
+fnc observe(Parcel p): int { return p.value; }
+pub fnc main(): int {
+ let parcel = new Parcel();
+ val reader = borrow! parcel;
+ return observe(reader);
+}

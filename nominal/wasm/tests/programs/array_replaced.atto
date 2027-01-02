@@ -1,0 +1,26 @@
+// `set` gives the variable another array. The one it had is dropped.
+fnc row(int from, int count): Array<int> {
+  let mut Array<int> row = new Array<int>();
+  for (let int i = 0; i < count; set i <- i + 1) { row.add(from + i); }
+  return row;
+}
+fnc total(Array<int> row): int {
+  let int sum = 0;
+  for (val value of row) { set sum <- sum + value; }
+  return sum;
+}
+pub fnc main(): int {
+  let Array<int> current = row(0, 3);
+  val kept = row(100, 2);
+  let int sum = 0;
+  for (let int round = 1; round <= 2000; set round <- round + 1) {
+    set current <- row(round, 40);
+    set sum <- sum + total(current);
+  }
+  // The right side still reads the old array.
+  set current <- row(current.size, 2);
+  stdio.println(sum);
+  stdio.println(total(current));
+  stdio.println(total(kept));
+  return current.size;
+}

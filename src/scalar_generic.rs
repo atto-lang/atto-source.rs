@@ -480,7 +480,14 @@ fn bind_types(
     } else if let (1, Some(0), Some(ty)) = (template.parameters.len(), template.result_slot, expected) {
         vec![ty.to_owned()]
     } else {
-        resolve_slots(template, literal_witnesses(template, args, pos)?, pos, "E_INFER")?
+        // A local has no literal witness. A sole declared default can still
+        // specialize the call. The checker validates the actual argument.
+        let witnesses = match args {
+            [Token { tok: Tok::Ident(name), .. }] if name != "true" && name != "false"
+                && matches!(template.defaults.as_slice(), [Some(_)]) => vec![None],
+            _ => literal_witnesses(template, args, pos)?,
+        };
+        resolve_slots(template, witnesses, pos, "E_INFER")?
     };
     if let (Some(slot), Some(want)) = (template.result_slot, expected) {
         if resolved[slot] != want {
@@ -1106,9 +1113,19 @@ fn lower_readonly_forwarding_guest(tokens: &[Token]) -> Option<Vec<Token>> {
     Some(out)
 }
 
+/// Compatibility diagnostic witness for the two closed whole-unit
+/// specialization pilots only. Do not fall back to general generic lowering.
+pub(crate) fn closed_loan_witness_tokens(tokens:&[Token])->Option<Vec<Token>>{
+    lower_shared_identity_guest(tokens).or_else(||lower_readonly_forwarding_guest(tokens))
+}
+
 pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
-    if let Some(lowered)=lower_shared_identity_guest(&tokens){return Ok(lowered);}
-    if let Some(lowered)=lower_readonly_forwarding_guest(&tokens){return Ok(lowered);}
+    if let Some(lowered)=lower_shared_identity_guest(&tokens).or_else(|| lower_readonly_forwarding_guest(&tokens)) {
+        // These inline whole functions away before the checker sees them, so a
+        // coverage map would silently omit them.
+        if crate::coverage_export::enabled() { return Err(crate::coverage_unsupported()); }
+        return Ok(lowered);
+    }
     let mut templates = Vec::<Template>::new();
     let mut i = 0;
     let mut braces = 0usize;
@@ -1538,7 +1555,7 @@ mod tests {
             (first,"carry<i8>(Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (first,"carry(Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (first,"carry<int>(Channel.new<i8>(1))","E_CHANNEL_WIDTH"),
-            (first,"carry<i64>(Channel.new<int>(1))","E_CHANNEL_WIDTH"),
+            (first,"carry<i64>(Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (choose,"choose<i8,int>(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (choose,"choose(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (choose,"choose<i8,i8>(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_WIDTH"),
@@ -1668,6 +1685,7 @@ mod shared_identity_guest_tests {
         let emitted=crate::compile(&src).unwrap();
         let (checked,loans)=crate::compile_with_loan_binding_census(&src).unwrap();
         assert_eq!(checked,emitted);
+        assert!(crate::compile_with_original_source_loan_binding_census(&src).is_err());
         assert_eq!(loans.len(),2);
         assert!(loans.iter().all(|l|l.kind==crate::loan_binding_census::Kind::SharedClass && l.field.is_none() && !l.reads.is_empty() && l.end.is_some()));
         assert_ne!(loans[0].owner,loans[1].owner);
@@ -1708,6 +1726,7 @@ mod readonly_forwarding_guest_tests {
             let bytes=crate::compile(source).unwrap();
             let (checked,loans)=crate::compile_with_loan_binding_census(source).unwrap();
             assert_eq!(bytes,checked);
+            assert!(crate::compile_with_original_source_loan_binding_census(source).is_err());
             assert_eq!(loans.len(),1);
             assert_eq!(loans[0].kind,crate::loan_binding_census::Kind::SharedClass);
             assert!(loans[0].reads.len()>=2&&loans[0].end.is_some());
@@ -1745,6 +1764,7 @@ mod shared_selector_guest_tests {
         let src=source("val x = new C(); let mut y = new C(); y.value = 22; val a = choose(true, x, y); val b = choose(false, x, y); return 2 * a.value + b.value - 22;");
         let (bytes,loans)=crate::compile_with_loan_binding_census(&src).unwrap();
         assert_eq!(bytes,crate::compile(&src).unwrap());
+        assert!(crate::compile_with_original_source_loan_binding_census(&src).is_err());
         assert_eq!(loans.len(),2);
         assert_ne!(loans[0].owner,loans[1].owner);
         assert!(loans.iter().all(|l|l.kind==crate::loan_binding_census::Kind::SharedClass&&l.end.is_some()));

@@ -1,0 +1,28 @@
+// expect-exit: 42
+// expect-stdout: 7:42:-1:-1:-1:-1:9
+// `get_copy` answers with an Option, so a bad index is no trap.
+fnc or_else(Option<int> value): int {
+  return match<int> value over on Some(n) -> n, on None -> -1 end;
+}
+fnc word(Option<string> value): string {
+  return match<string> value over on Some(s) -> s, on None -> "none" end;
+}
+pub fnc main(): int {
+  val Array<int> numbers = new Array<int>();
+  val Option<int> empty = numbers.get_copy(0);
+  numbers.add(7);
+  val Option<int> snapshot = numbers.get_copy(0);
+  numbers.set(0, 9);
+  numbers.add(42);
+  val Option<int> hit = numbers.get_copy(1);
+  stdio.print(or_else(snapshot)); stdio.print(":");
+  stdio.print(or_else(hit)); stdio.print(":");
+  stdio.print(or_else(empty)); stdio.print(":");
+  stdio.print(or_else(numbers.get_copy(2))); stdio.print(":");
+  stdio.print(or_else(numbers.get_copy(-1))); stdio.print(":");
+  stdio.print(or_else(numbers.get_copy(9223372036854775807))); stdio.print(":");
+  stdio.println(or_else(numbers.get_copy(0)));
+  let words = Array.of("a", "b");
+  if (word(words.get_copy(1)) == "b" && word(words.get_copy(5)) == "none") { return or_else(hit); }
+  return 0;
+}

@@ -1,0 +1,14 @@
+// expect-error: E_BORROW
+define class C as
+  pub let int x = 1;
+end
+pub fnc main(): int {
+  let mut C c = new C();
+  let int k = 0;
+  val v = borrow! c;
+  while k < 3 {
+    k = k + 1;
+    if k > 1 then c.x = 5; if k > 2 then break; fi return c.x; fi
+  }
+  return v.x;
+}

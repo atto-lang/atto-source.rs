@@ -15,9 +15,10 @@ function run(source,expected,diagnostic){
  assert.equal(r.status,0,r.stderr);
  const mod=new WebAssembly.Module(readFileSync(output));assert.deepEqual(WebAssembly.Module.imports(mod),[]);
  const guest=new WebAssembly.Instance(mod,{});
- if(expected===null){assert.throws(()=>guest.exports.main(),WebAssembly.Exception);dynamicReject++;}
+ // A bad index is a contained trap with panic code 10.
+ if(expected===null){assert.throws(()=>guest.exports.main(),WebAssembly.RuntimeError);dynamicReject++;}
  else{assert.equal(guest.exports.main(),expected);positive++;}
- if(guest.exports.panic_code)assert.equal(guest.exports.panic_code.value,0);
+ if(guest.exports.panic_code)assert.equal(guest.exports.panic_code.value,expected===null?10:0);
 }
 const program=(values,tail,prefix='')=>prefix+'pub fnc main(): int { val Array<int> a = ['+values.join(',')+']; '+tail+' }';
 try{
@@ -34,9 +35,9 @@ try{
   const p='fnc selector(): int { return '+i+'; } ';
   run(program([11,22,33],'val int i = selector(); return a.get(i);',p),i>=0&&i<3?BigInt([11,22,33][i]):null);
  }
- run(program([1],'return a.size();'),null,'E_LAYOUT_SYNTAX');
- run(program([1],'return a.get(0,0);'),null,'E_LAYOUT_SYNTAX');
- run(program([1],'return a.unknown;'),null,'E_UNSUPPORTED');
+ run(program([1],'return a.size();'),null,'E_UNBOUND');
+ run(program([1],'return a.get(0,0);'),null,'E_ARITY');
+ run(program([1],'return a.unknown;'),null,'E_UNBOUND');
  assert.equal(positive,1092);assert.equal(negative,102);assert.equal(dynamicReject,3);
  console.log(JSON.stringify({positive,negative,dynamicReject,scope:'bounded local scalar Array reads, no borrowed ABI'}));
 }finally{rmSync(work,{recursive:true,force:true});}

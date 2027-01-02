@@ -1,0 +1,19 @@
+// expect-error: E_BORROW
+// The call in the return can fail, and the handler writes through the loan.
+define class C as
+  pub let int x = 1;
+end
+fnc eat(rebind C c): int { return c.x; }
+pub fnc main(): int {
+  let mut C c = new C();
+  let int k = 0;
+  val w = borrow! mut c;
+  try {
+    if k < 1 then
+      return eat(c);
+    fi
+  } catch (Error e) {
+    w.x = 2;
+  }
+  return k;
+}

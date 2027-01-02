@@ -7,6 +7,11 @@ on:
       - '.github/workflows/vrtl-composed.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: vrtl-composed-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -22,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/vrtl-composed/timeline.atto)" = "557c6a6af7540b2136ad5e3939809025133216ca"
-          test "$(git hash-object tests/vrtl-composed/restart.atto)" = "d9f30e1228ae0146f7516d8bdca5355766d2fc47"
-          test "$(git hash-object tests/vrtl-composed/dsp.atto)" = "89570f028e68d4b7d2daf07de0a58fde7369304c"
+          test "$(git hash-object tests/vrtl-composed/timeline.atto)" = "2979c95674e4d38140cf5650ab6af0dda5167245"
+          test "$(git hash-object tests/vrtl-composed/restart.atto)" = "f96f2c2bd384794e0125dc3c91ff2c56e5978695"
+          test "$(git hash-object tests/vrtl-composed/dsp.atto)" = "dbe285868ae48cd9dd7ab210de6f6feb6bfc3683"
           test "$(git hash-object tests/vrtl-composed/scalar.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
           rustup toolchain install 1.85.1 --profile minimal
           rustup default 1.85.1

@@ -21,11 +21,11 @@ test('Rust compiler AOT emits executable Wasm for original Atto core perf policy
   skip: !required,
   timeout:120000
 },async(t)=>{
- const file=fileURLToPath(new URL('../core/perf_policy.atto',import.meta.url));
+ const file=fileURLToPath(new URL('../stdlib/core/perf_policy.atto',import.meta.url));
  const src=await readFile(file,'utf8');
- assert.match(src,/define module core as/);
+ assert.match(src,/define module perf_policy as/);
  assert.match(src,/pub fnc perf_should_sample/);
- const declared=src.replace(/^([\s\S]*?)define module core as\s*/,'').replace(/\s*end\s*$/,'');
+ const declared=src.replace(/^([\s\S]*?)define module perf_policy as\s*/,'').replace(/\s*end\s*$/,'');
  assert.notEqual(declared,src,'module was not extracted');
  // Extract exact original function bodies. This isolates failures without
  // rewriting arithmetic, substituting host helpers, or skipping any case.

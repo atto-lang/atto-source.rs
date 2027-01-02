@@ -9,6 +9,10 @@
 use crate::diag::{Diagnostic, Pos};
 #[path = "pipe_template_v1.rs"]
 mod pipe_template_v1;
+// One table for every front end; the single-file guests compile this lexer alone.
+#[allow(dead_code)]
+#[path = "../nominal/frontend/src/primitive_spelling.rs"]
+pub(crate) mod primitive_spelling;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tok {
@@ -330,7 +334,18 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
                 bump!();
                 Tok::YieldStar
             } else {
-                Tok::Ident(if s == "susp" { "suspends".to_owned() } else { s })
+                // A name after a dot is a member, never a type, and keeps its spelling.
+                // The dot of `end.` is a terminator.
+                let member = match out.as_slice() {
+                    [.., Token { tok: Tok::Ident(end), .. }, Token { tok: Tok::Dot, .. }] => end != "end",
+                    [.., Token { tok: Tok::Dot, .. }] => true,
+                    _ => false,
+                };
+                Tok::Ident(if s == "susp" {
+                    "suspends".to_owned()
+                } else {
+                    primitive_spelling::canonical_after(member.then_some("."), &s).to_owned()
+                })
             };
             out.push(Token { tok, pos });
             continue;
@@ -369,10 +384,48 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
                 });
                 continue;
             }
+            // Canonical ByteBuffer fixtures use hexadecimal constants. Treat
+            // them as the SAME signed i64 literal type as decimal/binary; do
+            // not reinterpret high bits as a native unsigned host pointer.
+            // Underscores may only separate actual digits.
+            if digits == "0" && chars.get(i).is_some_and(|c| *c == 'x' || *c == 'X') {
+                bump!(); // consume x/X
+                let mut hex = String::new();
+                let mut previous_digit = false;
+                while i < chars.len() &&
+                    (chars[i].is_ascii_hexdigit() || chars[i] == '_') {
+                    if chars[i] == '_' {
+                        if !previous_digit ||
+                            !chars.get(i + 1).is_some_and(|c| c.is_ascii_hexdigit()) {
+                            return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL",
+                                "hexadecimal underscores must separate digits"));
+                        }
+                        previous_digit = false;
+                    } else {
+                        hex.push(chars[i]);
+                        previous_digit = true;
+                    }
+                    bump!();
+                }
+                if hex.is_empty() || i < chars.len() &&
+                    (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL",
+                        "malformed hexadecimal integer literal"));
+                }
+                let value = u64::from_str_radix(&hex, 16).ok()
+                    .filter(|v| *v <= (1_u64 << 63))
+                    .ok_or_else(|| Diagnostic::new(pos, "E_INTEGER_RANGE",
+                        "hexadecimal literal exceeds signed 64-bit int"))?;
+                out.push(Token {
+                    tok: Tok::Int(if value == (1_u64 << 63) { None } else { Some(value) }),
+                    pos,
+                });
+                continue;
+            }
             if i < chars.len() && matches!(chars[i], 'x' | 'X' | 'b' | 'B' | 'o' | 'O') && digits == "0" {
                 return Err(Diagnostic::new(
                     pos, "E_INTEGER_LITERAL",
-                    "only decimal and binary integer literals are supported",
+                    "only decimal, hexadecimal and binary integer literals are supported",
                 ));
             }
             // Float literals follow the Java lexer exactly: digits '.' digits,
@@ -610,6 +663,7 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
         pos: Pos { line, col },
     });
     reject_unsafe_guest_tokens(&out)?;
+    crate::project_root_import::normalize(&mut out)?;
     Ok(out)
 }
 

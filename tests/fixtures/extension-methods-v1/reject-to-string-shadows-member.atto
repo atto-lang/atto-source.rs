@@ -1,0 +1,6 @@
+// expect-error: E_EXTENSION_SHADOWS_MEMBER:2
+extension mtd (int self) to_string(): string { return "n"; }
+
+pub fnc main(): int {
+    return 0;
+}

@@ -7,6 +7,11 @@ on:
       - '.github/workflows/cbc-unified-rust-v1.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: cbc-unified-rust-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   reference:
     runs-on: ubuntu-24.04
@@ -36,7 +41,8 @@ jobs:
         run: |
           set -euo pipefail
           for opt in 0 3; do
-            rustc --edition=2021 -D warnings -C opt-level="$opt" -C overflow-checks=yes verification/cbc_async_reservation_rust_v1.rs -o "$RUNNER_TEMP/cbc-async-$opt"
+            # Newer Rust renames fetch_update to try_update, which the pinned 1.85.1 lacks.
+            rustc --edition=2021 -D warnings -A deprecated -C opt-level="$opt" -C overflow-checks=yes verification/cbc_async_reservation_rust_v1.rs -o "$RUNNER_TEMP/cbc-async-$opt"
             timeout 30 "$RUNNER_TEMP/cbc-async-$opt" | grep -Fx 'CBC_RUST_ASYNC_REFERENCE_PASS cases=32 duplicate_races=32'
           done
           git diff --exit-code HEAD --

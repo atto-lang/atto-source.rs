@@ -1,0 +1,4 @@
+import std.sqlite;
+int main() {
+    return sqlite.put("op", "0000000000000000000000000000000000000000000000000000000000000000", "key", 0, "hello");
+}

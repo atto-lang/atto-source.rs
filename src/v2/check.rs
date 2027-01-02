@@ -1622,8 +1622,8 @@ impl Checker<'_> {
                     }
                     BinOp::Div => Err(err(
                         pos,
-                        "E_UNSUPPORTED",
-                        "'/' on int is not supported: the result type of int / int is undecided (spec S-25)",
+                        "E_INT_DIVISION",
+                        "'/' on two ints gives a double, which this profile does not have; whole-number division is Integer.div_trunc(a, b)",
                     )),
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         if !both(self, Self::is_int) {

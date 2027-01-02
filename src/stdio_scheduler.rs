@@ -3,7 +3,10 @@
 //! or authority to authenticate an execution. Trusted caller serializes all
 //! methods, supplies live owners and retires only after physical frame access ends.
 use crate::buffered_stdio::{Accounting, Admission, BufferedStdio, Error, Owner, SinkTicket, Ticket};
-use std::collections::VecDeque;
+use crate::ready_slots::ReadySlots;
+use crate::locality_budget::{LocalityBudget, LocalityStats, Preference};
+#[cfg(test)]
+use crate::locality_budget::LOCALITY_BYPASS_LIMIT;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome { Admitted, Cancelled, Rejected(Error) }
@@ -24,18 +27,18 @@ struct Wait {
 pub struct StdioScheduler {
     channel: BufferedStdio,
     slots: Vec<Option<Wait>>,
-    ready: VecDeque<usize>,
-    locality_bypasses: u8,
+    ready: ReadySlots,
+    locality: LocalityBudget,
 }
-const LOCALITY_BYPASS_LIMIT: u8 = 3;
 impl StdioScheduler {
     pub fn new(records: usize, bytes: usize, waiters: usize, pending_bytes: usize) -> Result<Self, Error> {
         let channel = BufferedStdio::new(records, bytes, waiters, pending_bytes)?;
-        Ok(Self { channel, slots: vec![None; waiters], ready: VecDeque::with_capacity(waiters), locality_bypasses: 0 })
+        Ok(Self { channel, slots: vec![None; waiters], ready: ReadySlots::new(waiters), locality: LocalityBudget::default() })
     }
     pub fn accounting(&self) -> Accounting { self.channel.accounting() }
     pub fn live_waits(&self) -> usize { self.slots.iter().flatten().count() }
     pub fn ready_count(&self) -> usize { self.ready.len() }
+    pub fn locality_stats(&self) -> LocalityStats { self.locality.stats() }
     /// This query is for the trusted generation authority, not a guest API.
     fn has_wait(&self, owner: Owner) -> bool {
         self.slots.iter().flatten().any(|w| w.owner == owner)
@@ -66,7 +69,7 @@ impl StdioScheduler {
         let w = self.slots[idx].as_mut().expect("live reservation");
         if w.retired && w.outcome.is_some() && !w.queued && !w.abandoned {
             assert!(self.ready.len() < capacity);
-            self.ready.push_back(idx);
+            assert!(self.ready.push_back(idx));
             w.queued = true;
         }
     }
@@ -126,7 +129,7 @@ impl StdioScheduler {
         if w.abandoned { return false; }
         self.channel.retire(owner);
         if w.queued {
-            self.ready.retain(|&i| i != idx);
+            assert!(self.ready.remove(idx));
         }
         if w.retired {
             self.slots[idx] = None;
@@ -144,29 +147,41 @@ impl StdioScheduler {
         self.dispatch_preferred(None)
     }
 
-    // Selection does not mutate credits or fairness accounting. The authority
-    // layer can validate the exact selected owner before committing dispatch.
-    fn selected_pos(&self, preferred: Option<Owner>) -> Option<usize> {
-        if self.ready.is_empty() { return None; }
-        Some(if self.locality_bypasses < LOCALITY_BYPASS_LIMIT {
-            preferred.and_then(|owner| self.ready.iter().position(|&idx| {
+    /// Optional caller-supplied locality preference, never execution authority.
+    /// A head receives service after at most three younger dispatches while
+    /// continuously queued and dispatch calls continue. No wall-clock bound.
+    ///
+    /// Selection works on a copy of the budget and changes nothing. The
+    /// authority layer validates the selected owner before committing both.
+    fn selected(&self, preferred: Option<Owner>) -> (Option<usize>, LocalityBudget) {
+        let mut next = self.locality;
+        let head = self.ready.head();
+        let mut preferred_slot = None;
+        // LocalityBudget distinguishes head (0) from non-head (>0); no
+        // ordinal is needed for indexed unlinking. Exact owner is unique.
+        let pos = next.select_lazy(self.ready.len(), preferred.is_some(), || {
+            preferred_slot = preferred.and_then(|owner| self.ready.find(|idx| {
                 self.slots[idx].is_some_and(|w| w.owner == owner)
-            })).unwrap_or(0)
-        } else { 0 })
+            }));
+            preferred_slot.map_or(Preference::Missing, |idx| {
+                Preference::Ready(usize::from(Some(idx) != head))
+            })
+        });
+        (pos.and_then(|pos| if pos == 0 { head } else { preferred_slot }), next)
     }
 
     pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
-        let Some(pos) = self.selected_pos(preferred) else {
-            self.locality_bypasses = 0;
+        let (selected, next) = self.selected(preferred);
+        let Some(idx) = selected else {
+            self.locality = next;
             return None;
         };
-        Some(self.take_selected(pos))
+        Some(self.take_selected(idx, next))
     }
 
-    fn take_selected(&mut self, pos: usize) -> Resume {
-        let idx = self.ready.remove(pos).expect("selected ready reservation");
-        if pos == 0 { self.locality_bypasses = 0; }
-        else { self.locality_bypasses += 1; }
+    fn take_selected(&mut self, idx: usize, next: LocalityBudget) -> Resume {
+        assert!(self.ready.remove(idx), "selected ready reservation");
+        self.locality = next;
         let w = self.slots[idx].take().expect("published reservation");
         assert!(w.retired && w.queued && !w.abandoned);
         Resume { owner: w.owner, ticket: w.ticket, outcome: w.outcome.expect("settled") }
@@ -195,7 +210,19 @@ struct Generation {
     carrier_serial: u64,
     carrier: Option<u64>
 }
+/// A pressure miss never creates a wait, receipt, or deferred retry.
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImmediateWrite { Accepted, WouldBlock }
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ImmediateCounts {
+    pub accepted: u64,
+    pub would_block: u64,
+    pub failed: u64,
+}
 pub struct AuthorizedStdio {
+    immediate: ImmediateCounts,
     scheduler: StdioScheduler,
     generations: Vec<Generation>,
 }
@@ -203,7 +230,7 @@ impl AuthorizedStdio {
     pub fn new(executions: usize, records: usize, bytes: usize, waiters: usize,
                pending_bytes: usize) -> Result<Self, Error> {
         if !(1..=65_536).contains(&executions) { return Err(Error::Quota); }
-        Ok(Self { scheduler: StdioScheduler::new(records, bytes, waiters, pending_bytes)?,
+        Ok(Self { immediate: ImmediateCounts::default(), scheduler: StdioScheduler::new(records, bytes, waiters, pending_bytes)?,
                   generations: vec![Generation { epoch: 0, phase: 0, carrier_serial: 0, carrier: None }; executions] })
     }
     fn index(&self, execution: u64) -> Result<usize, Error> {
@@ -233,6 +260,30 @@ impl AuthorizedStdio {
             let g = self.generations[i];
             g.phase != 0 && g.epoch == owner.generation && g.carrier == Some(serial)
         })
+    }
+    pub fn immediate_counts(&self) -> ImmediateCounts { self.immediate }
+
+    /// One complete, already encoded record, including any line terminator.
+    /// Only authenticated live submissions count. Never fall back to write():
+    /// it could reserve a continuation on pressure.
+    pub fn try_write(&mut self, owner: Owner, serial: u64, text: &str) -> Result<ImmediateWrite, Error> {
+        if !self.live(owner) || !self.owns_carrier(owner, serial) { return Err(Error::Stale); }
+        if self.scheduler.has_wait(owner) { return Err(Error::Quota); }
+        let counts = &mut self.immediate;
+        match self.scheduler.channel.try_admit_immediate(owner, text) {
+            Ok(true) => {
+                counts.accepted = counts.accepted.saturating_add(1);
+                Ok(ImmediateWrite::Accepted)
+            }
+            Ok(false) => {
+                counts.would_block = counts.would_block.saturating_add(1);
+                Ok(ImmediateWrite::WouldBlock)
+            }
+            Err(error) => {
+                counts.failed = counts.failed.saturating_add(1);
+                Err(error)
+            }
+        }
     }
     pub fn write(&mut self, owner: Owner, serial: u64, text: &str) -> Result<Admission, Error> {
         if !self.live(owner) || !self.owns_carrier(owner, serial) { return Err(Error::Stale); }
@@ -308,11 +359,11 @@ impl AuthorizedStdio {
     /// carrier serial. No queue or budget mutation on authority failure.
     pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Result<Option<(Resume, u64)>, Error> {
         let preferred = preferred.filter(|owner| self.live(*owner));
-        let Some(pos) = self.scheduler.selected_pos(preferred) else {
-            self.scheduler.locality_bypasses = 0;
+        let (selected, next) = self.scheduler.selected(preferred);
+        let Some(slot) = selected else {
+            self.scheduler.locality = next;
             return Ok(None);
         };
-        let slot = self.scheduler.ready[pos];
         let w = self.scheduler.slots[slot].expect("published reservation");
         if !self.live(w.owner) { return Err(Error::Stale); }
         let i = self.index(w.owner.execution)?;
@@ -321,7 +372,7 @@ impl AuthorizedStdio {
         let serial = g.carrier_serial.checked_add(1).ok_or(Error::Exhausted)?;
         g.carrier_serial = serial;
         g.carrier = Some(serial);
-        let r = self.scheduler.take_selected(pos);
+        let r = self.scheduler.take_selected(slot, next);
         assert_eq!(r.owner, w.owner);
         Ok(Some((r, serial)))
     }
@@ -332,11 +383,68 @@ impl AuthorizedStdio {
     pub fn seal(&mut self) { self.scheduler.seal(); }
     pub fn abort(&mut self) { self.scheduler.abort(); }
     pub fn drained(&self) -> bool { self.scheduler.drained() }
+    pub fn locality_stats(&self) -> LocalityStats { self.scheduler.locality_stats() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn immediate_never_barges_or_registers_waits() {
+        use ImmediateWrite::*;
+        let mut s = AuthorizedStdio::new(2, 3, 5, 1, 5).unwrap();
+        let a = s.start(1).unwrap();
+        let b = s.start(2).unwrap();
+        let x = s.enter_carrier(a).unwrap();
+        let y = s.enter_carrier(b).unwrap();
+        assert_eq!(s.write(a, x, "A\n"), Ok(Admission::Accepted));
+        let (first, line) = s.take_sink().unwrap();
+        assert_eq!(line, "A\n");
+        let wait = pending(s.write(b, y, "BBB\n").unwrap());
+        assert_eq!(s.try_write(b, y, ""), Err(Error::Quota));
+        assert!(s.retire_carrier(b, y, wait));
+        let before = s.scheduler.accounting();
+        for _ in 0..1024 {
+            assert_eq!(s.try_write(a, x, "C\n"), Ok(WouldBlock));
+        }
+        assert_eq!(s.scheduler.accounting(), before);
+        assert_eq!(s.scheduler.live_waits(), 1);
+        assert_eq!(s.dispatch(), Ok(None));
+        s.finish_sink(first, true).unwrap();
+        let (resume, next) = s.dispatch().unwrap().unwrap();
+        assert_eq!(resume.ticket, wait);
+        assert_eq!(resume.outcome, Outcome::Admitted);
+        assert_eq!(s.try_write(b, y, ""), Err(Error::Stale));
+        assert_eq!(s.try_write(b, next, "\n"), Ok(Accepted));
+        assert_eq!(s.try_write(a, x, "D"), Ok(WouldBlock));
+        for expected in ["BBB\n", "\n"] {
+            let (t, line) = s.take_sink().unwrap();
+            assert_eq!(line, expected);
+            s.finish_sink(t, true).unwrap();
+        }
+        assert!(s.drained());
+        assert_eq!(s.immediate_counts(), ImmediateCounts { accepted: 1, would_block: 1025, failed: 0 });
+    }
+
+    #[test]
+    fn immediate_terminal_errors_and_authority_are_distinct_from_pressure() {
+        let mut s = AuthorizedStdio::new(1, 1, 3, 1, 3).unwrap();
+        let a = s.start(1).unwrap();
+        let x = s.enter_carrier(a).unwrap();
+        assert_eq!(s.try_write(a, x, "€\n"), Err(Error::Oversize));
+        assert_eq!(s.try_write(a, x, "é\n"), Ok(ImmediateWrite::Accepted));
+        let (t, _) = s.take_sink().unwrap();
+        assert_eq!(s.try_write(a, x, ""), Ok(ImmediateWrite::WouldBlock));
+        s.seal();
+        assert_eq!(s.try_write(a, x, ""), Err(Error::Closed));
+        assert_eq!(s.finish_sink(t, false), Err(Error::SinkFailed));
+        assert_eq!(s.try_write(a, x, ""), Err(Error::SinkFailed));
+        assert!(s.revoke(a));
+        assert_eq!(s.try_write(a, x, ""), Err(Error::Stale));
+        assert_eq!(s.immediate_counts(), ImmediateCounts { accepted: 1, would_block: 1, failed: 3 });
+        assert_eq!(s.scheduler.live_waits(), 0);
+    }
+
     const A: Owner = Owner { execution: 1, generation: 1 };
     const B: Owner = Owner { execution: 2, generation: 1 };
     const C: Owner = Owner { execution: 3, generation: 1 };
@@ -559,6 +667,10 @@ mod tests {
         assert_eq!(s.dispatch().unwrap().owner, C);
         assert_eq!(s.dispatch_preferred(Some(C)), None);
         assert_eq!(s.live_waits(), 0);
+        assert_eq!(s.locality_stats(), LocalityStats {
+            fifo: 1, preference_hits: 3, preference_misses: 0, forced_fifo: 0,
+            budget_fifo_unclassified: 1,
+        });
     }
 
     #[test]
@@ -602,7 +714,7 @@ mod tests {
         a.generations[2].carrier_serial = u64::MAX;
         assert_eq!(a.dispatch_preferred(Some(z)), Err(Error::Exhausted));
         assert_eq!(a.scheduler.ready_count(), 2);
-        assert_eq!(a.scheduler.locality_bypasses, 0);
+        assert_eq!(a.locality_stats(), LocalityStats::default());
         a.generations[2].carrier_serial = zc;
         let (r, serial) = a.dispatch_preferred(Some(z)).unwrap().unwrap();
         assert_eq!(r.owner, z);

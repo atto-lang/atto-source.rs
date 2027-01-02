@@ -1,0 +1,1 @@
+pub fnc main(): int { let mut a: Array<int> = [1, 2, 3]; let n = a.size; return a[n]; }

@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 
 const compiler = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
 const fixtures = [
-  "fixtures/fail/180-const-callable-escape.atto",
+  "fixtures/pass/const-callable-second-name.atto",
   "fixtures/fail/181-const-callable-arity.atto",
   "fixtures/fail/182-lambda-duplicate-param.atto",
   "fixtures/fail/183-lambda-void-return-value.atto",

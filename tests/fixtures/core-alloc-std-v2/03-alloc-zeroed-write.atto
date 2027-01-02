@@ -1,0 +1,9 @@
+import namespace byte_region from alloc.byte_region;
+
+pub fnc main(): int throws Error {
+  val bytes = byte_region.ByteRegion.allocate_zeroed(4);
+  bytes.write_byte(3, 255);
+  const first = bytes.read_byte(0);
+  const last = bytes.read_byte(3);
+  return if first neq 0 then 0 elif last eq 255 then 1 else 0 fi;
+}

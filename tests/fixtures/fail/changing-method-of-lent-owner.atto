@@ -1,0 +1,12 @@
+// expect-error: E_BORROW
+// The owner may not change the object while the write loan is still used.
+define class C as
+  pub let int x = 1;
+  pub fnc grow(): int { self.x = self.x + 1; return self.x; }
+end
+pub fnc main(): int {
+  let mut C a = new C();
+  val w = borrow! mut a;
+  let int k = a.grow();
+  return k + w.grow();
+}

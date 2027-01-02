@@ -1,0 +1,6 @@
+// expect-error: E_TYPE
+pub fnc main(): int {
+    return match 7 over
+        on _ -> true as <int>,
+    end;
+}

@@ -1,0 +1,5 @@
+// expect-error: E_BORROW
+import type Dot from "./support/figures.atto";
+
+extension mtd (Dot self) reset(): void { self.x = 2; }
+pub fnc main(): int { return 1; }

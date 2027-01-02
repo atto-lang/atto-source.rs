@@ -1,0 +1,1 @@
+pub fnc main(): int { let parts = "abc".split_literal(""); for (const p of parts) { stdio.println(p); } stdio.println("abc".replace_literal("", "-")); return 2; }

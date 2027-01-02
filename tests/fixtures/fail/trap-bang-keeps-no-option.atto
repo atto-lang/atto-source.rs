@@ -1,0 +1,4 @@
+// expect-error: E_TYPE
+// trap! returns a Result. The older Option form is not accepted for it.
+fnc number(): int { return 7; }
+pub fnc main(): int { val Option<int> value = trap! number(); return 0; }

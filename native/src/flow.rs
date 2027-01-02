@@ -46,6 +46,9 @@ fn emit_expr(root: &Expr, events: &mut Vec<Value>, used: &mut usize) -> Result<(
                 pending.push((b, false));
                 pending.push((a, false));
             }
+            Expr::Bool(_) | Expr::Equals(_, _) | Expr::Conditional { .. } => {
+                return Err("scalar-flow linear envelope cannot model conditional branches".into());
+            }
             Expr::Call { name, .. } => {
                 return Err(format!(
                     "unsupported CFG interprocedural effect summary: {name}"

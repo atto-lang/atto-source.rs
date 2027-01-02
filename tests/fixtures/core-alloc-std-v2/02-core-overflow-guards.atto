@@ -1,0 +1,10 @@
+import namespace size_math from core.size_math;
+
+pub fnc main(): int {
+  val int max = 9223372036854775807;
+  val a = size_math.size_add_fits(max, 1, max);
+  val b = size_math.size_mul_fits(max, max, max);
+  val c = size_math.size_mul_fits(0, max, max);
+  val d = size_math.clamp_int(99, 10, 20);
+  return !a && !b && c && d eq 20 ? 1 : 0;
+}

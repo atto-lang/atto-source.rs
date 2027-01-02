@@ -10,6 +10,7 @@ pub enum Refusal {
     Poisoned,
     AlreadyOffered,
     AlreadyClaimed,
+    AlreadyReturned,
     WrongOwner,
     NotSealed,
 }
@@ -29,12 +30,26 @@ pub enum Claim<T> {
     Busy,
     Poisoned,
     AlreadyClaimed,
+    AlreadyReturned,
+}
+
+/// A cancellation is terminal only when it takes an offered value.
+#[must_use]
+#[derive(Debug)]
+pub enum Cancel<T> {
+    Returned(T),
+    Empty,
+    Busy,
+    Poisoned,
+    AlreadyClaimed,
+    AlreadyReturned,
 }
 
 enum State<T> {
     Local,
     Offered(T),
     Claimed,
+    Returned,
 }
 
 /// Unique publisher capability. No Clone implementation.
@@ -72,8 +87,30 @@ impl<T> Publisher<T> {
             }
             State::Offered(_) => Refusal::AlreadyOffered,
             State::Claimed => Refusal::AlreadyClaimed,
+            State::Returned => Refusal::AlreadyReturned,
         };
         Err(Rejected { reason, value })
+    }
+
+    /// Race a receiver under the same lock. Empty cancellation is a no-op;
+    /// only taking an offered value consumes this single-use channel.
+    /// Poison and contention leave the cell untouched.
+    pub fn cancel(&mut self) -> Cancel<T> {
+        let mut state = match self.cell.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::WouldBlock) => return Cancel::Busy,
+            Err(TryLockError::Poisoned(_)) => return Cancel::Poisoned,
+        };
+        match &*state {
+            State::Local => return Cancel::Empty,
+            State::Claimed => return Cancel::AlreadyClaimed,
+            State::Returned => return Cancel::AlreadyReturned,
+            State::Offered(_) => {}
+        }
+        match std::mem::replace(&mut *state, State::Returned) {
+            State::Offered(value) => Cancel::Returned(value),
+            _ => unreachable!("state guarded by exclusive mutex"),
+        }
     }
 }
 impl<T> Receiver<T> {
@@ -87,6 +124,7 @@ impl<T> Receiver<T> {
         match &*state {
             State::Local => return Claim::Empty,
             State::Claimed => return Claim::AlreadyClaimed,
+            State::Returned => return Claim::AlreadyReturned,
             State::Offered(_) => {}
         }
         match std::mem::replace(&mut *state, State::Claimed) {
@@ -167,6 +205,85 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_and_claim_linearize_once() {
+        for round in 0..2000u64 {
+            let (mut p, r) = channel::<(u64, String)>();
+            assert!(matches!(p.cancel(), Cancel::Empty));
+            let value = (round, String::from("error"));
+            // Integer address used only for equality, never dereferenced.
+            let address = value.1.as_ptr() as usize;
+            p.offer(value).unwrap();
+            let gate = Barrier::new(2);
+            let claimed = thread::scope(|scope| {
+                let gate_ref = &gate;
+                let receiver = &r;
+                let claimant = scope.spawn(move || {
+                    gate_ref.wait();
+                    loop {
+                        match receiver.claim() {
+                            Claim::Acquired(v) => break Some(v),
+                            Claim::AlreadyReturned => break None,
+                            Claim::Busy => thread::yield_now(),
+                            _ => panic!("unexpected claim outcome"),
+                        }
+                    }
+                });
+                gate.wait();
+                let returned = loop {
+                    match p.cancel() {
+                        Cancel::Returned(v) => break Some(v),
+                        Cancel::AlreadyClaimed => break None,
+                        Cancel::Busy => thread::yield_now(),
+                        _ => panic!("unexpected cancel outcome"),
+                    }
+                };
+                (claimant.join().unwrap(), returned)
+            });
+            assert_ne!(claimed.0.is_some(), claimed.1.is_some());
+            let won_by_claim = claimed.0.is_some();
+            let v = claimed.0.or(claimed.1).unwrap();
+            assert_eq!(v.0, round);
+            assert_eq!(v.1.as_ptr() as usize, address);
+            assert_eq!(v.1, "error");
+            let refusal = p.offer(v).unwrap_err();
+            assert_eq!(refusal.value.1.as_ptr() as usize, address);
+            if won_by_claim {
+                assert_eq!(refusal.reason, Refusal::AlreadyClaimed);
+                assert!(matches!(p.cancel(), Cancel::AlreadyClaimed));
+                assert!(matches!(r.claim(), Claim::AlreadyClaimed));
+            } else {
+                assert_eq!(refusal.reason, Refusal::AlreadyReturned);
+                assert!(matches!(p.cancel(), Cancel::AlreadyReturned));
+                assert!(matches!(r.claim(), Claim::AlreadyReturned));
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_busy_poison_and_retained_offer() {
+        let (mut p, r) = channel::<String>();
+        let value = String::from("retained");
+        let ptr = value.as_ptr();
+        p.offer(value).unwrap();
+        let guard = r.cell.lock().unwrap();
+        assert!(matches!(p.cancel(), Cancel::Busy));
+        drop(guard);
+        let poison = r.clone();
+        assert!(thread::spawn(move || {
+            let _guard = poison.cell.lock().unwrap();
+            panic!("deliberate poison control");
+        }).join().is_err());
+        assert!(matches!(p.cancel(), Cancel::Poisoned));
+        assert!(matches!(r.claim(), Claim::Poisoned));
+        let guard = match r.cell.lock() {
+            Err(poisoned) => poisoned.into_inner(),
+            Ok(_) => panic!("missing poison"),
+        };
+        let State::Offered(retained) = &*guard else { panic!("offer lost"); };
+        assert_eq!(retained.as_ptr(), ptr);
+    }
+
+    #[test]
     fn exactly_one_winner_four_contenders() {
         for round in 0..2000u64 {
             let (mut p, r) = channel::<(u64, String)>();
@@ -189,7 +306,7 @@ mod tests {
                                 }
                                 Claim::AlreadyClaimed => break,
                                 Claim::Empty | Claim::Busy => thread::yield_now(),
-                                Claim::Poisoned => panic!("unexpected poison"),
+                                Claim::Poisoned | Claim::AlreadyReturned => panic!("unexpected terminal state"),
                             }
                         }
                     });

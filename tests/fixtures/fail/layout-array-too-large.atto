@@ -1,0 +1,9 @@
+// expect-error: E_SOURCE_LIMIT
+define struct Cell {
+  n: int;
+  m: int;
+}
+pub fnc main(): int {
+  let a: Array<Cell, layout=aosoa(1024)> = [Cell{n: 1, m: 2}];
+  return a[0].n;
+}

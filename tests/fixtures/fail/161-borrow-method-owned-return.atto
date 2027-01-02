@@ -1,13 +1,15 @@
 // expect-error: E_BORROW
 // java: rejects
-// A borrowed class cannot return an untracked owned-handle result.
+// A call on a loan may return only an object that the method provably made.
+// Here the result comes out of another call, so it stays refused.
 define class Parcel as
   pub let int value = 42;
   pub make(): Parcel { return new Parcel(); }
+  pub relay(): Parcel { return self.make(); }
 end
 pub fnc main(): int {
   let parcel = new Parcel();
   val reader = borrow! parcel;
-  val escaped = reader.make();
+  val escaped = reader.relay();
   return escaped.value;
 }

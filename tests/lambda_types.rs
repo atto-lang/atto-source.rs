@@ -77,7 +77,7 @@ fn captures_unsafe_effects_and_assignments_fail_closed() {
 
 #[test]
 fn scalar_operators_have_native_checker_semantics() {
-    assert_eq!(check("|n| -> n / 2", Some(&[Type::Int]), None).unwrap_err().code, "E_UNSUPPORTED");
+    assert_eq!(check("|n| -> n / 2", Some(&[Type::Int]), None), Ok(Type::Float));
     assert_eq!(check("|n| -> n + 0.5", Some(&[Type::Int]), None), Ok(Type::Float));
     assert_eq!(check("|n| -> n < 2.5", Some(&[Type::Float]), None), Ok(Type::Bool));
     assert_eq!(check("|n| -> n + true", Some(&[Type::Int]), None).unwrap_err().code, "E_TYPE");

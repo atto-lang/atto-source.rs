@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-test "$(git hash-object tests/fixtures/philox-cursor-normal.atto)" = a194e722b14e6b7d738122571588a362b71823c4
-test "$(git hash-object tests/fixtures/philox-cursor-carry.atto)" = bc3142fa5989e7ca29c817a82257bf95979f3a79
-test "$(git hash-object tests/fixtures/philox-cursor-terminal.atto)" = 3cedcf82b02fd83858e8a5f4acc4521b997133a4
+test "$(git hash-object tests/fixtures/philox-cursor-normal.atto)" = 99365a82ad13e3887480d13b82c7241cc83ecdeb
+test "$(git hash-object tests/fixtures/philox-cursor-carry.atto)" = 623d6148bd54c2d8e0169faa3da259be08b41135
+test "$(git hash-object tests/fixtures/philox-cursor-terminal.atto)" = 8ff098f80af2e6bfa0356db49e8824c60e3cc786
 work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/philox-cursor.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 cargo build --locked --bin attoc

@@ -1,0 +1,6 @@
+// expect-panic: 3
+pub fnc main(): int {
+  let a = new Array<int>();
+  while (true) { a.add(1); }
+  return 0;
+}

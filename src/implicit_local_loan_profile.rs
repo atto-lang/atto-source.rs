@@ -121,7 +121,7 @@ impl Profile {
                                 }
                                 Local::Object{class:class.clone(),root:name.clone(),loan:false}
                             } else {
-                                if *kind==BindKind::Let {return Err(conflict(*pos,"shared loan cannot be rebindable"));}
+                                if kind.can_rebind() {return Err(conflict(*pos,"shared loan cannot be rebindable"));}
                                 let class=class.clone();let root=root.clone();
                                 init.kind=ExprKind::Ownership(OwnershipOp::Borrow,false,
                                     Box::new(Expr{kind:ExprKind::Var(root.clone()),pos:init.pos}));

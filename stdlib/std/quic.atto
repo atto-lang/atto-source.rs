@@ -15,11 +15,11 @@ pub fnc quic_stream_id_valid(int stream_id): bool {
 }
 
 pub fnc quic_stream_client_initiated(int stream_id): bool {
-  return quic.quic_stream_id_valid(stream_id) && (stream_id - (stream_id / 2) * 2) == 0;
+  return quic.quic_stream_id_valid(stream_id) && (stream_id - Integer.div_trunc(stream_id, 2) * 2) == 0;
 }
 
 pub fnc quic_stream_bidirectional(int stream_id): bool {
-  return quic.quic_stream_id_valid(stream_id) && (stream_id - (stream_id / 4) * 4) < 2;
+  return quic.quic_stream_id_valid(stream_id) && (stream_id - Integer.div_trunc(stream_id, 4) * 4) < 2;
 }
 
 pub fnc quic_encoding_min_width(int value): int {
@@ -47,9 +47,9 @@ pub fnc quic_varint_octet(int value, int width, int index): int {
   if index < 0 || index >= width then return -1; fi
   let quotient: int = value;
   for (let int i = index + 1; i < width; i = i + 1) {
-    quotient = quotient / 256;
+    quotient = Integer.div_trunc(quotient, 256);
   }
-  let octet: int = quotient - (quotient / 256) * 256;
+  let octet: int = quotient - Integer.div_trunc(quotient, 256) * 256;
   if index == 0 then
     if width == 2 then return octet + 64; fi
     if width == 4 then return octet + 128; fi

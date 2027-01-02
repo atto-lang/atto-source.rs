@@ -1,18 +1,29 @@
 name: Atto HTTP routing scalar guest - compiled Wasm proof
 
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   push:
     branches:
-      - 'feat/http-routing-scalar-guest-baseline-*'
+      - feat/http-routing-scalar-guest-baseline-*
+    paths:
+      - .github/workflows/routing-guest-baseline.yml
+      - tests/conformance.mjs
   pull_request:
+    paths:
+      - .github/workflows/routing-guest-baseline.yml
+      - tests/conformance.mjs
+  schedule:
+    - cron: 13 8 * * *
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
-  group: routing-guest-baseline-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: routing-guest-baseline-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   routing-guest-scalar:
     runs-on: ubuntu-24.04

@@ -107,7 +107,8 @@ fn empty_storage_is_retained_without_synthesizing_fields() {
     assert_eq!(inspected.len(), 1);
     assert!(inspected[0].storage.as_ref().unwrap().is_empty());
     assert!(inspected[0].machine.is_none());
-    parser_code(source, "E_UNSUPPORTED");
+    let program = Parser::new(lexer::lex(source).unwrap()).parse_program().expect("empty actor state");
+    assert!(program.actors[0].fields.is_empty());
 }
 
 #[test]

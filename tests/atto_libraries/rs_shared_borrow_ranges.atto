@@ -1,0 +1,23 @@
+// expect-exit: 42
+// Vectors 1-16 from contracts/atto-core-borrow-ranges-v1.json.
+import module borrow_ranges from "atto.core/borrow_ranges";
+
+pub fnc main(): int {
+  if !borrow_ranges.range_fits(10, 0, 10) then return 101; fi // CBR-001
+  if !borrow_ranges.range_fits(10, 10, 0) then return 102; fi // CBR-002
+  if !borrow_ranges.range_fits(0, 0, 0) then return 103; fi // CBR-003
+  if borrow_ranges.range_fits(10, 9, 2) then return 104; fi // CBR-004
+  if borrow_ranges.range_fits(10, 11, 0) then return 105; fi // CBR-005
+  if borrow_ranges.range_fits(-1, 0, 0) then return 106; fi // CBR-006
+  if borrow_ranges.range_fits(10, -1, 0) then return 107; fi // CBR-007
+  if borrow_ranges.range_fits(10, 0, -1) then return 108; fi // CBR-008
+  if borrow_ranges.range_fits(10, 0, 11) then return 109; fi // CBR-009
+  if !borrow_ranges.range_fits(2147483647, 2147483647, 0) then return 110; fi // CBR-010
+  if borrow_ranges.range_fits(2147483647, 2147483647, 1) then return 111; fi // CBR-011
+  if !borrow_ranges.range_fits(9, 3, 6) then return 112; fi // CBR-012
+  if borrow_ranges.ranges_overlap(10, 0, 5, 5, 5) then return 113; fi // CBR-013
+  if !borrow_ranges.ranges_overlap(10, 0, 5, 4, 6) then return 114; fi // CBR-014
+  if borrow_ranges.ranges_overlap(10, 4, 4, 0, 4) then return 115; fi // CBR-015
+  if !borrow_ranges.ranges_overlap(10, 4, 4, 0, 5) then return 116; fi // CBR-016
+  return 42;
+}

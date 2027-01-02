@@ -1,0 +1,7 @@
+use namespace points;
+import class Point, fnc read from "./shapes.atto";
+
+pub extension mtd (Point self) doubled(): int { return read(self) * 2; }
+pub extension mtd (mut self: Point) move_by(int n): void { self.x += n; }
+extension mtd (Point self) quiet(): int { return 1; }
+pub fnc twice(Point p): int { return p.doubled() * 2; }

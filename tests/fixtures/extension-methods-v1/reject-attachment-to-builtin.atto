@@ -1,0 +1,8 @@
+// expect-error: E_UNBOUND:2
+mtd (int self) is_odd(): bool {
+    return true;
+}
+
+pub fnc main(): int {
+    return 0;
+}

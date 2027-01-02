@@ -20,6 +20,40 @@ pub(crate) fn member_name(owner: &str, name: &str) -> String {
     format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name)
 }
 
+/// The module of a generated member name, and what follows that name.
+fn split_member(symbol: &str) -> Option<(&str, &str, &str)> {
+    fn part(s: &str) -> Option<(&str, &str)> {
+        let (len, rest) = s.split_once('_')?;
+        let len = len.parse::<usize>().ok()?;
+        Some((rest.get(..len)?, rest.get(len..)?))
+    }
+    let (owner, rest) = part(symbol.strip_prefix(PREFIX)?)?;
+    let (name, rest) = part(rest.strip_prefix('_')?)?;
+    Some((owner, name, rest))
+}
+
+pub(crate) fn member_owner(symbol: &str) -> Option<&str> { split_member(symbol).map(|(owner, _, _)| owner) }
+
+/// Undo `member_name` wherever it occurs in `text`: `module.member`, as the
+/// author wrote it. For reports only; never feed the result back to a linker.
+pub(crate) fn written_name(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(at) = rest.find(PREFIX) {
+        out.push_str(&rest[..at]);
+        match split_member(&rest[at..]) {
+            Some((owner, name, tail)) => {
+                out.push_str(owner);
+                out.push('.');
+                out.push_str(name);
+                rest = tail;
+            }
+            None => { out.push_str(PREFIX); rest = &rest[at + PREFIX.len()..]; }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[derive(Clone)]
 struct Member {
     generated: String,
@@ -41,6 +75,8 @@ pub struct ModuleDecl {
 pub struct Lowered {
     pub tokens: Vec<Token>,
     pub modules: Vec<ModuleDecl>,
+    /// First token that belongs to no module, if any.
+    pub(crate) outside: Option<Pos>,
 }
 
 fn word(tokens: &[Token], i: usize, expected: &str) -> bool {
@@ -51,7 +87,8 @@ fn ident(tokens: &[Token], i: usize, what: &str) -> R<String> {
         Some(Token {
             tok: Tok::Ident(s),
             pos: _,
-        }) if !s.is_empty() && s.len() <= MAX_NAME && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") => {
+        }) if !s.is_empty()
+            && (s.len() <= MAX_NAME || crate::extension_methods::is_generated(s)) && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") => {
             Ok(s.clone())
         }
         Some(token) => Err(Diagnostic::new(
@@ -77,10 +114,12 @@ pub fn lower(toks: Vec<Token>) -> R<Vec<Token>> {
 pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
     if !toks.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s == "module")) {
         return Ok(Lowered {
+            outside: toks.iter().find(|t| t.tok != Tok::Eof).map(|t| t.pos),
             tokens: toks,
             modules: vec![],
         });
     }
+    let toks = crate::module_names::join(toks, [])?;
     // Mangled declarations cannot be impersonated by user code, including
     // declarations that occur before the modules themselves.
     for token in &toks {
@@ -109,11 +148,12 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many modules"));
             }
             let owner = ident(&toks, name_index, "module name")?;
-            if !word(&toks, name_index + 1, "as") {
+            let braced = toks.get(name_index + 1).map(|t| &t.tok) == Some(&Tok::LBrace);
+            if !braced && !word(&toks, name_index + 1, "as") {
                 return Err(Diagnostic::new(
                     toks[name_index].pos,
                     "E_SYNTAX",
-                    "file-local module must start with 'define [pub] module Name as'",
+                    "file-local module must start with 'define [pub] module Name as' or 'define [pub] module Name {'",
                 ));
             }
             if modules.contains_key(&owner) {
@@ -121,7 +161,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
             }
             i = name_index + 2;
             let mut module = Module::default();
-            while !word(&toks, i, "end") {
+            while !(if braced { toks.get(i).map(|t| &t.tok) == Some(&Tok::RBrace) } else { word(&toks, i, "end") }) {
                 let Some(current) = toks.get(i) else {
                     return Err(Diagnostic::new(pos, "E_EOF", "unterminated module"));
                 };
@@ -136,14 +176,14 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 }
                 let member_start = i;
                 // `define [pub] class Name as ... end`: flattened to a mangled
-                // top-level class; references are rewritten below.
+                // top-level class; references are rewritten below. A struct
+                // is the same kind of member.
                 // Both `define pub class` and `pub define class` spellings.
-                let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub")
-                    && word(&toks, i + 2, "class");
-                let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define")
-                    && word(&toks, i + 2, "class");
+                let nominal = |at| word(&toks, at, "class") || word(&toks, at, "struct");
+                let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub") && nominal(i + 2);
+                let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define") && nominal(i + 2);
                 let class_public = define_pub || pub_define;
-                if class_public || (word(&toks, i, "define") && word(&toks, i + 1, "class")) {
+                if class_public || (word(&toks, i, "define") && nominal(i + 1)) {
                     let name_at = if class_public { i + 3 } else { i + 2 };
                     let class_name = ident(&toks, name_at, "module class name")?;
                     if module.members.contains_key(&class_name) {
@@ -169,7 +209,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                         }
                         close += 1;
                     }
-                    let generated = format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, class_name.len(), class_name);
+                    let generated = member_name(&owner, &class_name);
                     // Emit the frontend's canonical `pub define class` order.
                     let mut head: Vec<Token> = toks[member_start..name_at].to_vec();
                     if define_pub {
@@ -280,7 +320,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 module.members.insert(name, Member { generated, public, class: false });
                 i = close;
             }
-            i += 1; // consume module's own 'end'
+            i += 1; // consume the module's own 'end' or closing brace
             declarations.push(ModuleDecl {
                 name: owner.clone(),
                 inline_public,
@@ -299,11 +339,13 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
     }
     if modules.is_empty() {
         return Ok(Lowered {
+            outside: toks.iter().find(|t| t.tok != Tok::Eof).map(|t| t.pos),
             tokens: toks,
             modules: vec![],
         }); // Normal class/actor syntax remains untouched.
     }
 
+    let outside = expanded.iter().find(|(t, scope)| scope.is_none() && t.tok != Tok::Eof).map(|(t, _)| t.pos);
     // Unqualified sibling function calls inside their own module (`a()` in
     // `define module M as fnc a() ... pub fnc b() { return a(); } end`).
     // Conservative: a name is rewritten only when EVERY unqualified use of it
@@ -366,27 +408,25 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
             }
         }
         if let Tok::Ident(owner) = &expanded[i].0.tok {
-            if let Some(module) = modules.get(owner) {
+            // Followed by a dot, the name starts a module path: `join` has
+            // rejected every function where it could also be a local. Without
+            // one it is an ordinary name, as in `fnc f(int foo)`.
+            let after_dot = i > 0 && expanded[i - 1].0.tok == Tok::Dot;
+            let path = !after_dot && expanded.get(i + 1).map(|x| &x.0.tok) == Some(&Tok::Dot);
+            if let Some(module) = modules.get(owner).filter(|_| path) {
                 let pos = expanded[i].0.pos;
-                if i > 0 && expanded[i - 1].0.tok == Tok::Dot {
-                    return Err(unsupported(pos, "module cannot be a member of a runtime object"));
-                }
-                let member = match (
-                    expanded.get(i + 1).map(|x| &x.0.tok),
-                    expanded.get(i + 2).map(|x| &x.0.tok),
-                    expanded.get(i + 3).map(|x| &x.0.tok),
-                ) {
-                    (Some(Tok::Dot), Some(Tok::Ident(member)), Some(Tok::LParen)) => member,
-                    _ => {
-                        return Err(unsupported(
-                            pos,
-                            "file-local modules support direct qualified calls only, not module values or shadowed bindings",
-                        ))
-                    }
+                let (Some(Tok::Ident(member)), Some(Tok::LParen)) =
+                    (expanded.get(i + 2).map(|x| &x.0.tok), expanded.get(i + 3).map(|x| &x.0.tok))
+                else {
+                    return Err(unsupported(pos, "file-local modules support direct qualified calls only, not module values"));
                 };
                 let found = module
                     .members
                     .get(member)
+                    // An extension is also callable as `owner.name(receiver, ...)`.
+                    .or_else(|| module.members.iter()
+                        .find(|(name, _)| crate::extension_methods::method_name(name) == Some(member))
+                        .map(|(_, found)| found))
                     .ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND", format!("unknown module member '{owner}.{member}'")))?;
                 if !found.public && expanded[i].1.as_deref() != Some(owner.as_str()) {
                     return Err(Diagnostic::new(
@@ -409,5 +449,6 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
     Ok(Lowered {
         tokens: out,
         modules: declarations,
+        outside,
     })
 }

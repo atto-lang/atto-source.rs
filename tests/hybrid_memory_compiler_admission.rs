@@ -4,10 +4,10 @@
 use atto_compiler::compile;
 
 const SCALAR_ACTOR: &str = r#"
-define actor Counter as
+define serial actor Counter as
   let int total = 0;
   receive(ActorMail<int> mail): void {
-    self.total = self.total + mail.value;
+    self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
     return;
   }
 end

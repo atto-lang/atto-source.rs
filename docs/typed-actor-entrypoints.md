@@ -5,17 +5,17 @@ Every concrete executable actor must declare exactly **one** private, sealed
 
 ```atto
 define serial actor Counter as
-    receive(msg: int): void {
+    receive(ActorMail<int> msg): void {
         // An ordinary actor-local method can be called here.
         return;
     }
 end
 ```
 
-The direct message syntax `receive(msg: T)` is the preferred spelling; the
-existing `receive(ActorMail<T> mail)` remains supported when a handler needs
-`mail.value` or `mail.sequence`. Both are always a single parameter and
-`void` result. Public or duplicate `receive` declarations are invalid.
+`receive(ActorMail<T> mail)` is the only accepted spelling (decided
+2026-12-31). A bare message such as `receive(msg: int)` or
+`receive(int msg)` is an `E_TYPE` error. Read the message as `mail.value` and
+its number as `mail.sequence`. The result is always `void`. Public or duplicate `receive` declarations are invalid.
 
 ## Actor kinds and current coverage
 
@@ -34,8 +34,8 @@ actor (0=default, 1=serial), indexed in `atto.actors` declaration order.
 Consumers that do not implement other scheduling strategies may still execute
 default actors serially; they must not silently enable parallel state mutation.
 
-The first executable direct payload type is `int`; `ActorMail<bool>` remains
-executable. `receive(msg: bool)`, tagged enum/ADT/object payloads,
+`ActorMail<int>` and `ActorMail<bool>` are executable. Tagged enum/ADT/object
+payloads,
 `match`-based dispatch, ownership transfer, bounded async send/admission
 receipts, suspend/await retention, and parallel default actor dispatch require
 subsequent compiler and host ABI work, and are **not claimed as implemented**.
@@ -63,15 +63,12 @@ The resulting actor declaration preserves **two independent contracts**:
 `ActorPersistenceMode` (volatile/persistent/durable). The browser runtime
 accepts only the two serially-executing kinds and fails closed for unproved
 isolation. Persistence and durable modes are still checked separately and
-must not be silently lowered to volatile execution. The `Receive.envelope`
-bit distinguishes `receive(msg: int)` from `receive(ActorMail<T> mail)`;
-the former cannot access envelope metadata. Direct bool payloads remain
-unsupported until tagged ingress is proven. Checked signed-i64 booleans
+must not be silently lowered to volatile execution. Checked signed-i64 booleans
 and sequence validation still occur inside guest Wasm.
 
 `tests/typed_receive_mainline_merge.rs` is a regression gate for actor
-kind metadata, direct-vs-envelope ingress, persistence identity, rejected
-unproved isolation kinds, rejected direct bool and the one-receiver rule.
+kind metadata, `ActorMail<T>`-only ingress, persistence identity, rejected
+unproved isolation kinds and the one-receiver rule.
 The existing executable guest corpus and `tests/conformance.mjs` remain
 required as well.
 

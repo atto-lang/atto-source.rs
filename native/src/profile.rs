@@ -33,7 +33,20 @@ impl BuildProfile {
 
 fn collect_calls(expr: &Expr, out: &mut Vec<String>) {
     match expr {
-        Expr::Integer(_) | Expr::Name(_) => {}
+        Expr::Integer(_) | Expr::Name(_) | Expr::Bool(_) => {}
+        Expr::Equals(a, b) => {
+            collect_calls(a, out);
+            collect_calls(b, out);
+        }
+        Expr::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            collect_calls(condition, out);
+            collect_calls(when_true, out);
+            collect_calls(when_false, out);
+        }
         Expr::Negate(value) => collect_calls(value, out),
         Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
             collect_calls(a, out);
@@ -169,6 +182,57 @@ pub fn apply(module: Module, profile: BuildProfile) -> Result<Module, String> {
     Ok(module)
 }
 
+/// Apply the build policy and check every retained entry against trusted
+/// per-symbol summaries from the embedding. The scalar frontend cannot yet
+/// derive FFI or task effects. Never guess purity for a missing summary.
+pub fn apply_with_execution_profile(
+    module: Module,
+    build: BuildProfile,
+    execution: crate::execution_boundary_v1::Profile,
+    blocking_allowed: bool,
+    summaries: &HashMap<String, Vec<crate::execution_boundary_v1::Effect>>,
+) -> Result<Module, String> {
+    use crate::execution_boundary_v1::{check_calls, Callable, Effect};
+    let module = apply(module, build)?;
+    let edges = call_graph(&module);
+    let ids: HashMap<_, _> = module
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, f)| (f.symbol.as_str(), id))
+        .collect();
+    if ids.len() != module.functions.len() || ids.is_empty() {
+        return Err("invalid execution symbol set".into());
+    }
+    let mut links = Vec::new();
+    for function in &module.functions {
+        let targets = edges[&function.symbol]
+            .iter()
+            .map(|name| {
+                ids.get(name.as_str())
+                    .copied()
+                    .ok_or_else(|| format!("missing execution target '{name}'"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        links.push(targets);
+    }
+    let roots: Vec<_> = (0..links.len()).collect();
+    let mut nodes = Vec::new();
+    for (f, callees) in module.functions.iter().zip(&links) {
+        let effects = summaries
+            .get(&f.symbol)
+            .ok_or_else(|| format!("missing execution summary for '{}'", f.symbol))?;
+        nodes.push(Callable { effects, callees });
+    }
+    nodes.push(Callable {
+        effects: &[Effect::Pure],
+        callees: &roots,
+    });
+    check_calls(&nodes, roots.len(), execution, blocking_allowed)
+        .map_err(|reason| format!("execution profile denied: {reason:?}"))?;
+    Ok(module)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +265,36 @@ mod tests {
         let module = lowered("pub fnc main(): int { return 42; }");
         let error = apply(module, BuildProfile::HardRt).unwrap_err();
         assert!(error.contains("WCET/deadline evidence"), "{error}");
+    }
+
+    #[test]
+    fn tenant_mir_rejects_transitive_native_effect_and_missing_evidence() {
+        use crate::execution_boundary_v1::{Effect, Profile};
+        let module = lowered(
+            "pub fnc main(): int { return middle(); } fnc middle(): int { return leaf(); } fnc leaf(): int { return 7; }"
+        );
+        let mut effects = HashMap::from([
+            ("main".into(), vec![Effect::Pure]),
+            ("middle".into(), vec![Effect::Pure]),
+        ]);
+        let check = |profile, summaries: &HashMap<String, Vec<Effect>>| {
+            apply_with_execution_profile(
+                module.clone(),
+                BuildProfile::Release,
+                profile,
+                true,
+                summaries,
+            )
+        };
+        assert!(check(Profile::TenantVm, &effects)
+            .unwrap_err()
+            .contains("missing execution summary"));
+        effects.insert("leaf".into(), vec![Effect::NativeThread]);
+        assert!(check(Profile::TenantVm, &effects)
+            .unwrap_err()
+            .contains("NativeThread"));
+        assert!(check(Profile::TrustedNative, &effects).is_ok());
+        effects.insert("leaf".into(), vec![Effect::Pure]);
+        assert!(check(Profile::TenantVm, &effects).is_ok());
     }
 }

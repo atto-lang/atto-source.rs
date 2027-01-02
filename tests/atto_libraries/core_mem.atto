@@ -4,8 +4,13 @@ import module option from "atto.core/option";
 pub fnc main(): int {
   val int up = option.unwrap_or(mem.align_up(13, 8), 0);
   val int down = option.unwrap_or(mem.align_down(13, 8), 0);
-  val int bad = option.is_none(mem.align_up(13, 6)) ? 1 : 0;
-  val int pow2 = (mem.is_power_of_two(64) ? 1 : 0) + (mem.is_power_of_two(0) ? 10 : 0);
-  val int aligned = (mem.is_aligned(24, 8) ? 1 : 0) + (mem.is_aligned(25, 8) ? 10 : 0);
+  val bool bad_alignment = option.is_none(mem.align_up(13, 6));
+  val bool power_of_two = mem.is_power_of_two(64);
+  val bool zero_is_power = mem.is_power_of_two(0);
+  val bool aligned_address = mem.is_aligned(24, 8);
+  val bool unaligned_address = mem.is_aligned(25, 8);
+  val int bad = bad_alignment ? 1 : 0;
+  val int pow2 = (power_of_two ? 1 : 0) + (zero_is_power ? 10 : 0);
+  val int aligned = (aligned_address ? 1 : 0) + (unaligned_address ? 10 : 0);
   return up + down + bad + pow2 + aligned + mem.log2_floor(1024) + 5;
 }

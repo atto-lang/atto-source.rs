@@ -39,7 +39,9 @@ fn package_request_resolves_the_current_manifest_without_ambient_dependencies() 
     for end in 0..valid.len() {
         assert!(compile_package_request(&valid[..end]).is_err(), "accepted prefix {end}");
     }
-    assert_eq!(compile_package_request(&request(&manifest.replace("demo", "other"))).unwrap_err().code, "E_UNSUPPORTED");
+    assert_eq!(compile_package_request(&request(&manifest.replace("demo", "other"))).unwrap_err().code, "E_PACKAGE_UNDECLARED");
+    let depends = format!("{manifest}[dependencies]\n\"@acme.bar.baz\" = {{ path = \"../baz\" }}\n");
+    assert_eq!(compile_package_request(&request(&depends)).unwrap_err().code, "E_UNSUPPORTED");
     assert_eq!(compile_package_request(&request(&manifest.replace("math.atto", "missing.atto"))).unwrap_err().code, "E_IMPORT_PATH");
     assert_eq!(compile_package_request(&request(&manifest.replace("math.atto", "../math.atto"))).unwrap_err().code, "E_MANIFEST");
     assert_eq!(compile_package_request(&request(&" ".repeat(8193))).unwrap_err().code, "E_MANIFEST");
@@ -103,7 +105,7 @@ fn project_prelink_diagnostics_follow_original_record_identity() {
 }
 
 #[test]
-fn malformed_and_unattributed_checker_errors_never_guess_a_file() {
+fn malformed_frames_name_no_file_and_checker_errors_name_theirs() {
     use atto_compiler::browser_project_v1::compile_request_located;
     assert_eq!(compile_request_located(b"ATP1").unwrap_err().file_index, None);
     let bad_type = "pub fnc double(int x): int { return true; }";
@@ -116,10 +118,43 @@ fn malformed_and_unattributed_checker_errors_never_guess_a_file() {
     let reordered = compile_request_located(&pack(&[("math.atto", bad_type), ("main.atto", MAIN)], 1)).unwrap_err();
     assert_eq!(reordered.file_index, Some(0));
     assert_eq!(reordered.diagnostic, error.diagnostic);
-    // Other combined checker errors are not certified by this narrow hook.
+    // The checker knows the file of the function it checks.
     let unknown = "pub fnc double(int x): int { return missing(); }";
     let error = compile_request_located(&pack(&[("main.atto", MAIN), ("math.atto", unknown)], 0)).unwrap_err();
-    assert_eq!(error.file_index, None);
+    assert_eq!(error.file_index, Some(1));
+}
+
+#[test]
+fn package_errors_name_their_source_record() {
+    use atto_compiler::browser_project_v1::compile_package_request_located;
+    let main = "use namespace demo;\nimport namespace helpers from pkg 'demo';\npub fnc main(): int { return helpers.double(21); }";
+    let math = "use namespace helpers;\npub fnc double(int x): int { return x + x; }";
+    let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[namespaces]\nhelpers = \"math.atto\"\n";
+    let compile = |manifest: &str, main: &str, math: &str| {
+        let mut request = b"ATM1".to_vec();
+        request.extend_from_slice(&(manifest.len() as u16).to_le_bytes());
+        request.extend_from_slice(manifest.as_bytes());
+        request.extend_from_slice(&pack(&[("math.atto", math), ("main.atto", main)], 1));
+        compile_package_request_located(&request)
+    };
+    assert!(compile(manifest, main, math).is_ok());
+    let error = compile(manifest, main, &math.replace("x + x", "oops")).unwrap_err();
+    assert_eq!((error.file_index, error.diagnostic.code, error.diagnostic.pos.line), (Some(0), "E_UNBOUND", 2));
+    let error = compile(manifest, &main.replace("(21)", "(oops)"), math).unwrap_err();
+    assert_eq!((error.file_index, error.diagnostic.code, error.diagnostic.pos.line), (Some(1), "E_UNBOUND", 3));
+    // A built-in library in the entry file changes neither the file nor the line.
+    let plain = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    let mixed = "import core.num.{fnc clamp as bound};\nimport fnc double from \"./math.atto\";\npub fnc main(): int { return bound(double(21), 0, 100); }";
+    let double = "\n\npub fnc double(int x): int { return x + x; }";
+    assert!(compile(plain, mixed, double).is_ok());
+    for wrong in ["oops", "true"] {
+        let error = compile(plain, mixed, &double.replace("x + x", wrong)).unwrap_err();
+        assert_eq!((error.file_index, error.diagnostic.pos.line), (Some(0), 3), "{:?}", error.diagnostic);
+    }
+    let error = compile(plain, &mixed.replace("(21)", "(oops)"), double).unwrap_err();
+    assert_eq!((error.file_index, error.diagnostic.pos.line), (Some(1), 3), "{:?}", error.diagnostic);
+    // The manifest is not a source record.
+    assert_eq!(compile("nonsense", main, math).unwrap_err().file_index, None);
 }
 
 #[test]

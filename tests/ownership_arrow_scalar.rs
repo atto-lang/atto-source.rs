@@ -1,4 +1,4 @@
-//! Initial scalar admission only; does not qualify non-Copy lifetime behavior.
+//! Scalar arrows. Objects and strings are in arrow_borrow_v1.rs.
 use atto_compiler::compile;
 
 fn program(body: &str) -> String {
@@ -10,6 +10,7 @@ fn scalar_sources_remain_live() {
     for body in [
         "let b = 21; let a <- b; return a + b;",
         "let b = 21; let int a <- b; return a + b;",
+        "let b = 21; let mut int a <- b; set a <- a + 0; return a + b;",
         "let a = 0; let b = 21; set a <- b; return a + b;",
         "let a = 0; set a <- 42; return a;",
         "let a = 0; set a <- 21 + 21; return a;",
@@ -42,13 +43,6 @@ fn invalid_arrow_binding_rejected() {
     ] {
         assert!(compile(&program(body)).is_err(), "{body}");
     }
-}
-
-#[test]
-fn non_copy_transfer_fails_closed() {
-    let source = "define class Parcel as pub let int value = 42; end pub fnc main(): int { let b = new Parcel(); let a <- b; return a.value; }";
-    let error = compile(source).expect_err("non-Copy transfer needs cleanup proof");
-    assert_eq!(error.code, "E_OWNERSHIP", "{error}");
 }
 
 #[test]

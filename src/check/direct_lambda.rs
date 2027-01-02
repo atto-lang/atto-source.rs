@@ -29,6 +29,71 @@ struct Direct {
 const MAX_REWRITE_DEPTH: usize = 128;
 const MAX_DIRECT_LAMBDAS_PER_FUNCTION: usize = 8;
 const MAX_DIRECT_LAMBDAS_PER_MODULE: usize = 64;
+
+/// Lower a closed scalar callback forwarder without allocating a closure or
+/// an indirect table. The forwarded argument is evaluated once, in the same
+/// position, and the ordinary typed lambda checker validates the callback.
+pub(crate) fn lower_forwarded_scalar_callback(program: &mut Program) {
+    if let Some(main) = forwarded_scalar_callback(program) {
+        program.funcs = vec![main];
+    }
+}
+
+fn forwarded_scalar_callback(program: &Program) -> Option<Func> {
+    if !program.classes.is_empty() || !program.enums.is_empty() || !program.actors.is_empty()
+        || program.actor_interface.is_some() { return None; }
+    let [first, second] = program.funcs.as_slice() else { return None };
+    let (main, forwarder) = if first.name == "main" { (first, second) } else { (second, first) };
+    if main.name != "main" || matches!(forwarder.name.as_str(), "main" | "_")
+        || main.is_suspending || main.is_generator || main.is_pure
+        || forwarder.is_generator || forwarder.is_suspending || forwarder.is_pure
+        || forwarder.declared_effects.is_some() { return None; }
+    let [target, value] = forwarder.params.as_slice() else { return None };
+    if target.name == value.name || forwarder.params.iter().any(|param|
+        param.name == "_" || param.mutable || param.omittable
+        || param.none_default.is_some() || param.omission_default.is_some()) {
+        return None;
+    }
+    let signature = CallableSignature::from_source_type(target.ty, &program.type_names, target.pos).ok()?;
+    if signature.params != [value.ty] || signature.result != forwarder.ret || forwarder.ret == Type::Void {
+        return None;
+    }
+    let [Stmt::Return(Some(Expr { kind: ExprKind::Call(callee, args), .. }), _)] = forwarder.body.as_slice()
+        else { return None };
+    if callee != &target.name || !matches!(args.as_slice(),
+        [Expr { kind: ExprKind::Var(arg), .. }] if arg == &value.name) { return None; }
+
+    let mut rewritten = main.clone();
+    let (last, prefix) = rewritten.body.split_last_mut()?;
+    let Stmt::Return(Some(Expr { kind: ExprKind::Call(callee, args), .. }), _) = last
+        else { return None };
+    let [Expr { kind: ExprKind::Var(callback), .. }, value] = args.as_slice() else { return None };
+    if callee != &forwarder.name || callback == callee
+        || main.params.iter().any(|param| param.name == *callee || param.name == *callback) {
+        return None;
+    }
+    let mut found = false;
+    for statement in prefix {
+        let Stmt::Bind { name, kind, ty, init, pos } = statement else { return None };
+        if name == callee { return None; }
+        if name != callback { continue; }
+        if found || !matches!(kind, BindKind::Val | BindKind::Const)
+            || !matches!(&init.kind, ExprKind::Lambda { .. }) {
+            return None;
+        }
+        if let Some(ty) = *ty {
+            let declared = CallableSignature::from_source_type(ty, &program.type_names, *pos).ok()?;
+            if declared != signature { return None; }
+        }
+        *ty = Some(target.ty);
+        found = true;
+    }
+    if !found || callback == "_" { return None; }
+    *callee = callback.clone();
+    *args = vec![value.clone()];
+    Some(rewritten)
+}
+
 fn error(p: Pos, code: &'static str, m: impl Into<String>) -> Diagnostic {
     Diagnostic::new(p, code, m)
 }
@@ -329,7 +394,7 @@ pub fn lower(input: &Program) -> R<Program> {
                 declared_effects: None,
                 params: d.params.into_iter().chain(
                     d.captures.into_iter().map(|c| c.source)
-                ).zip(all_types).map(|(name, ty)| Param { omittable: false, none_default: None, omission_default: None,
+                ).zip(all_types).map(|(name, ty)| Param { omittable: false, none_default: None, receives: None, omission_default: None,
                     name, ty, mutable: false, pos: d.lambda.pos,
                 }).collect(),
                 ret: callable.signature().result,
@@ -568,7 +633,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
             "task { } and suspending lambdas must be desugared before direct lambda conversion")),
         ExprKind::Var(n) if *n == d.source =>
             Err(error(e.pos, "E_UNSUPPORTED",
-                "direct lambda cannot escape as a first-class value")),
+                "a lambda can be used as a value only if its parameter types are known; write them")),
         ExprKind::Call(name, args) => {
             for a in args.iter_mut() { rewrite_expr(a, d)?; }
             if *name == d.source {
@@ -656,7 +721,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
         // require a compiler review of its lexical binding behaviour.
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) |
         ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::SelfRef |
-        ExprKind::Spawn(_) => Ok(()),
+        ExprKind::Spawn(..) => Ok(()),
     }
 }
 
@@ -719,7 +784,7 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
         // eligible for independent direct-lambda lowering.
         ExprKind::Lambda { .. } => return Ok(true),
         ExprKind::StateRead(_) |
-        ExprKind::SelfRef | ExprKind::Spawn(_) |
+        ExprKind::SelfRef | ExprKind::Spawn(..) |
         ExprKind::Int(_) | ExprKind::Float(_) |
         ExprKind::Bool(_) | ExprKind::Str(_) => {},
         // A local callable used as a value or intrinsic receiver is also
@@ -902,7 +967,7 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
             "explicit ownership inside a direct lambda requires verified capture lifetimes")),
         ExprKind::StateRead(_) => return Err(error(e.pos, "E_UNSUPPORTED",
             "protected state projection inside a direct lambda is not lifetime-verified")),
-        ExprKind::SelfRef | ExprKind::Spawn(_) | ExprKind::Lambda { .. } => {},
+        ExprKind::SelfRef | ExprKind::Spawn(..) | ExprKind::Lambda { .. } => {},
     }
     Ok(())
 }

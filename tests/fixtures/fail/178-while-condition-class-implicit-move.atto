@@ -4,10 +4,10 @@
 define class Parcel as
   pub int value: 42;
 end
-fnc positive(Parcel parcel): bool { return parcel.value > 0; }
+fnc positive(rebind Parcel parcel): bool { return parcel.value > 0; }
 pub fnc main(): int {
   let parcel = new Parcel();
-  while positive(parcel) {
+  while positive(take! parcel) {
     break;
   }
   return 1;

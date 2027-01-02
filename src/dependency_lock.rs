@@ -1,4 +1,4 @@
-//! Dependency lockfile v1 (`atto.lock`): locked versions, content-verified
+//! Dependency lockfile v1 (`.atto.lock`, atto-spec language/package-dependencies-v1.md): locked versions, content-verified
 //! vendored artifacts, offline builds and a deterministic install order.
 //!
 //! This extends the existing single-package `.atto.pkg.lock` source pin
@@ -34,21 +34,7 @@ fn err(code: &'static str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, code, message)
 }
 
-fn name_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && s.as_bytes()[0].is_ascii_lowercase()
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-}
-
-fn version_ok(s: &str) -> bool {
-    let parts: Vec<&str> = s.split('.').collect();
-    parts.len() == 3
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()) && (p == &"0" || !p.starts_with('0')))
-}
+use crate::package_graph::{name_ok, version_ok};
 
 fn tree_path_ok(path: &str) -> bool {
     !path.is_empty()
@@ -81,22 +67,30 @@ pub fn tree_digest(files: &[(&str, &[u8])]) -> R<String> {
     if files.is_empty() || files.len() > MAX_TREE_FILES {
         return Err(err("E_LOCK_TREE", "package tree must contain 1..=4096 files"));
     }
-    let mut sorted: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    let mut sorted = BTreeMap::new();
     for (path, bytes) in files {
-        if !tree_path_ok(path) {
-            return Err(err("E_LOCK_TREE", format!("noncanonical package file path '{path}'")));
-        }
-        if sorted.insert(path, bytes).is_some() {
+        if sorted.insert((*path).to_owned(), sha256::sha256(bytes)).is_some() {
             return Err(err("E_LOCK_TREE", format!("duplicate package file path '{path}'")));
         }
     }
-    let mut buf = Vec::with_capacity(64 + sorted.len() * 96);
+    tree_digest_of(&sorted)
+}
+
+/// The same digest from the SHA-256 of each file.
+pub fn tree_digest_of(files: &BTreeMap<String, [u8; 32]>) -> R<String> {
+    if files.is_empty() || files.len() > MAX_TREE_FILES {
+        return Err(err("E_LOCK_TREE", "package tree must contain 1..=4096 files"));
+    }
+    let mut buf = Vec::with_capacity(64 + files.len() * 96);
     buf.extend_from_slice(TREE_DOMAIN);
-    buf.extend_from_slice(&(sorted.len() as u64).to_le_bytes());
-    for (path, bytes) in sorted {
+    buf.extend_from_slice(&(files.len() as u64).to_le_bytes());
+    for (path, digest) in files {
+        if !tree_path_ok(path) {
+            return Err(err("E_LOCK_TREE", format!("noncanonical package file path '{path}'")));
+        }
         buf.extend_from_slice(&(path.len() as u64).to_le_bytes());
         buf.extend_from_slice(path.as_bytes());
-        buf.extend_from_slice(&sha256::sha256(bytes));
+        buf.extend_from_slice(digest);
     }
     Ok(hex(&sha256::sha256(&buf)))
 }
@@ -105,7 +99,9 @@ pub fn tree_digest(files: &[(&str, &[u8])]) -> R<String> {
 pub enum Source {
     /// Vendored tree at a canonical root-relative directory.
     Vendor(String),
-    /// Registry coordinate `owner/name`; never fetched in offline mode.
+    /// Link in the user's dependency folder (atto-spec language/dependency-folder-v1.md).
+    Deps(String),
+    /// Registry coordinate `@org.project.package`; never fetched in offline mode.
     Registry(String),
 }
 
@@ -129,6 +125,8 @@ impl LockedPackage {
 pub struct Lock {
     pub root: String,
     pub offline: bool,
+    /// SHA-256 of the `.zpkg.lock` beside this file, when it was made from one.
+    pub uses_sha256: Option<String>,
     /// Sorted by name (one version per name).
     pub packages: Vec<LockedPackage>,
 }
@@ -146,8 +144,13 @@ fn quoted(raw: &str, line: usize) -> R<String> {
 }
 
 fn parse_id(id: &str) -> Option<(&str, &str)> {
-    let (n, v) = id.split_once('@')?;
+    let (n, v) = id.rsplit_once('@')?;
     (name_ok(n) && version_ok(v)).then_some((n, v))
+}
+
+/// `org/project/package/version`: where the dependency folder keeps a Zed package.
+pub fn link_path(name: &str, version: &str) -> String {
+    format!("{}/{version}", name.trim_start_matches('@').replace('.', "/"))
 }
 
 /// Parse, validate and require canonical form.
@@ -162,7 +165,7 @@ pub fn parse(text: &str) -> R<Lock> {
         Package,
     }
     let mut at = At::Start;
-    let (mut version, mut root, mut offline) = (None, None, None);
+    let (mut version, mut root, mut offline, mut uses, mut uses_sha256) = (None, None, None, None, None);
     let mut packages: Vec<BTreeMap<String, String>> = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let n = i + 1;
@@ -199,6 +202,8 @@ pub fn parse(text: &str) -> R<Lock> {
                     "version" => &mut version,
                     "root" => &mut root,
                     "offline" => &mut offline,
+                    "uses" => &mut uses,
+                    "uses_sha256" => &mut uses_sha256,
                     _ => return Err(err("E_LOCK", format!("line {n}: unknown [lock] key '{k}'"))),
                 };
                 if slot.replace(v).is_some() {
@@ -227,6 +232,11 @@ pub fn parse(text: &str) -> R<Lock> {
         Some("false") | None => false,
         Some(_) => return Err(err("E_LOCK", "[lock].offline must be \"true\" or \"false\"")),
     };
+    match (uses.as_deref(), &uses_sha256) {
+        (None, None) => {}
+        (Some(".zpkg.lock"), Some(digest)) if sha_ok(digest) => {}
+        _ => return Err(err("E_LOCK", "[lock].uses is \".zpkg.lock\" together with its uses_sha256, or both are left out")),
+    }
     let mut out = Vec::with_capacity(packages.len());
     for table in packages {
         let get = |k: &str| table.get(k).cloned().ok_or_else(|| err("E_LOCK", format!("package missing '{k}'")));
@@ -242,14 +252,20 @@ pub fn parse(text: &str) -> R<Lock> {
                 return Err(err("E_LOCK", "vendor source must be a canonical relative directory"));
             }
             Source::Vendor(dir.to_string())
+        } else if let Some(link) = source.strip_prefix("deps:") {
+            // A package from another source than Zed adds a part of its digest.
+            let zed = link_path(&name, &version);
+            if link != zed && link != format!("{zed}+{}", &tree[..12]) {
+                return Err(err("E_LOCK", format!("the dependency folder of '{name}@{version}' is deps:{zed}")));
+            }
+            Source::Deps(link.to_string())
         } else if let Some(coord) = source.strip_prefix("registry:") {
-            let ok = coord.split_once('/').is_some_and(|(o, n)| name_ok(o) && name_ok(n));
-            if !ok {
-                return Err(err("E_LOCK", "registry source must be registry:owner/name"));
+            if !name_ok(coord) {
+                return Err(err("E_LOCK", "registry source must be registry:@org.project.package"));
             }
             Source::Registry(coord.to_string())
         } else {
-            return Err(err("E_LOCK", "source must be vendor:<dir> or registry:<owner>/<name>"));
+            return Err(err("E_LOCK", "source must be vendor:<folder>, deps:<link> or registry:@org.project.package"));
         };
         let deps_raw = table.get("deps").cloned().unwrap_or_default();
         let deps: Vec<String> = if deps_raw.is_empty() {
@@ -268,6 +284,7 @@ pub fn parse(text: &str) -> R<Lock> {
     let lock = Lock {
         root,
         offline,
+        uses_sha256,
         packages: out,
     };
     validate(&lock)?;
@@ -314,13 +331,17 @@ fn validate(lock: &Lock) -> R<()> {
 pub fn render(lock: &Lock) -> String {
     let mut packages = lock.packages.clone();
     packages.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut s = String::from("# atto.lock v1: generated; do not edit by hand\n[lock]\nversion = \"1\"\n");
+    let mut s = String::from("# .atto.lock v1: generated from .zpkg.lock; do not edit by hand\n[lock]\nversion = \"1\"\n");
     s.push_str(&format!("root = \"{}\"\noffline = \"{}\"\n", lock.root, lock.offline));
+    if let Some(digest) = &lock.uses_sha256 {
+        s.push_str(&format!("uses = \".zpkg.lock\"\nuses_sha256 = \"{digest}\"\n"));
+    }
     for p in packages {
         let mut deps = p.deps.clone();
         deps.sort();
         let source = match &p.source {
             Source::Vendor(d) => format!("vendor:{d}"),
+            Source::Deps(d) => format!("deps:{d}"),
             Source::Registry(c) => format!("registry:{c}"),
         };
         s.push_str(&format!(
@@ -397,6 +418,8 @@ pub fn verify(lock: &Lock, vendored: &[VendoredTree<'_>]) -> R<Vec<String>> {
                     ));
                 }
             }
+            // The files are outside the project: the caller must read and check them.
+            Source::Deps(_) => to_fetch.push(p.id()),
             Source::Registry(_) if lock.offline => {
                 return Err(err(
                     "E_LOCK_OFFLINE",

@@ -1,27 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const src=readFileSync(new URL('../core/perf_policy.atto',import.meta.url),'utf8');
+const src=readFileSync(new URL('../stdlib/core/perf_policy.atto',import.meta.url),'utf8');
 const executable=src.replace(/\/\/[^\n]*/g,'');
 const body=(start,stop)=>executable.split('pub fnc '+start)[1]?.split('pub fnc '+stop)[0]??'';
 test('pure source contains the five required independently owned core functions',()=>{
- assert.match(executable,/define module core as/);
+ assert.match(executable,/define module perf_policy as/);
  for(const name of ['perf_valid_probe','perf_should_sample','perf_duration_ns','perf_can_record','perf_next_dropped'])
   assert.match(executable,new RegExp('pub fnc '+name+'\\('));
 });
 test('core admission has no runtime clocks, imports, heap, I/O or eval',()=>{
  assert.doesNotMatch(executable,/process\.|stdio\.|import |malloc|new Array|\bnew\b|eval\(|spawn|await |thread/);
 });
-test('portable sampling has guarded literal-only division and bounded doubling/reduction',()=>{
+test('sampling guards zero divisor before the remainder and never uses reserved percent',()=>{
  const sample=body('perf_should_sample','perf_duration_ns');
- assert.match(sample,/sample_key < 0 \|\| every_n < 1 \|\| every_n > 65536/);
- assert.ok(sample.indexOf('every_n < 1')<sample.indexOf('while step'));
- assert.match(sample,/while step <= sample_key \/ 2 do\s+step = step \+ step;/);
- assert.match(sample,/while step >= every_n do/);
- assert.match(sample,/if remaining >= step; do\s+remaining = remaining - step;/);
- assert.match(sample,/step = step \/ 2;/);
- assert.match(sample,/return remaining == 0;/);
- assert.deepEqual([...sample.matchAll(/\/\s*(\w+)/g)].map(m=>m[1]),['2','2']);
+ assert.match(sample,/every_n < 1 \|\| every_n > 65536/);
+ assert.ok(sample.indexOf('every_n < 1')<sample.indexOf('Integer.rem'));
+ assert.match(sample,/Integer\.rem\(sample_key, every_n > 0 \? every_n : 1\) == 0/);
  assert.doesNotMatch(sample,/%/);
 });
 test('finite owner capacity and disabled path are checked before occupation',()=>{

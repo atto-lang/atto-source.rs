@@ -1,0 +1,10 @@
+// expect-exit: 85
+import class Point from "./support/shapes.atto";
+
+extension mtd (Point self) hidden(): int { return 42; }
+extension mtd (Point self) secret(): int { return 43; }
+
+pub fnc main(): int {
+    const p = new Point(2);
+    return p.hidden() + p.secret();
+}

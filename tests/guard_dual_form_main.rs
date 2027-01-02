@@ -18,3 +18,23 @@ fn guard_fail_closed() {
         "pub fnc main():int{loop {guard false {break; return 1;}} return 42;}",
     ] { assert!(compile(source).is_err(), "{source}"); }
 }
+
+/// atto-spec chapter 29: break and continue may end a guard inside a loop.
+#[test]
+fn guard_accepts_loop_exits_only_around_the_guard() {
+    let code = |source: &str| compile(source).err().map(|e| e.code.to_string());
+    for (open, close) in [("{", "}"), ("else", "end")] {
+        for jump in ["break;", "continue;"] {
+            let inside = format!("pub fnc main(): int {{ loop {{ guard true {open} {jump} {close} return 42; }} return 0; }}");
+            assert_eq!(code(&inside), None, "{inside}");
+            let mixed = format!("pub fnc main(): int {{ loop {{ guard true {open} if true {{ return 1; }} else {{ {jump} }} {close} return 42; }} return 0; }}");
+            assert_eq!(code(&mixed), None, "{mixed}");
+            let outside = format!("pub fnc main(): int {{ guard true {open} {jump} {close} return 42; }}");
+            assert_eq!(code(&outside).as_deref(), Some("E_LOOP"), "{outside}");
+            let inner = format!("pub fnc main(): int {{ loop {{ guard true {open} loop {{ {jump} }} {close} return 42; }} return 0; }}");
+            assert_eq!(code(&inner).as_deref(), Some("E_GUARD"), "{inner}");
+            let dead = format!("pub fnc main(): int {{ loop {{ guard true {open} {jump} return 1; {close} return 42; }} return 0; }}");
+            assert_eq!(code(&dead).as_deref(), Some("E_GUARD"), "{dead}");
+        }
+    }
+}

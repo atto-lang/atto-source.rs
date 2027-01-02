@@ -11,6 +11,7 @@ on:
       - 'tests/rust_browser_compiler_e2e.mjs'
       - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
+      - 'ci/browser-optimizer/**'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
   push:
     branches: [main]
@@ -21,14 +22,17 @@ on:
       - 'tests/rust_browser_compiler_e2e.mjs'
       - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
+      - 'ci/browser-optimizer/**'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
 
 permissions:
   contents: read
 
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
-  group: rust-browser-wasm-compiler-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: rust-browser-wasm-compiler-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   real-rust-browser-compiler:
     runs-on: ubuntu-24.04

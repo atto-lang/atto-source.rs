@@ -1,0 +1,9 @@
+import namespace size_math from core.size_math;
+
+pub fnc main(): int {
+  val a = size_math.size_add_fits(10, 5, 15);
+  val b = size_math.size_add_fits(10, 6, 15);
+  val c = size_math.size_mul_fits(12, 4, 48);
+  val d = size_math.size_mul_fits(12, 5, 48);
+  return if a && !b then const valid = c && !d; if valid then 1 else 0 fi else 0 fi;
+}

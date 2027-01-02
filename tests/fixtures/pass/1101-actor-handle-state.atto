@@ -1,0 +1,25 @@
+// An ordinary actor may handle several messages at once, so its state is
+// reached only through handle_state.
+// expect-exit: 0
+// expect-stdout: main done
+// expect-stdout: 40
+// expect-stdout: 42
+define actor Counter as
+    let int total = 0;
+
+    seen(): int { return self.handle_state(critical-read |s| -> s.total); }
+
+    receive(ActorMail<int> mail): void {
+        self.handle_state(critical-write |s| -> { s.total += mail.value; });
+        stdio.println(self.seen());
+        return;
+    }
+end
+
+pub fnc main(): int {
+    val c = spawn Counter();
+    c.send(40);
+    c.send(2);
+    stdio.println("main done");
+    return 0;
+}

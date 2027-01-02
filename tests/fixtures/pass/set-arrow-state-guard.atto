@@ -1,0 +1,18 @@
+// `set s.field <- value` in a state guard is the same write as `s.field = value`.
+// expect-exit: 0
+// expect-stdout: 42
+// expect-stdout: 47
+define state Counter as
+  state { let int count: 4; }
+  pub put(int n): void { handle_state(critical |s| -> { set s.count <- n; }); }
+  pub add(int n): void { handle_state(critical |s| -> { set s.count <- s.count + n; }); }
+  pub value(): int { return handle_state(critical-read |s| -> s.count); }
+end
+pub fnc main(): int {
+  val counter = new Counter();
+  counter.put(42);
+  stdio.println(counter.value());
+  counter.add(5);
+  stdio.println(counter.value());
+  return 0;
+}

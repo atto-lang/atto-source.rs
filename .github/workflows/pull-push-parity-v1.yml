@@ -2,11 +2,16 @@ name: Rust scalar pull-push fail-closed parity gate
 on:
   pull_request:
     paths:
-      - 'tests/pull_push_unsupported_gate.rs'
+      - 'native/tests/pull_push_unsupported_gate.rs'
       - '.github/workflows/pull-push-parity-v1.yml'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: pull-push-parity-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   parity-gate:
     runs-on: ubuntu-24.04
@@ -23,6 +28,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           git rev-parse 'HEAD^{tree}'
-          git hash-object 'tests/pull_push_unsupported_gate.rs'
+          git hash-object 'native/tests/pull_push_unsupported_gate.rs'
       - name: Run real Rust frontend negative and positive compiler cases
-        run: cargo test --locked --test pull_push_unsupported_gate
+        run: cargo test --locked --manifest-path native/Cargo.toml --test pull_push_unsupported_gate

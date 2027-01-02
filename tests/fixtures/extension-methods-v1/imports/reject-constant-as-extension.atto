@@ -1,0 +1,7 @@
+// expect-error: E_IMPORT_KIND:3
+import const WORD from "./support/constants.atto";
+import extension BASE from "./support/constants.atto";
+
+pub fnc main(): int {
+    return 0;
+}

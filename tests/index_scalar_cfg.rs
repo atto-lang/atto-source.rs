@@ -101,10 +101,10 @@ fn terminal_conditional_expression_keeps_lazy_branch_boundaries() {
     assert_eq!(bytes,compile(src).unwrap());
     assert!(cfg.contains(r#""op":"CheckedAdd""#));
     assert_eq!(cfg.matches(r#""op":"branch""#).count(),1);
-    // The ordinary compiler rejects an unproven division even in an
-    // unselected arm. Indexing must not weaken ordinary admission.
-    let denied="fnc pick(bool enabled,int a,int b): int { return if enabled then a else a / b fi; } fnc main(): int { return pick(true,42,0); }";
-    assert!(compile(denied).is_err());
+    // The ordinary compiler checks an unproven division while it runs. The
+    // index has no record for that, so it must refuse instead of leaving it out.
+    let denied="fnc pick(bool enabled,int a,int b): int { return if enabled then a else Integer.div_trunc(a, b) fi; } fnc main(): int { return pick(true,42,0); }";
+    assert!(compile(denied).is_ok());
     assert!(compile_with_scalar_cfg(denied,"src/denied.atto").is_err());
     for src in [
         "fnc main():int { return if true then 42 else missing fi; }",

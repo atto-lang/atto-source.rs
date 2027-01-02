@@ -2,17 +2,17 @@
 fnc divides(int d, int n): bool {
   let r = n;
   while r >= d do
-    r = r - d;
+    set r <- r - d;
   done
   return r eq 0;
 }
 
 fnc is_prime(int n): bool {
-  if n < 2 then
+  if n < 2 do
     return false;
   fi
   for (let d = 2; d * d <= n; d++) do
-    if divides(d, n) then
+    if divides(d, n) do
       return false;
     fi
   done
@@ -23,13 +23,13 @@ pub fnc main(): int {
   let count = 0;
   let n = 0;
   while true do
-    n = n + 1;
-    if !is_prime(n) then
+    set n <- n + 1;
+    if !is_prime(n) do
       continue;
     fi
-    count = count + 1;
+    set count <- count + 1;
     stdio.println(n);
-    if count eq 10 then
+    if count eq 10 do
       break;
     fi
   done

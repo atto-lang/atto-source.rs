@@ -63,13 +63,13 @@ fn triple_shift_tokens_cannot_be_mistaken_for_stream_io() {
 }
 
 #[test]
-fn binary_literals_match_signed_int_range_and_reject_malformed_prefixes() {
-    for literal in ["0b101100", "0b001100", "0B1011", "0b1_010"] {
+fn binary_and_hex_literals_match_signed_int_range_and_reject_malformed_prefixes() {
+    for literal in ["0b101100", "0b001100", "0B1011", "0b1_010", "0x10", "0Xf_F"] {
         compile(&source(literal)).unwrap_or_else(|e| panic!("{literal}: {e}"));
     }
     // This exact source is also compiled inside the wasm32 compiler by Node.
     compile(include_str!("fixtures/pass/192-bitwise-playground.atto")).unwrap();
-    for literal in ["0b", "0B", "0b_", "0b2", "0b10foo", "0x10"] {
+    for literal in ["0b", "0B", "0b_", "0b2", "0b10foo", "0x", "0x_10", "0x1g", "0o7", "0o10"] {
         assert_eq!(lexer::lex(literal).unwrap_err().code, "E_INTEGER_LITERAL", "{literal}");
     }
     let overflow = format!("0b1{}", "0".repeat(64));

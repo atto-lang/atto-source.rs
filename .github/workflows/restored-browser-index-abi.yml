@@ -1,41 +1,27 @@
 name: Restored browser checked index ABI
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/restored-browser-index-abi.yml
+      - tests/restored-browser-index-abi.mjs
   pull_request:
     paths:
-      - 'Cargo.*'
-      - '.cargo/**'
-      - 'rust-toolchain*'
-      - 'build.rs'
-      - 'src/**'
-      - 'tests/**'
-      - 'fixtures/**'
-      - 'stdlib/**'
-      - 'verification/**'
-      - 'lib/**'
-      - 'crates/**'
-      - 'package.json'
-      - '.github/workflows/restored-browser-index-abi.yml'
-  push:
-    paths:
-      - 'Cargo.*'
-      - '.cargo/**'
-      - 'rust-toolchain*'
-      - 'build.rs'
-      - 'src/**'
-      - 'tests/**'
-      - 'fixtures/**'
-      - 'stdlib/**'
-      - 'verification/**'
-      - 'lib/**'
-      - 'crates/**'
-      - 'package.json'
-      - '.github/workflows/restored-browser-index-abi.yml'
-    branches: [main]
+      - .github/workflows/restored-browser-index-abi.yml
+      - tests/restored-browser-index-abi.mjs
+  schedule:
+    - cron: 5 8 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
-  group: restored-browser-index-abi-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: restored-browser-index-abi-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   restored-index:
     runs-on: ubuntu-24.04

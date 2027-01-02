@@ -1,12 +1,13 @@
 // expect-exit: 0
 // expect-stdout: 40
 // expect-stdout: 42
-define actor W as
+define serial actor W as
     let int seen = 0;
     bump(int v): int { return v * 2; }
     receive(ActorMail<int> mail): void {
-        self.seen = self.seen + self.bump(mail.value);
-        stdio.println(self.seen);
+        val next_seen = self.handle_state(critical-read |s| -> s.seen) + self.bump(mail.value);
+        self.handle_state(critical-write |s| -> { s.seen = next_seen; });
+        stdio.println(self.handle_state(critical-read |s| -> s.seen));
         return;
     }
 end

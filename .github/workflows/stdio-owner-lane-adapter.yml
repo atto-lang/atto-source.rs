@@ -1,10 +1,15 @@
 name: Actual buffered stdio owner-lane adapter
 on:
   pull_request:
-    paths: ['src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', 'verification/stdio_generation_authority_model.mjs', 'verification/stdio_carrier_handoff_model.mjs', 'verification/stdio_bounded_locality_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml']
+    paths: ['src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/locality_budget.rs', 'src/ready_slots.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', 'verification/stdio_generation_authority_model.mjs', 'verification/stdio_bounded_locality_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml', 'verification/stdio_carrier_handoff_model.mjs', 'src/ordered_output.rs', 'src/runtime_parking_effects.rs', 'src/lexer.rs', 'src/diag.rs', 'verification/ordered_*']
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: stdio-owner-lane-adapter-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   reference:
     runs-on: ubuntu-24.04
@@ -30,11 +35,19 @@ jobs:
           node verification/stdio_carrier_handoff_model.mjs
           node verification/stdio_bounded_locality_model.mjs | tee "$RUNNER_TEMP/locality.json"
           grep -Fx '{"scope":"SERIALIZED_LOCALITY_SELECTION_REFERENCE","cases":1560,"traceDispatches":12816,"checks":14376}' "$RUNNER_TEMP/locality.json"
+          rustc --edition=2021 -D warnings --test src/locality_budget.rs -o "$RUNNER_TEMP/locality-budget"
+          "$RUNNER_TEMP/locality-budget"
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings --test -C opt-level="$opt" src/ready_slots.rs -o "$RUNNER_TEMP/ready-slots-$opt"
+            "$RUNNER_TEMP/ready-slots-$opt"
+          done
+          bash verification/ordered_output.sh
           cargo test --locked --lib stdio_scheduler::tests -- --nocapture
-          # Strict lint of the actual adapter and its only module dependency.
+          # Strict lint of the actual adapter and its module dependencies.
           # The full compiler has independently confirmed pre-existing lint debt.
           cargo new --lib --vcs none "$RUNNER_TEMP/adapter"
-          cp src/{stdio_scheduler,buffered_stdio}.rs "$RUNNER_TEMP/adapter/src/"
-          printf 'pub mod buffered_stdio;\npub mod stdio_scheduler;\n' > "$RUNNER_TEMP/adapter/src/lib.rs"
+          cp src/{stdio_scheduler,buffered_stdio,locality_budget,ready_slots}.rs "$RUNNER_TEMP/adapter/src/"
+          printf 'pub mod buffered_stdio;\npub mod locality_budget;\npub mod ready_slots;\npub mod stdio_scheduler;\n' > "$RUNNER_TEMP/adapter/src/lib.rs"
+          printf '\n[lints.rust]\nunexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }\n' >> "$RUNNER_TEMP/adapter/Cargo.toml"
           (cd "$RUNNER_TEMP/adapter" && cargo clippy --offline --all-targets -- -D warnings && cargo test --offline)
           test -z "$(git status --porcelain --untracked-files=all)"

@@ -2,7 +2,7 @@
 use atto_compiler::{compile,compile_verified_strict};
 
 fn program(clauses:&str, opener:&str, closer:&str, args:&str)->String {
-    format!("fnc divide(int a, int b) -> int\n{clauses}{opener}\n    return a / b;\n{closer}\npub fnc main() -> int {{ return divide({args}); }}")
+    format!("fnc divide(int a, int b) -> int\n{clauses}{opener}\n    return Integer.div_trunc(a, b);\n{closer}\npub fnc main() -> int {{ return divide({args}); }}")
 }
 #[test]
 fn three_delimiters_compile_identically() {

@@ -1,0 +1,13 @@
+// expect-exit: 42
+// A divisor that is not proven nonzero is checked while the program runs.
+fnc quotient(int a, int b): int {
+  return Integer.div_trunc(a, b);
+}
+pub fnc main(): int {
+  let int divisor = 2;
+  try {
+    return quotient(7, divisor - 2);
+  } catch (Error e) {
+    return Integer.div_trunc(7, divisor) * 14;
+  }
+}

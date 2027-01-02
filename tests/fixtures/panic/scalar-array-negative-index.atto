@@ -1,0 +1,7 @@
+// expect-panic: 10
+pub fnc main(): int {
+  let a = [1, 2];
+  let int i = -1;
+  a[i] = 3;
+  return a[0];
+}
