@@ -1,0 +1,91 @@
+//! Standalone, serial timers. The host only supplies elapsed time and parking.
+//! The actor owns 64 reusable entries of 48 bytes each. Offset 0 is the id
+//! (zero for a free entry), then mode, name, duration, deadline and payload.
+use super::asm::{Function, Kind::*};
+use super::runtime::function;
+
+pub(super) fn functions() -> Vec<Function> {
+    vec![
+        function("alarm", &[("key", I64), ("delay", I64), ("payload", I64), ("mode", I64)],
+            Some(I64), &[("a", I32), ("p", I32), ("end", I32), ("slot", I32), ("id", I64)], "
+            global.get timer_owner local.tee a i32.eqz if no_owner unreachable end
+            local.get mode i64.eqz if stop local.get a i64.const 1 i64.store offset=8 i64.const 0 return end
+            local.get delay i64.const 2147483647 i64.gt_u if bad unreachable end
+            local.get mode i64.const 2 i64.eq local.get mode i64.const 6 i64.eq i32.or
+            local.get delay i64.eqz i32.and if zero unreachable end
+            local.get mode i64.const 3 i64.eq local.get mode i64.const 5 i64.eq i32.or if named
+                local.get key i32.wrap_i64 i64.load i64.const 1 i64.sub i64.const 128 i64.ge_u if name_bad unreachable end
+            end
+            local.get a i64.load offset=40 i32.wrap_i64 local.tee p i32.eqz if first
+                local.get a i32.const 3072 call alloc local.tee p i64.extend_i32_u i64.store offset=40
+            end
+            local.get p i32.const 3072 i32.add local.set end
+            block found loop scan
+                local.get p i64.load i64.eqz if empty
+                    local.get slot i32.eqz if remember local.get p local.set slot end
+                else
+                    local.get mode i64.const 4 i64.eq if handle
+                        local.get p i64.load local.get key i64.eq if cancel
+                            local.get p i64.const 0 i64.store i64.const 1 return
+                        end
+                    end
+                    local.get mode i64.const 6 i64.eq local.get p i64.load offset=8 i64.const 6 i64.eq i32.and
+                    if idle local.get p local.set slot br found end
+                    local.get mode i64.const 3 i64.eq local.get mode i64.const 5 i64.eq i32.or
+                    local.get p i64.load offset=8 i64.const 3 i64.eq i32.and if named_slot
+                        local.get p i64.load offset=16 local.get key call text_equal i32.wrap_i64 if same
+                            local.get mode i64.const 5 i64.eq if cancel_name
+                                local.get p i64.const 0 i64.store i64.const 1 return
+                            end
+                            local.get p local.set slot br found
+                        end
+                    end
+                end
+                local.get p i32.const 48 i32.add local.tee p local.get end i32.lt_u br_if scan
+            end end
+            local.get mode i64.const 4 i64.eq local.get mode i64.const 5 i64.eq i32.or if absent i64.const 0 return end
+            local.get slot i32.eqz if full unreachable end
+            local.get a local.get a i64.load offset=48 i64.const 1 i64.add local.tee id i64.store offset=48
+            local.get slot local.get id i64.store
+            local.get slot local.get mode i64.store offset=8
+            local.get slot local.get key i64.store offset=16
+            local.get slot local.get delay i64.const 1000000 i64.mul local.tee delay i64.store offset=24
+            local.get slot call monotonic_ns local.get delay i64.add i64.store offset=32
+            local.get slot local.get payload i64.store offset=40
+            local.get id"),
+        function("activity", &[("a", I32)], None, &[("p", I32), ("end", I32)], "
+            local.get a i64.load offset=40 i32.wrap_i64 local.tee p i32.eqz if none return end
+            local.get p i32.const 3072 i32.add local.set end
+            loop scan
+                local.get p i64.load i64.eqz if free else
+                    local.get p i64.load offset=8 i64.const 6 i64.eq if idle
+                        local.get p call monotonic_ns local.get p i64.load offset=24 i64.add i64.store offset=32 return
+                    end
+                end
+                local.get p i32.const 48 i32.add local.tee p local.get end i32.lt_u br_if scan
+            end"),
+        function("next_alarm", &[("a", I32)], Some(I64), &[("p", I32), ("end", I32), ("slot", I32), ("due", I64), ("now", I64)], "
+            local.get a i64.load offset=40 i32.wrap_i64 local.tee p i32.eqz if never unreachable end
+            local.get p i32.const 3072 i32.add local.set end
+            i64.const -1 local.set due
+            loop scan
+                local.get p i64.load i64.eqz if free else
+                    local.get p i64.load offset=32 local.get due i64.lt_u if earlier
+                        local.get p local.set slot local.get p i64.load offset=32 local.set due
+                    end
+                end
+                local.get p i32.const 48 i32.add local.tee p local.get end i32.lt_u br_if scan
+            end
+            local.get slot i32.eqz if empty unreachable end
+            loop park
+                call monotonic_ns local.tee now local.get due i64.lt_u if early
+                    local.get due local.get now i64.sub call park_ns br park
+                end
+            end
+            local.get slot i64.load offset=8 i64.const 2 i64.eq if periodic
+                local.get slot local.get now local.get slot i64.load offset=24 i64.add i64.store offset=32
+            else local.get slot i64.const 0 i64.store end
+            local.get a call activity
+            local.get slot i64.load offset=40"),
+    ]
+}

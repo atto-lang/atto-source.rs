@@ -32,7 +32,13 @@ impl Lower<'_, '_> {
                 // next sequence, capacity and number of occupied slots.
                 put!(self, "call {} drop i64.const 0 i64.const 0 i64.const {} i64.const 0",
                     function_name(start), capacity.unwrap_or(512));
-                self.object(*index as i64, 4);
+                put!(self, "i64.const 0 i64.const 0");
+                self.object(-1 - *index as i64, 6);
+            }
+            CliOp::MailTimer(mode) if args.len() == 3 => {
+                self.output.found.timers = true;
+                self.all(args)?;
+                put!(self, "i64.const {mode} call alarm");
             }
             CliOp::MailSend(index, 0, schema, _) if args.len() == 2 && mail(*index) => {
                 self.all(args)?;
@@ -49,13 +55,14 @@ impl Lower<'_, '_> {
                     else
                     local.get p local.get p i64.load offset=32 i64.const 1 i64.add i64.store offset=32
                     local.get p local.get p i64.load offset=16 local.tee t2 i64.const 1 i64.add i64.store offset=16
-                    local.get t1 local.get t2 i64.const 0 call {} drop
+                    global.get timer_owner local.get p global.set timer_owner {}
+                    local.get t1 local.get t2 i64.const 0 call {} drop global.set timer_owner
                     local.get p local.get p i64.load offset=32 i64.const 1 i64.sub i64.store offset=32
                     global.get failed if failed_turn local.get p i64.const 1 i64.store offset=8
                     i32.const 0 global.set failed i32.const 0 global.set error end
                     i64.const {schema} i64.const 1 local.get t2 call sum end
                     else i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA} i64.const 3 i64.const {closed} call sum call sum end",
-                    function_name(receive));
+                    if self.output.needs.timers { "local.get p call activity" } else { "" }, function_name(receive));
             }
             CliOp::ActorSpawn(index, SupervisorSelection::InheritedLegacy)
             | CliOp::ActorSpawnV2(index, SupervisorSelection::InheritedLegacy)
@@ -72,7 +79,26 @@ impl Lower<'_, '_> {
             }
             CliOp::ActorAwaitDone if args.len() == 1 => {
                 self.all(args)?;
-                put!(self, "i32.wrap_i64 i64.load offset=8 i64.eqz if live unreachable end i64.const 0");
+                if self.output.needs.timers {
+                    self.scratch = self.scratch.max(2);
+                    put!(self, "i32.wrap_i64 local.set p block done loop wait
+                        local.get p i64.load offset=8 i64.eqz i32.eqz br_if done
+                        local.get p i64.load i64.const 0 i64.lt_s i32.eqz if no_timer unreachable end
+                        local.get p call next_alarm local.set t0
+                        local.get p local.get p i64.load offset=16 local.tee t1 i64.const 1 i64.add i64.store offset=16
+                        global.get timer_owner local.get p global.set timer_owner block dispatched");
+                    for (index, actor) in program.mail_actors.iter().enumerate().filter(|(index, _)| mail(*index)) {
+                        let receive = program.functions.len() + actor.receive;
+                        self.output.wanted.insert(receive);
+                        put!(self, "local.get p i64.load i64.const {} i64.eq if receiver
+                            local.get t0 local.get t1 i64.const 0 call {} drop br dispatched end",
+                            -1 - index as i64, function_name(receive));
+                    }
+                    put!(self, "unreachable end global.set timer_owner global.get failed if aborted unreachable end
+                        br wait end end i64.const 0");
+                } else {
+                    put!(self, "i32.wrap_i64 i64.load offset=8 i64.eqz if live unreachable end i64.const 0");
+                }
             }
             CliOp::ActorRequest | CliOp::ActorRequestV2(0) if matches!(args.len(), 2 | 3) && self.kind.is_none() => {
                 self.all(args)?;
