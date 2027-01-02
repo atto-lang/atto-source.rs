@@ -8,7 +8,7 @@ pub fnc main(): int {
   let int k = 0;
   match k over
     on 0 -> { c.x = 10; }
-    on _ -> { k = 1; }
+    on _ -> { set k <- 1; }
   end
   return k + v.x;
 }

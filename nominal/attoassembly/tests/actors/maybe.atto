@@ -36,7 +36,7 @@ define serial actor Finder receives N sends Seen as
     let int got = 1;
     do match half(n) over
       on Some(v) -> {
-        got = v * 10;
+        set got <- v * 10;
         self.handle_state(critical-write |s| -> { s.found += 1; });
       }
       on None -> {
@@ -46,11 +46,11 @@ define serial actor Finder receives N sends Seen as
         }
       }
     end
-    if large(half(n)).unwrap_or(false) { got = got + 1000; }
+    if large(half(n)).unwrap_or(false) { set got <- got + 1000; }
     let Result<int, Error> result = trap! next(n);
     do match result over
-      on Ok(v) -> { got = got + v; }
-      on Err(e) -> { got = got + 2000; }
+      on Ok(v) -> { set got <- got + v; }
+      on Err(e) -> { set got <- got + 2000; }
     end
     if n == 4 {
       val flag = spawn Flag();

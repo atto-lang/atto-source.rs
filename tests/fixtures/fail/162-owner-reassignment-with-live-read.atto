@@ -6,6 +6,6 @@ end
 pub fnc main(): int {
  let parcel = new Parcel();
  val reader = borrow! parcel;
- parcel = new Parcel();
+ set parcel <- new Parcel();
  return reader.value;
 }

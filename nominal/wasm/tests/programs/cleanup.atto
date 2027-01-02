@@ -5,11 +5,11 @@ fnc early(int n): int {
 }
 fnc nested(int n): int {
   let mut int total = 0;
-  for (let mut i = 0; i < 4; i = i + 1) {
+  for (let mut i = 0; i < 4; set i <- i + 1) {
     try {
-      try { if i == n { continue; } if i == 3 { break; } total = total + risky(i); }
-      finally { total = total + 1000; stdio.println("inner " + to_string(i)); }
-    } catch (e) { stdio.println("caught " + e.message); total = total + 1; }
+      try { if i == n { continue; } if i == 3 { break; } set total <- total + risky(i); }
+      finally { set total <- total + 1000; stdio.println("inner " + to_string(i)); }
+    } catch (e) { stdio.println("caught " + e.message); set total <- total + 1; }
     finally { stdio.println("outer " + to_string(i)); }
   }
   return total;

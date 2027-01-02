@@ -15,25 +15,25 @@ pub fnc mac_is_group(int mac): bool {
   // Isolate MAC bit 40 using bounded subtraction (no unresolved int division).
   let int remaining = mac;
   if remaining >= 140737488355328 then
-    remaining = remaining - 140737488355328;
+    set remaining <- remaining - 140737488355328;
   fi
   if remaining >= 70368744177664 then
-    remaining = remaining - 70368744177664;
+    set remaining <- remaining - 70368744177664;
   fi
   if remaining >= 35184372088832 then
-    remaining = remaining - 35184372088832;
+    set remaining <- remaining - 35184372088832;
   fi
   if remaining >= 17592186044416 then
-    remaining = remaining - 17592186044416;
+    set remaining <- remaining - 17592186044416;
   fi
   if remaining >= 8796093022208 then
-    remaining = remaining - 8796093022208;
+    set remaining <- remaining - 8796093022208;
   fi
   if remaining >= 4398046511104 then
-    remaining = remaining - 4398046511104;
+    set remaining <- remaining - 4398046511104;
   fi
   if remaining >= 2199023255552 then
-    remaining = remaining - 2199023255552;
+    set remaining <- remaining - 2199023255552;
   fi
   return remaining >= 1099511627776;
 }

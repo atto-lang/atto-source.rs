@@ -70,9 +70,9 @@ fn captures_unsafe_effects_and_assignments_fail_closed() {
         let code = check(src, p, None).unwrap_err().code;
         assert!(matches!(code, "E_CAPTURE" | "E_UNSUPPORTED"), "{src}: {code}");
     }
-    assert_eq!(check("|n| -> { val x = n; x = 3; return x; }", p, None).unwrap_err().code, "E_IMMUTABLE");
-    assert_eq!(check("|n| -> { let x = n; x = 3; return x; }", p, None), Ok(Type::Int));
-    assert_eq!(check("|n| -> { let x = n; x = true; return x; }", p, None).unwrap_err().code, "E_TYPE");
+    assert_eq!(check("|n| -> { val x = n; set x <- 3; return x; }", p, None).unwrap_err().code, "E_IMMUTABLE");
+    assert_eq!(check("|n| -> { let x = n; set x <- 3; return x; }", p, None), Ok(Type::Int));
+    assert_eq!(check("|n| -> { let x = n; set x <- true; return x; }", p, None).unwrap_err().code, "E_TYPE");
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fs};
 
 /// Files this compiler cannot compile yet. Most have a class in a module, an
 /// array in a class field, or a generic Result. The class compiler in
-/// `nominal/` takes them. Remove a name here when its file moves to SHARED_UNITS.
+/// `nominal/` takes them. Remove a name here when its file moves to src/shared_units.rs.
 const NOT_YET: &[&str] = &[
     "actor/actor_heap", "actor/code_lease", "actor/deployment", "alloc/allocator", "alloc/arc",
     "alloc/bitset", "alloc/box", "alloc/byte_array", "alloc/byte_region", "alloc/callable", "alloc/dag_plan",
@@ -27,7 +27,7 @@ fn names(text: &str, before: &str, after: &str) -> BTreeSet<String> {
 }
 
 fn embedded() -> BTreeSet<String> {
-    names(&fs::read_to_string("src/shared_units.rs").unwrap(), "\"", "\"")
+    names(&fs::read_to_string("src/shared_units.rs").unwrap(), "\"", "\",")
 }
 
 /// The module an import of this file names: its own, or else the file's name.

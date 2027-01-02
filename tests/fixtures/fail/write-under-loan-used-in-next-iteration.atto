@@ -10,8 +10,8 @@ pub fnc main(): int {
     val v = borrow! c;
     let int k = 0;
     while k < 3 {
-        k = k + 1;
-        if k > 1 { c.x = 7; } else { k = k + v.x; }
+        set k <- k + 1;
+        if k > 1 { c.x = 7; } else { set k <- k + v.x; }
     }
     return k;
 }
