@@ -174,10 +174,10 @@ fn canonical_class_header_never_widens_other_declaration_kinds() {
         assert!(Parser::new(lex(&src).unwrap()).parse_program().is_err());
         assert!(compile(&src).is_err());
     }
-    for src in [
-        "define pub actor Worker as end pub fnc main(): int { return 42; }",
-        "define pub enum Status as Ready end pub fnc main(): int { return 42; }",
-    ] {
-        assert!(compile(src).is_err());
+    assert!(compile("define pub actor Worker as end pub fnc main(): int { return 42; }").is_err());
+    // An enum has the same two spellings, and no others.
+    for (head, accepted) in [("define pub enum", true), ("pub define enum", true), ("pub define pub enum", false), ("define pub pub enum", false)] {
+        let src = format!("{head} Status as Ready end pub fnc main(): int {{ return 42; }}");
+        assert_eq!(compile(&src).is_ok(), accepted, "{head}");
     }
 }

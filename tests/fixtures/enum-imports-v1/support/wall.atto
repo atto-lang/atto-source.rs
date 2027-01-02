@@ -1,0 +1,10 @@
+use namespace support.wall;
+import enum Color from "./paint.atto";
+import fnc next from "./paint.atto";
+define pub class Wall as
+  let Color color;
+  pub constructor(Color color) { self.color = color; }
+  pub repaint(mut self): void { self.color = next(self.color); }
+  pub shown(): Color { return self.color; }
+end
+pub fnc blue_wall(): Wall { return new Wall(Color.Blue); }
