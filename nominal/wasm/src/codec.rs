@@ -28,6 +28,8 @@ pub enum Shape {
     Array(Box<Shape>),
     /// The record of an error, whatever its class. Only frames have them.
     Error,
+    /// One of these records. Its schema in memory says which. Only frames have them.
+    OneOf(Vec<Shape>),
 }
 
 impl Shape {
@@ -55,6 +57,7 @@ impl Shape {
                 Shape::Result(node.schema, Box::new((*only()?, error)))
             }
             8 => Shape::Array(only()?),
+            12 => Shape::OneOf(children),
             11 => Shape::Error,
             _ => return unsupported("a message, argument or state field with bytes or a channel in it"),
         })
@@ -63,7 +66,7 @@ impl Shape {
     pub fn has_error(&self) -> bool {
         match self {
             Shape::Error => true,
-            Shape::Record(_, fields) => fields.iter().any(Shape::has_error),
+            Shape::Record(_, fields) | Shape::OneOf(fields) => fields.iter().any(Shape::has_error),
             Shape::Option(_, value) | Shape::Array(value) => value.has_error(),
             Shape::Result(_, both) => both.0.has_error() || both.1.has_error(),
             Shape::Int | Shape::Bool | Shape::Text | Shape::Nothing => false,
@@ -82,6 +85,8 @@ impl Shape {
             Shape::Result(_, both) => format!("R[{},{}]", both.0.descriptor(), both.1.descriptor()),
             Shape::Array(element) => format!("A[{}]", element.descriptor()),
             Shape::Error => "E".into(),
+            // Only in frames, which no other compiler reads.
+            Shape::OneOf(records) => format!("F[{}]", list(records)),
         }
     }
 }
@@ -237,6 +242,29 @@ impl Codec {
                          else i64.const {schema} i64.const 0 call read{no} call sum end"
                     ),
                 )
+            }
+            // The number of an object that was written before, or 0, which of the records it is, and the record.
+            Shape::OneOf(records) => {
+                let mut write = String::from(
+                    "local.get value i32.wrap_i64 i64.load i64.const 0 i64.lt_s if known
+                       i64.const 0 local.get value i32.wrap_i64 i64.load i64.sub call put_int return
+                     end i64.const 0 call put_int ",
+                );
+                let mut read = format!("{KNOWN_IN} call get_int local.set value ");
+                for (at, record) in records.iter().enumerate() {
+                    let Shape::Record(schema, _) = record else { continue };
+                    let record = self.of(record);
+                    let _ = write!(
+                        write,
+                        "local.get value i32.wrap_i64 i64.load i64.const {schema} i64.eq if record{at}
+                         i64.const {at} call put_int local.get value call write{record} return end "
+                    );
+                    let _ = write!(
+                        read,
+                        "local.get value i64.const {at} i64.eq if record{at} call read{record} return end "
+                    );
+                }
+                (write + "unreachable", read + "call refuse i64.const 0")
             }
             // The code word says the class. One with fields has their number and kinds after the message.
             Shape::Error => {

@@ -1,0 +1,104 @@
+// Receives that wait inside of function values, calls that were kept, and objects behind an interface.
+import namespace fs from std.fs;
+define class Line as
+  pub val String text;
+end
+define actor Log as
+  receive(ActorMail<Line> mail): void { }
+end
+define class Ask as
+  pub val ActorRef<Log> to;
+  pub val String what;
+  pub val String path;
+  pub val int number;
+end
+define interface Source as
+  susp read(String path): String;
+end
+define class Disk implements Source as
+  pub let int reads;
+  pub susp fnc read(String path): String { val text = await fs.read_text(path); return text + to_string(self.reads); }
+end
+define class Fixed implements Source as
+  pub val String text;
+  pub susp fnc read(String path): String { return self.text; }
+end
+define class Counted implements Source as
+  pub val Disk disk;
+  pub susp fnc read(String path): String {
+    val one = await self.disk.read(path);
+    val two = await self.disk.read(one);
+    return one + "+" + two;
+  }
+end
+susp fnc plain(String path): String { return await fs.read_text(path); }
+susp fnc twice(String path): String {
+  val one = await fs.read_text(path);
+  val two = await fs.read_text(one);
+  return one + two;
+}
+susp fnc never(String path): String { return "<" + path + ">"; }
+fnc function_of(int number): (susp fnc(String) => String) {
+  if number == 0 do return plain; fi
+  if number == 1 do return twice; fi
+  if number == 2 do return never; fi
+  val String start = "s" + to_string(number);
+  let int calls = 0;
+  return susp |String path| : String -> {
+    set calls <- calls + 1;
+    val text = await fs.read_text(path);
+    set calls <- calls + 10;
+    return start + text + to_string(calls);
+  };
+}
+// The function is needed again after it waited, and it keeps what it changed.
+susp fnc all_of((susp fnc(String) => String) read, int times): String {
+  let String all = "";
+  for (let int i = 0; i < times; set i <- i + 1) { set all <- all + await read("p" + to_string(i)) + ","; }
+  return all;
+}
+fnc source_of(int number): Source {
+  if number == 0 do return new Disk(7); fi
+  if number == 1 do return new Fixed("fixed"); fi
+  return new Counted(new Disk(number));
+}
+susp fnc from_source(Source source): String {
+  val one = await source.read("a");
+  val two = await source.read("b");
+  return one + "|" + two;
+}
+susp fnc joined(String one, int two): String { val text = await fs.read_text(one); return text + to_string(two); }
+fnc later(int number): Future<String> {
+  if number == 0 do return never("x"); fi
+  if number == 1 do return joined("a", 5); fi
+  return twice("a");
+}
+define actor Reader as
+  state { let int seen = 0; }
+  susp receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val what = mail.value.what;
+    val number = mail.value.number;
+    val log = mail.value.to;
+    let String said = "?";
+    if what eq "function" do
+      val read = function_of(number);
+      set said <- await all_of(read, 3);
+    fi
+    if what eq "source" do
+      val source = source_of(number);
+      set said <- await from_source(source);
+    fi
+    if what eq "later" do
+      val kept = later(number);
+      val before = await fs.read_text("b");
+      set said <- before + "," + await kept;
+    fi
+    if what eq "fails" do
+      val read = function_of(number);
+      try { set said <- await read("none"); } catch (fs.FsError e) { set said <- e.operation + " " + e.path; }
+    fi
+    val seen = self.handle_state(critical-write |s| -> { s.seen += 1; return s.seen; });
+    log.send(new Line(to_string(seen) + " " + said));
+  }
+end
+pub fnc main(): int { return 0; }

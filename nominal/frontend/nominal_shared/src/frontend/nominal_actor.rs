@@ -78,7 +78,8 @@ impl Declarations {
     pub(super) fn actor_value_layout(&self, ty: Ty) -> Result<ActorValueLayout, String> {
         self.value_layout(ty, false)
     }
-    /// With `stays`, also of what an actor can keep but not send: errors and products.
+    /// With `stays`, also of what an actor can keep but not send: errors, products, and values that are one of several
+    /// records, which are function values, kept calls and objects behind an interface.
     pub(super) fn value_layout(&self, ty: Ty, stays: bool) -> Result<ActorValueLayout, String> {
         fn visit(
             d: &Declarations,
@@ -91,6 +92,14 @@ impl Declarations {
                 return Err(error("recursive or excessive Sendable value shape"));
             }
             stack.push(ty);
+            if stays && matches!(ty, Ty::Interface(_) | Ty::Function(_) | Ty::Future(_)) {
+                let children = one_of(d, ty, stack, layout)?;
+                if children.is_empty() {
+                    return Err(error("nothing of this type is ever made"));
+                }
+                stack.pop();
+                return Ok(node(layout, (12, 0, children, 0)));
+            }
             let (kind, schema, children, writable_fields) = match ty {
                 Ty::Int => (1, 0, vec![], 0),
                 // A general actor reference is an unforgeable address.
@@ -143,10 +152,16 @@ impl Declarations {
             for child in children {
                 edges.push(visit(d, stays, child, stack, layout)?);
             }
+            stack.pop();
+            Ok(node(layout, (kind, schema, edges, writable_fields)))
+        }
+        fn node(
+            layout: &mut ActorValueLayout,
+            (kind, schema, children, writable_fields): (u32, i64, Vec<u64>, u64),
+        ) -> u64 {
             let child_begin = layout.edges.len() as u64;
-            let child_count = edges.len() as u64;
-            layout.edges.extend(edges);
-            let index = layout.nodes.len() as u64;
+            let child_count = children.len() as u64;
+            layout.edges.extend(children);
             layout.nodes.push(ActorValueNode {
                 kind,
                 schema,
@@ -154,8 +169,32 @@ impl Declarations {
                 child_count,
                 writable_fields,
             });
-            stack.pop();
-            Ok(index)
+            layout.nodes.len() as u64 - 1
+        }
+        /// The records that a value of this type can be, each with its own schema.
+        fn one_of(
+            d: &Declarations,
+            ty: Ty,
+            stack: &mut Vec<Ty>,
+            layout: &mut ActorValueLayout,
+        ) -> Result<Vec<u64>, String> {
+            let mut children = Vec::new();
+            if let Ty::Interface(interface) = ty {
+                for class in 0..d.classes.len() {
+                    if d.implements.contains(&(class, interface)) {
+                        children.push(visit(d, true, Ty::Class(class), stack, layout)?);
+                    }
+                }
+                return Ok(children);
+            }
+            for record in d.records.borrow().iter().filter(|record| record.of == ty) {
+                let fields = record.fields.iter();
+                let fields = fields
+                    .map(|field| visit(d, true, *field, stack, layout))
+                    .collect::<Result<Vec<_>, _>>()?;
+                children.push(node(layout, (4, record.class as i64 + 1, fields, 0)));
+            }
+            Ok(children)
         }
         let mut layout = ActorValueLayout {
             nodes: vec![],

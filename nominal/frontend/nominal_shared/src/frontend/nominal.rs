@@ -4623,6 +4623,12 @@ struct GenericBorrowDispatch {
     first_type_argument: usize,
     instances: HashMap<usize, usize>,
 }
+/// A record behind a value whose type does not name its class: a function value or a kept call.
+struct Record {
+    of: Ty,
+    class: usize,
+    fields: Vec<Ty>,
+}
 struct Declarations {
     units: Vec<RawUnit>,
     classes: Vec<Class>,
@@ -4647,6 +4653,8 @@ struct Declarations {
     product_types: RefCell<Vec<(Ty, usize)>>,
     option_types: RefCell<Vec<Ty>>,
     function_types: RefCell<Vec<function::FunctionType>>,
+    /// Known once all code is checked.
+    records: RefCell<Vec<Record>>,
     /// Empty unless the index asks.
     local_types: RefCell<names::LocalTypes>,
     builtin_calls: RefCell<names::BuiltinCalls>,
@@ -5787,6 +5795,7 @@ impl Declarations {
             product_types: RefCell::new(Vec::new()),
             option_types: RefCell::new(Vec::new()),
             function_types: RefCell::new(Vec::new()),
+            records: RefCell::default(),
             local_types: RefCell::default(),
             builtin_calls: RefCell::default(),
             function_values: RefCell::default(),
@@ -12916,6 +12925,12 @@ fn checked_units(
     let mail_actors = declarations.mail_programs(&mail_tasks);
     let actor_interfaces = declarations.actor_interfaces()?;
     let (widths, widths_with_errors) = (declarations.widths(false), declarations.widths(true));
+    for index in &kept.held {
+        let callee = &functions[*index];
+        let of = declarations.future_type(callee.result);
+        let record = held::record(*index, callee, of);
+        declarations.records.borrow_mut().push(record);
+    }
     let local_layouts = declarations.local_layouts(&functions, &tasks);
     let error_layouts = declarations.error_layouts();
     let array_free = declarations.array_free_types();
@@ -13080,6 +13095,52 @@ mod library_checks {
         assert_eq!(kinds, [1, 3]);
         // A future stays on its host.
         assert!(of(program.entry).iter().any(Option::is_none));
+    }
+
+    #[test]
+    fn a_waiting_function_knows_which_records_its_values_can_be() {
+        let source = r#"
+            define interface Source as susp next(): int; end
+            define class One implements Source as pub val int n; pub susp fnc next(): int { await process.sleep_async(1); return self.n; } end
+            define class Two implements Source as pub val String s; pub susp fnc next(): int { return self.s.length; } end
+            susp fnc later(String s, int n): int { await process.sleep_async(1); return n; }
+            susp fnc uses(Source source, (susp fnc(int) => int) call, rebind Future<int> kept): int {
+              return await source.next() + await call(1) + await take! kept;
+            }
+            pub susp fnc main(): int {
+              val bool yes = true;
+              val text = "a";
+              val Source other = new Two("b");
+              return await uses(new One(1), susp |int n| : int -> yes ? n : text.length, later("c", 2)) + await other.next();
+            }"#;
+        let program = match parse(source, &[]) {
+            Ok(program) => program,
+            Err(error) => panic!("{error}"),
+        };
+        let uses = (program.functions.iter())
+            .position(|function| function.suspends && function.parameters == 3)
+            .unwrap();
+        // For each parameter, the kinds of the fields of each record that it can be.
+        let records: Vec<Vec<Vec<u32>>> = (program.local_layouts[uses][..3].iter())
+            .map(|layout| {
+                let layout = layout.as_ref().expect("a layout");
+                let below = |at: u64| {
+                    let node = &layout.nodes[at as usize];
+                    layout.edges[node.child_begin as usize..][..node.child_count as usize].to_vec()
+                };
+                assert_eq!(layout.nodes[layout.root as usize].kind, 12);
+                let fields = |record: &u64| {
+                    let fields = below(*record);
+                    fields.iter().map(|at| layout.nodes[*at as usize].kind).collect()
+                };
+                below(layout.root).iter().map(fields).collect()
+            })
+            .collect();
+        let (int, bool, text) = (1, 2, 3);
+        assert_eq!(
+            records,
+            [vec![vec![int], vec![text]], vec![vec![text, bool]], vec![vec![text, int]]]
+        );
     }
 
     #[test]

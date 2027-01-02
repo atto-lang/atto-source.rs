@@ -445,6 +445,16 @@ pub(super) struct Needs {
     /// A task that a call returned is not used.
     pub(super) discards_task: bool,
     pub(super) discards_response: bool,
+    /// The functions whose calls are kept.
+    pub(super) held: BTreeSet<usize>,
+}
+/// What an awaited `Future` can name, for whoever has to keep one.
+pub(super) fn record(function: usize, callee: &Function, of: Ty) -> Record {
+    Record {
+        of,
+        class: schema(function) as usize - 1,
+        fields: callee.local_types[..callee.parameters].to_vec(),
+    }
 }
 pub(super) fn resolve(
     functions: &mut [Function],
@@ -496,6 +506,7 @@ pub(super) fn resolve(
         return Ok(needs);
     }
     needs.discards_response = false;
+    needs.held.clone_from(&held);
     let mut origins = Origins {
         locals: bodies
             .iter()

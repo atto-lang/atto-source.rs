@@ -255,8 +255,8 @@ function step_of(vm, name, ...values) {
 
 // A VM with a `Log`, a `Reader` and a file service that answers when `next` is called, in any order.
 class Waits {
-  constructor(files = {}) {
-    this.vm = new Tenant(join(folder, 'waits.wasm'));
+  constructor(files = {}, name = 'waits') {
+    this.vm = new Tenant(join(folder, `${name}.wasm`));
     this.files = { other: 'o', ...files };
     this.asked = [];
     this.service = this.vm.kinds.findIndex(kind => kind.name === 'atto.std.fs');
@@ -612,7 +612,35 @@ const checks = {
       throws(() => run(wrong), WebAssembly.RuntimeError, String(wrong));
   },
 
+  'a function value, a kept call and an object behind an interface can wait'() {
+    const files = { a: 'b', b: 'c', c: 'C', p0: 'a', p1: 'b', p2: 'c', b2: 'q', c2: 'r' };
+    const said = (what, number) => {
+      const w = new Waits(files, 'values');
+      same(w.ask(what, '', number), undefined);
+      return w.all().map(text => text.slice(2));
+    };
+    same(said('function', 0), ['a,b,c,']);
+    same(said('function', 1), ['ab,bc,cC,']);
+    same(said('function', 2), ['<p0>,<p1>,<p2>,']);
+    same(said('function', 3), ['s3a11,s3b22,s3c33,']); // it keeps what it changed
+    same(said('source', 0), ['b7|c7']);
+    same(said('source', 1), ['fixed|fixed']);
+    same(said('source', 2), ['b2+q2|c2+r2']);
+    same(said('later', 0), ['c,<x>']);
+    same(said('later', 1), ['c,b5']);
+    same(said('later', 2), ['c,bc']);
+    same(said('fails', 0), ['read_text none']);
+    same(said('fails', 3), ['read_text none']);
+    // Several receives of one actor, each in another function.
+    const w = new Waits(files, 'values');
+    w.ask('function', '', 3), w.ask('source', '', 2), w.ask('function', '', 4), w.ask('later', '', 2);
+    same(w.actor.waits, 4);
+    while (w.asked.length) w.next(w.asked.length >> 1);
+    same(w.said().map(text => text.slice(2)).sort(), ['b2+q2|c2+r2', 'c,bc', 's3a11,s3b22,s3c33,', 's4a11,s4b22,s4c33,']);
+  },
+
   'a receive waits for the host, and others run meanwhile'() {
+
     const w = new Waits({ a: 'A', b: 'B' });
     same(w.ask('none', ''), undefined);
     same(w.said(), ['1 none ? after none']);

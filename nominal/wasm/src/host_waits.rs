@@ -50,19 +50,7 @@ impl Lower<'_, '_> {
                 self.all(arguments)?;
                 self.call(*function)
             }
-            Value::HeldAwait(future, held, calls) => {
-                self.value(future)?;
-                let done = self.label("called");
-                put!(self, "local.set v{held} block {done} =>i64");
-                for (schema, function, arguments) in calls {
-                    put!(self, "local.get v{held} i32.wrap_i64 i64.load i64.const {schema} i64.eq if call");
-                    self.all(arguments)?;
-                    self.call(*function)?;
-                    put!(self, "br {done} end");
-                }
-                put!(self, "unreachable end");
-                Ok(())
-            }
+            Value::HeldAwait(record, held, calls) => self.call_record(record, *held, calls),
             Value::Cli(CliOp::Nio(NioOp::Sleep), arguments) => {
                 self.all(arguments)?;
                 self.take(1);
@@ -101,6 +89,21 @@ impl Lower<'_, '_> {
             Value::Http(..) => unsupported("HTTP"),
             _ => unsupported("this await"),
         }
+    }
+
+    /// Calls what a record names, if none of these functions has to end the turn.
+    pub(super) fn call_record(&mut self, record: &Value, held: usize, calls: &[(i64, usize, Vec<Value>)]) -> Result<(), String> {
+        self.value(record)?;
+        let done = self.label("called");
+        put!(self, "local.set v{held} block {done} =>i64");
+        for (schema, function, arguments) in calls {
+            put!(self, "local.get v{held} i32.wrap_i64 i64.load i64.const {schema} i64.eq if call");
+            self.all(arguments)?;
+            self.call(*function)?;
+            put!(self, "br {done} end");
+        }
+        put!(self, "unreachable end");
+        Ok(())
     }
 
     pub(super) fn environment(&mut self, op: &CliOp, arguments: &[Value]) -> Result<(), String> {
