@@ -111,7 +111,7 @@ define module stream as
       while true {
         val step = await self.read(0);
         match step.item over
-          on Some(v) -> { set acc = f(acc, v); }
+          on Some(v) -> { set acc <- f(acc, v); }
           on None -> { return acc; }
         end
       }
@@ -229,7 +229,7 @@ define module stream as
     return task {
       let mut Option<T> got = None;
       try {
-        set got = await select<Option<T>> {
+        set got <- await select<Option<T>> {
           when readch ch: T v -> Some(take! v),
           when readch bell: int ring -> None
         };
@@ -255,7 +255,7 @@ define module stream as
       if fetching; do
         val fetched = readch held;
         set fetching <- false;
-        set fetches = new Array<Future<int>>();
+        set fetches <- new Array<Future<int>>();
         if fetched.is_some(); do return new Step<T>(false, false, take! fetched, 0); fi
       fi
       try {
@@ -355,7 +355,7 @@ define module stream as
       let mut Step<B> b_step = ended<B>();
       // A cancelled pull does not get to `catch`: `right` then still has its item,
       // so the left one must wait for it.
-      try { set b_step = await right.next_for(due_ns, bell); }
+      try { set b_step <- await right.next_for(due_ns, bell); }
       catch (e) { val dropped = held.pop(); throw! e; }
       match b_step.item over
         on Some(b) -> { return yielded<(A, B)>((held.pop().unwrap(), take! b)); }
@@ -373,7 +373,7 @@ define module stream as
         if !step.ended; do return step; fi
         val outer = await source.next_for(due_ns, bell);
         match outer.item over
-          on Some(v) -> { set inner = f(v); }
+          on Some(v) -> { set inner <- f(v); }
           on None -> { return no_item<U>(outer.late, outer.again_ns); }
         end
       }
@@ -392,14 +392,14 @@ define module stream as
       while !finished && row.size < sources.size {
         val int at = row.size;
         let mut Step<T> step = ended<T>();
-        try { set step = await sources[at].next_for(due_ns, bell); }
-        catch (e) { set row = new Array<T>(); throw! e; }
+        try { set step <- await sources[at].next_for(due_ns, bell); }
+        catch (e) { set row <- new Array<T>(); throw! e; }
         match step.item over
           on Some(v) -> { row.add(take! v); }
           on None -> {
             if step.late; do return late_until<Array<T>>(step.again_ns); fi
             set finished <- true;
-            set row = new Array<T>();
+            set row <- new Array<T>();
           }
         end
       }

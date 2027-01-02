@@ -45,7 +45,7 @@ fn exported_memory(wasm: &[u8]) -> bool {
 fn scalar_actor_modules_export_their_own_bounded_wasm32_memory() {
     let source = r#"
 define serial actor Counter as
-  let int total = 0;
+  state { let int total = 0; }
   receive(ActorMail<int> mail): void {
     self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
     return;

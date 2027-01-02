@@ -108,7 +108,7 @@ fn other_kinds_and_actors_in_actors_are_refused() {
 #[test]
 fn messages_do_not_show_the_internal_name() {
     for (body, expected) in [
-        ("let int n = 0; receive(ActorMail<int> mail): void { self.n = mail.value; return; }",
+        ("state { let int n = 0; } receive(ActorMail<int> mail): void { self.n = mail.value; return; }",
             "state 'n' of this inline actor cannot be read or written directly"),
         ("receive(ActorMail<int> mail, int other): void { return; }",
             "actor mailbox handler 'receive' takes exactly one typed message parameter"),

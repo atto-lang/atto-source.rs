@@ -1,0 +1,7 @@
+// expect-error: E_ACTOR_FIELD
+// An actor keeps its fields in a state block.
+define actor Counter as
+    let int total = 0;
+    receive(ActorMail<int> mail): void { return; }
+end
+pub fnc main(): int { return 0; }

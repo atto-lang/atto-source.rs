@@ -48,7 +48,7 @@
       "name": "actors",
       "path": "actors.atto",
       "site_blob": "3776c58044dc6fa8c9a6b67ab6f2eda3f3d3cfce",
-      "compiler_blob": "cf7486a25f267c0899b53a17b0292b28758a410f",
+      "compiler_blob": "993f4dbf0c4e4d3d9ad51e373d26b63df79e80c4",
       "kind": "execute",
       "exit": "0",
       "stdout": "main sent 5 messages\n1\n3\n6\n10\n15\n",

@@ -135,7 +135,7 @@ fn unsupported_parts_are_refused_by_name() {
 fn programs_that_are_too_large_are_refused() {
     let actor = |helpers: &str, body: &str| {
         format!(
-            "{helpers}define actor A as\n  let int n = 0;\n  receive(ActorMail<int> mail): void using state.write {{\n{body}  }}\nend\npub fnc main(): int {{ return 0; }}\n"
+            "{helpers}define actor A as\n  state {{ let int n = 0; }}\n  receive(ActorMail<int> mail): void using state.write {{\n{body}  }}\nend\npub fnc main(): int {{ return 0; }}\n"
         )
     };
     let store = |value: &str| format!("    self.handle_state(critical-write |s| -> {{ set s.n <- {value}; }});\n");

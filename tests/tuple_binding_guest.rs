@@ -245,7 +245,7 @@ define class Cell as
     pub int value: 7;
 end
 pub fnc main(): int {
-    let owner = new Cell();
+    let mut owner = new Cell();
     let exclusive = borrow! mut owner;
     return owner.value + exclusive.value;
 }
@@ -335,10 +335,28 @@ define class Cell as
     pub int value: 7;
 end
 pub fnc main(): int {
-    let owner = new Cell();
+    let mut owner = new Cell();
     let exclusive = borrow! mut owner;
     return owner.value;
 }
 "#;
     assert!(compile(source).is_ok(), "unused exclusive loan must not block owner read");
+}
+
+#[test]
+fn factory_and_index_name_the_tuple_type_in_errors() {
+    let message = |body: &str| compile(&format!("pub fnc main(): int {{ {body} }}")).unwrap_err().message;
+    assert_eq!(message("val t = Tuple.of(1, \"two\"); return t[2];"),
+        "Tuple<int, string> has 2 elements, so it has no element 2");
+    assert!(message("val t = (1, true); let i = 1; return t[i];").starts_with("the index of Tuple<int, bool> must be a number"));
+    assert_eq!(message("val t = (1, true); return t.2;"), "Tuple<int, bool> has 2 elements, so it has no element 2");
+    assert!(message("val a = [1, 2]; return a.0;").ends_with("has no field '0'"));
+    assert!(message("val t = Tuple.of(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17); return t[0];").starts_with("Tuple.of takes up to 16 values"));
+}
+
+#[test]
+fn a_program_cannot_declare_its_own_tuple() {
+    let source = "define class Tuple as pub let int x = 1; end
+        pub fnc main(): int { return Tuple.of(1, 2)[0]; }";
+    assert!(compile(source).unwrap_err().message.contains("'Tuple' is a builtin"));
 }

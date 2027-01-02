@@ -397,7 +397,9 @@ impl Lower<'_> {
             None if self.shapes.len() >= MAX_ARRAYS => return err(p, "E_SOURCE_LIMIT", "too many array shapes"),
             None => { self.shapes.push(shape); self.shapes.len() - 1 }
         };
-        out.extend(fragment(&format!("let {bound} = new {CLASS_PREFIX}{class}();"), p)?);
+        // The private object must be initialized even for a read-only array.
+        // Source-level writes are checked by cell() against the original binding.
+        out.extend(fragment(&format!("val {bound} = new {CLASS_PREFIX}{class}();"), p)?);
         out.extend(stores);
         self.live.insert(bound, Array { class, fields, rows, mutable: !readonly, depth });
         Ok(i + 2)
@@ -454,6 +456,16 @@ pub fn lower(t: &[Token]) -> R<Option<Vec<Token>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_initialization_does_not_authorize_writes_to_a_constant_array() {
+        let src = "define struct Point { x: int; } pub fnc main(): int { const a: Array<Point, layout=soa> = [Point(x=40 + 2)]; return a[0].x; }";
+        crate::compile(src).expect("initialize the private storage of a constant layout array");
+        for write in ["a[0].x = 9;", "a.columns.x[0] += 1;", "set a[0].x <- 42;"] {
+            let program = src.replace("return", &format!("{write} return"));
+            assert_eq!(crate::compile(&program).unwrap_err().code, "E_VAL_ASSIGN", "{write}");
+        }
+    }
 
     /// The address formula and the shared layout planner must agree everywhere.
     #[test]
