@@ -38,8 +38,8 @@ const MAX_STEPS: usize = 4096;
 /// The same in version 9.
 const MAX_FUNCTIONS_WITH_MEMORY: usize = 64;
 const MAX_STEPS_WITH_MEMORY: usize = 16384;
-/// Of these, how many may use the slot of an actor. The format also limits steps that take memory, to 2,048, and steps with the
-/// tail of the state, to 64. Code from here has at least 22 steps for each of the first and two of the second.
+/// Of these, how many may use the slot of an actor. The format also limits steps that take memory, to 1,024, and steps with the
+/// tail of the state, to 16. Code from here has at least 22 steps for each of the first and two of the second.
 const MAX_SLOT_STEPS: usize = 1024;
 /// What a tenant may have: actors, and steps of all their turns and start steps.
 const MAX_ACTORS: usize = 64;
