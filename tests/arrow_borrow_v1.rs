@@ -353,7 +353,7 @@ pub fnc main(): int {
   pub fnc put(mut self)(int n): void { set self.count <- n; }
 end
 pub fnc main(): int {
-  let s = new Shelf(); s.put(42); return s.count;
+  let mut s = new Shelf(); s.put(42); return s.count;
 }"#),
     ("f-field-source", Runs(42), r#"define class Shelf as
   pub let string label = "a";
@@ -617,7 +617,7 @@ end
 fnc poke(mut Parcel p): void { p.value = 1; }
 fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
-  let b = new Parcel(); let a <- take! b; a.value = 7; return a.value;
+  let b = new Parcel(); let mut a <- take! b; a.value = 7; return a.value;
 }"#),
     ("set-take-write", Runs(7), r#"define class Parcel as
   pub let int value = 42;
@@ -804,37 +804,37 @@ pub fnc main(): int {
   let a = [1]; let b = [40, 2]; set a <- b; return a[0] + b[1];
 }"#),
     ("arr-literal", Runs(42), r#"pub fnc main(): int {
-  let a <- [40]; a.add(2); set a <- [41, 1]; return a[0] + a[1];
+  let mut a <- [40]; a.add(2); set a <- [41, 1]; return a[0] + a[1];
 }"#),
     ("arr-take", Runs(42), r#"pub fnc main(): int {
-  let a = [1]; let b = [40]; set a <- take! b; a.add(2); return a[0] + a[1];
+  let mut a = [1]; let b = [40]; set a <- take! b; a.add(2); return a[0] + a[1];
 }"#),
     ("arr-take-read", Rejected("E_MOVED"), r#"pub fnc main(): int {
   let a = [1]; let b = [40]; set a <- take! b; return b[0];
 }"#),
     ("arr-write-lender", Rejected("E_BORROW"), r#"pub fnc main(): int {
-  let b = [40]; let a <- b; b[0] = 1; return a[0];
+  let mut b = [40]; let a <- b; b[0] = 1; return a[0];
 }"#),
     ("arr-add-lender", Rejected("E_BORROW"), r#"pub fnc main(): int {
-  let b = [40]; let a <- b; b.add(1); return a[0];
+  let mut b = [40]; let a <- b; b.add(1); return a[0];
 }"#),
     ("arr-write-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
-  let b = [40]; let a <- b; a[0] = 1; return b[0];
+  let b = [40]; let mut a <- b; a[0] = 1; return b[0];
 }"#),
     ("arr-add-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
   let b = [40]; let mut a <- b; a.add(1); return b[0];
 }"#),
     ("arr-set-write-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
-  let a = [1]; let b = [40]; set a <- b; a[0] = 1; return b[0];
+  let mut a = [1]; let b = [40]; set a <- b; a[0] = 1; return b[0];
 }"#),
     ("arr-set-add-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
-  let a = [1]; let b = [40]; set a <- b; a.add(1); return b[0];
+  let mut a = [1]; let b = [40]; set a <- b; a.add(1); return b[0];
 }"#),
     ("arr-loop-borrower", Runs(42), r#"pub fnc main(): int {
   let b = [40, 2]; let a <- b; let n = 0; for x in a { set n <- n + x; } return n;
 }"#),
     ("arr-own-after-loan", Runs(42), r#"pub fnc main(): int {
-  let a = [1]; let b = [40]; set a <- b; set a <- [2]; a.add(1); b.add(39); return a[0] + b[0];
+  let mut a = [1]; let mut b = [40]; set a <- b; set a <- [2]; a.add(1); b.add(39); return a[0] + b[0];
 }"#),
     ("arr-take-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
   let b = [40]; let a <- b; let c <- take! a; return c[0];
@@ -847,7 +847,7 @@ pub fnc main(): int {
   let a = [1]; let b = [1, 2]; for x in b { set a <- b; } return a[0];
 }"#),
     ("arr-change-in-own-loop", Rejected("E_BORROW"), r#"pub fnc main(): int {
-  let b = [1, 2]; let a <- b; for x in a { b.add(x); } return b[0];
+  let mut b = [1, 2]; let a <- b; for x in a { b.add(x); } return b[0];
 }"#),
 ];
 const JOINS: &[Case] = &[
@@ -1258,7 +1258,7 @@ end
 fnc bump(mut Parcel p): int { p.value = p.value + 1; return p.value; }
 fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
 pub fnc main(): int {
-  let a = new Parcel(); let b = new Parcel(); let k = 0; let i = 0; while i < 2 do set i <- i + 1; if k > 100 do set a <- b; return a.value; fi set k <- k + bump(borrow! a); done return k;
+  let mut a = new Parcel(); let b = new Parcel(); let k = 0; let i = 0; while i < 2 do set i <- i + 1; if k > 100 do set a <- b; return a.value; fi set k <- k + bump(borrow! a); done return k;
 }"#),
     ("loan-on-breaking-path", Runs(43), r#"define class Parcel as
   pub let int value = 42;
@@ -1266,7 +1266,7 @@ end
 fnc bump(mut Parcel p): int { p.value = p.value + 1; return p.value; }
 fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
 pub fnc main(): int {
-  let a = new Parcel(); let b = new Parcel(); let k = 0; while true do if k > 0 do set a <- b; set a <- new Parcel(); break; fi set k <- bump(borrow! a); done return k;
+  let mut a = new Parcel(); let b = new Parcel(); let k = 0; while true do if k > 0 do set a <- b; set a <- new Parcel(); break; fi set k <- bump(borrow! a); done return k;
 }"#),
     ("loan-ended-in-same-arm", Runs(44), r#"define class Parcel as
   pub let int value = 42;
