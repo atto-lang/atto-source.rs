@@ -132,37 +132,6 @@ fn unsupported_parts_are_refused_by_name() {
             "double",
         ),
         ("print", actor(quiet, "int", "stdio.println(1);", ""), "printing or a clock"),
-        (
-            "computed_error",
-            actor(
-                quiet,
-                "int",
-                "try { if mail.value > 1 do throw! new Error(to_string(mail.value)); fi } catch (e) { return; }",
-                "",
-            ),
-            "an error that is not made of constants",
-        ),
-        (
-            "error_message",
-            actor(
-                quiet,
-                "int",
-                "try { if mail.value > 1 do throw! new Error(\"x\"); fi } catch (e) { if e.code == 7 do return; fi }",
-                "",
-            ),
-            "a field of an error",
-        ),
-        (
-            "error_of_a_result",
-            "fnc next(int n): int { return n + 1; }\n".to_string()
-                + &actor(
-                    quiet,
-                    "int",
-                    "let Result<int, Error> r = trap! next(mail.value); do match r over on Ok(v) -> { } on Err(e) -> { if e.code == 7 { return; } } end",
-                    "",
-                ),
-            "a field of an error",
-        ),
         ("end", actor(quiet, "int", "", "  tear_down(): void { }\n"), "tear_down"),
         ("none", main.to_string(), "declares no actor"),
     ];

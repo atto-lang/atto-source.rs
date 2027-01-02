@@ -97,9 +97,9 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   object never changes, and functions take and return copies of it.
 - `init` and `on_start` of a general actor run before its first message, and `on_start` also after a restart. A start that
   fails is tried again before the next message.
-- `catch` takes what is thrown and every fault of arithmetic, here or in a function that is called. The handler cannot look at
-  the error yet, and an error that something may catch has to be made of constants.
-- `trap!` and `trap!?` work, and `match` can take the value, but not look at the error.
+- `catch` takes what is thrown and every fault of arithmetic, here or in a function that is called. The handler, and whoever
+  has the error of a `Result`, can read its code, its message and the fields of its class. Only then does an actor need memory
+  for that.
 - A variable cannot get another reference to an actor, nor can a function return one: each place that starts an actor has one
   slot for it.
 - A message starts with eight bytes that say how many words follow and which are references. Then come the words, eight

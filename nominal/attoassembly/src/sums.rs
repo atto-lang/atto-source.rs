@@ -2,14 +2,20 @@
 //!
 //! Such a value becomes several words, each an i64. An `Option`, a `Result` and an enum start with the number of the case,
 //! which is 1 for `Some` and `Ok`. Then comes the content, which can be such a value itself, or the cells that the cases of
-//! an enum share. `Ok` and `Err` share theirs too, unless only one of them has a string there. What a case does not use is 0, and so is an error. An object has the words of its fields. No field of it
-//! ever changes, so a copy is as good as the object. A reference to an actor is the number of its slot, and slot 0 is empty.
+//! an enum share. `Ok` and `Err` share theirs too, unless only one of them has a string there. What a case does not use is 0.
+//! An object has the words of its fields. No field of it ever changes, so a copy is as good as the object. A reference to an
+//! actor is the number of its slot, and slot 0 is empty.
+//!
+//! An error is 0 if the actor never looks into one. If it does, an error is a code word, which also says what class it has, its
+//! message, and then the words that the fields of all error classes share.
 //!
 //! A local of such a type becomes one local for each word, a parameter one parameter and a result one result. What is left
 //! is a function with ints, bools and references only, apart from the forms that `Part` recognises.
 use crate::function::{Callee, Uses, type_name, uses};
 use crate::{Mail, Module, in_tail, unsupported};
-use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Value as Source, Widths};
+use atto_nominal_source::{
+    Binary, CliOp, ERROR_SCHEMA, Function, Instruction, LoopScratch, RESULT_SCHEMAS, TrapLayers, Ty, Value as Source, Widths,
+};
 use std::collections::BTreeMap;
 
 // Schemas that the checker never uses. They mark the forms that only this pass makes, as a `SumUnwrap` of them.
@@ -18,8 +24,10 @@ const CONTENT_OF: i64 = -2;
 const RETURNED: i64 = -3;
 const RETURN: i64 = -4;
 const MESSAGE: i64 = -5;
+const THROW: i64 = -6;
+const THROWN: i64 = -7;
 /// The forms for arrays: these numbers and less.
-const ACCESS: i64 = -6;
+const ACCESS: i64 = -8;
 
 /// What to do with an array, or with the address of one of its elements.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,6 +73,21 @@ impl Access {
 /// The words in front of the first element of a new array.
 const HEADER: usize = 2;
 
+/// What goes wrong in an operation or an `unwrap`. Such an error is this number, which is negative, until someone catches it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fault {
+    Overflow = -1,
+    ZeroDivisor = -2,
+    ShiftCount = -3,
+    UnwrapOption = -4,
+    UnwrapResult = -5,
+}
+
+/// The code of an error that the language makes, and the code word of the one that `trap!` makes of `None`. That has a class
+/// of its own and no code.
+const FAULT_CODE: i64 = 1;
+const ABSENT: i64 = 1 << 62;
+
 /// A form that only this pass makes.
 pub enum Part<'a> {
     /// An int, a bool, a reference or a string as an i64.
@@ -77,6 +100,10 @@ pub enum Part<'a> {
     Return(usize, &'a Source),
     /// This word of the message, as an i64.
     Message(usize),
+    /// Leaves this word of the error that is thrown next.
+    Throw(usize, &'a Source),
+    /// This word of the error that a `catch` begins with.
+    Thrown(usize),
     /// The number is how many words an element has, or as the kind of access says.
     Array(Access, usize, &'a Source),
 }
@@ -89,6 +116,8 @@ impl<'a> Part<'a> {
             Source::SumUnwrap(RETURN, word, value) => Some(Part::Return(*word as usize, value)),
             Source::SumUnwrap(RETURNED, word, _) => Some(Part::Returned(*word as usize)),
             Source::SumUnwrap(MESSAGE, word, _) => Some(Part::Message(*word as usize)),
+            Source::SumUnwrap(THROW, word, value) => Some(Part::Throw(*word as usize, value)),
+            Source::SumUnwrap(THROWN, word, _) => Some(Part::Thrown(*word as usize)),
             Source::SumUnwrap(mark, number, value) if *mark <= ACCESS => {
                 let access = *Access::ALL.get(usize::try_from(ACCESS - mark).ok()?)?;
                 Some(Part::Array(access, *number as usize, value))
@@ -100,8 +129,9 @@ impl<'a> Part<'a> {
     /// The value inside, if there is one.
     pub fn inside(&self) -> Option<&'a Source> {
         match self {
-            Part::Content(value) | Part::ContentOf(value) | Part::Return(_, value) | Part::Array(_, _, value) => Some(value),
-            Part::Returned(_) | Part::Message(_) => None,
+            Part::Content(value) | Part::ContentOf(value) | Part::Array(_, _, value) => Some(value),
+            Part::Return(_, value) | Part::Throw(_, value) => Some(value),
+            Part::Returned(_) | Part::Message(_) | Part::Thrown(_) => None,
         }
     }
 }
@@ -133,7 +163,7 @@ fn in_memory(word: Ty) -> bool {
     in_tail(word)
 }
 
-fn is_error(ty: Ty) -> bool {
+pub(crate) fn is_error(ty: Ty) -> bool {
     matches!(ty, Ty::Error | Ty::ErrorClass(_))
 }
 
@@ -144,6 +174,15 @@ fn refers(words: &[Ty]) -> bool {
 
 fn class_schema(class: usize) -> i64 {
     class as i64 + 1
+}
+
+/// Where the code and the message of an error are, and after the word for its shape its fields.
+const MESSAGE_OF_ERROR: usize = 1;
+const FIRST_FIELD: usize = 3;
+
+/// The class that the code word of an error names.
+fn class_of_code(code: i64) -> Option<usize> {
+    (((code >> 32) & 0x1fff_ffff) as usize).checked_sub(1)
 }
 
 /// The locals that hold one value of such a type, next to each other.
@@ -180,6 +219,13 @@ fn store(first: bool, to: usize, value: Source) -> Instruction {
     }
 }
 
+/// What `trap!` looks at: an `Option` or `Result` that it joins with its own, the `Result` that it gives, or anything else.
+enum Trapped {
+    Joined(TrapLayers),
+    Result,
+    Value,
+}
+
 struct Apart<'a> {
     module: &'a Module<'a>,
     widths: &'a Widths,
@@ -195,7 +241,7 @@ struct Apart<'a> {
 
 /// The same function without `Option`, `Result`, enums with fields and objects.
 pub fn apart(module: &Module<'_>, function: &Function, callee: Callee) -> Result<Function, String> {
-    let widths = &module.program.widths;
+    let widths = module.widths;
     let (mut places, mut locals) = (Vec::new(), Vec::new());
     let mut all = BTreeMap::new();
     uses(&function.body, &mut all);
@@ -279,6 +325,42 @@ impl Apart<'_> {
         }
     }
 
+    /// Whether this is an error and has no word that says anything.
+    fn is_silent(&self, ty: Ty) -> bool {
+        is_error(ty) && !self.module.errors
+    }
+
+    /// The class of an error that someone reads a field of.
+    fn error_class(&self, error: &Source) -> Option<usize> {
+        let class = |ty| match ty {
+            Ty::ErrorClass(class) => Some(class),
+            _ => None,
+        };
+        match error {
+            Source::Local(index) => class(self.types[*index]),
+            Source::Call(function, _) | Source::CallOrdered(function, _, _) => class(self.module.program.functions[*function].result),
+            Source::Product(ERROR_SCHEMA, cells) => match cells.first() {
+                Some(Source::Int(code)) => class_of_code(*code),
+                _ => None,
+            },
+            Source::Block(_, result) | Source::StateGuard(_, result) | Source::ActorInline(_, result) => self.error_class(result),
+            Source::Choose(_, yes, no) => self.error_class(yes).or_else(|| self.error_class(no)),
+            _ => None,
+        }
+    }
+
+    /// The words of a field of an object or error.
+    fn field(&self, class: usize, at: usize, object: &Source) -> Result<(usize, usize), String> {
+        if class_schema(class) != ERROR_SCHEMA || at <= MESSAGE_OF_ERROR {
+            return Ok(self.widths.part(class_schema(class), at));
+        }
+        let class = self.error_class(object);
+        match class.and_then(|class| self.widths.error_field(class, at - FIRST_FIELD)) {
+            Some(word) => Ok((word, 1)),
+            None => unsupported("a field of an error that has no name yet"),
+        }
+    }
+
     /// What an actor that replies got.
     fn is_payload(&self, value: &Source) -> bool {
         matches!((self.callee, value), (Callee::Receive(_), Source::Field(_, 1, mail) | Source::TextField(_, 1, mail)) if matches!(mail.as_ref(), Source::Local(0)))
@@ -292,28 +374,21 @@ impl Apart<'_> {
         match value {
             value if self.is_payload(value) => Some(0),
             Source::Field(class, at, object) | Source::TextField(class, at, object) => {
-                let object = self.in_message(object)?;
-                Some(object + self.widths.part(class_schema(*class), *at).0)
+                let first = self.in_message(object)?;
+                Some(first + self.field(*class, *at, object).ok()?.0)
             }
             _ => None,
         }
     }
 
-    /// The words of an object that this is a field of.
-    fn object_words(&self, class: usize, object: &Source) -> usize {
-        match object {
-            // Its class does not say that it is an error.
-            Source::Local(index) if is_error(self.types[*index]) => 1,
-            _ => self.widths.of_schema(class_schema(class)),
-        }
-    }
-
-    /// How many words the value has, or more if an error beside it in a `Result` has more.
+    /// How many words the value has.
     fn width(&self, value: &Source) -> usize {
         match value {
             value if self.is_payload(value) => self.module.message.words.len(),
             Source::New(class, ..) => self.widths.of_schema(class_schema(*class)),
-            Source::Field(class, at, object) if self.object_words(*class, object) > 1 => self.widths.part(class_schema(*class), *at).1,
+            Source::Field(class, at, object) if self.widths.of_schema(class_schema(*class)) > 1 => {
+                self.field(*class, *at, object).map_or(1, |(_, count)| count)
+            }
             Source::ProductIndex(schema, _, _, at) if self.widths.of_schema(*schema) > 1 => match at.as_ref() {
                 Source::Int(at) => self.widths.part(*schema, *at as usize).1,
                 _ => 1,
@@ -325,11 +400,8 @@ impl Apart<'_> {
             Source::SumUnwrap(schema, case, _) => self.widths.part(*schema, *case as usize).1,
             Source::SumUnwrapOr(schema, ..) => self.widths.part(*schema, 1).1,
             Source::TrapCall(_, true, operand) => self.width(operand),
-            Source::TrapCall(_, false, operand) => 1 + self.width(operand),
-            Source::TrapFlat(_, trapped) => match trapped.as_ref() {
-                Source::TrapCall(_, _, operand) => self.width(operand),
-                trapped => self.width(trapped),
-            },
+            Source::TrapCall(schema, false, _) => self.widths.of_schema(*schema),
+            Source::TrapFlat(layers, _) => self.widths.of_schema(layers.target),
             Source::Local(index) => self.widths.of(self.types[*index]),
             Source::Call(function, _) | Source::CallOrdered(function, _, _) => {
                 self.widths.of(self.module.program.functions[*function].result)
@@ -420,8 +492,8 @@ impl Apart<'_> {
                     return self.assign(to, value, first, out);
                 }
                 let value = self.value(value)?;
-                // Nothing can look at an error, so only the way to it counts.
-                if is_error(self.types[*index]) {
+                // Nothing looks at an error, so only the way to it counts.
+                if self.is_silent(self.types[*index]) {
                     Instruction::Eval(value)
                 } else {
                     store(first, to.first, value)
@@ -456,8 +528,28 @@ impl Apart<'_> {
             ),
             Instruction::Loop(body, exits) => Instruction::Loop(self.code(body, apart)?, *exits),
             Instruction::Try(body, error, catch) => {
-                Instruction::Try(self.code(body, apart)?, self.places[*error], self.code(catch, apart)?)
+                let body = self.code(body, apart)?;
+                let mut handler = Vec::new();
+                if self.module.errors {
+                    let thrown = |(at, word)| Instruction::Let(word, part(THROWN, at, Source::Int(0)));
+                    handler.extend(self.of_local(*error).all().enumerate().map(thrown));
+                }
+                handler.extend(self.code(catch, apart)?);
+                Instruction::Try(body, self.places[*error], handler)
             }
+            // Whether something catches it is not known here. If nothing does, its words are never found.
+            Instruction::Throw(error) if self.module.errors => {
+                let mut code = Vec::new();
+                let words = self.held(error, &mut code)?.all().enumerate();
+                code.extend(words.map(|(at, word)| Instruction::Eval(part(THROW, at, Source::Local(word)))));
+                Instruction::Throw(Source::Block(code, Box::new(Source::Int(0))))
+            }
+            Instruction::Throw(error) => Instruction::Throw(if crate::function::plain_error(error) {
+                Source::Int(0)
+            } else {
+                // Somebody would have to find it, if something catches it.
+                Source::Block(vec![], Box::new(Source::Int(0)))
+            }),
             Instruction::Protect(body, kind, value, cleanup, finally) => Instruction::Protect(
                 self.code(body, apart)?,
                 self.places[*kind],
@@ -607,6 +699,7 @@ impl Apart<'_> {
                 out.extend(rest.map(|word| store(first, word, Source::Int(0))));
                 out.push(store(first, to.first, Source::Int(*case)));
             }
+            Source::Product(ERROR_SCHEMA, cells) => self.assign_error(to, cells, first, out)?,
             Source::Product(schema, cells) => {
                 // The checker has found every part already, or it is a cell of the state. So nothing can fail while only some
                 // words are stored.
@@ -637,8 +730,9 @@ impl Apart<'_> {
                 let from = self.in_message(value).expect("a part of the message");
                 out.extend(to.all().zip(from..).map(|(to, word)| store(first, to, word_of_message(word))));
             }
-            Source::Field(class, at, object) if self.object_words(*class, object) > 1 => {
-                let held = self.held(object, out)?.part(self.widths.part(class_schema(*class), *at));
+            Source::Field(class, at, object) if self.widths.of_schema(class_schema(*class)) > 1 => {
+                let field = self.field(*class, *at, object)?;
+                let held = self.held(object, out)?.part(field);
                 out.extend(to.all().zip(held.all()).map(|(to, from)| store(first, to, Source::Local(from))));
             }
             Source::ProductIndex(schema, _, record, at) => {
@@ -678,8 +772,9 @@ impl Apart<'_> {
             Source::TextFromCodepoints(schema, all) => {
                 let found = self.fresh(Ty::Int);
                 out.push(Instruction::Let(found, Source::TextFromCodepoints(*schema, self.boxed(all)?)));
-                let all = |case: Source, text: Source| vec![store(first, to.first, case), store(first, to.first + 1, text)];
-                let (good, bad) = (all(Source::Int(1), Source::Local(found)), all(Source::Int(0), Source::Int(0)));
+                let (good, bad) = (self.case(to, *schema, 1), self.case(to, *schema, 0));
+                let good = self.ending(to, 1, good, vec![Source::Local(found)], first);
+                let bad = self.ending(to, 0, bad, self.made(FAULT_CODE, "invalid Unicode scalar"), first);
                 out.push(Instruction::If(both(Binary::Ge, Source::Local(found), Source::Int(0)), good, bad));
             }
             Source::Local(index) => {
@@ -716,17 +811,20 @@ impl Apart<'_> {
                 let found = self.opened_or(*schema, sum, other, out)?;
                 out.extend(to.all().zip(found).map(|(to, found)| store(first, to, found)));
             }
-            // Both layers have the same numbers for their cases, and an absent value and an error the same content. So the
-            // joined value is the inner one, or an error.
-            Source::TrapFlat(_, trapped) => match trapped.as_ref() {
-                Source::TrapCall(_, false, operand) => self.trap(to, operand, None, first, out)?,
-                trapped => self.assign(to, trapped, first, out)?,
+            Source::TrapFlat(layers, trapped) => match trapped.as_ref() {
+                Source::TrapCall(_, false, operand) => self.trap(to, operand, (layers.target, Trapped::Joined(*layers)), first, out)?,
+                trapped => {
+                    let outer = self.held(trapped, out)?;
+                    let (inner, error) = (self.case(outer, layers.wrapped, 1), self.case(outer, layers.wrapped, 0));
+                    let error = error.all().map(Source::Local).collect();
+                    let failed = self.ending(to, 0, self.case(to, layers.target, 0), error, first);
+                    let joined = self.joined(to, inner, *layers, first);
+                    out.push(Instruction::If(is_case(outer, 1, Binary::Eq), joined, failed));
+                }
             },
-            Source::TrapCall(schema, whole, operand) => {
-                let content = (!whole)
-                    .then(|| self.case(to, *schema, 1))
-                    .map(|own| (own.first - to.first, own.count));
-                self.trap(to, operand, content, first, out)?
+            Source::TrapCall(schema, result, operand) => {
+                let form = if *result { Trapped::Result } else { Trapped::Value };
+                self.trap(to, operand, (*schema, form), first, out)?
             }
             _ => return unsupported("this kind of enum, Option or Result"),
         }
@@ -747,26 +845,95 @@ impl Apart<'_> {
         Ok(())
     }
 
-    /// `content` is the place of the operand in the answer, or nothing if it is an `Option` or a `Result` itself, and the
-    /// answer if it does not throw.
+    /// The words of an error of this class, or of none.
+    fn assign_error(&mut self, to: Words, cells: &[Source], first: bool, out: &mut Vec<Instruction>) -> Result<(), String> {
+        let class = match cells.first() {
+            Some(Source::Int(code)) => class_of_code(*code),
+            _ => None,
+        };
+        let mut given = vec![Source::Int(0); to.count];
+        // The word behind the message only says what fields there are.
+        for (at, cell) in cells.iter().enumerate().filter(|(at, _)| *at != FIRST_FIELD - 1) {
+            let word = match at.checked_sub(FIRST_FIELD) {
+                None => Some(at),
+                Some(field) => class.and_then(|class| self.widths.error_field(class, field)),
+            };
+            let word = word.ok_or("E_NOMINAL_ATTOASSEMBLY_ERROR: an error with a field of no class")?;
+            let found = self.content(cell)?;
+            given[word] = if at_hand(cell) {
+                found
+            } else {
+                // The next one may fail or read what this changes.
+                let kept = self.fresh(Ty::Int);
+                out.push(Instruction::Let(kept, found));
+                Source::Local(kept)
+            };
+        }
+        out.extend(to.all().zip(given).map(|(to, word)| store(first, to, word)));
+        Ok(())
+    }
+
+    /// The words of an error that the language makes. None if nobody looks into it.
+    fn made(&self, code: i64, message: &str) -> Vec<Source> {
+        if self.module.errors {
+            vec![Source::Int(code), Source::Text(message.into())]
+        } else {
+            vec![]
+        }
+    }
+
+    /// Stores a `Result` in this case. What is missing of the content is 0.
+    fn ending(&self, to: Words, case: i64, own: Words, content: Vec<Source>, first: bool) -> Vec<Instruction> {
+        let mut words = vec![Source::Int(0); to.count];
+        words[0] = Source::Int(case);
+        for (word, value) in own.all().zip(content) {
+            words[word - to.first] = value;
+        }
+        to.all().zip(words).map(|(to, word)| store(first, to, word)).collect()
+    }
+
+    /// Stores what `trap!` makes of an `Option` or a `Result`, which is there.
+    fn joined(&self, to: Words, inner: Words, layers: TrapLayers, first: bool) -> Vec<Instruction> {
+        let content = |case| self.case(inner, layers.inner, case).all().map(Source::Local).collect();
+        let error = if layers.option {
+            self.made(ABSENT, "value is None")
+        } else {
+            content(0)
+        };
+        let good = self.ending(to, 1, self.case(to, layers.target, 1), content(1), first);
+        let bad = self.ending(to, 0, self.case(to, layers.target, 0), error, first);
+        vec![Instruction::If(is_case(inner, 1, Binary::Eq), good, bad)]
+    }
+
+    /// The answer of `trap!`, if the operand does not throw, and the error if it does.
     fn trap(
         &mut self,
         to: Words,
         operand: &Source,
-        content: Option<(usize, usize)>,
+        (schema, form): (i64, Trapped),
         first: bool,
         out: &mut Vec<Instruction>,
     ) -> Result<(), String> {
         // What is thrown must not leave half a value, so the words are only stored when all are known.
         let found = self.words(to.count);
         let mut body = Vec::new();
-        if let Some(content) = content {
-            self.assign_content(found.part(content), operand, false, &mut body)?;
-            body.push(Instruction::Set(found.first, Source::Int(1)));
-        } else {
-            self.assign(found, operand, false, &mut body)?;
+        match form {
+            Trapped::Value => {
+                self.assign_content(self.case(found, schema, 1), operand, false, &mut body)?;
+                body.push(Instruction::Set(found.first, Source::Int(1)));
+            }
+            Trapped::Joined(layers) if layers.option && self.module.errors => {
+                let inner = self.held(operand, &mut body)?;
+                body.extend(self.joined(found, inner, layers, false));
+            }
+            // They have the same words, and an error that nobody looks into is as good as nothing at all.
+            Trapped::Result | Trapped::Joined(_) => self.assign(found, operand, false, &mut body)?,
         }
-        let failed = found.all().rev().map(|word| Instruction::Set(word, Source::Int(0))).collect();
+        let mut failed: Vec<_> = found.all().rev().map(|word| Instruction::Set(word, Source::Int(0))).collect();
+        if self.module.errors {
+            let words = self.case(found, schema, 0).all().enumerate();
+            failed.extend(words.map(|(at, word)| Instruction::Set(word, part(THROWN, at, Source::Int(0)))));
+        }
         let error = self.fresh(Ty::Error);
         out.push(Instruction::Try(body, error, failed));
         out.extend(to.all().zip(found.all()).map(|(to, from)| store(first, to, Source::Local(from))));
@@ -775,16 +942,15 @@ impl Apart<'_> {
 
     /// One word of what `Some`, `Ok`, `Err` or an enum holds.
     fn content(&mut self, value: &Source) -> Result<Source, String> {
-        if crate::function::plain_error(value) && matches!(value, Source::Product(..)) {
+        if matches!(value, Source::Local(index) if self.is_silent(self.types[*index])) {
             return Ok(Source::Int(0));
         }
-        if matches!(value, Source::Local(index) if is_error(self.types[*index])) {
-            return Ok(Source::Int(0));
-        }
-        if matches!(value, Source::Int(_)) {
-            return Ok(value.clone());
-        }
-        Ok(part(CONTENT, 0, self.value(value)?))
+        let value = self.value(value)?;
+        Ok(if matches!(value, Source::Int(_)) {
+            value
+        } else {
+            part(CONTENT, 0, value)
+        })
     }
 
     // Values.
@@ -817,7 +983,12 @@ impl Apart<'_> {
     fn opened(&mut self, schema: i64, sum: &Source, case: i64, out: &mut Vec<Instruction>) -> Result<Words, String> {
         let held = self.held(sum, out)?;
         if !matches!(sum, Source::Local(index) if self.known.contains(&(*index, case))) {
-            let wrong = vec![Instruction::Throw(Source::Int(0))];
+            let fault = if schema < RESULT_SCHEMAS {
+                Fault::UnwrapOption
+            } else {
+                Fault::UnwrapResult
+            };
+            let wrong = vec![Instruction::Throw(Source::Int(fault as i64))];
             out.push(Instruction::If(is_case(held, case, Binary::Ne), wrong, vec![]));
         }
         Ok(self.case(held, schema, case))
@@ -885,9 +1056,16 @@ impl Apart<'_> {
                 Source::Choose(found, yes, no)
             }
             Source::New(class, mask, fields) => Source::New(*class, *mask, self.values(fields)?),
-            Source::Field(class, field, object) | Source::TextField(class, field, object) if self.object_words(*class, object) > 1 => {
-                let mut code = Vec::new();
-                let held = self.held(object, &mut code)?.part(self.widths.part(class_schema(*class), *field));
+            Source::Product(ERROR_SCHEMA, _) if !self.module.errors => {
+                if !crate::function::plain_error(value) {
+                    return self.module.met.errors();
+                }
+                Source::Int(0)
+            }
+            Source::Field(class, ..) if class_schema(*class) == ERROR_SCHEMA && !self.module.errors => return self.module.met.errors(),
+            Source::Field(class, at, object) | Source::TextField(class, at, object) if self.widths.of_schema(class_schema(*class)) > 1 => {
+                let (mut code, field) = (Vec::new(), self.field(*class, *at, object)?);
+                let held = self.held(object, &mut code)?.part(field);
                 after(code, part(CONTENT_OF, 0, Source::Local(held.first)))
             }
             Source::Field(class, field, object) | Source::TextField(class, field, object) => {

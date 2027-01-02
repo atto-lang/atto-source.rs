@@ -30,9 +30,11 @@ fn copies(code: &[Instruction], found: &mut impl FnMut(usize, usize)) {
     for instruction in code {
         match instruction {
             Instruction::Let(to, Source::Local(from)) => found(*to, *from),
-            Instruction::Let(_, value) | Instruction::Set(_, value) | Instruction::Eval(value) | Instruction::Return(Some(value)) => {
-                copies_inside(value, found)
-            }
+            Instruction::Let(_, value)
+            | Instruction::Set(_, value)
+            | Instruction::Eval(value)
+            | Instruction::Throw(value)
+            | Instruction::Return(Some(value)) => copies_inside(value, found),
             Instruction::If(condition, yes, no) => {
                 copies_inside(condition, found);
                 copies(yes, found);
@@ -67,9 +69,11 @@ fn code(list: &mut Vec<Instruction>, same: &BTreeMap<usize, usize>) {
     list.retain(|instruction| !matches!(instruction, Instruction::Let(to, Source::Local(_)) if same.contains_key(to)));
     for instruction in list {
         match instruction {
-            Instruction::Let(_, found) | Instruction::Set(_, found) | Instruction::Eval(found) | Instruction::Return(Some(found)) => {
-                value(found, same)
-            }
+            Instruction::Let(_, found)
+            | Instruction::Set(_, found)
+            | Instruction::Eval(found)
+            | Instruction::Throw(found)
+            | Instruction::Return(Some(found)) => value(found, same),
             Instruction::If(condition, yes, no) => {
                 value(condition, same);
                 code(yes, same);

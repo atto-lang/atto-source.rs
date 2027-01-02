@@ -3895,6 +3895,8 @@ pub struct Program {
     pub actor_interfaces: Vec<ActorInterface>,
     #[allow(dead_code)]
     pub widths: Widths,
+    /// The same for code that looks into errors.
+    pub widths_with_errors: Widths,
     /// The code word and name of each error class, to report an uncaught one.
     pub errors: Vec<(i64, String)>,
 }
@@ -11591,13 +11593,14 @@ fn checked_units(
     }
     let mail_actors = declarations.mail_programs(&mail_tasks);
     let actor_interfaces = declarations.actor_interfaces()?;
-    let widths = declarations.widths();
+    let (widths, widths_with_errors) = (declarations.widths(false), declarations.widths(true));
     let array_free = declarations.array_free_types();
     let threads = declarations.thread_entries.take();
     Ok(entry.map(|entry| Program {
         mail_actors,
         actor_interfaces,
         widths,
+        widths_with_errors,
         errors: declarations.error_identities(),
         functions,
         array_free,
