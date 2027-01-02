@@ -333,8 +333,8 @@ impl FnCx<'_> {
                 local.slot == *slot && local.permissions.can_write_referent());
             if !lent && self.read_only_params.contains(slot) { return Err(read_only_param(base.pos)); }
             if !lent && !writable {
-                return Err(Diagnostic::new(base.pos, "E_IMMUTABLE",
-                    format!("extension method '{name}' changes its receiver, which needs a writable owner")));
+                return Err(Diagnostic::new(base.pos, "E_IMMUTABLE", self.read_only_local(*slot,
+                    &format!("extension method '{name}' changes its receiver, which needs a writable owner"))));
             }
         }
         if let Some(tr) = self.trace.as_mut() { tr.unavailable("loan of a method receiver"); }
@@ -385,7 +385,7 @@ impl FnCx<'_> {
             let receiver = slot == 0 && matches!(self.owner, Owner::Class { is_static: false, .. });
             if !writable && (receiver || slot >= self.nparams && !self.borrowed_slots.contains(&slot)) {
                 return Err(Diagnostic::new(pos, "E_IMMUTABLE",
-                    "a mutable class loan requires a writable owner"));
+                    self.read_only_local(slot, "a mutable class loan requires a writable owner")));
             }
         }
         self.hold(slot, exclusive);

@@ -10,7 +10,7 @@
 //! sources fail closed before artifact emission. The broader compiler must
 //! eventually integrate Array as a first-class nominal generic AST type.
 
-use crate::ast::{BinOp, Type};
+use crate::ast::{BinOp, BindKind, Type};
 use crate::check::{Import, TExpr, TFunc, TProgram, TStmt, TE};
 use crate::collection_layout_plan::{Plan, ScalarField, Storage};
 use crate::diag::{Diagnostic, Pos};
@@ -251,7 +251,14 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     p.expect(Tok::Arrow, "'->' after main")?;
     p.word("int")?;
     p.expect(Tok::LBrace, "'{' in main")?;
-    p.word("let")?;
+    let keyword = p.ident()?;
+    let explicit_mut = p.word("mut").is_ok();
+    let declared = match keyword.as_str() {
+        "let" if explicit_mut => BindKind::LetMutOwner,
+        "let" => BindKind::Let,
+        "val" => BindKind::Val,
+        _ => return Err(error(p.pos(), "E_LAYOUT_SYNTAX", "expected 'let' or 'val'")),
+    };
     let variable = p.ident()?;
     p.expect(Tok::Colon, "':' after binding")?;
     let mut capture = None;
@@ -346,6 +353,7 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         let idx = fields.iter().position(|f| f == &field)
             .ok_or_else(|| error(pos, "E_STRUCT_FIELD", "unknown struct field"))?;
         p.expect(Tok::PlusAssign, "'+=' on mutable scalar cell")?;
+        if let Some(why) = crate::check::read_only_object(declared, &variable) { return Err(error(pos, "E_IMMUTABLE", why)); }
         let delta = p.number()?;
         p.expect(Tok::Semi, "';' after mutation")?;
         let offset = plan.offset(row, idx).ok_or_else(||
@@ -1145,7 +1153,7 @@ define struct Particle {
     velocity: int;
 }
 fnc main() -> int {
-    let particles: Array<Particle, layout=soa> = [
+    val particles: Array<Particle, layout=soa> = [
         Particle(x=10, y=20, velocity=1),
         Particle(x=30, y=40, velocity=2)
     ];
