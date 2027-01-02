@@ -35,6 +35,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 mod attoc_publish;
+mod attoc_pthreads;
 
 fn root_error(code: &'static str, message: impl Into<String>) -> atto_compiler::Diagnostic {
     atto_compiler::Diagnostic::new(atto_compiler::Pos { line: 1, col: 1 }, code, message)
@@ -172,6 +173,7 @@ fn usage() -> ExitCode {
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
     eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
     eprintln!("       attoc --single-source <input.atto> [-o out.wasm]");
+    eprintln!("       every form also takes --pthreads=N (1 to 256, default 4)");
     eprintln!("       attoc [--actor-state-manifest=PATH] [--upgrade-from=PATH] [--check] <input.atto> [-o out.wasm]");
     ExitCode::from(2)
 }
@@ -397,7 +399,13 @@ fn index_scopes(manifest: &str, output: &str) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let mut raw = std::env::args_os().skip(1).collect();
+    if let Err(error) = attoc_pthreads::take(&mut raw) {
+        eprintln!("{error}");
+        return ExitCode::from(2);
+    }
+    let raw: Vec<String> = raw.into_iter()
+        .map(|arg| arg.into_string().expect("arguments are UTF-8")).collect();
     if matches!(raw.as_slice(), [f] if f == "--instrument-capabilities") {
         print!("{}", instrument_capabilities());
         return ExitCode::SUCCESS;
