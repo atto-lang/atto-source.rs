@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "29f37d8492d51cab56ed15770f95ee5562f26e64",
-    "tree": "d963ec8dccb215bfad9629a6d20a419a9bf2de46"
+    "commit": "5afc1066f93660204ba86e04d09229e82a8f04ae",
+    "tree": "53cfbfaaacdb221a4e4d00b0e4fd2e1cb7ce7c8d"
   },
   "units": [
     {
@@ -1022,6 +1022,12 @@
       "output": "library/std/future.atto",
       "source_sha256": "f800143845261f9d41111388c5ddc718f57579a41760460438081056ad90de8f",
       "output_sha256": "f800143845261f9d41111388c5ddc718f57579a41760460438081056ad90de8f"
+    },
+    {
+      "source": "stdlib/std/http.atto",
+      "output": "stdlib/std/http.atto",
+      "source_sha256": "fd4bde9c9895c75d7c735cef71ce9c3e12c72202f09c42ef0520f9d02ca4d405",
+      "output_sha256": "fd4bde9c9895c75d7c735cef71ce9c3e12c72202f09c42ef0520f9d02ca4d405"
     },
     {
       "source": "stdlib/std/http_response_policy.atto",
