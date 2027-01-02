@@ -23,6 +23,6 @@ fn no_specialized_backend_or_ownership_bypass() {
         ("E_CHECKED_IR_PROFILE", "pub fnc main(): int { stdio.println(123); return 42; }"),
         ("E_CHECKED_IR_PROFILE", "pub fnc main(): int { val Array<float> a = [1.0]; a[0] = 2.0; return 42; }"),
     ] {
-        assert_eq!(check_hosted_ir(input).err().expect("must reject").code, code);
+        assert_eq!(check_hosted_ir(input).expect_err("must reject").code, code);
     }
 }

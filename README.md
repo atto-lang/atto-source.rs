@@ -2,6 +2,21 @@
 
 # atto-source.rs: AttoLang Rust compiler
 
+## Shared return values
+
+For a shared result, use `fnc view(Item x): Borrow<Item> { return x; }` or
+`fnc view<lt! a>(Borrow<Item, lt=a> x): Borrow<Item, lt=a> { return x; }`.
+Both `lt!` and `lifetime!` bind names in a generic parameter list.
+Calling either spelling in a function body produces `E_LIFETIME_CONTEXT`.
+In this compiler, pure private helpers may forward the result of an earlier
+checked helper to a straight-line caller. The original owner stays borrowed
+until the last read. Recursive calls and arbitrary effectful bodies are
+outside this lowering.
+
+The shared-return workflow checks both profiles and runs the borrowing
+corpus on the default release compiler. From the pinned platform checkout,
+run `node tests/implicit-borrow-rust-wasm.mjs /path/to/attoc` to reproduce it.
+
 ## Guest execution requirements
 
 [Atto execution policy](https://github.com/atto-lang/atto-spec/pull/951) requires **full guest AOT** even during development and debugging. OresVM dispatches compiled entries. No Atto interpreter, first-use compilation or fallback is permitted. Reject unsupported paths before emitting executable code.
