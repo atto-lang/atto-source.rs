@@ -3,7 +3,7 @@
 fnc first_over(int limit): int {
   let i = 0;
   loop {
-    i = i + 1;
+    set i <- i + 1;
     if i * i > limit then
       return i;
     fi

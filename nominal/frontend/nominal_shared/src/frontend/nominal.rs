@@ -51,7 +51,7 @@ mod errors;
 mod function;
 pub use function::Targets;
 #[allow(unused_imports)] // Used by the copy in atto-source.rs.
-pub use interface::{ActorInterface, ActorKind, ActorType};
+pub use interface::{ActorInterface, ActorKind, ActorType, Widths};
 #[path = "nominal_export.rs"]
 mod export;
 #[path = "nominal_actor.rs"]
@@ -371,6 +371,7 @@ struct RawFunction {
 
 #[derive(Clone)]
 struct RawActor {
+    mailbox_capacity: Option<u32>,
     name: String,
     public: Visibility,
     contract: Option<(TypeSyntax, TypeSyntax)>,
@@ -511,6 +512,8 @@ struct Cleanup {
     /// A braced `defer` may not suspend. `susp defer`, a delayed statement
     /// with its own `await`, and `finally` may.
     suspends: bool,
+    /// `finally`, whose error goes on as an error. One of `defer` is a panic.
+    finally: bool,
 }
 /// Whether every path through a guard failure block leaves the guard. A jump that
 /// ends the block acts on a loop around the guard; an inner loop keeps its own.
@@ -1999,6 +2002,7 @@ impl Parser {
                             captures: Vec::new(),
                             body,
                             suspends: true,
+                            finally: true,
                         },
                     )
                 } else {
@@ -2097,6 +2101,7 @@ impl Parser {
                 captures: Vec::new(),
                 body,
                 suspends,
+                finally: false,
             });
         }
         self.need("{")?;
@@ -2119,6 +2124,7 @@ impl Parser {
                 .collect(),
             body,
             suspends,
+            finally: false,
         })
     }
     /// The arms of a channel write outcome or a `Result`.
@@ -2629,8 +2635,43 @@ impl Parser {
         let mut fields = Vec::new();
         let mut members = Vec::new();
         let mut migrations = Vec::new();
+        let mut mailbox_capacity = None;
         let (mut init, mut on_start, mut receive, mut retire) = (None, None, None, None);
         while !self.eat("end") {
+            if self.peek() == "mailbox" && self.tokens.get(self.at + 1).is_some_and(|t| t == "{") {
+                if mailbox_capacity.is_some() || contract.is_some() || pipe_contract.is_some() || unary {
+                    return Err(error("E_MAILBOX: expected one mailbox on a general actor"));
+                }
+                self.at += 2;
+                let mut reject = false;
+                while !self.eat("}") {
+                    let key = self.name()?;
+                    self.need(":")?;
+                    match key.as_str() {
+                        "capacity" if mailbox_capacity.is_none() => {
+                            let value = self.peek().parse::<u32>()
+                                .ok().filter(|v| (1..=1024).contains(v))
+                                .ok_or_else(|| error("E_MAILBOX: expected capacity 1..1024"))?;
+                            self.at += 1;
+                            mailbox_capacity = Some(value);
+                        }
+                        "overflow" if !reject => {
+                            self.need("#")?;
+                            self.need("reject")?;
+                            reject = true;
+                        }
+                        _ => return Err(error("E_MAILBOX: duplicate or unknown mailbox option")),
+                    }
+                    if !self.eat(",") {
+                        self.need("}")?;
+                        break;
+                    }
+                }
+                if mailbox_capacity.is_none() || !reject {
+                    return Err(error("E_MAILBOX: expected capacity and overflow"));
+                }
+                continue;
+            }
             if self.at_migration() {
                 migrations.push(self.migration()?);
                 continue;
@@ -2720,6 +2761,7 @@ impl Parser {
         }
         self.cover_type(None);
         Ok(RawActor {
+            mailbox_capacity,
             name,
             public,
             contract,
@@ -3547,6 +3589,8 @@ fn primitive_type(name: &str) -> Option<Ty> {
         _ => return None,
     })
 }
+/// The schemas of `Result` types start here, those of `Option` types below.
+pub const RESULT_SCHEMAS: i64 = 1 << 21;
 pub const ERROR_SCHEMA: i64 = 1 << 25;
 
 impl Ty {
@@ -3794,8 +3838,8 @@ pub enum Instruction {
     Raise(Value),
     Try(Vec<Instruction>, usize, Vec<Instruction>),
     /// Statements, then the locals that keep the pending exit and its value
-    /// while the cleanup runs, then the cleanup.
-    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>),
+    /// while the cleanup runs, then the cleanup and whether it is a `finally`.
+    Protect(Vec<Instruction>, usize, usize, Vec<Instruction>, bool),
     Return(Option<Value>),
     If(Value, Vec<Instruction>, Vec<Instruction>),
     Eval(Value),
@@ -3808,7 +3852,7 @@ pub fn loop_can_exit(body: &[Instruction]) -> bool {
         Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => {
             loop_can_exit(yes) || loop_can_exit(no)
         }
-        Instruction::Protect(body, _, _, _) => loop_can_exit(body),
+        Instruction::Protect(body, _, _, _, _) => loop_can_exit(body),
         _ => false,
     })
 }
@@ -3895,6 +3939,8 @@ pub struct Program {
     /// The actors another host could run, in source order.
     #[allow(dead_code)]
     pub actor_interfaces: Vec<ActorInterface>,
+    #[allow(dead_code)]
+    pub widths: Widths,
     /// The code word and name of each error class, to report an uncaught one.
     pub errors: Vec<(i64, String)>,
 }
@@ -4309,7 +4355,7 @@ impl Declarations {
         // Distinct nominal record schema spaces, independent of class IDs.
         match ty {
             Ty::Option(index) => Some((1 << 20) + index as i64),
-            Ty::Result(index) => Some((1 << 21) + index as i64),
+            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
             _ => None,
         }
     }
@@ -6917,9 +6963,9 @@ impl<'d> Checker<'d> {
         self.cleanup_suspends = suspends && cleanup.suspends;
         let nested = std::mem::replace(&mut self.in_cleanup, true);
         let before = on_exit.clone();
-        let (mut cleanup, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
+        let (mut code, cleanup_ends) = self.handler(&mut on_exit, &cleanup.body)?;
         if let Some(handle) = ends {
-            cleanup.push(Instruction::Eval(Value::Cli(
+            code.push(Instruction::Eval(Value::Cli(
                 CliOp::TaskScopeClose,
                 vec![Value::Local(handle), Value::Local(pending[0])],
             )));
@@ -6960,7 +7006,13 @@ impl<'d> Checker<'d> {
             }
         }
         self.record_exceptional_ownership(scope);
-        result.push(Instruction::Protect(body, pending[0], pending[1], cleanup));
+        result.push(Instruction::Protect(
+            body,
+            pending[0],
+            pending[1],
+            code,
+            cleanup.finally,
+        ));
         Ok(body_returns || cleanup_ends)
     }
     /// A failed task stops this body like a cancellation, so only code outside
@@ -6995,6 +7047,7 @@ impl<'d> Checker<'d> {
             captures: Vec::new(),
             body: Vec::new(),
             suspends: true,
+            finally: false,
         };
         self.protect(scope, body, &cleanup, Some(handle), result)
     }
@@ -9267,6 +9320,9 @@ impl<'d> Checker<'d> {
                             let payload = self.declarations.sum_payload(receiver.ty, true)?;
                             if payload == Ty::Text {
                                 self.uses_text = true;
+                            }
+                            if let Some(audit) = &mut self.audit {
+                                audit.may_throw(scope);
                             }
                             let value = Value::SumUnwrap(schema, 1, Box::new(receiver.value));
                             return Ok(if payload.owner() {
@@ -11603,11 +11659,13 @@ fn checked_units(
     }
     let mail_actors = declarations.mail_programs(&mail_tasks);
     let actor_interfaces = declarations.actor_interfaces()?;
+    let widths = declarations.widths();
     let array_free = declarations.array_free_types();
     let threads = declarations.thread_entries.take();
     Ok(entry.map(|entry| Program {
         mail_actors,
         actor_interfaces,
+        widths,
         errors: declarations.error_identities(),
         functions,
         array_free,
@@ -11853,6 +11911,37 @@ mod library_checks {
         ] {
             let failure = check(&source(body), &[]).unwrap_err();
             assert!(failure.contains("critical state take"), "{body}: {failure}");
+        }
+    }
+
+    #[test]
+    fn actor_ask_keeps_reply_ownership_and_type_checks() {
+        let source = r#"
+            define class Add implements UnaryRequest<int> as pub val int n; end
+            define serial actor Calc receives Add sends int as
+                receive(ActorMail<Add> mail): void { mail.reply(mail.value.n + 1).unwrap(); }
+            end
+            pub susp fnc main(): int {
+                val target = await spawn Calc();
+                val answer = await target.ask(new Add(41));
+                stop! target;
+                await target.get_done();
+                return answer.unwrap();
+            }
+        "#;
+        assert_eq!(check(source, &[]), Ok(()));
+        let timed = source.replace("new Add(41)", "new Add(41), timeout_ms: 5000");
+        assert_eq!(check(&timed, &[]), Ok(()));
+        for invalid in [
+            timed.replace("timeout_ms: 5000", "5000"),
+            timed.replace("timeout_ms: 5000", "timeout_ms: false"),
+            timed.replace("target.ask", "target.request"),
+            source.replace("mail.value.n + 1", "false"),
+            source.replace("new Add(41)", "41"),
+            source.replace("mail.reply", "mail.respond_with(1).unwrap(); mail.reply"),
+            source.replace("val answer = await target.ask", "target.ask").replace("return answer.unwrap()", "return 0"),
+        ] {
+            assert!(check(&invalid, &[]).is_err(), "{invalid}");
         }
     }
 

@@ -40,7 +40,7 @@ impl Loans {
 
     /// The borrower may also refer to what `loan` lends. False if one borrower
     /// cannot have both loans.
-    fn add(&mut self, borrower: u32, loan: ScopedLoan) -> bool {
+    pub(super) fn add(&mut self, borrower: u32, loan: ScopedLoan) -> bool {
         match self.held.get(&borrower) {
             None => { self.held.insert(borrower, loan); }
             Some(have) if *have == loan => {}
@@ -50,7 +50,7 @@ impl Loans {
         true
     }
 
-    fn of(&self, borrower: u32) -> impl Iterator<Item = ScopedLoan> + '_ {
+    pub(super) fn of(&self, borrower: u32) -> impl Iterator<Item = ScopedLoan> + '_ {
         self.held.get(&borrower).copied().into_iter().chain(self.also.get(&borrower).into_iter().flatten()
             .map(|&owner| ScopedLoan { owner, field: None, mutable: false }))
     }
@@ -127,11 +127,22 @@ impl Ownership {
         self.moved = moved.expect("the joined moves");
     }
 
+    /// A local from before `floor` that is moved here and was not in `start`.
+    fn new_move_since(&self, start: &Ownership, floor: u32) -> Option<(u32, Option<Pos>)> {
+        self.moved.range(..floor).find(|(slot, _)| !start.moved.contains_key(slot)).map(|(&slot, &at)| (slot, at))
+    }
+
     /// A borrower that may refer to something here that `start` does not allow for.
     fn new_loan_since(&self, start: &Ownership) -> Option<u32> {
         self.borrowed.iter().copied().find(|&slot| !start.expired(slot) && (self.expired(slot)
             || self.loans.of(slot).any(|loan| !start.loans.of(slot).any(|had| had == loan))))
     }
+}
+
+/// A later iteration would find the local moved.
+pub(super) fn moved_again(name: &str, pos: Pos) -> Diagnostic {
+    Diagnostic::new(pos, "E_MOVED", format!(
+        "cannot move '{name}' inside a loop: it is declared outside the loop, and the loop can start again after the move"))
 }
 
 /// Add a path to the state after a join. `None` means that no path got there yet.
@@ -187,6 +198,10 @@ impl FnCx<'_> {
         }
     }
 
+    fn name_of(&self, slot: u32) -> &str {
+        self.scopes.iter().flatten().find(|local| local.slot == slot).map_or("a local", |local| &local.name)
+    }
+
     pub(super) fn next_slot(&self) -> u32 { self.nparams + self.locals.len() as u32 }
 
     /// The state here, as seen from outside the locals from `floor` on.
@@ -226,7 +241,8 @@ impl FnCx<'_> {
                             update: impl FnOnce(&mut Self) -> R<T>) -> R<(Vec<TStmt>, T)> {
         let start = self.ownership();
         self.loops += 1;
-        self.loop_floors.push(self.next_slot());
+        let floor = self.next_slot();
+        self.loop_floors.push(floor);
         self.loop_edges.push(LoopEdges { unused: std::mem::take(&mut self.loop_loans), ..LoopEdges::default() });
         let checked = self.arm(body, &[]);
         let LoopEdges { mut after, mut next, .. } = self.loop_edges.pop().expect("the edges of this loop");
@@ -239,8 +255,11 @@ impl FnCx<'_> {
         let update = update(self)?;
         if repeats {
             let end = self.ownership();
+            if let Some((slot, at)) = end.new_move_since(&start, floor) {
+                return Err(moved_again(self.name_of(slot), at.unwrap_or(pos)));
+            }
             if let Some(slot) = end.new_loan_since(&start) {
-                let name = self.scopes.iter().flatten().find(|local| local.slot == slot).map_or("a local", |l| &l.name);
+                let name = self.name_of(slot);
                 return Err(Diagnostic::new(pos, "E_BORROW", format!(
                     "'{name}' can still borrow here when the loop starts again; set it to a value of its own first")));
             }

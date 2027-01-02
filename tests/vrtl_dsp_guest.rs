@@ -81,13 +81,13 @@ fn canonical_dsp_division_matrix() {
 
 #[test]
 fn explicit_local_set_uses_existing_checked_assignment() {
-    let source = "fnc choose(int x): int { let int q = 1; set q = q + 1; if x > 0 then set q = q * 21; else set q = q + 38; fi return q; }";
+    let source = "fnc choose(int x): int { let int q = 1; set q <- q + 1; if x > 0 then set q <- q * 21; else set q <- q + 38; fi return q; }";
     run_exact_guest("set_branch_positive", source, "return choose(1);", 42);
     run_exact_guest("set_branch_negative", source, "return choose(0);", 40);
     for (source, diagnostic) in [
-        ("pub fnc main(): int { const int q = 1; set q = 42; return q; }", "E_IMMUTABLE"),
-        ("pub fnc main(): int { set absent = 42; return 42; }", "E_UNBOUND"),
-        ("pub fnc main(): int { let int q = 1; set q = true; return q; }", "E_TYPE"),
+        ("pub fnc main(): int { const int q = 1; set q <- 42; return q; }", "E_IMMUTABLE"),
+        ("pub fnc main(): int { set absent <- 42; return 42; }", "E_UNBOUND"),
+        ("pub fnc main(): int { let int q = 1; set q <- true; return q; }", "E_TYPE"),
     ] {
         let err = atto_compiler::compile(source).expect_err("invalid set must reject");
         assert!(err.to_string().contains(diagnostic), "{source}: {err}");
@@ -104,7 +104,7 @@ fn historical_fixture_migrates_exactly_to_canonical_source() {
     assert_eq!(historical.matches("val remaining").count(), 1);
     assert_eq!(historical.matches("then q =").count(), 16);
     assert_eq!(
-        historical.replace("val remaining", "const remaining").replace("then q =", "then set q ="),
+        historical.replace("val remaining", "const remaining").replace("then q =", "then set q <-"),
         CANONICAL,
         "historical and canonical DSP algorithms must differ only in binding spelling"
     );

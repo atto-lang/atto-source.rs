@@ -1,0 +1,7 @@
+// expect-error: E_SEALED
+// The state of an actor is never public.
+define actor Counter as
+    state { pub let int total = 0; }
+    receive(ActorMail<int> mail): void { return; }
+end
+pub fnc main(): int { return 0; }

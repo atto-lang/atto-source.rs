@@ -106,7 +106,6 @@ const RESERVED: &[&str] = &[
     "spawn",
     "static",
     "stdio",
-    "stop",
     "struct",
     "super",
     "susp",
@@ -180,6 +179,16 @@ pub fn parse(source: &str) -> Result<Option<Application>, String> {
         count += 1;
         if count > token_limit {
             return Err(invalid(r.start));
+        }
+        // Only the contiguous operation is reserved. Keep stop as an identifier.
+        if &clean[r.clone()] == "stop" && clean.as_bytes().get(r.end) == Some(&b'!') {
+            let (_, bang) = lex.next().ok_or_else(|| invalid(r.end))?;
+            if bang != (r.end..r.end + 1)
+                || !clean.as_bytes().get(bang.end).is_some_and(u8::is_ascii_whitespace)
+            {
+                return Err(invalid(r.end));
+            }
+            return Ok(("stop!", Kind::Or, r.start));
         }
         let spelling = canonical(&clean[r.clone()]);
         // A single bar is legal only where this profile expects a binder.
@@ -394,7 +403,7 @@ pub fn parse(source: &str) -> Result<Option<Application>, String> {
             );
             replies.push(reply);
             let (token, _, at) = next()?;
-            if token == "stop" {
+            if token == "stop!" {
                 break;
             }
             if token != worker {

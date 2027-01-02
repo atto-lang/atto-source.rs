@@ -1,10 +1,10 @@
 name: Actual bounded FP64 Array guest
 on:
   pull_request:
-    paths: ['tests/fp64-index-llvm.py','tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
+    paths: ['tests/fp64-wasm.mjs','src/check/scalar_arrays.rs','src/scalar_array.rs','tests/fp64-index-llvm.py','tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
   push:
     branches: [main]
-    paths: ['tests/fp64-index-llvm.py','tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
+    paths: ['tests/fp64-wasm.mjs','src/check/scalar_arrays.rs','src/scalar_array.rs','tests/fp64-index-llvm.py','tests/fp64-runtime-index.mjs','tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,6 +39,7 @@ jobs:
           node tests/bounded-fp64-array.mjs
           node tests/bounded-fp64-tensor.mjs
           node tests/fp64-network.mjs
+          node tests/fp64-runtime-index.mjs
           git diff --exit-code HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
   layout-model:
@@ -85,9 +86,9 @@ jobs:
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse 'HEAD^{tree}')" = "$3"
           }
-          checkout_exact llvm 6dbc1efe66d7da098d0d8fad962387051d65367b 847d1d57b95ebf336d1bc36fdb8a99caed3f6f61
-          checkout_exact js 93e7b7915bbbe2d60c81bfb8897ceb7858de42e1 c9df2d42a708bc5f278ac66f88dfc6ffc2d140bb
-          checkout_exact java 9a617587e7ff1a369642ca3f8139c1b347e7ea59 791dc13bb9175f52662de0862cf8bd90c11f0f38
+          checkout_exact llvm 973507b844d20f895ae8e56241ce9fe40a5da598 2a9504490ad826726f08dba2d66f36e5c1c16da9
+          checkout_exact js 5dbc71f41e0b43e73e2107156f053669019c2e43 21c35be00313af8ee2a0842944878ad3b8c2434e
+          checkout_exact java 830a021d60cf190f0ce602bd1e06a8bb61319bad f3446183d0c99d65e4f90fa0733aef971a2fd254
           ATTO_JS="$RUNNER_TEMP/js/src/bounded-fp64.mjs" node tests/fp64-runtime-index.mjs
           mkdir "$RUNNER_TEMP/profile" "$RUNNER_TEMP/batch"
           ln -s "$RUNNER_TEMP/java/src/main/java/dev" "$RUNNER_TEMP/profile/dev"

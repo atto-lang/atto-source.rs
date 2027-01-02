@@ -4,7 +4,7 @@ fnc parse(int n): Result<int, Error> { if n < 0 { throw! new Error("thrown"); } 
 fnc plain(int n): int { if n < 0 { throw! new Error("plain"); } return n; }
 fnc show(Result<int, Error> r): void { match r over on Ok(v) -> { stdio.println("ok " + to_string(v)); } on Err(e) -> { stdio.println("err " + e.message); } end }
 pub fnc main(): int {
-  for (let mut i = -1; i < 2; i = i + 1) { show(trap! find(i)); show(trap! parse(i)); show(trap! plain(i)); }
+  for (let mut i = -1; i < 2; set i <- i + 1) { show(trap! find(i)); show(trap! parse(i)); show(trap! plain(i)); }
   try { val int v = plain(-1); } catch (Missing m) { stdio.println("wrong"); } catch (e) { stdio.println(e.message); }
   try { val Option<int> v = find(-1); } catch (Missing m) { stdio.println(m.message + " " + to_string(m.status)); }
   return 6;

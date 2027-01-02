@@ -5,7 +5,7 @@
 //! unforgeable names before the ordinary typed frontend and Wasm emitter.
 //! Private members are inaccessible from other scopes, and any unsupported
 //! declaration / first-class module expression fails without a guest artifact.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
@@ -20,6 +20,18 @@ pub(crate) fn member_name(owner: &str, name: &str) -> String {
     format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name)
 }
 
+/// The names of actors as a host sees them: without the internal name of the
+/// file they are in, unless two of them would then be the same.
+pub(crate) fn host_names<'a>(symbols: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let names: Vec<(&str, String)> = symbols.map(|symbol| (symbol, match split_member(symbol) {
+        Some((owner, name, "")) if owner.starts_with(crate::linker::MODULE_ID) => name.to_owned(),
+        Some((owner, name, "")) => format!("{owner}.{name}"),
+        _ => symbol.to_owned(),
+    })).collect();
+    let twice = |name: &str| names.iter().filter(|(_, other)| other == name).count() > 1;
+    names.iter().map(|(symbol, name)| if twice(name) { (*symbol).to_owned() } else { name.clone() }).collect()
+}
+
 /// The module of a generated member name, and what follows that name.
 fn split_member(symbol: &str) -> Option<(&str, &str, &str)> {
     fn part(s: &str) -> Option<(&str, &str)> {
@@ -31,6 +43,9 @@ fn split_member(symbol: &str) -> Option<(&str, &str, &str)> {
     let (name, rest) = part(rest.strip_prefix('_')?)?;
     Some((owner, name, rest))
 }
+
+/// The name that the author gave to a declaration, also if it was generated.
+pub(crate) fn own_name(symbol: &str) -> &str { split_member(symbol).map_or(symbol, |(_, name, _)| name) }
 
 pub(crate) fn member_owner(symbol: &str) -> Option<&str> { split_member(symbol).map(|(owner, _, _)| owner) }
 
@@ -122,7 +137,8 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
             modules: vec![],
         });
     }
-    let toks = crate::module_names::join(toks, [])?;
+    let mut toks = crate::module_names::join(toks, [])?;
+    crate::module_names::define_actors(&mut toks);
     // Mangled declarations cannot be impersonated by user code, including
     // declarations that occur before the modules themselves.
     for token in &toks {
@@ -179,15 +195,17 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 }
                 let member_start = i;
                 // `define [pub] class Name as ... end`: flattened to a mangled
-                // top-level class; references are rewritten below. A struct
-                // or an enum is the same kind of member.
+                // top-level class; references are rewritten below. A struct,
+                // enum, trait, interface or actor is the same kind of member.
                 // Both `define pub class` and `pub define class` spellings.
-                let nominal = |at| ["class", "struct", "enum"].iter().any(|kind| word(&toks, at, kind));
+                let serial = |at| usize::from(word(&toks, at, "serial") && word(&toks, at + 1, "actor"));
+                let nominal = |at| ["class", "struct", "enum", "trait", "interface", "actor"].iter().any(|kind| word(&toks, at + serial(at), kind));
                 let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub") && nominal(i + 2);
                 let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define") && nominal(i + 2);
                 let class_public = define_pub || pub_define;
                 if class_public || (word(&toks, i, "define") && nominal(i + 1)) {
-                    let name_at = if class_public { i + 3 } else { i + 2 };
+                    let kind_at = if class_public { i + 2 } else { i + 1 };
+                    let name_at = kind_at + serial(kind_at) + 1;
                     let class_name = ident(&toks, name_at, "module class name")?;
                     if module.members.contains_key(&class_name) {
                         return Err(Diagnostic::new(
@@ -197,11 +215,11 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                         ));
                     }
                     // Variants are names of the enum, not uses of a sibling of
-                    // that name. When variants get fields, the types of those
-                    // are uses and belong to the scope of the module.
-                    let is_enum = word(&toks, name_at - 1, "enum");
-                    let (mut close, mut depth) = (name_at + 1, 0usize);
-                    loop {
+                    // that name. The types of their fields are uses.
+                    let whole = word(&toks, name_at - 1, "enum").then(|| crate::enum_scope::own_names(&toks, name_at)).flatten();
+                    let (known_end, own) = whole.map_or((None, BTreeSet::new()), |(end, own)| (Some(end), own));
+                    let (mut close, mut depth) = (known_end.unwrap_or(name_at + 1), 0usize);
+                    while known_end.is_none() {
                         match toks.get(close).map(|t| &t.tok) {
                             Some(Tok::LBrace) => depth += 1,
                             Some(Tok::RBrace) => depth = depth.saturating_sub(1),
@@ -230,7 +248,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                         if index == 0 {
                             token.tok = Tok::Ident(generated.clone());
                         }
-                        let scope = if is_enum { String::new() } else { owner.clone() };
+                        let scope = if own.contains(&(name_at + index)) { String::new() } else { owner.clone() };
                         expanded.push((token, Some(scope)));
                     }
                     module.members.insert(class_name, Member { generated, public: class_public, class: true, constant: false });
@@ -267,7 +285,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 if !word(&toks, i, "fnc") {
                     return Err(unsupported(
                         toks[i].pos,
-                        "a module holds functions, constants, classes, structs and enums here",
+                        "a module holds functions, constants, classes, structs, enums, traits, interfaces and actors here",
                     ));
                 }
                 i += 1;

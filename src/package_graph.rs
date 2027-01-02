@@ -19,15 +19,58 @@ pub(crate) fn error(code: &'static str, message: impl Into<String>) -> Diagnosti
     Diagnostic::new(Pos { line: 1, col: 1 }, code, message)
 }
 
-/// `@org.project.package`: three components, lower case, joined by dots.
-pub fn name_ok(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix('@') else { return false };
-    rest.split('.').count() == 3 && rest.split('.').all(|part| {
+/// The three components of `@org.project.package`. One that holds a dot is in
+/// single quotes, as in `@org.'project.1'.foo`, and comes back without them.
+pub(crate) fn components(name: &str) -> Option<Vec<&str>> {
+    let part_ok = |part: &str| {
         let bytes = part.as_bytes();
         (1..=64).contains(&bytes.len())
             && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
             && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-    })
+    };
+    let mut rest = name.strip_prefix('@')?;
+    let mut parts = Vec::with_capacity(3);
+    loop {
+        let (part, after) = match rest.strip_prefix('\'') {
+            Some(inside) => {
+                let (part, after) = inside.split_once('\'')?;
+                if part.len() > 128 || !part.contains('.') || !part.split('.').all(part_ok) { return None; }
+                (part, after)
+            }
+            None => {
+                let (part, after) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
+                if !part_ok(part) { return None; }
+                (part, after)
+            }
+        };
+        parts.push(part);
+        if after.is_empty() { break; }
+        rest = after.strip_prefix('.')?;
+    }
+    (parts.len() == 3).then_some(parts)
+}
+
+/// A package name in lower case, as a manifest, lock or import writes it.
+pub fn name_ok(name: &str) -> bool { components(name).is_some() }
+
+/// The name of a source in `[sources]`.
+fn source_name_ok(name: &str) -> bool {
+    name.len() <= 32 && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Check one row of `[sources]`: a name and an `https://` address. A build
+/// downloads nothing, so it needs to know only which names exist.
+pub(crate) fn check_source(name: &str, url: &str) -> R<()> {
+    let bad = |why: &str| Err(error("E_PACKAGE_MANIFEST", format!("source '{name}': {why}")));
+    if matches!(name, "zed" | "npm") { return bad("'zed' and 'npm' always mean the public registries"); }
+    if !source_name_ok(name) { return bad("a name has up to 32 lower-case letters, digits and '-', and starts with a letter"); }
+    let Some(rest) = url.strip_prefix("https://") else { return bad("the address starts with https://") };
+    let host = rest.split('/').next().unwrap_or_default();
+    if host.is_empty() || rest.contains(['@', '?', '#', ' ']) {
+        return bad("the address has a host, and no user name, password, query or fragment");
+    }
+    Ok(())
 }
 
 /// `MAJOR.MINOR.PATCH` in decimal, without leading zeros.
@@ -42,7 +85,8 @@ pub fn version_ok(version: &str) -> bool {
 pub struct Dependency {
     pub path: Option<String>,
     pub version: Option<String>,
-    /// `npm`; `None` is the Zed registry. An import must name the same source.
+    /// `npm` or a name in the root's `[sources]`; `None` is the Zed registry.
+    /// An import must name the same source.
     pub source: Option<String>,
 }
 
@@ -95,12 +139,15 @@ pub(crate) fn parse_dependency(name: &str, value: &str) -> R<Dependency> {
         None => {}
         Some(_) if found.path.is_some() => return Err(bad("a path has no source")),
         Some("zed") => found.source = None,
-        Some("npm") => {}
-        Some(other) => return Err(bad(&format!("unknown source '{other}'"))),
+        Some(other) if source_name_ok(other) => {}
+        Some(_) => return Err(bad("a source is zed, npm or a name from [sources]")),
+    }
+    if found.source.is_none() && name.contains('\'') {
+        return Err(bad("only a package from another source than zed has a dot inside a component"));
     }
     let npm_part = |part: &str| part.bytes().enumerate().all(|(i, b)|
         b.is_ascii_lowercase() || b.is_ascii_digit() || (i > 0 && matches!(b, b'.' | b'_' | b'-'))) && !part.is_empty();
-    if npm.is_some_and(|npm: String| found.source.is_none()
+    if npm.is_some_and(|npm: String| found.source.as_deref() != Some("npm")
         || !npm.strip_prefix('@').and_then(|n| n.split_once('/')).is_some_and(|(org, name)| npm_part(org) && npm_part(name))) {
         return Err(bad("'npm' is a name such as \"@org/name\", with source = \"npm\""));
     }
@@ -189,13 +236,13 @@ impl PackageGraph {
     /// The package that owns a linked file, and the file's path inside it.
     pub(crate) fn owner<'a>(&self, path: &'a str) -> (&Package, &'a str) {
         let (name, file) = split(path);
-        let name = name.map_or_else(|| self.root.clone(), |n| format!("@{n}"));
+        let name = name.map_or_else(|| self.root.clone(), |n| format!("@{}", n.replace('Q', "'")));
         (&self.packages[&name], file)
     }
 
     /// The linked path of `file` in package `name`.
     pub(crate) fn linked_path(&self, name: &str, file: &str) -> String {
-        if name == self.root { file.to_owned() } else { format!("{PREFIX}{}/{file}", &name[1..]) }
+        if name == self.root { file.to_owned() } else { format!("{PREFIX}{}/{file}", name[1..].replace('\'', "Q")) }
     }
 }
 
@@ -223,6 +270,10 @@ impl<'a> Resolver<'a, '_> {
     }
 
     fn dependency(&mut self, name: &str, folder: &str, wants: &str, entry: &Dependency) -> R<()> {
+        if let Some(source) = entry.source.as_deref().filter(|s| *s != "npm" && !self.graph.packages[&self.graph.root].manifest.sources.contains(*s)) {
+            return Err(error("E_PACKAGE_MANIFEST", format!(
+                "'{name}' wants '{wants}' from the source '{source}', which [sources] of '{}' does not define", self.graph.root)));
+        }
         // 1. Where the manifest or the lock says it is.
         let leaves = || error("E_PACKAGE_MANIFEST", format!("dependency '{wants}' of '{name}': the path leaves the disk"));
         let (at, named, locked) = match &entry.path {
@@ -298,7 +349,9 @@ impl<'a> Resolver<'a, '_> {
     }
 }
 
-/// Split a linked path into its dependency's name, without `@`, and the rest.
+/// Split a linked path into its dependency's name and the rest. The name has no
+/// `@` in front, and `Q` for a quote, which a path cannot hold. Names are in
+/// lower case, so no name has a `Q` of its own.
 pub(crate) fn split(path: &str) -> (Option<&str>, &str) {
     match path.strip_prefix(PREFIX).and_then(|rest| rest.split_once('/')) {
         Some((name, file)) => (Some(name), file),
@@ -308,9 +361,15 @@ pub(crate) fn split(path: &str) -> (Option<&str>, &str) {
 
 /// Show `@acme.bar.baz/src/lib.atto` in a message, not the internal folder.
 pub(crate) fn readable(mut diagnostic: Diagnostic) -> Diagnostic {
-    if diagnostic.message.contains(PREFIX) { diagnostic.message = diagnostic.message.replace(PREFIX, "@"); }
+    let written = |path: &str| match path.split_once('/') {
+        Some((name, file)) => format!("@{}/{file}", name.replace('Q', "'")),
+        None => format!("@{path}"),
+    };
+    let mut parts = diagnostic.message.split(PREFIX);
+    let first = parts.next().unwrap_or_default().to_owned();
+    diagnostic.message = parts.fold(first, |text, part| text + &written(part));
     if let Some(path) = diagnostic.file.as_deref().and_then(|file| file.strip_prefix(PREFIX)) {
-        diagnostic.file = Some(format!("@{path}").into());
+        diagnostic.file = Some(written(path).into());
     }
     diagnostic
 }

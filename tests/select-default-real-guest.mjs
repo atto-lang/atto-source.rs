@@ -14,9 +14,9 @@ const positive=[
 const negative=[
   "pub fnc main(): int { do select { default: -> { return 42; } } return 99; }",
   "pub fnc main(): int { do select first over default: { return 42; } end return 99; }",
-  "pub fnc main(): int { let n: int = 40; do select fair { default: { n = n + 2; } } return n; }",
+  "pub fnc main(): int { let n: int = 40; do select fair { default: { set n <- n + 2; } } return n; }",
   "pub fnc main(): int { do select random over default: { do select { default: { return 42; } } } end return 99; }",
-  "pub fnc main(): int { let n: int = 0; loop { do select { default: { n = n + 1; if n < 42 then continue; fi break; } } } return n; }",
+  "pub fnc main(): int { let n: int = 0; loop { do select { default: { set n <- n + 1; if n < 42 then continue; fi break; } } } return n; }",
   "pub fnc main(): int { do select {} return 0; }",
   "pub fnc main(): int { return select(3) { default: -> { return 42; } }; }",
   "pub fnc main(): int { return select<int>(3) over default: -> { return 42; } end; }",

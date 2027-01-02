@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/defer_recover_guest.mjs)" = e4fe2e71e9d4a6359c89c64457304fa23d1e0279
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = d4ad1b6a7acd80eff51d106801a9d98f89bd5d25
           rustup toolchain install 1.85.1 --profile minimal
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-unwind-build"
           cargo +1.85.1 build --locked --offline --bin attoc

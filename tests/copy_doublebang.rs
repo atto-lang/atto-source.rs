@@ -100,16 +100,21 @@ fn deep_copy_after_inferred_mutable_loan_end_is_accepted() {
 fn verified_flat_copies_get_independent_direct_field_authority() {
     let prefix = "define class Boxed as pub let int n = 20; pub let int other = 0; end ";
     for op in ["copy!", "copy!!"] {
-        let source = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = {op} a; a.n = 21; b.n = 21; return a.n + b.n; }}");
+        let source = format!("{prefix}pub fnc main(): int {{ let mut a = new Boxed(); let mut b = {op} a; a.n = 21; b.n = 21; return a.n + b.n; }}");
         wasm(&source);
-        let borrowed = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = {op} a; val n = borrow! b.n; b.other = 22; return n + b.other; }}");
+        let borrowed = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let mut b = {op} a; val n = borrow! b.n; b.other = 22; return n + b.other; }}");
         wasm(&borrowed);
-        let conflict = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = {op} a; val n = borrow! b.n; b.n = 22; return n + b.n; }}");
+        let conflict = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let mut b = {op} a; val n = borrow! b.n; b.n = 22; return n + b.n; }}");
         assert_eq!(compile(&conflict).unwrap_err().code, "E_BORROW");
         let fixed = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); const b = {op} a; b.n = 22; return a.n + b.n; }}");
-        assert_eq!(compile(&fixed).unwrap_err().code, "E_OWNERSHIP");
+        let readonly_error = if cfg!(feature = "local-owner-permissions") {
+            "E_IMMUTABLE"
+        } else {
+            "E_OWNERSHIP"
+        };
+        assert_eq!(compile(&fixed).unwrap_err().code, readonly_error);
         wasm(&fixed.replace("const b", "val b"));
-        let moved = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = {op} a; let c = b; b.n = 22; return c.n; }}");
+        let moved = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let mut b = {op} a; let c = b; b.n = 22; return c.n; }}");
         assert_eq!(compile(&moved).unwrap_err().code, "E_MOVED");
     }
 }
@@ -123,8 +128,8 @@ fn flat_copy_distinct_writes_execute_in_real_wasm() {
     let prefix = "define class Boxed as pub let int n = 20; pub let int other = 0; end ";
     for op in ["copy!", "copy!!"] {
         for body in [
-            format!("let a = new Boxed(); let b = {op} a; a.n = 2; b.n = 40; return a.n + b.n;"),
-            format!("let a = new Boxed(); let b = {op} a; let c = {op} b; a.n = 2; b.n = 10; c.n = 30; return a.n + b.n + c.n;"),
+            format!("let mut a = new Boxed(); let mut b = {op} a; a.n = 2; b.n = 40; return a.n + b.n;"),
+            format!("let mut a = new Boxed(); let mut b = {op} a; let mut c = {op} b; a.n = 2; b.n = 10; c.n = 30; return a.n + b.n + c.n;"),
         ] {
             let source = format!("{prefix}pub fnc main(): int {{ {body} }}");
             let bytes = wasm(&source);

@@ -61,7 +61,7 @@ fn shared_loan_allows_owner_reads_and_ends_before_return() {
 
 #[test]
 fn access_through_a_mutable_binder_is_write_through() {
-    let r = main_record("pub fnc main(): int { let c = new C(); val w = borrow! mut c; return w.x; }");
+    let r = main_record("pub fnc main(): int { let mut c = new C(); val w = borrow! mut c; return w.x; }");
     assert_eq!(code(&r), None);
     assert_eq!(
         ops(&r),
@@ -71,7 +71,7 @@ fn access_through_a_mutable_binder_is_write_through() {
 
 #[test]
 fn owner_read_during_mutable_loan_rejects_at_the_read() {
-    let r = main_record("pub fnc main(): int { let c = new C(); val w = borrow! mut c; return c.x + w.x; }");
+    let r = main_record("pub fnc main(): int { let mut c = new C(); val w = borrow! mut c; return c.x + w.x; }");
     assert_eq!(code(&r), Some("E_BORROW"));
     assert_eq!(ops(&r), ["Init(1)", "Borrow(1,2,mut)", "Read(1)", "EndBorrow(2)", "Return"]);
 }
@@ -79,7 +79,7 @@ fn owner_read_during_mutable_loan_rejects_at_the_read() {
 #[test]
 fn scalar_field_store_preserves_rhs_order_for_owner_and_exclusive_loan() {
     let owner = main_record(
-        "pub fnc main(): int { let c = new C(); val n = 42; c.x = n; return c.x; }",
+        "pub fnc main(): int { let mut c = new C(); val n = 42; c.x = n; return c.x; }",
     );
     assert_eq!(code(&owner), None);
     assert_eq!(ops(&owner), [
@@ -87,7 +87,7 @@ fn scalar_field_store_preserves_rhs_order_for_owner_and_exclusive_loan() {
     ]);
 
     let exclusive = main_record(
-        "pub fnc main(): int { let c = new C(); val w = borrow! mut c; val n = 42; w.x = n; return w.x; }",
+        "pub fnc main(): int { let mut c = new C(); val w = borrow! mut c; val n = 42; w.x = n; return w.x; }",
     );
     assert_eq!(code(&exclusive), None);
     assert_eq!(ops(&exclusive), [
@@ -99,7 +99,7 @@ fn scalar_field_store_preserves_rhs_order_for_owner_and_exclusive_loan() {
 #[test]
 fn rejected_scalar_field_store_exports_the_failed_ownership_operation() {
     let owner = main_record(
-        "pub fnc main(): int { let c = new C(); val view = borrow! c; c.x = 42; return view.x; }",
+        "pub fnc main(): int { let mut c = new C(); val view = borrow! c; c.x = 42; return view.x; }",
     );
     assert_eq!(code(&owner), Some("E_BORROW"));
     assert!(owner.prefix_at_error);
@@ -118,7 +118,7 @@ fn rejected_scalar_field_store_exports_the_failed_ownership_operation() {
 
     let moved_by_rhs = main_record(concat!(
         "fnc consume(rebind C c): int { return 42; } ",
-        "pub fnc main(): int { let c = new C(); c.x = consume(take! c); return 0; }",
+        "pub fnc main(): int { let mut c = new C(); c.x = consume(take! c); return 0; }",
     ));
     assert_eq!(code(&moved_by_rhs), Some("E_MOVED"));
     assert!(moved_by_rhs.prefix_at_error);
@@ -144,7 +144,7 @@ fn immutable_owner_with_live_shared_loan_preserves_rejected_write_evidence() {
 fn disjoint_scalar_field_store_with_projected_loan_remains_unavailable() {
     let record = main_record(concat!(
         "define class D as pub let int x = 1; pub let int y = 0; end ",
-        "pub fnc main(): int { let d = new D(); val x = borrow! d.x; d.y = 41; return x + d.y; }",
+        "pub fnc main(): int { let mut d = new D(); val x = borrow! d.x; d.y = 41; return x + d.y; }",
     ));
     assert_eq!(code(&record), None);
     assert!(matches!(&record.mir, Err(why) if why.contains("field projection")));
@@ -208,8 +208,8 @@ fn shapes_outside_the_profile_fail_closed_with_a_reason() {
     for (body, reason) in [
         ("pub fnc main(): int { val int x = 1; match x over on 1 -> { return 1; } on _ -> { return 2; } end }", "match"),
         ("pub fnc main(): int { val c = new C(); return c.get(); }", "method call"),
-        ("pub fnc main(): int { let c = new C(); c = new C(); return c.x; }", "owns its value"),
-        ("pub fnc main(): int { let int x = 1; drop! x; x = 2; return x; }", "moved or dropped"),
+        ("pub fnc main(): int { let c = new C(); set c <- new C(); return c.x; }", "owns its value"),
+        ("pub fnc main(): int { let int x = 1; drop! x; set x <- 2; return x; }", "moved or dropped"),
     ] {
         let r = main_record(body);
         match &r.mir {
@@ -221,7 +221,7 @@ fn shapes_outside_the_profile_fail_closed_with_a_reason() {
 
 #[test]
 fn a_scalar_assignment_reads_its_operands_and_then_writes() {
-    let r = main_record("pub fnc main(): int { let int x = 1; val int y = 2; x = x + y; return x; }");
+    let r = main_record("pub fnc main(): int { let int x = 1; val int y = 2; set x <- x + y; return x; }");
     assert_eq!(code(&r), None);
     assert_eq!(ops(&r), [
         "Init(1,copy)", "Init(2,copy)", "Read(1)", "Read(2)", "Write(1)", "Read(1)", "Return",
@@ -230,7 +230,7 @@ fn a_scalar_assignment_reads_its_operands_and_then_writes() {
 
 #[test]
 fn a_counting_loop_writes_its_counter_in_the_body_and_the_update() {
-    let r = main_record("pub fnc main(): int { let int s = 0; for (let int i = 0; i < 3; i = i + 1) { s = s + i; } return s; }");
+    let r = main_record("pub fnc main(): int { let int s = 0; for (let int i = 0; i < 3; set i <- i + 1) { set s <- s + i; } return s; }");
     assert_eq!(code(&r), None);
     let writes = |owner: u32| ops(&r).iter().filter(|op| **op == format!("Write({owner})")).count();
     assert_eq!((writes(1), writes(2)), (1, 1), "{:?}", ops(&r));
@@ -240,7 +240,7 @@ fn a_counting_loop_writes_its_counter_in_the_body_and_the_update() {
 fn an_assignment_keeps_the_failing_ownership_operation_visible() {
     // The operand read fails, so the write after it is never reached.
     let r = main_record(
-        "pub fnc main(): int { let c = new C(); let int k = 0; val d = take! c; k = c.x; return k + d.x; }",
+        "pub fnc main(): int { let c = new C(); let int k = 0; val d = take! c; set k <- c.x; return k + d.x; }",
     );
     assert_eq!(code(&r), Some("E_MOVED"));
     assert!(r.prefix_at_error);
@@ -459,7 +459,7 @@ fn compiler_limits_export_a_faithful_witness() {
 
 #[test]
 fn unused_exclusive_loan_ends_before_owner_read_in_export() {
-    let r = main_record("pub fnc main(): int { let c = new C(); val w = borrow! mut c; return c.x; }");
+    let r = main_record("pub fnc main(): int { let mut c = new C(); val w = borrow! mut c; return c.x; }");
     assert_eq!(code(&r), None);
     assert_eq!(ops(&r), ["Init(1)", "Borrow(1,2,mut)", "EndBorrow(2)", "Read(1)", "Return"]);
 }
@@ -520,7 +520,7 @@ fn may_moved_owner_after_a_branch_is_rejected_by_both_sides() {
 #[test]
 fn a_loan_that_nothing_uses_after_the_if_ends_on_every_path_through_it() {
     let r = main_record(
-        "pub fnc main(): int { let c = new C(); val v = borrow! c; if v.x > 5 then c.x = 5; fi return c.x; }",
+        "pub fnc main(): int { let mut c = new C(); val v = borrow! c; if v.x > 5 then c.x = 5; fi return c.x; }",
     );
     assert_eq!(code(&r), None);
     assert_eq!(
@@ -537,8 +537,8 @@ fn a_loan_that_nothing_uses_after_the_if_ends_on_every_path_through_it() {
 #[test]
 fn an_arm_that_moves_and_breaks_does_not_reach_the_code_after_it() {
     let r = main_record(
-        "pub fnc main(): int { let k = 0; while k < 5 { val c = new C(); k = k + 1; \
-         if k > 2 then val d = take! c; break; fi k = k + c.x; } return k; }",
+        "pub fnc main(): int { let k = 0; while k < 5 { val c = new C(); set k <- k + 1; \
+         if k > 2 then val d = take! c; break; fi set k <- k + c.x; } return k; }",
     );
     assert_eq!(code(&r), None);
     assert!(r.mir.is_ok());
@@ -625,7 +625,7 @@ fn rejection_in_a_loop_header_exports_the_repetition() {
     // condition. The prefix keeps the repetition: the header re-runs or
     // exits, so canonical sees the second-iteration use after move.
     let r = main_record(
-        "pub fnc main(): int { val amount = new C(); let count = 0; while take! amount > 0 { count = count + 1; } return count; }",
+        "pub fnc main(): int { val amount = new C(); let count = 0; while take! amount > 0 { set count <- count + 1; } return count; }",
     );
     assert_eq!(code(&r), Some("E_MOVED"));
     let blocks = cfg(&r);
@@ -727,7 +727,7 @@ fn lending_a_loan_on_is_exported_only_for_reading() {
     let r = lending("val c = new C(); val v = borrow! c; return read(v);");
     assert_eq!(code(&r), None);
     assert_eq!(ops(&r), ["Init(1)", "Borrow(1,2,shared)", "Read(1)", "EndBorrow(2)", "Return"]);
-    let r = lending("let c = new C(); val w = borrow! mut c; return mixed(new C(), borrow! w);");
+    let r = lending("let mut c = new C(); val w = borrow! mut c; return mixed(new C(), borrow! w);");
     assert_eq!(code(&r), None);
     assert!(r.mir.is_err(), "there is no canonical reborrow");
 }
@@ -736,8 +736,8 @@ fn lending_a_loan_on_is_exported_only_for_reading() {
 #[test]
 fn an_error_in_else_leaves_no_block_without_an_exit() {
     for body in [
-        "let int k = 0; val c = new C(); val v = borrow! c; if k > 1 { k = v.x; } else { val d = take! c; } return v.x;",
-        "let int k = 0; val c = new C(); val d = take! c; if k > 1 { k = 1; } else { if k > 2 { k = 2; } else { k = c.x; } } return k;",
+        "let int k = 0; val c = new C(); val v = borrow! c; if k > 1 { set k <- v.x; } else { val d = take! c; } return v.x;",
+        "let int k = 0; val c = new C(); val d = take! c; if k > 1 { set k <- 1; } else { if k > 2 { set k <- 2; } else { set k <- c.x; } } return k;",
     ] {
         let r = main_record(&format!("pub fnc main(): int {{ {body} }}"));
         assert!(matches!(code(&r), Some("E_BORROW" | "E_MOVED")));

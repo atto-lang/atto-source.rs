@@ -4,10 +4,10 @@ define class Person as
   pub let int age = 30;
 end
 pub fnc main(): int {
-  let person = new Person();
+  let mut person = new Person();
   val reader = borrow! person.age;
   let writer = borrow! mut person.age;
   stdio.println(reader);
-  writer = 42;
+  set writer <- 42;
   return 0;
 }

@@ -1,0 +1,8 @@
+// expect: 42
+define enum Step { Wait, Go { by: int, label: string } }
+define struct Plan as Step first; Step second; end
+fnc size(Step s): int { return match s over on Step.Wait -> 2, on Step.Go { by, label } -> by end; }
+pub fnc main(): int {
+  val p = Plan{first: Step.Go { by: 40, label: "far" }, second: Step.Wait};
+  return size(p.first) + size(p.second);
+}

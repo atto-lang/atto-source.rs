@@ -14,8 +14,8 @@ pub fnc fixtures(): Tuple<int,int,int> {
 fn fixture_call_destructures_and_root_is_let() {
     let src = format!("{FIXTURES}\npub fnc main(): int {{
         let (a, r, mut j) as foo = fixtures();
-        j = 8;
-        foo = fixtures();
+        set j <- 8;
+        set foo <- fixtures();
         return a + r + j;
     }}");
     let wasm = compile(&src).expect("scalar tuple return + copy projections must compile");
@@ -31,7 +31,7 @@ fn runtime_alias_as_val_is_immutable() {
     assert!(compile(&src).is_ok());
     let src = format!("{FIXTURES}\npub fnc main(): int {{
         let (a, r, mut j) as val foo = fixtures();
-        foo = fixtures();
+        set foo <- fixtures();
         return a + r + j;
     }}");
     assert_eq!(compile(&src).unwrap_err().code, "E_IMMUTABLE");
@@ -41,7 +41,7 @@ fn runtime_alias_as_val_is_immutable() {
 fn constant_tuple_alias_is_statically_proven() {
     let src = "pub fnc main(): int {
         let (a, const r, mut j) as const foo = (1,2,3);
-        j = 5;
+        set j <- 5;
         return a + r + j;
     }";
     assert!(compile(src).is_ok());
@@ -245,7 +245,7 @@ define class Cell as
     pub int value: 7;
 end
 pub fnc main(): int {
-    let owner = new Cell();
+    let mut owner = new Cell();
     let exclusive = borrow! mut owner;
     return owner.value + exclusive.value;
 }
@@ -293,7 +293,7 @@ fn constexpr_element_retains_const_not_runtime_field_provenance() {
 
     let rebinding = "pub fnc main(): int {
         let (a, const r, j) = (1,2,3);
-        r = 4;
+        set r <- 4;
         return r;
     }";
     assert_eq!(compile(rebinding).unwrap_err().code, "E_IMMUTABLE");
@@ -335,10 +335,28 @@ define class Cell as
     pub int value: 7;
 end
 pub fnc main(): int {
-    let owner = new Cell();
+    let mut owner = new Cell();
     let exclusive = borrow! mut owner;
     return owner.value;
 }
 "#;
     assert!(compile(source).is_ok(), "unused exclusive loan must not block owner read");
+}
+
+#[test]
+fn factory_and_index_name_the_tuple_type_in_errors() {
+    let message = |body: &str| compile(&format!("pub fnc main(): int {{ {body} }}")).unwrap_err().message;
+    assert_eq!(message("val t = Tuple.of(1, \"two\"); return t[2];"),
+        "Tuple<int, string> has 2 elements, so it has no element 2");
+    assert!(message("val t = (1, true); let i = 1; return t[i];").starts_with("the index of Tuple<int, bool> must be a number"));
+    assert_eq!(message("val t = (1, true); return t.2;"), "Tuple<int, bool> has 2 elements, so it has no element 2");
+    assert!(message("val a = [1, 2]; return a.0;").ends_with("has no field '0'"));
+    assert!(message("val t = Tuple.of(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17); return t[0];").starts_with("Tuple.of takes up to 16 values"));
+}
+
+#[test]
+fn a_program_cannot_declare_its_own_tuple() {
+    let source = "define class Tuple as pub let int x = 1; end
+        pub fnc main(): int { return Tuple.of(1, 2)[0]; }";
+    assert!(compile(source).unwrap_err().message.contains("'Tuple' is a builtin"));
 }

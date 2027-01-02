@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object tests/fixtures/vrtl-compute.atto)" = "41d2d2996afd7da02b57ddccb6c80ab5baf4b462"
-          test "$(git hash-object tests/fixtures/vrtl-dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          test "$(git hash-object tests/fixtures/vrtl-dsp.atto)" = "37e9eee288527be38f750eae26ee46d1224131bd"
       - name: Execute real compiled Atto Wasm guests
         run: |
           set -euo pipefail

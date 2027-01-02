@@ -1,0 +1,3 @@
+// expect: E_PRIVATE
+import actor Hidden from "./support/counters.atto";
+pub fnc main(): int { val h = spawn Hidden(); h.send(1); return 0; }

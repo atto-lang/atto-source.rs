@@ -151,6 +151,15 @@ fn scoped_core_borrows_can_call_real_protocol_atto_modules_and_move_after_end() 
         "ownership-checking decisions must remain deterministic");
 }
 
+#[cfg(feature = "local-owner-permissions")]
+#[test]
+fn a_plain_let_buffer_cannot_grant_an_exclusive_loan() {
+    borrow_core_mutation(
+        "let mut buffer = new BoundedBuffer();",
+        "let buffer = new BoundedBuffer();",
+        "E_IMMUTABLE");
+}
+
 #[test]
 fn core_checker_rejects_owner_move_with_live_read_loan() {
     borrow_core_mutation(
