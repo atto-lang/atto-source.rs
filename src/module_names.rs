@@ -161,6 +161,8 @@ impl<'a> Scopes<'a> {
         match &tokens[at].tok {
             Tok::Ident(name) => match name.as_str() {
                 "define" => self.finish_class()?,
+                // `spawn actor receives …`: still the callable around it.
+                "actor" if spawned(tokens, at) => {}
                 "class" | "actor" | "struct" if named => {
                     self.finish_class()?;
                     self.class_header = true;
@@ -220,6 +222,12 @@ impl<'a> Scopes<'a> {
         self.class_header = false;
         self.class.take().map_or(Ok(()), |class| reject_ambiguous(&class.used, &class.fields))
     }
+}
+
+/// Is the `actor` at `at` written inside a spawn expression?
+pub(crate) fn spawned(tokens: &[Token], at: usize) -> bool {
+    let before = |n: usize| at.checked_sub(n).and_then(|i| word(tokens, i));
+    before(1) == Some("spawn") || before(1) == Some("serial") && before(2) == Some("spawn")
 }
 
 fn reject_ambiguous(used: &[(&str, Pos)], names: &BTreeSet<&str>) -> R<()> {

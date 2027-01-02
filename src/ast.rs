@@ -732,8 +732,8 @@ pub enum ExprKind {
     StateRead(String),
     /// `new Class(args)`
     New(String, Vec<Expr>),
-    /// `spawn Actor()`
-    Spawn(String),
+    /// `spawn Actor()`, and whether it names its supervisor (`under workers`).
+    Spawn(String, bool),
     /// `base.name`: field read, `Enum.Variant`, or `mail.value`.
     Member(Box<Expr>, String),
     /// `base.name(args)`: method, `Class.static(args)` or `ref.send(v)`.

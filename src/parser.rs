@@ -442,6 +442,30 @@ pub struct ActorMachineInspection {
     pub machine: Option<FlatActorMachine>,
 }
 
+/// An actor written inside a spawn expression is called this and a number.
+const INLINE_ACTOR: &str = "$inline_actor_";
+
+/// The program does not contain that name, so a message does not either.
+pub(crate) fn without_inline_actor_names(mut error: Diagnostic) -> Diagnostic {
+    while let Some(at) = error.message.find(INLINE_ACTOR) {
+        let digits = error.message[at + INLINE_ACTOR.len()..].bytes().take_while(u8::is_ascii_digit).count();
+        let (mut from, mut to) = (at, at + INLINE_ACTOR.len() + digits);
+        let (before, after) = (&error.message[..from], &error.message[to..]);
+        let written = if after.starts_with('.') {
+            to += 1;
+            ""
+        } else if after.starts_with('\'') && before.ends_with("actor '") {
+            from -= "actor '".len();
+            to += 1;
+            "this inline actor"
+        } else {
+            "inline actor"
+        };
+        error.message.replace_range(from..to, written);
+    }
+    error
+}
+
 #[derive(Clone)]
 pub struct Parser {
     language_version: LanguageVersion,
@@ -507,6 +531,9 @@ pub struct Parser {
     // Compiler-private closed named scalar stages, lifted after source declarations.
     named_stage_allowed: bool,
     named_stage_helpers: Vec<Func>,
+    /// Actors written inside a spawn expression, added after the source declarations.
+    /// With the token each starts at; positions can repeat in linked files.
+    inline_actors: Vec<(usize, ActorDecl)>,
     pattern_constants: std::collections::BTreeMap<String, (bool, Pattern)>,
     named_pattern_enums: std::collections::BTreeMap<String, std::collections::BTreeMap<String, NamedPatternTemplate>>,
     pattern_array_elements: std::collections::BTreeMap<String, Vec<Pattern>>,
@@ -886,6 +913,7 @@ impl Parser {
             struct_value_bindings: None,
             named_stage_allowed: false,
             named_stage_helpers: Vec::new(),
+            inline_actors: Vec::new(),
             pattern_constants: Default::default(),
             named_pattern_enums: Default::default(),
             pattern_array_elements: Default::default(),
@@ -1654,6 +1682,10 @@ impl Parser {
                 _ => prog.funcs.push(self.parse_func()?),
             }
         }
+        if decls + self.inline_actors.len() > MAX_FUNCS {
+            return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many actor definitions"));
+        }
+        prog.actors.extend(self.inline_actors.drain(..).map(|(_, actor)| actor));
         if denotation_prefix { self.resolve_scalar_denotations()?; }
         let mut seen_globals = std::collections::BTreeSet::new();
         for f in &prog.funcs {
@@ -2530,6 +2562,12 @@ impl Parser {
     fn parse_actor(&mut self, defined: bool, persistence: ActorPersistenceMode, kind: ActorKind) -> R<ActorDecl> {
         let (name, pos) = self.ident("an actor name")?;
         reject_intrinsic_type_name(&name, pos)?;
+        self.parse_actor_contract_and_body(name, pos, defined, persistence, kind)
+    }
+
+    /// Everything after an actor's name: the contract clauses and the members.
+    fn parse_actor_contract_and_body(&mut self, name: String, pos: Pos, defined: bool,
+        persistence: ActorPersistenceMode, kind: ActorKind) -> R<ActorDecl> {
         self.decl_head("actor")?;
         let receives = if self.eat_word("receives") {
             if self.is_word("never") || self.is_word("void") {
@@ -2605,6 +2643,85 @@ impl Parser {
             receive: m.receive,
             methods: m.methods,
         })
+    }
+
+    /// `spawn [serial] actor receives T as … end`: an actor without a name,
+    /// with the body of a named one (atto-spec anonymous-actor-expressions-v1).
+    /// Its members do not see the function around it, so they are read with
+    /// that function's parser state set aside, and a captured name is unknown.
+    #[allow(clippy::mem_replace_option_with_none)] // one macro for fields of every type
+    fn parse_inline_actor(&mut self) -> R<String> {
+        let (start, pos) = (self.i, self.pos());
+        let refused = |message: &str| Err(Diagnostic::new(pos, "E_ANONYMOUS_ACTOR_UNSUPPORTED", message));
+        // A speculative parse of the same tokens must not add the actor twice.
+        if self.signed_alternative_depth != 0 {
+            return refused("an actor in this position needs a name");
+        }
+        let kind = if self.eat_word("serial") { ActorKind::Serial } else { ActorKind::Default };
+        if !self.eat_word("actor") {
+            return refused("only 'spawn actor' and 'spawn serial actor' can leave out the name");
+        }
+        if !self.is_word("receives") {
+            return refused("an actor without a name says what it receives: spawn actor receives int as … end");
+        }
+        // '$' cannot be written in a name.
+        let index = self.inline_actors.iter().position(|(at, _)| *at == start).unwrap_or(self.inline_actors.len());
+        let name = format!("{INLINE_ACTOR}{index}");
+        macro_rules! set_aside {
+            ($($field:ident = $value:expr),* $(,)?) => {{
+                $(let $field = std::mem::replace(&mut self.$field, $value);)*
+                let actor = self.parse_actor_contract_and_body(name.clone(), pos, true, ActorPersistenceMode::Volatile, kind);
+                $(self.$field = $field;)*
+                actor
+            }};
+        }
+        let actor = set_aside!(
+            cond = 0, delimited_match_end = None, ascription_colon = true, lambda_nesting = 0,
+            in_generator = false, in_suspending = false, erlang_body = false,
+            keyword_if_arm = false, keyword_if_depth = 0, state_method = false, state_effects = None,
+            in_actor = false, in_extension = false, state_binder = None, struct_target = false,
+            named_stage_allowed = false, nested_set_enabled = false, nested_set_seen = 0,
+            contextual_new_prefix = None,
+        ).map_err(without_inline_actor_names)?;
+        if index == self.inline_actors.len() { self.inline_actors.push((start, actor)) } else { self.inline_actors[index].1 = actor }
+        Ok(name)
+    }
+
+    /// `under workers` or `with { supervisor = workers; }` after a spawn.
+    /// `workers` is the one supervisor that programs can name, and it is also
+    /// what a plain spawn uses. True when the program wrote it.
+    fn parse_spawn_supervisor(&mut self) -> R<bool> {
+        let refused = |pos, message: &str| Err(Diagnostic::new(pos, "E_SUPERVISOR_SELECTION", message));
+        const ONLY: &str = "the only supervisor that can be selected is 'workers'";
+        const TWICE: &str = "select the supervisor once, with 'under workers' or 'with { supervisor = workers; }'";
+        let mut selected = false;
+        if self.eat_word("under") {
+            if !self.eat_word("workers") || *self.peek() == Tok::Dot { return refused(self.pos(), ONLY); }
+            selected = true;
+        }
+        if self.is_word("with") && *self.peek_at(1) == Tok::LBrace && *self.peek_at(2) == Tok::RBrace && !selected {
+            // No options at all is a plain spawn.
+            for _ in 0..3 { self.advance(); }
+        } else if self.is_word("with") && *self.peek_at(1) == Tok::LBrace && self.word_at(2) == Some("supervisor") {
+            if selected { return refused(self.pos(), TWICE); }
+            for _ in 0..3 { self.advance(); }
+            self.expect(Tok::Assign, "'=' after supervisor")?;
+            if !self.eat_word("workers") || *self.peek() != Tok::Semi { return refused(self.pos(), ONLY); }
+            self.advance();
+            if self.is_word("supervisor") { return refused(self.pos(), TWICE); }
+            if !self.eat(&Tok::RBrace) { return Err(Self::spawn_options(self.pos())); }
+            selected = true;
+        } else if self.is_word("with") {
+            // Never drop a startup schema, resource limit or scheduling policy.
+            return Err(Self::spawn_options(self.pos()));
+        }
+        if selected && (self.is_word("under") || self.is_word("with")) { return refused(self.pos(), TWICE); }
+        Ok(selected)
+    }
+
+    fn spawn_options(pos: Pos) -> Diagnostic {
+        Diagnostic::new(pos, "E_SPAWN_OPTIONS_UNSUPPORTED",
+            "actor spawn options require typed initialization, scheduling/resource admission and runtime lowering")
     }
 
     /// Reject remaining clauses after any permitted class parents have been parsed.
@@ -10559,42 +10676,27 @@ impl Parser {
                 }
                 "spawn" => {
                     self.advance();
-                    // Anonymous actor definitions require capture verification and
-                    // sealed AOT lowering. Never reinterpret them as named spawns.
-                    if self.is_word("actor") || ["serial", "shared", "isolated", "untrusted", "durable", "persistent"].iter().any(|word| self.is_word(word)) && *self.peek_at(1) != Tok::LParen {
-                        return Err(Diagnostic::new(
-                            self.pos(),
-                            "E_ANONYMOUS_ACTOR_UNSUPPORTED",
-                            "anonymous actor spawn requires verified capture and AOT actor lowering",
-                        ));
-                    }
-                    let (actor, _) = self.ident("an actor name after 'spawn'")?;
-                    self.expect(Tok::LParen, "'(' after the actor name")?;
-                    if *self.peek() != Tok::RParen {
-                        return Err(Diagnostic::new(
-                            self.pos(),
-                            "E_ACTOR",
-                            format!(
-                                "actor '{actor}' does not accept constructor/startup arguments; initialize actor-local state with fields"
-                            ),
-                        ));
-                    }
-                    self.advance();
-                    // A grouped spawn request is not a plain actor spawn.
-                    // Never emit the existing Spawn node while dropping the
-                    // startup schema, resource limits or scheduling policy.
-                    if self.is_word("with") && *self.peek_at(1) == Tok::LBrace
-                        && *self.peek_at(2) == Tok::RBrace {
-                        // Empty profile is exactly the existing spawn request.
-                        for _ in 0..3 { self.advance(); }
-                    } else if self.is_word("with") {
-                        return Err(Diagnostic::new(
-                            self.pos(),
-                            "E_SPAWN_OPTIONS_UNSUPPORTED",
-                            "actor spawn options require typed initialization, scheduling/resource admission and runtime lowering",
-                        ));
-                    }
-                    ExprKind::Spawn(actor)
+                    let inline = self.is_word("actor") || ["serial", "shared", "isolated", "untrusted", "durable", "persistent"].iter()
+                        .any(|word| self.is_word(word)) && *self.peek_at(1) != Tok::LParen;
+                    let actor = if inline {
+                        self.parse_inline_actor()?
+                    } else {
+                        let (actor, _) = self.ident("an actor name after 'spawn'")?;
+                        self.expect(Tok::LParen, "'(' after the actor name")?;
+                        if *self.peek() != Tok::RParen {
+                            return Err(Diagnostic::new(
+                                self.pos(),
+                                "E_ACTOR",
+                                format!(
+                                    "actor '{actor}' does not accept constructor/startup arguments; initialize actor-local state with fields"
+                                ),
+                            ));
+                        }
+                        self.advance();
+                        actor
+                    };
+                    let selected = self.parse_spawn_supervisor()?;
+                    ExprKind::Spawn(actor, selected)
                 }
                 "task" if matches!(self.peek_at(1), Tok::Lt | Tok::LBrace) => {
                     return Err(unsupported(pos, "typed or inferred task expressions"));

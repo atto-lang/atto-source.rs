@@ -1,0 +1,21 @@
+// `workers` is the one supervisor a program can name, and also what a plain
+// spawn uses. Both spellings give the same actor as the plain one.
+// expect-exit: 0
+// expect-stdout: main done
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 3
+define actor Printer as
+    receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+
+pub fnc main(): int {
+    val a = spawn Printer();
+    val b = spawn Printer() under workers;
+    val c = spawn Printer() with { supervisor = workers; };
+    a.send(1);
+    b.send(2);
+    c.send(3);
+    stdio.println("main done");
+    return 0;
+}
