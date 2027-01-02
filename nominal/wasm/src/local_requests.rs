@@ -63,6 +63,9 @@ impl Lower<'_, '_> {
                 }
             }
             CliOp::MailSupervise if args.len() == 3 => {
+                // A supervisor observes failures even with no source catch or defer.
+                self.output.found.errors = true;
+                self.output.found.cleanups = true;
                 self.output.found.timers = true;
                 self.all(args)?;
                 self.take(3);
