@@ -35,6 +35,31 @@ impl Lower<'_, '_> {
                 put!(self, "i64.const 0 i64.const 0");
                 self.object(-1 - *index as i64, 6);
             }
+            CliOp::MailObserve(mode) if args.len() == 1 => {
+                // A standalone actor has one incarnation. Each observer owns
+                // a private detached bit alongside the reference it watches.
+                self.all(args)?;
+                match mode {
+                    0 => {
+                        put!(self, "i64.const 0");
+                        self.object(-100, 2);
+                    }
+                    1 => {}
+                    2 | 4 => put!(self, "drop i64.const 1"),
+                    3 => put!(self, "i32.wrap_i64 i64.load offset=8"),
+                    5 => put!(self, "i32.wrap_i64 local.tee p i64.load offset=16
+                        i64.eqz if attached =>i64
+                            local.get p i64.load offset=8 i32.wrap_i64 i64.load offset=8
+                        else i64.const 3 end"),
+                    6 => put!(self, "i32.wrap_i64 local.tee p i64.load offset=16
+                        local.get p i64.load offset=8 i32.wrap_i64 i64.load offset=8 i64.or
+                        i64.eqz if open =>i64 local.get p i64.const 1 i64.store offset=16
+                            i64.const 1 else i64.const 0 end"),
+                    7 => put!(self, "i32.wrap_i64 local.tee p i64.load offset=16
+                        i64.eqz if attached =>i64 local.get p i64.load offset=8 else unreachable end"),
+                    _ => return Err("invalid actor watch operation".into()),
+                }
+            }
             CliOp::MailTimer(mode) if args.len() == 3 => {
                 self.output.found.timers = true;
                 self.all(args)?;
