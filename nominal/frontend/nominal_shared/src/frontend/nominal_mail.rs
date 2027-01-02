@@ -16,6 +16,8 @@ pub fn is_state_array(kind: u64) -> bool {
 pub struct MailActorSignature {
     mailbox_capacity: Option<u32>,
     pub messages: Vec<Ty>,
+    /// What each of them is answered with, in an actor that takes requests.
+    pub(super) answers: Vec<ActorProtocol>,
     pub init_types: Vec<Ty>,
     init_names: Vec<String>,
     pub state_kinds: Vec<u64>,
@@ -28,6 +30,7 @@ pub struct MailActorSignature {
     pub(super) message_layouts: Vec<ActorValueLayout>,
     pub(super) init_layouts: Vec<ActorValueLayout>,
     mail_name: String,
+    converses: bool,
     /// Initial state in declaration order, then a second start hook when the
     /// actor declares both init(...) and on_start().
     defaults: Vec<Option<Expr>>,
@@ -57,8 +60,12 @@ pub struct MailActorProgram {
     pub isolated: bool,
     /// Only a host may start it: it is durable or has outputs.
     pub hosted: bool,
+    /// It implements a protocol, so only whoever started it talks to it.
+    pub converses: bool,
     pub outputs: bool,
     pub messages: Vec<ActorValueLayout>,
+    /// The layout of each answer, in an actor that takes requests.
+    pub answers: Vec<ActorValueLayout>,
     pub init: Vec<ActorValueLayout>,
     /// "customer:String,number:int" for an operator who chooses a rollout's
     /// actors by an argument; any other type is `other`. Two versions that
@@ -98,6 +105,14 @@ impl MailActorProgram {
 }
 
 impl RawActor {
+    /// Its receives answer requests, and need what only a general actor has: a
+    /// receive that waits, a carrier of its own, or state that moves to new code.
+    fn answers_as_mail(&self) -> bool {
+        self.receive.suspends
+            || self.members.iter().any(|(member, _)| member.suspends)
+            || self.isolated
+            || !self.migrations.is_empty()
+    }
     /// `ActorMail<String>` is also the older HTTP claim ticket, so a graph
     /// that uses HTTP keeps that meaning.
     pub(super) fn is_mail(&self, http_graph: bool) -> bool {
@@ -107,7 +122,7 @@ impl RawActor {
         let [payload] = message.ty.args.as_slice() else {
             return false;
         };
-        self.contract.is_none()
+        (self.contract.is_none() || self.answers_as_mail())
             && self.pipe_contract.is_none()
             && !self.unary
             && message.ty.name.as_slice() == ["ActorMail"]
@@ -193,7 +208,6 @@ impl Parser {
         }
         let result = self.ty(0)?;
         self.cover_signature(Some(&receiver), &params, Some(&result));
-        self.cover_type(None);
         // Without a clause the receiver decides: `mut self` may write.
         let effects = if self.peek() == "using" {
             Some(self.actor_effects()?)
@@ -207,8 +221,10 @@ impl Parser {
         let mut body = self.statements(&["}"], 0)?;
         self.need("}")?;
         self.cover_end();
+        self.cover_type(None);
         body.splice(0..0, entry);
         if !(type_parameters.is_empty() && own_parameters.is_empty()) {
+            self.cover_generic();
             self.no_targets_since(targets)?;
         }
         Ok(OutsideMethod {
@@ -619,6 +635,21 @@ impl Declarations {
         }
         let payload = self.resolve_sent(unit, &message.ty.args[0])?;
         let messages = self.union_members(payload);
+        let answers = match &actor.contract {
+            Some((request, reply)) => {
+                if actor.durable || actor.outputs {
+                    return Err(error(format!(
+                        "E_ACTOR_PERSISTENCE_MODIFIER: the saved actor {name} cannot answer requests yet"
+                    )));
+                }
+                if self.resolve_sent(unit, request)? != payload {
+                    return Err(error("actor receive signature mismatch"));
+                }
+                let reply = self.resolve_sent(unit, reply)?;
+                self.actor_protocols(payload, reply)?
+            }
+            None => vec![],
+        };
         if messages.iter().any(|ty| {
             !matches!(
                 ty,
@@ -787,6 +818,7 @@ impl Declarations {
             mail: Some(MailActorSignature {
                 mailbox_capacity: actor.mailbox_capacity,
                 messages,
+                answers,
                 init_types,
                 init_names,
                 state_kinds,
@@ -799,6 +831,7 @@ impl Declarations {
                 defaults,
                 on_start,
                 init_once,
+                converses: actor.converses,
                 durable: actor.durable,
                 outputs: actor.outputs,
                 methods,
@@ -1159,6 +1192,7 @@ impl Checker<'_> {
         }
         let mut lowered = Vec::new();
         let mut seen = HashSet::new();
+        let mut ordinals = Vec::new();
         for (ty, name, body) in arms {
             let ty = self.declarations.resolve_type(self.signature.unit, ty)?;
             let ordinal = members
@@ -1168,6 +1202,7 @@ impl Checker<'_> {
             if !seen.insert(ordinal) {
                 return Err(error("duplicate actor message arm"));
             }
+            ordinals.push(ordinal);
             lowered.push((
                 Value::Binary(
                     Binary::Eq,
@@ -1178,7 +1213,11 @@ impl Checker<'_> {
                 body.as_slice(),
             ));
         }
-        self.exclusive_arms(scope, vec![], lowered, false, None)
+        // In an arm it is known which message a reply answers.
+        self.message_arms = ordinals;
+        let matched = self.exclusive_arms(scope, vec![], lowered, false, None);
+        self.reply_protocol = None;
+        matched
     }
     /// `do match result over on Ok(v) -> {...} on Err(e) -> {...} end`.
     /// A named result is lent to its arms, and `match take! result` gives it to
@@ -1268,12 +1307,16 @@ impl Checker<'_> {
         let mut ends = Vec::new();
         let count = arms.len();
         let (mut left, mut audit_ends) = (count, Vec::new());
+        let messages = std::mem::take(&mut self.message_arms);
         if let Some(audit) = &mut self.audit {
             audit.statement_end();
         }
         for (condition, bindings, body) in arms.into_iter().rev() {
             self.claimed_http = reply_before;
             left -= 1;
+            if let Some(message) = messages.get(left) {
+                self.reply_protocol = Some(*message);
+            }
             // One of the arms runs, so the last one needs no branch of its own.
             // A failure after it would count as an effect of this code.
             let other = self.audit.as_mut().filter(|_| left > 0).map(|audit| {
@@ -1751,6 +1794,101 @@ impl Checker<'_> {
         }
         Ok(operands)
     }
+    fn answers(&self, actor: usize) -> bool {
+        let mail = self.declarations.mail(actor);
+        mail.is_some_and(|mail| !mail.answers.is_empty())
+    }
+    /// `actor.request(message)` or `actor.ask(message, timeout_ms = ms)`.
+    fn mail_request(
+        &mut self,
+        scope: &mut Scope,
+        actor: usize,
+        receiver: Value,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<TypedValue, String> {
+        if self.in_init {
+            return Err(error("E_STATE: init cannot send"));
+        }
+        let (message, limit) = match args {
+            [message] => (message, None),
+            [message, Expr::NamedArg(label, limit)] if name == "ask" && label == "timeout_ms" => {
+                (message, Some(limit))
+            }
+            _ => {
+                return Err(error(
+                    "expected message and optional timeout_ms on ask",
+                ));
+            }
+        };
+        let message = self.expression(scope, message)?;
+        let answers = &self.declarations.mail(actor).expect("mail actor").answers;
+        let (ordinal, reply) = answers
+            .iter()
+            .enumerate()
+            .find(|(_, answer)| Ty::Class(answer.message) == message.ty)
+            .map(|(ordinal, answer)| (ordinal, answer.reply))
+            .ok_or_else(|| error("message outside actor receives contract"))?;
+        let ty = message.ty;
+        let mut operands = vec![receiver, message.expect(ty, true)?];
+        if let Some(limit) = limit {
+            operands.push(self.expression(scope, limit)?.expect(Ty::Int, false)?);
+        }
+        self.uses_arrays = true;
+        let Ty::Result(result) = self.declarations.result_type(reply, Ty::RequestError) else {
+            unreachable!()
+        };
+        let request = CliOp::MailRequest(self.declarations.mail_index(actor), ordinal, self.site);
+        Ok(self.cli_value(Ty::RequestFutureV2(result), request, operands))
+    }
+    /// `mail.respond_with(answer)` in a receive that answers requests.
+    pub(super) fn mail_reply(
+        &mut self,
+        scope: &mut Scope,
+        callee: &Expr,
+        args: &[Expr],
+    ) -> Result<Option<TypedValue>, String> {
+        let Expr::Member(receiver, name) = callee else {
+            return Ok(None);
+        };
+        let Expr::Name(local) = receiver.as_ref() else {
+            return Ok(None);
+        };
+        if !matches!(name.as_str(), "respond_with" | "reply")
+            || !scope.get(local).is_some_and(|b| b.ty == Ty::MailToken)
+        {
+            return Ok(None);
+        }
+        let actor = self.signature.actor.expect("mail token outside its actor");
+        if !self.answers(actor) {
+            return Err(error("only a receive that answers requests has a reply"));
+        }
+        if self.capture_limit.is_some() {
+            return Err(error("a task cannot answer for its receive"));
+        }
+        if self.claimed_http {
+            return Err(error("duplicate or wrong-mode explicit reply"));
+        }
+        let [reply] = args else {
+            return Err(error("respond_with arity"));
+        };
+        let answers = &self.declarations.mail(actor).expect("mail actor").answers;
+        let ordinal = self
+            .reply_protocol
+            .or_else(|| (answers.len() == 1).then_some(0))
+            .ok_or_else(|| error("union mail reply requires narrowed protocol"))?;
+        let expected = answers[ordinal].reply;
+        let reply = self
+            .expression_expected(scope, reply, Some(expected))?
+            .expect(expected, expected.owner())?;
+        self.claimed_http = true;
+        self.uses_arrays = true;
+        let result = self.declarations.result_type(Ty::Void, Ty::ReplyError);
+        let schema = Declarations::sum_schema(result).expect("Result schema");
+        let index = self.declarations.mail_index(actor);
+        let answer = CliOp::MailReply(index, ordinal, schema);
+        Ok(Some(self.cli_value(result, answer, vec![reply])))
+    }
     pub(super) fn mail_method(
         &mut self,
         scope: &mut Scope,
@@ -1765,7 +1903,7 @@ impl Checker<'_> {
             ));
         }
         match (name, args) {
-            ("send" | "try_send" | "try_send_result", [message]) => {
+            ("send" | "try_send" | "try_send_result", [message]) if !self.answers(actor) => {
                 if self.in_init {
                     return Err(error("E_STATE: init cannot send"));
                 }
@@ -1803,6 +1941,12 @@ impl Checker<'_> {
                     vec![receiver, value],
                 ))
             }
+            ("request" | "ask", args) if self.answers(actor) => {
+                self.mail_request(scope, actor, receiver, name, args)
+            }
+            ("send" | "try_send" | "try_send_result", _) if self.answers(actor) => Err(error(
+                "E_TYPE: this actor answers every message, so use request or ask",
+            )),
             ("get_done", []) => Ok(TypedValue::owned(Ty::DoneFuture, receiver)),
             ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
             ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => {
@@ -1846,8 +1990,13 @@ impl Declarations {
             let binding = if field.mutable { "let" } else { "val" };
             format!("{binding} {}:{};", field.name, self.contract_type(field.ty))
         });
+        let mut messages = list(&mail.messages);
+        if !mail.answers.is_empty() {
+            let replies: Vec<_> = mail.answers.iter().map(|answer| answer.reply).collect();
+            messages += &format!("=>{}", list(&replies));
+        }
         MailActorContract {
-            messages: list(&mail.messages),
+            messages,
             init: list(&mail.init_types),
             state: fields.collect(),
         }
@@ -1962,8 +2111,14 @@ impl Declarations {
                     serial: actor.serial,
                     isolated: actor.isolated,
                     hosted: mail.durable || mail.outputs,
+                    converses: mail.converses,
                     outputs: mail.outputs,
                     messages: mail.message_layouts.clone(),
+                    answers: mail
+                        .answers
+                        .iter()
+                        .map(|answer| answer.reply_layout.clone())
+                        .collect(),
                     init: mail.init_layouts.clone(),
                     arguments: mail.arguments(),
                     state_kinds: mail.state_kinds.clone(),

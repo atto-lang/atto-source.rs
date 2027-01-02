@@ -129,6 +129,12 @@ impl Actor {
             if mail.hosted {
                 return unsupported(&format!("the durable actor {}", interface.name));
             }
+            if mail.converses {
+                return unsupported(&format!("the protocol actor {}", interface.name));
+            }
+            if !mail.answers.is_empty() {
+                return unsupported(&format!("requests to the general actor {}", interface.name));
+            }
         }
         if signature.retire.is_some() {
             return unsupported(&format!("tear_down of actor {}", interface.name));

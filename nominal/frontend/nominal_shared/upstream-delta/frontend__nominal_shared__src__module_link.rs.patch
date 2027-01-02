@@ -18,24 +18,24 @@
 +        }
 +        "core/utf8_width_v1" => Some(include_str!("../../../stdlib/core/utf8_width_v1.atto")),
          // These compiler-owned namespace interfaces carry only a trusted
-@@ -81,4 +81,4 @@
+@@ -80,4 +80,4 @@
          "std/db/sqlite" => Some("define pub module sqlite as end"),
 -        "std/json_text_object" => Some(include_str!("../stdlib/std/json_text_object.atto")),
 -        "alloc/string" => Some(include_str!("../stdlib/alloc/string.atto")),
 +        "std/json_text_object" => Some(include_str!("../../../stdlib/std/json_text_object.atto")),
 +        "alloc/string" => Some(include_str!("../../../stdlib/alloc/string.atto")),
          _ => None,
-@@ -279,3 +279,3 @@
+@@ -278,3 +278,3 @@
      {
 -        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
 +        return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed sum constructors are reserved import identifiers".into());
      }
-@@ -1403,3 +1403,3 @@
+@@ -1402,3 +1402,3 @@
      };
 -    crate::nominal_frontend::published_names(&body).ok()
 +    crate::frontend::nominal::published_names(&body).ok()
  }
-@@ -1555,20 +1555,3 @@
+@@ -1554,20 +1554,3 @@
  
 -/// Link explicitly named public scalar helpers and modules in a manifest-backed
 -/// single-package source graph. The resulting validated graph is lowered
@@ -57,22 +57,22 @@
 -
 +/// Resolve the named nominal source graph.
  pub(crate) fn load_nominal_linked_units(
-@@ -1861,3 +1844,3 @@
+@@ -1860,3 +1843,3 @@
          if let Some(reads) = &mut self.reads {
 -            let hash = source.map(|text| orescranelift::sha256::hex_digest(text.as_bytes()));
 +            let hash = source.map(|text| crate::sha256::hex_digest(text.as_bytes()));
              reads.insert(path.to_path_buf(), hash);
-@@ -1958,3 +1941,3 @@
+@@ -1957,3 +1940,3 @@
                  // A file that does not parse is loaded, which reports why.
 -                let names = crate::nominal_frontend::shared_names(&body);
 +                let names = crate::frontend::nominal::shared_names(&body);
                  if names.is_ok_and(|names| !names.iter().any(|name| used.contains(name))) {
-@@ -2042,3 +2025,3 @@
+@@ -2041,3 +2024,3 @@
                  compiler_owned: true,
 -                source: include_str!("../stdlib/std/host_env.atto").into(),
 +                source: include_str!("../../../stdlib/std/host_env.atto").into(),
                  imports: Vec::new(),
-@@ -2229,2 +2212,3 @@
+@@ -2227,2 +2210,3 @@
              let source = source?;
 +            crate::frontend::reject_source_unicode_controls(&source)?;
              let source = match offered(&source) {

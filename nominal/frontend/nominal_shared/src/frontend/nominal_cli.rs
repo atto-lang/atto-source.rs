@@ -17,12 +17,11 @@ pub(super) enum Provider {
 impl Provider {
     /// Whether its unit is a file of the library, and the compiler only adds to it.
     pub(super) fn has_source(self) -> bool {
-        self == Self::Fs
+        matches!(self, Self::Fs | Self::HttpClient)
     }
     pub(super) fn ty(self, name: &str) -> Option<Ty> {
         match (self, name) {
             (Self::Fs, "TextTail") => Some(Ty::TextTail),
-            (Self::HttpClient, "HttpResponse") => Some(Ty::HttpClientResponse),
             (Self::HttpClient, "HttpBodyStream") => Some(Ty::HttpClientBody),
             (Self::Sqlite, "Connection") => Some(Ty::SqliteConnection),
             (Self::Sqlite, "Statement") => Some(Ty::SqliteStatement),
@@ -108,6 +107,12 @@ pub enum CliOp {
     MailSpawn(usize, SupervisorSelection, Option<u32>, Option<u32>),
     /// The actor, the position of the message in its mail type, and the schema.
     MailSend(usize, usize, i64, Option<u32>),
+    /// A message that waits for its answer: the actor type, the message and the
+    /// statement. Two more operands than a send with a time limit, one without.
+    MailRequest(usize, usize, Option<u32>),
+    /// The answer of the receive that runs: the actor type, the message and the
+    /// schema of the result.
+    MailReply(usize, usize, i64),
     MailReserve(usize),
     /// Whether this start hook follows a restart, and whether its state
     /// writes then outlive the stored state.

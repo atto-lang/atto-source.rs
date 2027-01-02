@@ -346,6 +346,12 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         if mail.hosted {
             return unsupported("a durable actor");
         }
+        if mail.converses {
+            return unsupported("a protocol actor");
+        }
+        if !mail.answers.is_empty() {
+            return unsupported("requests to a general actor");
+        }
     }
     let signature = &program.actors[interface.actor];
     if signature.retire.is_some() {

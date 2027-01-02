@@ -797,6 +797,9 @@ impl Checker<'_> {
         statement: &Stmt,
         code: &mut Vec<Instruction>,
     ) -> Result<Option<Stmt>, String> {
+        if let Some(steps) = self.sort_statement(scope, statement)? {
+            return Ok(Some(steps));
+        }
         let mut statement = statement.clone();
         let ran = self.try_statement(scope, &mut statement, code)?;
         let (Stmt::Let(_, _, value, _)

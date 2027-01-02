@@ -5,15 +5,3 @@
 -use crate::nominal_frontend::{CliOp, ERROR_HAS_FIELDS, TrapLayers};
 +use crate::nominal_frontend::{CliOp, TrapLayers, ERROR_HAS_FIELDS};
  use cranelift_codegen::ir::{Inst, InstructionData, Opcode};
-@@ -226,2 +226,11 @@
-         self.builder.seal_block(normal);
-+    }
-+    /// `panic! error;`. Whoever waits for the end of an actor may ask why.
-+    pub(super) fn panic_with(&mut self, source: &Guest, error: Value) {
-+        // A panic that the compiler writes itself has no Error.
-+        let compiled = matches!(source, Guest::Int(_) | Guest::Text(_));
-+        if let (false, Some(cli)) = (compiled, &self.imports.cli) {
-+            call(self.builder, cli.panicked, &[error]);
-+        }
-+        self.panic();
-     }

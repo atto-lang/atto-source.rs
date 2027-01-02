@@ -1,0 +1,29 @@
+// A part of a part is taken out of its object, and the object gets a new one.
+define class Counter as
+  pub let int calls = 0;
+end
+define class Step as
+  pub let Option<Counter> item;
+  pub let int n = 1;
+  constructor() { self.item = Some(new Counter()); }
+end
+define class Outer as
+  pub let Step step;
+  pub let Step other;
+  constructor() { self.step = new Step(); self.other = new Step(); }
+end
+fnc keep(rebind Counter c): int { return c.calls + 5; }
+fnc taken(rebind Outer o): int {
+  return match take! o.step.item over on Some(c) -> keep(take! c), on None -> 100 end;
+}
+pub fnc main(): int {
+  val Outer o = new Outer();
+  let int sum = o.step.n;
+  match take! o.step.item over on Some(c) -> { set sum <- sum + keep(take! c); } on None -> { return 200; } end
+  set sum <- sum + o.other.n;
+  val Option<Counter> left = take! o.other.item;
+  match left over on Some(c) -> { set sum <- sum + c.calls + 10; } on None -> { return 300; } end
+  set o.step <- new Step();
+  set sum <- sum + o.step.n;
+  return sum + taken(new Outer());
+}
