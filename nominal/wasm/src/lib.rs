@@ -2,7 +2,7 @@
 //!
 //! `atto-nominal-source` reads and checks the program, with the same rules as the
 //! Cranelift and LLVM compilers; this crate only writes code. Anything that needs a
-//! host beyond printing and the clock, such as HTTP, is refused. Local request
+//! host beyond printing, clocks, sleeping and whole files, such as HTTP, is refused. Local request
 //! turns run to completion. For tenant hosts, see `tenant`.
 /// Appends code to the function being written.
 macro_rules! put {
@@ -12,6 +12,7 @@ macro_rules! put {
 mod asm;
 mod codec;
 mod frames;
+mod host_waits;
 mod local_requests;
 mod runtime;
 mod sha256;
@@ -135,11 +136,15 @@ impl Output<'_> {
     }
 }
 
-const IMPORTS: [(&str, &[Kind], Option<Kind>); 4] = [
+const IMPORTS: [(&str, &[Kind], Option<Kind>); 8] = [
     ("print_str", &[Kind::I32, Kind::I32], None),
     ("print_newline", &[], None),
     ("monotonic_ns", &[], Some(Kind::I64)),
     ("unix_ms", &[], Some(Kind::I64)),
+    ("sleep_ms", &[Kind::I64], None),
+    ("read_text", &[Kind::I32, Kind::I32], Some(Kind::I32)),
+    ("write_text", &[Kind::I32, Kind::I32, Kind::I32, Kind::I32], Some(Kind::I32)),
+    (host_waits::TAKES_TEXT, &[Kind::I32], None),
 ];
 
 /// Which functions are reached, and so what they need, is known only after writing them.
@@ -214,6 +219,9 @@ fn write_module(program: &Program, needs: Needs) -> Result<(Module, Needs), Stri
     let mut output = output(program, needs);
     output.wanted.insert(program.entry);
     let (mut functions, throwing) = written(&mut output)?;
+    if output.imports.contains(host_waits::TAKES_TEXT) {
+        functions.push(host_waits::taken_text());
+    }
     let mut body = format!("call {} ", function_name(program.entry));
     if throwing.contains(&program.entry) {
         body += "global.get failed if uncaught unreachable end";
@@ -333,13 +341,6 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     let function = hook.map_or_else(|| &program.functions[index], |hook| &hook.function);
     if output.tenant.is_none() && function.actor.is_some_and(|i| !local_requests::supported(&program.actors[i])) {
         return unsupported("an actor outside a tenant VM");
-    }
-    if hook.is_none()
-        && function.suspends
-        && output.tenant.is_none()
-        && !(index == program.entry && program.actors.iter().any(local_requests::supported))
-    {
-        return unsupported("a suspending function");
     }
     let kind = (function.actor).and_then(|actor| program.actor_interfaces.iter().position(|kind| kind.actor == actor));
     let migrates = output.tenant.as_ref().is_some_and(|guest| guest.migrates(index));
@@ -776,10 +777,13 @@ impl Lower<'_, '_> {
             Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) | Value::ChannelNew(..) => {
                 return unsupported("a task or channel");
             }
-            Value::Await(_, pending) if matches!(&**pending, Value::Cli(CliOp::Nio(NioOp::ThreadJoin(_)), _)) => {
+            Value::Await(_, pending)
+                if self.output.tenant.is_some() && matches!(&**pending, Value::Cli(CliOp::Nio(NioOp::ThreadJoin(_)), _)) =>
+            {
                 return Err(tenant::NO_THREADS.into());
             }
             Value::TrapAwait(schema, operand) => self.trap(*schema, false, operand)?,
+            Value::Await(_, pending) if self.output.tenant.is_none() => self.wait(pending)?,
             Value::Await(_, pending) if self.output.tenant.is_some() => match &**pending {
                 Value::SuspCall(function, arguments) if self.places_in(value) > self.places_in(pending) => {
                     self.wait_for_call(*function, arguments)?;
