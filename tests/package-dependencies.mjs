@@ -80,6 +80,23 @@ const rootCircle = (lib, more = {}) => ({
   ...more,
 });
 const rootWay = { cycles: [['@acme.bar.app', '@acme.bar.baz', '@acme.bar.app']] };
+// The entry shares its namespace with a file that the root lists, and uses a third
+// file of it without an import. Then the compiler joins that namespace, and baz's.
+const joinedRoot = (more, call = 'app.one()', extra = '') => rootCircle(
+  `use default namespace;\nimport default as app from pkg '@acme.bar.app';\npub fnc answer(): int { return ${call} * 10 + more(); }\n`, {
+    'app/src/main.atto': "use default namespace;\nimport default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.answer() + extra() * 0; }\n",
+    'app/src/extra.atto': `use default namespace;\nfnc extra(): int { return 1; }\n${extra}`,
+    'baz/src/more.atto': `use default namespace;\n${more}`,
+  });
+add('joined: a dependency calls the root', 19, joinedRoot('fnc more(): int { return 9; }\n'), rootWay);
+add('joined: another file of the dependency has the same name', 'E_UNSUPPORTED', joinedRoot('fnc more(): int { return one(); }\nfnc one(): int { return 9; }\n'), rootWay);
+add('joined: another file of the dependency has the same name for itself', 'E_UNSUPPORTED', joinedRoot('fnc more(): int { return one(); }\ninternal fnc one(): int { return 9; }\n'), rootWay);
+add('joined: another file of the dependency does not import the root', 'E_UNBOUND', joinedRoot('fnc more(): int { return one(); }\n'), rootWay);
+add('joined: a local with the same name is no use of the root', 19, joinedRoot('fnc more(): int { val one = 9; return one; }\n'), rootWay);
+for (const mark of ['', 'pub[pkg] ']) {
+  add(`joined: a dependency may not reach an overload of the root that is ${mark || 'private'}`, 'E_UNSUPPORTED',
+    joinedRoot('fnc more(): int { return 0; }\n', 'app.one(5)', `${mark}fnc one(int n): int { return n + 70; }\n`), rootWay);
+}
 const fromRoot = (what, call) => `import ${what} from pkg '@acme.bar.app';\npub fnc answer(): int { return ${call} + 41; }\n`;
 add('a dependency imports a namespace of the root', 42, rootCircle(fromRoot('api', 'api.one()')), rootWay);
 add('a dependency imports the default namespace of the root', 42, rootCircle(fromRoot('default as app', 'app.one()')), rootWay);

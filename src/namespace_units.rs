@@ -248,7 +248,7 @@ pub(crate) fn open_package_marks(files: &BTreeMap<String, String>, entry: &str, 
         let Ok(header) = linker::header(source, path) else { continue };
         let allowed = |target: &str, name: &str, pos: Pos| match marked.get(target) {
             Some(names) if package(target) != package(path) && names.contains(name) => Err(err(pos, "E_PRIVATE", format!(
-                "'{name}' in '{target}' is pub[pkg]: only files of its own package can use it")).in_file(path)),
+                "'{name}' in '{}/{}' is pub[pkg]: only files of its own package can use it", package(target), graph.owner(target).1)).in_file(path)),
             _ => Ok(()),
         };
         for (target, name, _, pos) in &header.selected { allowed(target, name, *pos)?; }
@@ -689,12 +689,14 @@ impl<'a> Joiner<'a> {
                     // `define const AttoConstImport limit = Edge.limit;` stands
                     // outside every function, where no local can hide a name.
                     let constant = start >= 3 && text(t, start - 3) == Some(linker::CONSTANT_IMPORT);
-                    let own = target != Some(unit) && file.declares(first) && !constant;
+                    // The unit is one file afterwards, so a name of any of its files counts.
+                    let own = target != Some(unit) && !constant && self.members[unit].iter().any(|other| self.files[other].declares(first));
                     if let Some(clash) = (0..t.len()).find(|&i| bare(t, i) && text(t, i) == Some(first) && binds(t, i))
                         .filter(|_| !constant && (import.namespace || first != import.local)) {
                         return Err(taken(t[clash].pos, first, &import.path));
                     }
                     if own { return Err(taken(t[start].pos, first, &import.path)); }
+                    if target != Some(unit) && import.namespace { self.entry_name_is_clear(unit, path, &import, name, t[start].pos)?; }
                     if target != Some(unit) { self.entry_names.entry(unit.to_owned()).or_default().insert(first.to_owned()); }
                     let (end, text) = if import.namespace { (at[name_at], String::new()) } else { (at[start + count], name.to_owned()) };
                     edits.push((at[start], end, text));
@@ -739,6 +741,35 @@ impl<'a> Joiner<'a> {
             out.push((format!("import extension {} as {} from \"{place}\";", import.export, import.local), import.pos));
         }
         Ok(out)
+    }
+
+    /// A name of the entry's unit loses its qualifier in another unit. That may
+    /// give neither an overload that the import cannot see, nor the name to a
+    /// file of another package that does not import it.
+    fn entry_name_is_clear(&self, unit: &str, path: &str, import: &Import, name: &str, pos: Pos) -> R<()> {
+        let (scope, from) = (&self.files[path].scope, &self.files[import.path.as_str()].scope);
+        if scope == from { return Ok(()); }
+        let package = |scope: &Scope| scope.as_ref().map(|(package, _)| package.clone());
+        let foreign = package(scope) != package(from);
+        let overloads: Vec<&Decl> = self.members[self.entry].iter().flat_map(|member| &self.files[member].decls)
+            .filter(|d| d.name == name && !d.imported && d.access != Access::Internal).collect();
+        // `pub[pkg]` reads as `pub` here, so no overload is safe for another package.
+        if overloads.len() > 1 && (foreign || overloads.iter().any(|d| d.access != Access::Public)) {
+            return Err(err(pos, "E_UNSUPPORTED", format!(
+                "the namespace of '{}' has more than one '{name}', and this compiler cannot tell yet which of them this file may use. Give this one its own name",
+                import.path)));
+        }
+        if !foreign { return Ok(()); }
+        for member in &self.members[unit] {
+            let file = &self.files[member];
+            if file.header.selected.iter().any(|(_, selected, _, _)| selected == name) { continue; }
+            let t = &file.tokens;
+            let uses = || (0..t.len()).filter(|&i| bare(t, i) && text(t, i) == Some(name));
+            if let Some(at) = uses().next().filter(|_| !uses().any(|i| binds(t, i))) {
+                return Err(err(t[at].pos, "E_UNBOUND", format!("unknown name '{name}'")).in_file(member));
+            }
+        }
+        Ok(())
     }
 
     /// Names that belong to one file must not reach the others of its unit.
