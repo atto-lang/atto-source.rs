@@ -20,10 +20,11 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 | `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
 | `stdlib/` | The five library files the checker embeds, also unchanged copies |
+| `nominal-compiler/` | The one program that the checker's own tests include, also an unchanged copy |
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `daa364c893997e7d77a26b0a58df242d4b1bffba`. Fix the checker there, not here.
+come from atto-source.llvm at `5c10501f74be4d7cd563544c23c62dbd6253ea7c`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
@@ -31,9 +32,10 @@ diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shar
 cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
 ```
 
-`diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
-copy is one folder deeper. That library is smaller here than in atto-source.llvm, so importing one of the
-files it lacks is refused here.
+`diff` must report these only: `build.rs` reads the vendored standard library from `../../..`, because this copy is one
+folder deeper, and `Widths` in `nominal_interface.rs`, `enum_places` in `nominal_enum.rs` and the export of `Reference` say
+how the AttoAssembly generator takes values apart. A new copy has to keep them.
+That library is smaller here than in atto-source.llvm, so importing one of the files it lacks is refused here.
 
 ## Actors for a tenant VM
 
@@ -59,7 +61,7 @@ union, a string, an array, a number or a reference to another actor.
   another version. Fields that both versions have, and new ones with a literal, need no block. An actor with an array in
   its state cannot change its fields yet, and neither can one that answers requests.
 
-Refused by name: `await`, `tear_down`, printing, clocks, channels, and streaming or HTTP actors. The sequence
+Refused by name: `await`, `tear_down`, printing, clocks, channels, `durable` actors, `self.send`, and streaming or HTTP actors. The sequence
 number that `send` returns is always 0.
 
 Compiling a program this way does not make it safe to run code from strangers. That also needs the VM, and no
@@ -81,7 +83,8 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   missing value takes the room of a present one, and there can be 16 words.
 - A reference travels as a word of its own kind, which a program cannot make from a number. If an enum has a reference in one
   case where it has a number in another, the message has a word for each, and the references come last.
-- The state is made of `int`, `bool` and, in a general actor, enums with or without fields. It cannot hold a reference yet.
+- The state is made of `int`, `bool` and, in a general actor, enums with or without fields and `Option`s of these, which
+  start as `None`. It cannot hold a reference yet.
 - They may use functions, loops, conditions, errors, cleanups and `Result`, and start, message and stop general actors. An
   object never changes, and functions take and return copies of it.
 - `init` and `on_start` of a general actor run before its first message, and `on_start` also after a restart. A start that
@@ -95,7 +98,7 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   little-endian bytes each. This is not the frame that the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
 - Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, `double`,
-  fields that change, `init` of an actor that replies, `tear_down`, `await`, and recursion, unless a function returns the call
+  fields that change, `init` of an actor that replies, `tear_down`, `await`, `durable` actors, `self.send`, and recursion, unless a function returns the call
   of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 64 values at a time in one function, 16 functions, 15 places in an actor that start one or get one in a
   message, and 4,096 steps with all calls expanded. A program that

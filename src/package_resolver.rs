@@ -775,13 +775,16 @@ fn load_siblings(
     let mut pending: Vec<String> = loaded.files.keys().cloned().collect();
     let mut added = Vec::new();
     while let Some(user) = pending.pop() {
-        let package = graph.owner(&user).0.manifest.name.clone();
+        let metadata = &graph.owner(&user).0.manifest;
+        let package = metadata.name.clone();
         if !candidates.contains_key(&package) {
             // A file that cannot be read has no known names, and an import of
             // it reports why.
             let files = list(&package)?.into_iter().filter_map(|file| {
                 let path = graph.linked_path(&package, &file);
-                let names = load(&path).and_then(|source| namespace_units::Names::read(&path, &source, graph)).ok()?;
+                let source = crate::package_imports::lower(&load(&path).ok()?, &path, graph).ok()?;
+                let source = linker::resolve_manifest_imports(&source, &path, metadata).ok()?;
+                let names = namespace_units::Names::read(&path, &source, graph).ok()?;
                 Some((path, names))
             }).collect();
             candidates.insert(package.clone(), files);

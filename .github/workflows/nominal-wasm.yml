@@ -28,6 +28,9 @@ jobs:
         working-directory: nominal/wasm
       - run: cargo +1.99.1 test --locked
         working-directory: nominal/wasm
+      # The checker's own tests.
+      - run: cargo +1.99.1 test --locked
+        working-directory: nominal/frontend/nominal_shared
 
   # Gives the copied checker the shared ownership programs, whose answers are known.
   # To move to a newer set, change both commits together.
