@@ -1,7 +1,7 @@
 //! Contextual type checker for noncapturing scalar lambdas.
 //! Signature checking only: no closure lowering or callback execution.
 
-use crate::ast::{BinOp, BindKind, Expr, ExprKind, LambdaBody, Stmt, Type, UnOp};
+use crate::ast::{BinOp, BindKind, Expr, ExprKind, LambdaBody, OwnershipOp, Stmt, Type, UnOp};
 use crate::diag::{Diagnostic, Pos};
 
 type R<T> = Result<T, Diagnostic>;
@@ -319,6 +319,8 @@ impl Context {
                 else if *cast { Err(err(e.pos, "E_UNSUPPORTED_CAST", "lambda explicit conversion is not yet lowered")) }
                 else { Err(err(e.pos, "E_TYPE", "lambda expression type ascription mismatch")) }
             }
+            // `set a <- b`: every value in this subset is a scalar, so the arrow copies it.
+            ExprKind::Ownership(OwnershipOp::BindingTransfer, false, inner) => self.expression(inner),
             ExprKind::SelfRef => Err(err(e.pos, "E_CAPTURE", "noncapturing lambda cannot access self")),
             _ => Err(err(e.pos, "E_UNSUPPORTED",
                 "lambda expression needs unsupported effect, capture or callable lowering")),

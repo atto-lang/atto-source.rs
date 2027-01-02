@@ -8,11 +8,11 @@ pub fnc main(): int {
   let int k = 2;
   val v = borrow! c;
   try {
-    k = v.x;
+    set k <- v.x;
   } catch (Error e) {
     c.x = 5;
   } finally {
-    k = k + v.x;
+    set k <- k + v.x;
   }
   return k;
 }

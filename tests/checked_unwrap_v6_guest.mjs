@@ -48,7 +48,7 @@ const cases=[
   },
   {
     "name": "v6-inline-task-failure",
-    "source": "pub fnc main(): int {\n  let int count = 0;\n  val Option<int> missing = None;\n  val Result<int, Error> failure = trap! sync task<int> {\n    count = count + 2;\n    defer stdio.stdout.write(\"D\");\n    val int value = missing.unwrap();\n    count = count + 100;\n    return value;\n  };\n  guard failure.is_err(), count eq 2 { return 1; }\n  return count + 40;\n}\n",
+    "source": "pub fnc main(): int {\n  let int count = 0;\n  val Option<int> missing = None;\n  val Result<int, Error> failure = trap! sync task<int> {\n    set count <- count + 2;\n    defer stdio.stdout.write(\"D\");\n    val int value = missing.unwrap();\n    set count <- count + 100;\n    return value;\n  };\n  guard failure.is_err(), count eq 2 { return 1; }\n  return count + 40;\n}\n",
     "blob": "446624a894788834550ac7a13a7a76ea5d06444c",
     "stdout": "D",
     "panic": false
@@ -128,7 +128,7 @@ cases.push(...[
   },
   {
     "name": "canonical-stdout-v1-mixed-trapped-task.atto",
-    "source": "pub fnc main(): int {\n  let int count = 0;\n  val Option<int> missing = None;\n  val Result<int, Error> failure = trap! sync task<int> {\n    count = count + 2;\n    defer stdio.out.write(\"D\");\n    defer process.stdout.write(\"E\");\n    val int value = missing.unwrap();\n    count = count + 100;\n    return value;\n  };\n  guard failure.is_err(), count eq 2 { return 1; }\n  return count + 40;\n}\n",
+    "source": "pub fnc main(): int {\n  let int count = 0;\n  val Option<int> missing = None;\n  val Result<int, Error> failure = trap! sync task<int> {\n    set count <- count + 2;\n    defer stdio.out.write(\"D\");\n    defer process.stdout.write(\"E\");\n    val int value = missing.unwrap();\n    set count <- count + 100;\n    return value;\n  };\n  guard failure.is_err(), count eq 2 { return 1; }\n  return count + 40;\n}\n",
     "blob": "5b122c0396240cee7d0be125f952655560b1e78d",
     "stdout": "ED",
     "panic": false
