@@ -97,6 +97,7 @@ pub mod coverage_export;
 pub mod actor_state_manifest_v1;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
+mod enum_scope;
 mod extension_methods;
 pub use index_scalar_cfg::compare_rewrite_v1 as compare_scalar_rewrite_v1;
 /// Bounded single-root partial AttoIndex interchange.
@@ -134,6 +135,7 @@ pub mod lexer;
 pub mod architecture_metadata_v1;
 mod js_scalar;
 pub mod library;
+mod unpack;
 mod shared_units;
 pub mod io_shorthand;
 pub mod detached_io;
@@ -337,6 +339,32 @@ pub fn compile_with_gradual_bounds(
 }
 
 pub const SOURCE_CAP: usize = 64 * 1024;
+
+/// Host front end for closed struct values. No Wasm or JS artifact is emitted.
+/// The native adapter still has to admit the typed IR to its own MIR subset.
+pub fn check_closed_struct(source: &str) -> Result<check::TProgram, Diagnostic> {
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "struct source exceeds 64 KiB"));
+    }
+    let tokens = lexer::lex(source)?;
+    if !matches!(tokens.first().map(|t| &t.tok), Some(lexer::Tok::Ident(s)) if s == "define") {
+        return Err(Diagnostic::new(Pos::default(), "E_SYNTAX", "expected a struct declaration"));
+    }
+    check_struct_tokens(tokens)
+}
+
+fn check_struct_tokens(tokens: Vec<lexer::Token>) -> Result<check::TProgram, Diagnostic> {
+    let pos = tokens[0].pos;
+    let program = struct_value_guest::lower(tokens)?;
+    let typed = check::check(&program)?;
+    actor_stack_bound::verify(&typed)?;
+    if typed.heap || typed.strings || !typed.actors.is_empty() {
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+            "scalar struct lowering must not allocate a class, heap, string or actor"));
+    }
+    Ok(typed)
+}
+
 pub const ABI_VERSION: u32 = 2;
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -1496,13 +1524,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // top-level declaration headers using lexer tokens, not source text.
     let mut depth = 0usize;
     let emit_struct = || {
-        let program = struct_value_guest::lower(original_tokens.clone())?;
-        let typed = check::check(&program)?;
-        actor_stack_bound::verify(&typed)?;
-        if typed.heap || typed.strings || !typed.actors.is_empty() {
-            return Err(Diagnostic::new(original_tokens[0].pos, "E_UNSUPPORTED",
-                "scalar struct lowering must not allocate a class, heap, string or actor"));
-        }
+        let typed = check_struct_tokens(original_tokens.clone())?;
         if javascript {
             return js_scalar::emit(&typed).map(String::into_bytes);
         }

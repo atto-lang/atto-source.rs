@@ -12,9 +12,9 @@ pub fnc main(): int {
   let mut C c = take! b;
   c.x = c.x * 2;
   let int k = bump(borrow! c);
-  a = new C();
+  set a <- new C();
   a.x = 30;
-  b = take! a;
+  set b <- take! a;
   b.x = b.x + 1;
   return k + c.x + b.x - 11;
 }

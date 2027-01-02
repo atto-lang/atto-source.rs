@@ -438,7 +438,7 @@ mod mutation_tests{
  #[test]
  fn source_borrow_mutability_cannot_be_silently_downgraded(){
   let _guard=Guard::begin().unwrap();
-  let src="define class C as pub let int x = 21; end pub fnc main(): int { let c = new C(); val a = borrow! mut c; return a.x; }";
+  let src="define class C as pub let int x = 21; end pub fnc main(): int { let mut c = new C(); val a = borrow! mut c; return a.x; }";
   let ast=crate::parser::Parser::new(crate::lexer::lex(src).unwrap()).parse_program().unwrap();
   let p=crate::check::check(&ast).unwrap();
   let mut r=_guard.finish().unwrap();

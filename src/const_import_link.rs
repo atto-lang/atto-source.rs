@@ -352,7 +352,7 @@ fn is_extension_receiver(tokens: &[Token], i: usize, extensions: &BTreeSet<Strin
 pub(crate) fn is_disallowed_reference_context(tokens: &[Token], i: usize) -> Option<&'static str> {
     let before = i.checked_sub(1).and_then(|n| tokens.get(n));
     let after = tokens.get(i + 1);
-    if after.is_some_and(|t| matches!(t.tok, Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus))
+    if after.is_some_and(|t| matches!(t.tok, Tok::Assign | Tok::LeftArrow | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus))
         || before.is_some_and(|t| matches!(&t.tok, Tok::Ident(s)
             if matches!(s.as_str(), "mut" | "borrow" | "take" | "drop"))) {
         return Some("E_ASSIGN_CONST");

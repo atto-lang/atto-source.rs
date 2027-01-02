@@ -1,0 +1,6 @@
+// expect: 9
+import namespace shapes from "./support/shapes.atto";
+define class Tile implements shapes.Area, shapes.Scaled as
+  pub fnc area(): int { return self.scaled(4); }
+end
+pub fnc main(): int { val t = new Tile(); return t.area(); }

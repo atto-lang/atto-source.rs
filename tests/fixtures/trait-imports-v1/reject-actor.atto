@@ -1,0 +1,7 @@
+// expect: E_UNSUPPORTED
+import interface Area from "./support/shapes.atto";
+define actor Worker implements Area as
+  receive(ActorMail<int> mail): void { }
+  pub fnc area(): int { return 1; }
+end
+pub fnc main(): int { return 0; }

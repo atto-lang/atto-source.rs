@@ -10,7 +10,7 @@ pub fnc main(): int {
     let int k = eat(take! c);
     loop {
         if k > 0 { break; }
-        c = new C();
+        set c <- new C();
     }
     return c.x;
 }

@@ -13,7 +13,7 @@ fn source(body: &str) -> String {
 fn live_shared_and_exclusive_loan_reject_pending_call() {
     for loan in ["borrow! owner", "borrow! mut owner"] {
         let program = source(&format!(
-            "let owner = new Payload(); val view = {loan}; \
+            "let mut owner = new Payload(); val view = {loan}; \
              val next = await next_value(); return view.value + next;"
         ));
         let error = compile(&program).expect_err("pending call must not retain live loan");
@@ -44,7 +44,7 @@ fn ready_scalar_await_does_not_require_pinned_loan() {
 fn ended_loan_does_not_block_pending_call() {
     let program = source(
         "let owner = new Payload(); let prior = 0; \
-         block { val view = borrow! owner; prior = view.value; } \
+         block { val view = borrow! owner; set prior <- view.value; } \
          val next = await next_value(); return prior + next;",
     );
     assert!(compile(&program).is_ok(), "closed lexical loan must not block a task");

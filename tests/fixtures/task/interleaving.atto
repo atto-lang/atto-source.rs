@@ -3,9 +3,9 @@ susp fnc worker(int id, int delay): int {
   let i = 0;
   while i < 3 do
     await sleeper(delay);
-    total = total + id;
+    set total <- total + id;
     stdio.println(id);
-    i = i + 1;
+    set i <- i + 1;
   done
   return total;
 }
@@ -28,8 +28,8 @@ susp fnc spin(): int {
   let k = 0;
   while k < 10000 do
     await sleeper(0ms);
-    x = x + 1;
-    k = k + 1;
+    set x <- x + 1;
+    set k <- k + 1;
   done
   return x;
 }
@@ -44,7 +44,7 @@ pub susp fnc main(): int {
   stdio.println(even);
   let acc = 0;
   for (let j = 0; j < 3; j++) {
-    acc = acc + j;
+    set acc <- acc + j;
   }
   val x = await a;
   val y = await b;

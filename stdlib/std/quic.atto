@@ -46,8 +46,8 @@ pub fnc quic_varint_octet(int value, int width, int index): int {
   if !quic.quic_varint_fits_width(value, width) then return -1; fi
   if index < 0 || index >= width then return -1; fi
   let quotient: int = value;
-  for (let int i = index + 1; i < width; i = i + 1) {
-    quotient = Integer.div_trunc(quotient, 256);
+  for (let int i = index + 1; i < width; set i <- i + 1) {
+    set quotient <- Integer.div_trunc(quotient, 256);
   }
   let octet: int = quotient - Integer.div_trunc(quotient, 256) * 256;
   if index == 0 then
@@ -131,9 +131,9 @@ pub fnc quic_decode_varint_4(int b0, int b1, int b2, int b3): int {
   fi
   if b0 < 128 || b0 >= 192 then return -1; fi
   let value: int = b0 - 128;
-  value = value * 256 + b1;
-  value = value * 256 + b2;
-  value = value * 256 + b3;
+  set value <- value * 256 + b1;
+  set value <- value * 256 + b2;
+  set value <- value * 256 + b3;
   return value;
 }
 
@@ -148,13 +148,13 @@ pub fnc quic_decode_varint_8(
   fi
   if b0 < 192 then return -1; fi
   let value: int = b0 - 192;
-  value = value * 256 + b1;
-  value = value * 256 + b2;
-  value = value * 256 + b3;
-  value = value * 256 + b4;
-  value = value * 256 + b5;
-  value = value * 256 + b6;
-  value = value * 256 + b7;
+  set value <- value * 256 + b1;
+  set value <- value * 256 + b2;
+  set value <- value * 256 + b3;
+  set value <- value * 256 + b4;
+  set value <- value * 256 + b5;
+  set value <- value * 256 + b6;
+  set value <- value * 256 + b7;
   return value;
 }
 

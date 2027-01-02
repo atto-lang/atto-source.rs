@@ -1,0 +1,7 @@
+// expect: 5
+import * as l from "./support/levels.atto";
+define struct Mark as l.Level level; int n; end
+pub fnc main(): int {
+  val m = Mark{level: l.Level.High, n: 2};
+  return l.rank(m.level) + m.n;
+}

@@ -264,6 +264,16 @@ fn parse_list(tokens: &[Token], start: usize, delimited: bool) -> R<(MixedImport
     finish(&mut c, selectors)
 }
 
+/// `parse_mixed` for a linker, to which `struct` and `type` are one kind: the
+/// only types that a file can declare by that name are structs.
+pub(crate) fn parse_linked(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
+    let (mut import, end) = parse_mixed(tokens, start)?;
+    for selector in &mut import.selectors {
+        if selector.kind == Kind::Struct { selector.kind = Kind::Type; }
+    }
+    Ok((import, end))
+}
+
 /// Parse after the import keyword, returning the offset just after ';'.
 /// No mutation or binding is published until the entire list is valid.
 pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {

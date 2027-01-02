@@ -1,5 +1,11 @@
 fnc f(): int { try { return 1; } finally { stdio.println("first"); throw! new Error("late"); } }
+fnc both(): void { try { throw! new Error("first"); } finally { throw! new Error("second"); } }
+fnc nested(): void { try { both(); } finally { throw! new Error("third"); } }
+fnc fault(int n): int { try { return n; } finally { stdio.println(to_string(Integer.div_trunc(10, n))); } }
 pub fnc main(): int {
-  try { stdio.println(to_string(f())); } catch (e) { stdio.println("not caught"); } finally { stdio.println("main"); }
+  try { stdio.println(to_string(f())); } catch (e) { stdio.println("caught " + e.message); } finally { stdio.println("main"); }
+  try { both(); } catch (e) { stdio.println("caught " + e.message); }
+  try { nested(); } catch (e) { stdio.println("caught " + e.message); }
+  try { stdio.println(to_string(fault(0))); } catch (e) { stdio.println("caught " + e.message); }
   return 1;
 }
