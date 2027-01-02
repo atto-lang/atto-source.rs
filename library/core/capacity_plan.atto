@@ -1,4 +1,3 @@
-define module capacity_plan as
 // Allocation capacity policy. Does not allocate or mint owner handles.
 // -1 means invalid input or failure to fit under the inclusive limit.
 pub fnc next_capacity(int existing, int required, int limit): int {
@@ -26,4 +25,3 @@ pub fnc reservation_fits(int reserved, int additional, int limit): bool {
   if reserved > limit do return false; fi
   return additional <= limit - reserved;
 }
-end
