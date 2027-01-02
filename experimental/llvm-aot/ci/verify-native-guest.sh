@@ -205,7 +205,7 @@ bba5c474c0cdb930a3895fd500879856d0bb766d E_ESCAPE 192-target-critical-state-esca
 86ce87ba2101ff1bb8eb1dbf6e2738d4aa0b2e25 E_BORROW 193-target-critical-suspension.atto
 f38dbb70875c6e333037cacfb597daabc0c6bb0a E_UNLINKED 194-target-unlinked-forward.atto
 a5ffcbf7d3718dbc71f3b005bb7176a3c811517b E_MUTABILITY 196-target-immutable-critical-write.atto
-6b3dbceca9fd359358726dc1306849fcec8e53e2 E_SEALED 201-target-public-sealed-state.atto
+ae6f8aef8efa5bd86fb679c9b3e06323474102d3 E_SEALED 201-target-public-sealed-state.atto
 ATTO_NEGATIVES
 
 sha256sum "$compiler" "$work/positive.ll" "$work/positive.exe" "$work/actor.ll" "$work/actor.exe"

@@ -3082,6 +3082,13 @@ impl Parser {
                         }
                         let word = match self.word_at(0) {
                             Some(w @ ("let" | "val")) => w.to_owned(),
+                            Some("pub") => {
+                                return Err(Diagnostic::new(
+                                    self.pos(),
+                                    "E_SEALED",
+                                    "actor state is never public; a field is 'let' or 'val' in the state block",
+                                ));
+                            }
                             _ => return Err(self.expected("'let' or 'val' in a state block")),
                         };
                         if !self.inspect_machines {
