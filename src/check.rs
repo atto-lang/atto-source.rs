@@ -4141,6 +4141,9 @@ fn body_check_with_return_origin(
         cx.extension_scope = crate::import_link::file_scope(label);
         cx.const_scope = crate::file_constants::Scope::of(label);
     }
+    if let Owner::Class { c, ctor: false, .. } = owner {
+        cx.const_scope = g.consts.method_scope(&g.classes[c as usize].name, pos);
+    }
     cx.suspending = match owner {
         Owner::TopLevel => g.suspending.contains(&(label.to_string(), named.len())),
         Owner::Actor { a } => mail.is_some() && g.actors[a as usize].receive_suspends,

@@ -73,7 +73,11 @@ impl Scope {
 
 /// The constants of a program, by their linked names.
 #[derive(Default)]
-pub(crate) struct Table { values: BTreeMap<String, Value> }
+pub(crate) struct Table {
+    values: BTreeMap<String, Value>,
+    /// See `Program::inherited`.
+    inherited: Vec<(Pos, String)>,
+}
 
 impl Table {
     pub(crate) fn read(p: &Program) -> R<Self> {
@@ -92,7 +96,7 @@ impl Table {
         }
         let mut reader = Reader { decls, done: BTreeMap::new(), open: Vec::new() };
         for c in &p.consts { reader.constant(&c.name, c.pos)?; }
-        Ok(Self { values: reader.done })
+        Ok(Self { values: reader.done, inherited: p.inherited.clone() })
     }
 
     /// The literal that `name` stands for at `pos`, if it is a constant there.
@@ -101,6 +105,13 @@ impl Table {
         if *scope == Scope::Lifted && member_owner(name).is_none() { return None; }
         let found = resolve(|name| self.values.contains_key(name), scope, name)?;
         Some(self.values[&found].literal(pos))
+    }
+
+    /// The scope of the method of `class` whose name is at `pos`: an inherited
+    /// one still means the constants of the file it was written in.
+    pub(crate) fn method_scope(&self, class: &str, pos: Pos) -> Scope {
+        let from = self.inherited.iter().find(|(at, _)| (at.line, at.col) == (pos.line, pos.col));
+        Scope::of(from.map_or(class, |(_, from)| from))
     }
 
     /// The same program with constants in the initializers of fields, where no
@@ -147,7 +158,7 @@ struct Reader<'a> {
     open: Vec<&'a str>,
 }
 
-impl<'a> Reader<'a> {
+impl Reader<'_> {
     /// `name` is a linked name that `decls` holds.
     fn constant(&mut self, name: &str, used: Pos) -> R<Value> {
         if let Some(value) = self.done.get(name) { return Ok(value.clone()); }

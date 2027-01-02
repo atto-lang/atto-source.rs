@@ -721,16 +721,23 @@ fn resolve(
 /// Desugar supported nominal composition into ordinary class methods while
 /// preserving each source token's original file position.
 pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
-    lower_with_receiver_rules(t).map(|(tokens, _)| tokens)
+    lower_with_receiver_rules(t).map(|lowered| lowered.tokens)
 }
-/// `lower`, plus the receiver rules that need method bodies to check.
-pub fn lower_with_receiver_rules(t: Vec<Token>) -> R<(Vec<Token>, Vec<ReceiverRule>)> {
-    let mut rules = Vec::new();
+pub struct Lowered {
+    pub tokens: Vec<Token>,
+    /// Rules about receivers that need method bodies to check.
+    pub receiver_rules: Vec<ReceiverRule>,
+    /// See `Program::inherited`.
+    pub inherited: Vec<(Pos, String)>,
+}
+/// `lower`, plus what the checker has to know about the methods.
+pub fn lower_with_receiver_rules(t: Vec<Token>) -> R<Lowered> {
+    let (mut rules, mut inherited) = (Vec::new(), Vec::new());
     if !t.iter().any(|x| matches!(&x.tok, Tok::Ident(s) if s == "trait" || s == "interface" || s == "extends" || s == "implements" || s == "use")) {
-        return Ok((t, rules));
+        return Ok(Lowered { tokens: t, receiver_rules: rules, inherited });
     }
     let all = decls(&t)?;
-    if !all.values().any(|d| d.requires_lowering) { return Ok((t, rules)); }
+    if !all.values().any(|d| d.requires_lowering) { return Ok(Lowered { tokens: t, receiver_rules: rules, inherited }); }
     let mut cache = BTreeMap::new();
     let mut visiting = BTreeSet::new();
     let mut replace = BTreeMap::<usize, (usize, Vec<Token>)>::new();
@@ -751,6 +758,11 @@ pub fn lower_with_receiver_rules(t: Vec<Token>) -> R<(Vec<Token>, Vec<ReceiverRu
                 // state via self. Inherited fields/constructors are also gated.
                 if method.tokens.iter().any(|t| is(std::slice::from_ref(t), 0, "super")) {
                     return Err(diag(method.pos, "E_UNSUPPORTED", "super receiver lowering is not implemented"));
+                }
+                let from = method.origin.split("::").next().unwrap_or_default();
+                if crate::module_lower::member_owner(from) != crate::module_lower::member_owner(&d.name) {
+                    let named = method.tokens.windows(2).find(|t| is(t, 0, &method.name) && t[1].tok == Tok::LParen);
+                    inherited.extend(named.map(|t| (t[0].pos, from.to_owned())));
                 }
                 additions.extend(method.tokens);
             }

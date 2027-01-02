@@ -154,6 +154,7 @@ pub(super) fn lower(input: &Program, starters: &super::task_desugar::Starters, c
             lower.body(&mut ctor.params, &mut Type::Void, &mut ctor.body, BTreeSet::new())?;
         }
         for m in &mut class.methods {
+            lower.const_scope = lower.constants.method_scope(&class.name, m.pos);
             lower.body(&mut m.params, &mut m.ret, &mut m.body, BTreeSet::new())?;
         }
     }

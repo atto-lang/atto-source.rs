@@ -157,6 +157,9 @@ pub struct Program {
     /// What bases and interfaces that were lowered before parsing require of
     /// a method's receiver. Checked once the bodies show which methods write.
     pub receiver_rules: Vec<ReceiverRule>,
+    /// Methods that a class took from a declaration in another module: where
+    /// the name is written, and that declaration.
+    pub inherited: Vec<(Pos, String)>,
     /// `define const` declarations of the file and of its modules.
     pub consts: Vec<ConstDecl>,
 }
