@@ -224,7 +224,7 @@ impl FrozenRegistry {
                 let mut body=normalized[end..].to_vec();
                 if pub_before{body.remove(0);}else if pub_after{body.remove(1);}
                 let ast=crate::parser::Parser::new(body).parse_program()?;
-                if ast.enums.len()!=1 || !ast.classes.is_empty() || !ast.funcs.is_empty()
+                if ast.enums.len()!=1 || !ast.enums[0].params.is_empty() || ast.enums[0].fields.iter().any(|f| !f.is_empty()) || !ast.classes.is_empty() || !ast.funcs.is_empty()
                     || !ast.actors.is_empty() || ast.actor_interface.is_some(){
                     return Err(err("E_UNSUPPORTED","registry enum metadata requires exactly one payload-free enum per source file"));
                 }
