@@ -1,0 +1,7 @@
+use namespace starts;
+import actor Counter from "./counters.atto";
+pub fnc begin(int first): void {
+  val c = spawn Counter();
+  c.send(first);
+  return;
+}

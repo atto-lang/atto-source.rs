@@ -165,17 +165,19 @@ pub(crate) fn internal_marks(t: &[Token]) -> BTreeMap<usize, String> {
 /// Past the body of a type or module: `as … end`, `{ … }`, or up to a semicolon.
 fn skip_body(t: &[Token], mut i: usize, kind: &str) -> usize {
     let alias = kind == "type";
-    while i < t.len() && !is(t, i, &Tok::LBrace) && !is(t, i, &Tok::Semi) && !is(t, i, &Tok::ColonColon)
+    // `actor Echo receive(…) … end` has neither `as` nor braces.
+    if kind == "actor" { i = crate::module_names::actor_contract_end(t, i); }
+    while kind != "actor" && i < t.len() && !is(t, i, &Tok::LBrace) && !is(t, i, &Tok::Semi) && !is(t, i, &Tok::ColonColon)
         && text(t, i) != Some("as") { i += 1; }
     if is(t, i, &Tok::Semi) { return i + 1; }
     let braced = is(t, i, &Tok::LBrace);
     let mut depth = 0usize;
     while i < t.len() {
         // A type in a module has an `end` of its own.
-        if kind == "module" && depth == 0 && matches!(text(t, i), Some("define" | "pub")) {
+        if kind == "module" && depth == 0 && matches!(text(t, i), Some("define" | "pub" | "serial")) {
             let next = if is(t, i + 1, &Tok::LBracket) { i + 4 } else { i + 1 }; // after `pub[pkg]`
             if let Some(inner) = text(t, next).filter(|word| NAMED.contains(word)) {
-                i = skip_body(t, next + 1, inner);
+                i = skip_body(t, next + 1 + usize::from(inner == "actor"), inner);
                 continue;
             }
         }
@@ -516,15 +518,15 @@ fn check_imports(path: &str, files: &BTreeMap<&str, File>) -> R<()> {
         let Some(other) = files.get(target) else { return Ok(()) };
         let same = other.scope.is_some() && other.scope == file.scope;
         let what = match kind { Some(Kind::Class) => "class", Some(Kind::Type) => "struct", Some(Kind::Enum) => "enum",
-            Some(Kind::Const) => "constant", Some(Kind::Trait) => "trait", Some(Kind::Interface) => "interface",
+            Some(Kind::Const) => "constant", Some(Kind::Trait) => "trait", Some(Kind::Interface) => "interface", Some(Kind::Actor) => "actor",
             Some(Kind::Fnc) => "function", _ => "declaration" };
         let Some(decl) = other.decls.iter().find(|d| d.name == name) else {
             return Err(err(pos, "E_UNBOUND", format!("'{target}' declares no {what} '{name}'")));
         };
         let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Type) => decl.kind == "struct", Some(Kind::Enum) => decl.kind == "enum",
             Some(Kind::Const) => decl.kind == "const", Some(Kind::Trait) => decl.kind == "trait",
-            Some(Kind::Interface) => decl.kind == "interface", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
-        if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not {} {what}", if matches!(what, "enum" | "interface") { "an" } else { "a" }))); }
+            Some(Kind::Interface) => decl.kind == "interface", Some(Kind::Actor) => decl.kind == "actor", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
+        if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not {} {what}", if matches!(what, "enum" | "interface" | "actor") { "an" } else { "a" }))); }
         match decl.access {
             Access::Internal => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' is internal to '{target}'"))),
             Access::Shared if !same => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' in '{target}' is not public"))),

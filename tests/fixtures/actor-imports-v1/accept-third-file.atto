@@ -1,0 +1,3 @@
+// expect: 16 actors: Counter
+import fnc begin from "./support/starts.atto";
+pub fnc main(): int { begin(5); return 0; }

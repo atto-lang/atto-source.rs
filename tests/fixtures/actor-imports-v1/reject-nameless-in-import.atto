@@ -1,0 +1,3 @@
+// expect: E_ANONYMOUS_ACTOR_UNSUPPORTED
+import fnc begin from "./support/nameless.atto";
+pub fnc main(): int { begin(); return 0; }

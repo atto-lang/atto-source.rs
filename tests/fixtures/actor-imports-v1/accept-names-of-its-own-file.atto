@@ -1,0 +1,10 @@
+// expect: 12 1 actors: Counter
+import actor Counter from "./support/counters.atto";
+define const int start = 500;
+fnc grow(int n): int { return n * 1000; }
+pub fnc main(): int {
+  val c = spawn Counter();
+  c.send(1);
+  if grow(start) == 500000 then stdio.println(1); fi
+  return 0;
+}

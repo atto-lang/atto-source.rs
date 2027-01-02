@@ -2720,6 +2720,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
 
     // ---- actors: state initializers, receive, methods
     let mut tactors = Vec::new();
+    let host_names = crate::module_lower::host_names(p.actors.iter().map(|a| a.name.as_str()));
     for (ai, a) in p.actors.iter().enumerate() {
         let info = &g.actors[ai];
         let owner = Owner::Actor { a: ai as u32 };
@@ -2793,7 +2794,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             });
         }
         tactors.push(TActor {
-            name: a.name.clone(),
+            name: host_names[ai].clone(),
             kind: a.kind,
             payload: info.payload,
             inits,
@@ -4592,6 +4593,7 @@ impl<'a> FnCx<'a> {
             extension_scope: Some(String::new()),
             const_scope: match owner {
                 Owner::Class { c, .. } => crate::file_constants::Scope::of(&g.classes[c as usize].name),
+                Owner::Actor { a } => crate::file_constants::Scope::of(&g.actors[a as usize].name),
                 _ => crate::file_constants::Scope::File,
             },
             ret,

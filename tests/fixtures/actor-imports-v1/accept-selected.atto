@@ -1,0 +1,8 @@
+// expect: 12 17 actors: Counter
+import actor Counter from "./support/counters.atto";
+pub fnc main(): int {
+  val c = spawn Counter();
+  c.send(1);
+  c.send(4);
+  return 0;
+}

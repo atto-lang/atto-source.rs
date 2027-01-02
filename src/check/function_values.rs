@@ -158,8 +158,8 @@ pub(super) fn lower(input: &Program, starters: &super::task_desugar::Starters, c
             lower.body(&mut m.params, &mut m.ret, &mut m.body, BTreeSet::new())?;
         }
     }
-    lower.const_scope = file_constants::Scope::File;
     for actor in &mut program.actors {
+        lower.const_scope = file_constants::Scope::of(&actor.name);
         if let Some(receive) = &mut actor.receive {
             let mut scope = Scope { frames: vec![BTreeMap::new()], ..Scope::default() };
             scope.define(&receive.mail, None);

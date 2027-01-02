@@ -1,0 +1,12 @@
+// expect: 12 3 actors: Counter Mine
+import actor Counter from "./support/counters.atto";
+define actor Mine as
+  receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+end
+pub fnc main(): int {
+  val c = spawn Counter();
+  val m = spawn Mine();
+  c.send(1);
+  m.send(3);
+  return 0;
+}

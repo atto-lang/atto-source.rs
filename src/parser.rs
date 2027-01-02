@@ -1568,6 +1568,15 @@ impl Parser {
                     continue;
                 }
             }
+            // `define pub serial actor` is `pub define serial actor`. An actor
+            // has no members that another file reaches, so the linker alone
+            // needs to know that it is public.
+            let (public, at) = if !public && self.word_at(0) == Some("define") && self.word_at(1) == Some("pub")
+                && (matches!(self.word_at(2), Some("actor" | "isoactor"))
+                    || matches!(self.word_at(2), Some("serial" | "shared" | "isolated" | "untrusted")) && self.word_at(3) == Some("actor")) {
+                self.toks.swap(self.i, self.i + 1);
+                (true, 1)
+            } else { (public, at) };
             match (self.word_at(at), self.word_at(at + 1)) {
                 (Some("define"), Some("pub")) if !public
                     && matches!(self.word_at(2), Some("trait" | "interface")) => {
@@ -1599,10 +1608,7 @@ impl Parser {
                     prog.classes.push(self.parse_state_container(public)?);
                 }
                 (Some("define"), Some("actor")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
-                    self.i += 2;
+                    self.i += at + 2;
                     let decl = self.parse_actor(true, ActorPersistenceMode::Volatile, ActorKind::Default)?;
                     prog.actors.push(decl);
                 }
@@ -1610,9 +1616,6 @@ impl Parser {
                 // The checker rejects unavailable isolation modes; syntax must
                 // never silently downgrade a declared untrusted actor.
                 (Some("define"), Some("serial" | "shared" | "isolated" | "untrusted")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
                     let kind = match self.word_at(at + 1) {
                         Some("serial") => ActorKind::Serial,
                         Some("shared") => ActorKind::Shared,
@@ -1624,16 +1627,10 @@ impl Parser {
                     prog.actors.push(self.parse_actor(true, ActorPersistenceMode::Volatile, kind)?);
                 }
                 (Some("define"), Some("isoactor")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
                     self.i += at + 2;
                     prog.actors.push(self.parse_actor(true, ActorPersistenceMode::Volatile, ActorKind::Isolated)?);
                 }
                 (Some("serial" | "shared" | "untrusted"), Some("actor")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
                     let kind = match self.word_at(at) {
                         Some("serial") => ActorKind::Serial,
                         Some("shared") => ActorKind::Shared,
@@ -1643,17 +1640,11 @@ impl Parser {
                     prog.actors.push(self.parse_actor(false, ActorPersistenceMode::Volatile, kind)?);
                 }
                 (Some("isoactor"), Some(w)) if w != "fnc" => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
                     self.i += at + 1;
                     prog.actors.push(self.parse_actor(false, ActorPersistenceMode::Volatile, ActorKind::Isolated)?);
                 }
                 (Some("actor"), Some(w)) if w != "fnc" => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
-                    self.i += 1;
+                    self.i += at + 1;
                     let decl = self.parse_actor(false, ActorPersistenceMode::Volatile, ActorKind::Default)?;
                     prog.actors.push(decl);
                 }

@@ -20,6 +20,18 @@ pub(crate) fn member_name(owner: &str, name: &str) -> String {
     format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name)
 }
 
+/// The names of actors as a host sees them: without the internal name of the
+/// file they are in, unless two of them would then be the same.
+pub(crate) fn host_names<'a>(symbols: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let names: Vec<(&str, String)> = symbols.map(|symbol| (symbol, match split_member(symbol) {
+        Some((owner, name, "")) if owner.starts_with(crate::linker::MODULE_ID) => name.to_owned(),
+        Some((owner, name, "")) => format!("{owner}.{name}"),
+        _ => symbol.to_owned(),
+    })).collect();
+    let twice = |name: &str| names.iter().filter(|(_, other)| other == name).count() > 1;
+    names.iter().map(|(symbol, name)| if twice(name) { (*symbol).to_owned() } else { name.clone() }).collect()
+}
+
 /// The module of a generated member name, and what follows that name.
 fn split_member(symbol: &str) -> Option<(&str, &str, &str)> {
     fn part(s: &str) -> Option<(&str, &str)> {
@@ -180,14 +192,16 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 let member_start = i;
                 // `define [pub] class Name as ... end`: flattened to a mangled
                 // top-level class; references are rewritten below. A struct,
-                // enum, trait or interface is the same kind of member.
+                // enum, trait, interface or actor is the same kind of member.
                 // Both `define pub class` and `pub define class` spellings.
-                let nominal = |at| ["class", "struct", "enum", "trait", "interface"].iter().any(|kind| word(&toks, at, kind));
+                let serial = |at| usize::from(word(&toks, at, "serial") && word(&toks, at + 1, "actor"));
+                let nominal = |at| ["class", "struct", "enum", "trait", "interface", "actor"].iter().any(|kind| word(&toks, at + serial(at), kind));
                 let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub") && nominal(i + 2);
                 let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define") && nominal(i + 2);
                 let class_public = define_pub || pub_define;
                 if class_public || (word(&toks, i, "define") && nominal(i + 1)) {
-                    let name_at = if class_public { i + 3 } else { i + 2 };
+                    let kind_at = if class_public { i + 2 } else { i + 1 };
+                    let name_at = kind_at + serial(kind_at) + 1;
                     let class_name = ident(&toks, name_at, "module class name")?;
                     if module.members.contains_key(&class_name) {
                         return Err(Diagnostic::new(
@@ -267,7 +281,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 if !word(&toks, i, "fnc") {
                     return Err(unsupported(
                         toks[i].pos,
-                        "a module holds functions, constants, classes, structs, enums, traits and interfaces here",
+                        "a module holds functions, constants, classes, structs, enums, traits, interfaces and actors here",
                     ));
                 }
                 i += 1;
