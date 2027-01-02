@@ -625,7 +625,8 @@ const checks = {
       same(w.said(), []);
     }
     w.ask('late', 'p');
-    same(w.all(), ['2 late late after late']);
+    // What a turn did to the state before it waited stays, also when the turn fails later.
+    same(w.all(), ['4 late late after late']);
   },
 
   'errors are kept with their own fields'() {
