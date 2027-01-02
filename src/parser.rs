@@ -279,7 +279,7 @@ fn reject_intrinsic_type_name(name: &str, pos: Pos) -> R<()> {
 
 // Nominal admission runs before parser lowering. Share the exact type vocabulary.
 pub(crate) fn is_builtin_type_word(name: &str) -> bool {
-    matches!(name, "int" | "bool" | "boolean" | "void" | "float" | "f64" | "string" | "String" | "fnc")
+    matches!(name, "int" | "bool" | "boolean" | "void" | "float" | "f64" | "double" | "string" | "String" | "fnc")
         || UNSUPPORTED_TYPES.contains(&name)
         || is_unlowered_ownership_intrinsic(name)
 }
@@ -1120,7 +1120,7 @@ impl Parser {
 
     fn scalar_parameter(&mut self) -> R<String> {
         let (name, pos) = self.ident("a scalar type parameter")?;
-        if matches!(name.as_str(), "int" | "bool" | "boolean" | "void" | "Option" | "Result" | "string" | "String" | "float" | "f64")
+        if matches!(name.as_str(), "int" | "bool" | "boolean" | "void" | "Option" | "Result" | "string" | "String" | "float" | "f64" | "double")
             || UNSUPPORTED_TYPES.contains(&name.as_str())
             || self.scalar_vars.iter().any(|v| v.0 == name) || self.scalar_owners.contains(&name) {
             return Err(Diagnostic::new(pos, "E_TYPE", "invalid scalar type parameter"));
@@ -1193,6 +1193,12 @@ impl Parser {
                 Type::Named(self.type_name(owner, pos))
             }
             "int" => Type::Int,
+            "i8" => Type::Narrow(Narrow::I8),
+            "i16" => Type::Narrow(Narrow::I16),
+            "i32" => Type::Narrow(Narrow::I32),
+            "u8" => Type::Narrow(Narrow::U8),
+            "u16" => Type::Narrow(Narrow::U16),
+            "u32" => Type::Narrow(Narrow::U32),
             "Channel" if *self.peek() == Tok::Lt => {
                 let (_width, next) = crate::channel_width::parse(&self.toks, self.i - 1)?;
                 self.i = next;
@@ -1299,7 +1305,7 @@ impl Parser {
             },
             "bool" | "boolean" => Type::Bool,
             "void" => Type::Void,
-            "float" | "f64" => Type::Float,
+            "float" | "f64" | "double" => Type::Float,
             "string" | "String" => Type::Str,
             "Pointer" => {
                 // Fail closed until typed ownership, provenance and actual
@@ -1941,7 +1947,7 @@ impl Parser {
                 match current.as_str() {
                     "int" => break Type::Int,
                     "bool" | "boolean" => break Type::Bool,
-                    "float" | "f64" => break Type::Float,
+                    "float" | "f64" | "double" => break Type::Float,
                     "string" | "String" => break Type::Str,
                     _ => {}
                 }
@@ -2051,7 +2057,7 @@ impl Parser {
             reject_intrinsic_type_name(&name, pos)?;
         }
         if UNSUPPORTED_TYPES.contains(&name.as_str()) ||
-            matches!(name.as_str(), "int" | "bool" | "boolean" | "float" | "f64" | "string" | "String" | "void") {
+            matches!(name.as_str(), "int" | "bool" | "boolean" | "float" | "f64" | "double" | "string" | "String" | "void") {
             return Err(Diagnostic::new(pos, "E_RESERVED_TYPE", "struct name is an intrinsic type"));
         }
         let name = if let Some(boolean) = variant {
@@ -6182,8 +6188,19 @@ impl Parser {
             let annotated = matches!(self.peek_at(1), Tok::Ident(_))
                 && (*self.peek_at(2) == Tok::Colon || self.word_at(2) == Some("as"));
             let at = if annotated { 3 } else { 1 };
-            use crate::bounded_sequence_guest::{VECTOR, LIST, MAP, SET};
+            use crate::bounded_sequence_guest::{FIXED, VECTOR, LIST, MAP, SET};
+            let mut fixed_length = None;
             let shape = match (self.word_at(at), self.peek_at(at + 1), self.word_at(at + 2), self.peek_at(at + 3)) {
+                (Some("FixedArray"), Tok::Lt, Some("int"), Tok::Comma) if *self.peek_at(at + 5) == Tok::Gt => {
+                    let Tok::Int(Some(n)) = self.peek_at(at + 4) else {
+                        return Err(Diagnostic::new(self.pos(), "E_ARRAY_SIZE", "expected fixed array length"));
+                    };
+                    if *n > crate::bounded_sequence_guest::MAX_ELEMENTS as u64 || self.word_at(0) == Some("let") {
+                        return Err(Diagnostic::new(self.pos(), "E_UNSUPPORTED", "fixed arrays need a bounded, fixed binding"));
+                    }
+                    fixed_length = Some(*n as usize);
+                    Some((FIXED, 6))
+                }
                 (Some("Vector"), Tok::Lt, Some("int"), Tok::Gt) => Some((VECTOR, 4)),
                 (Some("List"), Tok::Lt, Some("int"), Tok::Gt) => Some((LIST, 4)),
                 (Some("Set"), Tok::Lt, Some("int"), Tok::Gt) => Some((SET, 4)),
@@ -6233,6 +6250,11 @@ impl Parser {
                 } else {
                     self.parse_bare_root(false)?
                 };
+                if let Some(n) = fixed_length {
+                    if !matches!(&value.kind, ExprKind::Array(items) if items.len() == n) {
+                        return Err(Diagnostic::new(value.pos, "E_ARRAY_SIZE", "fixed array literal must match its declared length"));
+                    }
+                }
                 if kind == BindKind::Const && !crate::bounded_sequence_guest::constant_literal(&value) {
                     return Err(Diagnostic::new(value.pos, "E_NON_CONST_INITIALIZER",
                         "constant integer sequences require a literal with constant elements"));
@@ -8212,7 +8234,7 @@ impl Parser {
         if array { self.expect(Tok::RBracket, "']' in Pattern[]")?; }
         let name_index = self.i;
         let (name, _) = self.ident("compile-time pattern name")?;
-        if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "String" | "string") ||
+        if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "double" | "String" | "string") ||
             self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) || self.named_pattern_enums.contains_key(&name) {
             return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "duplicate or reserved Pattern name"));
         }
@@ -8295,7 +8317,7 @@ impl Parser {
         let ty = match spelling.as_str() {
             "int" | "Int" => Type::Int,
             "bool" | "boolean" => Type::Bool,
-            "float" | "f64" => Type::Float,
+            "float" | "f64" | "double" => Type::Float,
             "string" | "String" => Type::Str,
             _ => return Err(unsupported(pos, "unknown, forward/cyclic or non-scalar pattern type")),
         };
@@ -8322,7 +8344,7 @@ impl Parser {
         self.expect_word("type")?;
         let name_index = self.i;
         let (name, _) = self.ident("scalar pattern type alias")?;
-        if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "String" | "string")
+        if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "double" | "String" | "string")
             || self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) || self.named_pattern_enums.contains_key(&name) {
             return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "duplicate or reserved scalar pattern type alias"));
         }

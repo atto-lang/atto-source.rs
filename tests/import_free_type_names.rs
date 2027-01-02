@@ -45,11 +45,35 @@ fn spellings_mix() {
 }
 
 #[test]
-fn other_widths_are_refused_alike() {
-    for (alias, name) in [
-        ("int8", "i8"), ("int16", "i16"), ("int32", "i32"), ("uint8", "u8"),
-        ("uint16", "u16"), ("uint32", "u32"), ("uint64", "u64"), ("uint", "u64"),
+fn narrow_aliases_are_checked_and_keep_their_identity() {
+    for (alias, name, low, high) in [
+        ("int8", "i8", -128i64, 127i64), ("uint8", "u8", 0, 255),
+        ("int16", "i16", -32768, 32767), ("uint16", "u16", 0, 65535),
+        ("int32", "i32", -2147483648, 2147483647), ("uint32", "u32", 0, 4294967295),
     ] {
+        let program = format!("fnc step({name} n): {alias} {{ return n + 1; }}
+            pub fnc main(): int {{
+                val {name} lo = {low}; val {alias} hi = {high};
+                let {alias} x = 39; set x <- x + 2; set x <- step(x);
+                if x == 42 && lo < hi {{ return 42; }} return 1;
+            }}");
+        compile(&program).unwrap_or_else(|diag| panic!("{alias}: {diag:?}"));
+        for bad in [low - 1, high + 1] {
+            for spelling in [alias, name] {
+                let source = format!("pub fnc main(): int {{ val {spelling} n = {bad}; return 42; }}");
+                assert_eq!(compile(&source).unwrap_err().code, "E_INTEGER_RANGE");
+            }
+        }
+    }
+    for expr in ["a + b", "a == b", "b * a", "a + true"] {
+        let source = format!("pub fnc main(): int {{ val i32 a = 1; val u32 b = 2; val c = {expr}; return 42; }}");
+        assert!(compile(&source).is_err());
+    }
+}
+
+#[test]
+fn unsigned_64_requires_the_full_range() {
+    for (alias, name) in [("uint64", "u64"), ("uint", "u64")] {
         for program in ["fnc f(@ x): int { return 1; } pub fnc main(): int { return 42; }",
             "pub fnc main(): int { val @ x = 1; return 42; }"] {
             let want = compile(&program.replace('@', name)).expect_err(name);
@@ -72,4 +96,12 @@ fn members_and_text_keep_their_spelling() {
     // The dot of `end.` does not make the next word a member.
     let words: Vec<_> = lex("end. int64").unwrap().iter().filter_map(|t| word(&t.tok)).collect();
     assert_eq!(words, ["end", "int"]);
+}
+
+#[test]
+fn double_names_binary64_without_reserving_value_names() {
+    let guest = "fnc convert(@ n): f64 { return n + 0.5; } pub fnc main(): int { val @ x = 41.5; if convert(x) == 42.0 { return 42; } return 0; }";
+    let canonical = compile(&guest.replace('@', "f64")).unwrap();
+    assert!(compile(&guest.replace('@', "double")).unwrap() == canonical);
+    compile("fnc double(int x): int { return x+x; } pub fnc main(): int { return double(21); }").unwrap();
 }

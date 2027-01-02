@@ -295,3 +295,17 @@ pub fnc main(): int {
     assert.ok(entered >= 3);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a narrow width check alone keeps the guest catch handler reachable', () => {
+  for (const [type, bound, expr] of [
+    ['int32', '2147483647', 'n + 1 - 1'],
+    ['u8', '0', 'n - 1'],
+    ['uint32', '4294967295', 'n + 1'],
+  ]) {
+    returns(`pub fnc main(): int {
+      try { let ${type} n = ${bound}; set n <- ${expr}; return 1; }
+      catch (err) { if err.message == "ORES_I64_OVERFLOW" { return 42; } }
+      return 2;
+    }`, '', 42n);
+  }
+});

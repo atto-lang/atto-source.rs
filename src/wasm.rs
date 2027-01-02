@@ -108,7 +108,7 @@ pub(crate) fn section(out: &mut Vec<u8>, id: u8, body: Vec<u8>) {
 
 fn vt(t: Type) -> Option<u8> {
     match t {
-        Type::Int | Type::Error => Some(I64),
+        Type::Int | Type::Narrow(_) | Type::Error => Some(I64),
         Type::Bool => Some(I32),
         Type::Void => None,
         Type::Float => Some(F64),
@@ -160,6 +160,7 @@ struct Layout {
     named_division: Option<u32>,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
+    width_check: Option<u32>,
     // Appended on demand after every existing source/runtime/coverage function.
     mixed_base: u32,
     mixed_used: std::cell::Cell<bool>,
@@ -215,8 +216,8 @@ impl Layout {
 /// Load (`store = false`) or store a field slot of type `t` at `offset`.
 fn field_op(code: &mut Vec<u8>, t: Type, offset: u32, store: bool) {
     let (op, align) = match (t, store) {
-        (Type::Int | Type::Str | Type::Error, false) => (0x29, 3),
-        (Type::Int | Type::Str | Type::Error, true) => (0x37, 3),
+        (Type::Int | Type::Narrow(_) | Type::Str | Type::Error, false) => (0x29, 3),
+        (Type::Int | Type::Narrow(_) | Type::Str | Type::Error, true) => (0x37, 3),
         (Type::Float, false) => (0x2B, 3),
         (Type::Float, true) => (0x39, 3),
         (_, false) => (0x28, 2),
@@ -917,7 +918,7 @@ impl Emit<'_> {
     }
 
     fn binary_opcode(&mut self, op: &BinOp, ty: Type) {
-        let int = ty == Type::Int;
+        let int = matches!(ty, Type::Int | Type::Narrow(_));
         if ty == Type::Float {
             self.op(match op {
                 BinOp::Add => 0xA0,
@@ -1097,8 +1098,12 @@ impl Emit<'_> {
                 self.expr(value);
                 self.op(0x42); sleb(&mut self.code, *min);
                 self.op(0x42); sleb(&mut self.code, *max);
-                self.op(0x41); sleb(&mut self.code, i64::from(*failure));
-                self.call(self.l.helper(self.l.refinement_check.expect("refinement requires verified profile")));
+                if *failure == PANIC_OVERFLOW {
+                    self.call(self.l.helper(self.l.width_check.expect("checked integer width")));
+                } else {
+                    self.op(0x41); sleb(&mut self.code, i64::from(*failure));
+                    self.call(self.l.helper(self.l.refinement_check.expect("refinement requires verified profile")));
+                }
             }
             TExpr::Sequence(steps, tail) => {
                 self.stmts(steps);
@@ -2298,6 +2303,14 @@ fn named_remainder_body(modulo: bool) -> (Sig, Vec<u8>, Vec<u8>) {
     (Sig(vec![I64, I64], vec![I64]), if modulo { vec![1, 1, I64] } else { vec![0] }, c)
 }
 
+fn width_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
+    // (value < min || value > max) follows the same throw path as i64 arithmetic.
+    let mut code = vec![0x20,0,0x20,1,0x53,0x20,0,0x20,2,0x55,0x72,0x04,0x40];
+    arith_fault(&mut code, PANIC_OVERFLOW);
+    code.extend_from_slice(&[0x0b,0x20,0,0x0b]);
+    (Sig(vec![I64,I64,I64],vec![I64]),vec![0],code)
+}
+
 fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     // local 0: value; 1: minimum; 2: maximum. Signed comparisons.
     let mut c = vec![0x20,0,0x20,1,0x53,0x20,0,0x20,2,0x55,0x72,0x04,0x40];
@@ -2343,7 +2356,10 @@ struct EmitProfile {
 
 /// Whether the program uses any of `kinds` and so needs their helpers.
 fn uses_builtin(p: &TProgram, kinds: &[Builtin]) -> bool {
-    let named = |e: &TE| matches!(&e.e, TExpr::Builtin(kind, _, _) if kinds.contains(kind));
+    uses_expression(p, |e| matches!(&e.e, TExpr::Builtin(kind, _, _) if kinds.contains(kind)))
+}
+
+fn uses_expression(p: &TProgram, named: impl Fn(&TE) -> bool) -> bool {
     let in_expr = |e: &TE| crate::check::any_in(e, &named);
     let in_stmts = |body: &[TStmt]| crate::check::any_in_stmts(body, &named);
     p.funcs.iter().any(|f| in_stmts(&f.body))
@@ -2383,7 +2399,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // Preserve the exact old helper/function indices when neither operation is used.
     let uses_named = uses_builtin(p, &[Builtin::IntRem, Builtin::IntMod]);
     let uses_division = uses_builtin(p, &[Builtin::IntDiv]);
-    let after_quantity = base_helpers + 2 * u32::from(quantity_division);
+    let checked_widths = uses_expression(p, |e| matches!(e.e,
+        TExpr::RefinementCheck(_, _, _, PANIC_OVERFLOW)));
+    let after_quantity = base_helpers + 2 * u32::from(quantity_division) + u32::from(checked_widths);
     let after_remainder = after_quantity + 2 * u32::from(uses_named);
     let after_named = after_remainder + u32::from(uses_division);
     let arith = p.arith_errors.map(|errors|
@@ -2413,6 +2431,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         named_division: uses_division.then_some(after_remainder),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
+        width_check: checked_widths.then_some(base_helpers + 2 * u32::from(quantity_division)),
         // Same order as the function name section: imports, helpers, source
         // functions, generator/actor/task runtimes, coverage probes.
         mixed_base: p.imports.len() as u32 + helper_count
@@ -2492,6 +2511,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         helpers.extend(string_helpers(layout.str_helper(S_BYTES_EQ), alloc));
     }
     if quantity_division { helpers.push(checked_div_body()); helpers.push(refinement_check_body()); }
+    if checked_widths { helpers.push(width_check_body()); }
     if uses_named { helpers.push(named_remainder_body(false)); helpers.push(named_remainder_body(true)); }
     if uses_division { helpers.push(checked_div_body()); }
     if arith_records { helpers.push(arith_error_body(layout.helper(H_ALLOC))); }
@@ -3064,6 +3084,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     }
     // Every helper needs a name here, or all later names shift.
     if quantity_division { helper_names.extend(["atto.quantity_div", "atto.refinement_check"]); }
+    if checked_widths { helper_names.push("atto.width_check"); }
     if uses_named { helper_names.extend(["atto.int_rem", "atto.int_mod"]); }
     if uses_division { helper_names.push("atto.int_div"); }
     if arith_records { helper_names.push("atto.arith_error"); }

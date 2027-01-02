@@ -8,6 +8,22 @@
 use super::*;
 use crate::scalar_array::{self, CAPACITY, DATA, SIZE};
 
+#[derive(Clone, Copy)]
+pub(super) struct Window {
+    owner: u32,
+    ty: Type,
+    start: u32,
+    len: u32,
+}
+
+fn arith(op: BinOp, a: TE, b: TE) -> TE {
+    TE { e: TExpr::Bin(op, Box::new(a), Box::new(b)), ty: Type::Int }
+}
+fn cmp(op: BinOp, a: TE, b: TE) -> TE {
+    TE { e: TExpr::Bin(op, Box::new(a), Box::new(b)), ty: Type::Bool }
+}
+fn bounds_check(bad: TE) -> TStmt { TStmt::If(vec![(bad, vec![TStmt::Panic(10)])], None) }
+
 const FIRST_CAPACITY: i64 = 4;
 
 fn int(n: i64) -> TE { TE { e: TExpr::I64(n), ty: Type::Int } }
@@ -228,6 +244,286 @@ impl FnCx<'_> {
         Ok(())
     }
 
+    /// The tuple lowering pass generates e0..eN fields in declaration order.
+    /// Only project named tuples, so no effectful receiver can be lost or repeated.
+    pub(super) fn tuple_window(&self, base: &Expr) -> Option<(usize, usize)> {
+        let (parent, low, high) = match &base.kind {
+            ExprKind::Var(name) => {
+                let local = self.lookup(name)?;
+                let Type::Class(c) = local.ty else { return None };
+                let class = &self.g.classes[c as usize];
+                if local.mail.is_some() || !class.name.starts_with("__atto_tuple_private_") { return None; }
+                return Some((0, class.fields.len()));
+            }
+            ExprKind::Slice { base, start, end, step: None } => (base, start.as_deref(), end.as_deref()),
+            ExprKind::MethodCall(parent, name, args) if name == "slice" => {
+                let [lo, hi] = args.as_slice() else { return None };
+                (parent, Some(lo), Some(hi))
+            }
+            _ => return None,
+        };
+        let (offset, count) = self.tuple_window(parent)?;
+        let bound = |e: &Expr| match &e.kind {
+            ExprKind::Int(Some(n)) => usize::try_from(*n).ok().filter(|&n| n <= count),
+            ExprKind::Unary(UnOp::Neg, value) => match value.kind {
+                ExprKind::Int(Some(0)) => Some(0),
+                ExprKind::Int(Some(n)) => count.checked_sub(usize::try_from(n).ok()?),
+                _ => None,
+            },
+            _ => None,
+        };
+        let lo = low.map_or(Some(0), bound)?;
+        let hi = high.map_or(Some(count), bound)?;
+        Some((offset + lo, hi.saturating_sub(lo)))
+    }
+
+    pub(super) fn tuple_read(&mut self, base: &Expr, index: Option<&Expr>, pos: Pos) -> R<TE> {
+        let (offset, count) = self.tuple_window(base).expect("checked tuple");
+        let mut root = base;
+        while let ExprKind::Slice { base: parent, .. } | ExprKind::MethodCall(parent, _, _) = &root.kind {
+            root = parent;
+        }
+        let value = self.value(root)?;
+        let Some(index) = index else { return Ok(int(count as i64)) };
+        let ExprKind::Int(Some(i)) = index.kind else {
+            return Err(type_err(pos, "tuple projection requires a constant index"));
+        };
+        if i >= count as u64 {
+            return Err(Diagnostic::new(pos, "E_LAYOUT_BOUNDS", "tuple index outside view"));
+        }
+        self.member_on(value, &format!("e{}", offset + i as usize), pos)
+    }
+
+    pub(super) fn named_array(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Var(n) if self.lookup(n)
+            .is_some_and(|l| l.mail.is_none() && is_array(self.g, l.ty).is_some()))
+    }
+
+    fn stored_window(&self, e: &Expr) -> Option<(u32, Window)> {
+        let ExprKind::Var(name) = &e.kind else { return None };
+        let slot = self.lookup(name)?.slot;
+        self.windows.get(&slot).map(|w| (slot, *w))
+    }
+
+    pub(super) fn array_window(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Slice { .. } => true,
+            ExprKind::Var(_) => self.stored_window(e).is_some(),
+            ExprKind::MethodCall(base, name, _) if matches!(name.as_str(), "slice" | "slice_mut") =>
+                self.named_array(base) || matches!(base.kind, ExprKind::Slice { .. }),
+            _ => false,
+        }
+    }
+
+    fn window_operand(&mut self, expr: &Expr, owner: u32, steps: &mut Vec<TStmt>) -> R<TE> {
+        self.hold(owner, false);
+        let checked = self.value(expr);
+        self.release();
+        let value = checked?;
+        if value.ty != Type::Int { return Err(type_err(expr.pos, "slice bounds must be int")); }
+        let slot = self.temp(Type::Int, expr.pos)?;
+        steps.push(TStmt::Set(slot, value));
+        Ok(local(slot, Type::Int))
+    }
+
+    // Normalize each subrange against its parent. Keep only the original
+    // storage slot, absolute start and width, with no guest array allocation.
+    fn window(&mut self, expr: &Expr, steps: &mut Vec<TStmt>) -> R<Window> {
+        let mut ranges = Vec::new();
+        let mut base = expr;
+        loop {
+            match &base.kind {
+                ExprKind::Slice { base: parent, start, end, step: None } => {
+                    ranges.push((start.as_deref(), end.as_deref()));
+                    base = parent;
+                }
+                ExprKind::MethodCall(parent, name, args) if matches!(name.as_str(), "slice" | "slice_mut") => {
+                    let [lo, hi] = args.as_slice() else {
+                        return Err(type_err(base.pos, "slice requires two bounds"));
+                    };
+                    ranges.push((Some(lo), Some(hi)));
+                    base = parent;
+                }
+                ExprKind::Slice { .. } => return Err(Diagnostic::new(base.pos, "E_UNSUPPORTED",
+                    "strided array slices need a strided view")),
+                _ => break,
+            }
+        }
+        let pos = expr.pos;
+        if let ExprKind::MethodCall(_, name, _) = &expr.kind {
+            if name == "slice_mut" {
+                let ExprKind::Var(n) = &base.kind else { return Err(type_err(pos, "slice_mut requires an owner")); };
+                let owner = self.lookup(n).ok_or_else(|| type_err(pos, "missing slice owner"))?;
+                if !owner.permissions.can_write_referent() || self.borrowed_slots.contains(&owner.slot)
+                    || self.loans.values().any(|l| l.owner == owner.slot) || ranges.len() != 1 {
+                    return Err(Diagnostic::new(pos, "E_BORROW", "slice_mut requires exclusive access"));
+                }
+            }
+        }
+        let mut view = if let Some((slot, w)) = self.stored_window(base) {
+            if self.loans.get(&slot).is_some_and(|l| l.mutable) && !ranges.is_empty() {
+                return Err(Diagnostic::new(pos, "E_BORROW", "cannot reborrow an exclusive slice"));
+            }
+            if !self.loans.contains_key(&slot) || self.moved.contains_key(&w.owner) {
+                return Err(Diagnostic::new(pos, "E_BORROW", "expired array view"));
+            }
+            w
+        } else {
+            let Some(array) = self.lent_array(base)? else {
+                return Err(type_err(pos, "a slice requires a named scalar array"));
+            };
+            let TExpr::Local(owner) = array.e else {
+                return Err(type_err(pos, "slice receiver must be an array local"));
+            };
+            let start = self.temp(Type::Int, pos)?;
+            let len = self.temp(Type::Int, pos)?;
+            steps.push(TStmt::Set(start, int(0)));
+            steps.push(TStmt::Set(len, field(&array, SIZE)));
+            Window { owner, ty: array.ty, start, len }
+        };
+        let choose = |test, a, b| TE { e: TExpr::Ternary(Box::new(test), Box::new(a), Box::new(b)), ty: Type::Int };
+        for (start, end) in ranges.into_iter().rev() {
+            let size = local(view.len, Type::Int);
+            let mut endpoint = |bound: &Expr| -> R<TE> {
+                let x = self.window_operand(bound, view.owner, steps)?;
+                let slot = self.temp(Type::Int, pos)?;
+                let n = local(slot, Type::Int);
+                steps.push(TStmt::Set(slot, choose(cmp(BinOp::Lt, x.clone(), int(0)),
+                    arith(BinOp::Add, size.clone(), x.clone()), x)));
+                steps.push(bounds_check(cmp(BinOp::Lt, n.clone(), int(0))));
+                steps.push(bounds_check(cmp(BinOp::Gt, n.clone(), size.clone())));
+                Ok(n)
+            };
+            let lo = start.map(&mut endpoint).transpose()?.unwrap_or_else(|| int(0));
+            let hi = end.map(&mut endpoint).transpose()?.unwrap_or(size);
+            let origin = arith(BinOp::Add, local(view.start, Type::Int), lo.clone());
+            let width = choose(cmp(BinOp::Gt, hi.clone(), lo.clone()),
+                arith(BinOp::Sub, hi, lo), int(0));
+            view.start = self.temp(Type::Int, pos)?;
+            view.len = self.temp(Type::Int, pos)?;
+            steps.push(TStmt::Set(view.start, origin));
+            steps.push(TStmt::Set(view.len, width));
+        }
+        Ok(view)
+    }
+
+    pub(super) fn bind_window(&mut self, name: &str, source: &Expr, pos: Pos) -> R<TStmt> {
+        let mut steps = Vec::new();
+        let view = self.window(source, &mut steps)?;
+        if self.stored_window(source).is_some_and(|(slot,_)| self.loans.get(&slot).is_some_and(|l| l.mutable)) {
+            return Err(Diagnostic::new(pos, "E_BORROW", "cannot alias an exclusive slice"));
+        }
+        let mutable = matches!(&source.kind, ExprKind::MethodCall(_,m,_) if m == "slice_mut");
+        let slot = self.declare(name, view.ty, false, pos)?;
+        self.loans.insert(slot, ScopedLoan { owner: view.owner, field: None, mutable });
+        self.borrowed_slots.insert(slot);
+        self.windows.insert(slot, view);
+        Ok(TStmt::Block(steps))
+    }
+
+    pub(super) fn window_option(&mut self, slice: &Expr, index: Option<&Expr>, last: bool, pos: Pos) -> R<TE> {
+        let mut steps = Vec::new();
+        let w = self.window(slice, &mut steps)?;
+        let element = is_array(self.g, w.ty).expect("array");
+        let ty = match element {
+            Type::Int => Type::OptionInt,
+            Type::Str => Type::OptionStr,
+            _ => return Err(type_err(pos, "the element has no supported Option representation")),
+        };
+        let width = local(w.len, Type::Int);
+        let i = if let Some(e) = index {
+            self.window_operand(e, w.owner, &mut steps)?
+        } else if last {
+            arith(BinOp::Sub, width.clone(), int(1))
+        } else { int(0) };
+        let absolute = self.temp(Type::Int, pos)?;
+        let tmp = self.temp(ty, pos)?;
+        let output = self.temp(ty, pos)?;
+        let none = TStmt::Set(output, TE { ty, e: TExpr::AdtNew { tag: 0, payload: None, tmp } });
+        let some = TE { ty, e: TExpr::AdtNew {
+            tag: 1, payload: Some(Box::new(cell(w.owner, absolute, element))), tmp,
+        }};
+        steps.push(TStmt::If(vec![
+            (cmp(BinOp::Lt, i.clone(), int(0)), vec![none.clone()]),
+            (cmp(BinOp::Ge, i.clone(), width), vec![none]),
+        ], Some(vec![
+            TStmt::Set(absolute, arith(BinOp::Add, local(w.start, Type::Int), i)),
+            TStmt::Set(output, some),
+        ])));
+        Ok(TE { ty, e: TExpr::Sequence(steps, Box::new(local(output, ty))) })
+    }
+
+    pub(super) fn window_store(&mut self, slice: &Expr, index: &Expr, value: &Expr, pos: Pos) -> R<TE> {
+        let Some((slot, w)) = self.stored_window(slice) else {
+            return Err(Diagnostic::new(pos, "E_BORROW", "write through a named exclusive slice"));
+        };
+        if !self.loans.get(&slot).is_some_and(|l| l.mutable && l.owner == w.owner) {
+            return Err(Diagnostic::new(pos, "E_BORROW", "cannot write through a read-only slice"));
+        }
+        let mut steps = Vec::new();
+        let i = self.window_operand(index, w.owner, &mut steps)?;
+        steps.push(bounds_check(cmp(BinOp::Lt, i.clone(), int(0))));
+        steps.push(bounds_check(cmp(BinOp::Ge, i.clone(), local(w.len, Type::Int))));
+        let absolute = self.temp(Type::Int, pos)?;
+        steps.push(TStmt::Set(absolute, arith(BinOp::Add, local(w.start, Type::Int), i)));
+        let value = self.value(value)?;
+        if Some(value.ty) != is_array(self.g, w.ty) {
+            return Err(type_err(pos, "wrong slice element type"));
+        }
+        let write = TE { ty: Type::Void, e: TExpr::ArrayCell {
+            array: w.owner, index: absolute, store: Some(Box::new(value)),
+        }};
+        Ok(TE { ty: Type::Void, e: TExpr::Sequence(steps, Box::new(write)) })
+    }
+
+    pub(super) fn copy_window(&mut self, source: &Expr, pos: Pos) -> R<TE> {
+        let mut steps = Vec::new();
+        let w = self.window(source, &mut steps)?;
+        let Type::Class(c) = w.ty else { unreachable!() };
+        let element = is_array(self.g, w.ty).expect("array");
+        let new = self.new_array(&self.g.classes[c as usize].name.clone(), pos)?;
+        let slot = self.temp(w.ty, pos)?;
+        let tmp = self.temp(w.ty, pos)?;
+        let array = local(slot, w.ty);
+        let add = self.g.classes[c as usize].methods.iter().find(|m| m.name == "add").expect("array method").idx;
+        let i = self.temp(Type::Int, pos)?;
+        let size = local(w.len, Type::Int);
+        let start = local(w.start, Type::Int);
+        steps.push(TStmt::Set(slot, new));
+        steps.push(set_field(&array, DATA, storage(slot, size.clone(), tmp, false)));
+        steps.push(set_field(&array, CAPACITY, size.clone()));
+        steps.push(TStmt::Set(i, start.clone()));
+        steps.push(TStmt::Loop {
+            cond: Some(cmp(BinOp::Lt, local(i, Type::Int), arith(BinOp::Add, start, size))),
+            body: vec![TStmt::Expr(TE { ty: Type::Void, e: TExpr::Call(add,
+                vec![array.clone(), cell(w.owner, i, element)]) })],
+            update: vec![TStmt::Set(i, arith(BinOp::Add, local(i, Type::Int), int(1)))],
+        });
+        self.fresh_class_roots.insert(slot);
+        self.moved.insert(slot, Some(pos));
+        Ok(TE { ty: w.ty, e: TExpr::Sequence(steps, Box::new(array)) })
+    }
+
+    pub(super) fn window_empty(&mut self, slice: &Expr, pos: Pos) -> R<TE> {
+        Ok(cmp(BinOp::Eq, self.slice_read(slice, None, pos)?, int(0)))
+    }
+
+    pub(super) fn slice_read(&mut self, slice: &Expr, index: Option<&Expr>, pos: Pos) -> R<TE> {
+        let mut steps = Vec::new();
+        let view = self.window(slice, &mut steps)?;
+        let width = local(view.len, Type::Int);
+        let result = if let Some(index) = index {
+            let i = self.window_operand(index, view.owner, &mut steps)?;
+            steps.push(bounds_check(cmp(BinOp::Lt, i.clone(), int(0))));
+            steps.push(bounds_check(cmp(BinOp::Ge, i.clone(), width)));
+            let absolute = self.temp(Type::Int, pos)?;
+            steps.push(TStmt::Set(absolute, arith(BinOp::Add, local(view.start, Type::Int), i)));
+            cell(view.owner, absolute, is_array(self.g, view.ty).expect("array"))
+        } else { width };
+        Ok(TE { ty: result.ty, e: TExpr::Sequence(steps, Box::new(result)) })
+    }
+
+
     /// `a[i]`, and `a[i] = v` when `value` is there.
     pub(super) fn array_element(&mut self, base: &Expr, args: &[Expr], pos: Pos) -> R<TE> {
         let array = self.value(base)?;
@@ -283,10 +579,21 @@ impl FnCx<'_> {
         Ok(Some(array))
     }
 
+    pub(super) fn window_loop(&mut self, name: &str, source: &Expr, body: &[Stmt], pos: Pos) -> R<TStmt> {
+        let mut out = Vec::new();
+        let w = self.window(source, &mut out)?;
+        let array = local(w.owner, w.ty);
+        let element = is_array(self.g, w.ty).expect("array");
+        let end = arith(BinOp::Add, local(w.start, Type::Int), local(w.len, Type::Int));
+        out.push(self.array_loop(name, source, (array, element, true), body, pos,
+            Some((local(w.start, Type::Int), end)))?);
+        Ok(TStmt::Block(out))
+    }
+
     /// `for x in a`. The array is lent to the loop, so the body cannot change
     /// it. An array without a name belongs to the loop.
     pub(super) fn array_loop(&mut self, name: &str, source: &Expr, (array, element, named): (TE, Type, bool),
-                             body: &[Stmt], pos: Pos) -> R<TStmt> {
+                             body: &[Stmt], pos: Pos, range: Option<(TE, TE)>) -> R<TStmt> {
         if let Some(tr) = self.trace.as_mut() { tr.unavailable("loop over an array"); }
         self.check_cooperative_loop_loan(pos)?;
         let (mut out, ty) = (Vec::new(), array.ty);
@@ -299,7 +606,8 @@ impl FnCx<'_> {
             }
         };
         let index = self.temp(Type::Int, pos)?;
-        out.push(TStmt::Set(index, int(0)));
+        let (start, end) = range.unwrap_or_else(|| (int(0), field(&local(slot, ty), SIZE)));
+        out.push(TStmt::Set(index, start));
         let step = |op, b, ty| TE { e: TExpr::Bin(op, Box::new(local(index, Type::Int)), Box::new(b)), ty };
         self.scopes.push(Vec::new());
         self.hold(slot, false);
@@ -315,7 +623,7 @@ impl FnCx<'_> {
         self.release();
         self.pop_scope();
         out.push(TStmt::Loop {
-            cond: Some(step(BinOp::Lt, field(&local(slot, ty), SIZE), Type::Bool)),
+            cond: Some(step(BinOp::Lt, end, Type::Bool)),
             body: checked?,
             update: vec![TStmt::Set(index, step(BinOp::Add, int(1), Type::Int))],
         });

@@ -6,6 +6,7 @@
 use crate::ast::{BindKind, Expr, ExprKind, LambdaBody, OwnershipOp, Program, Stmt, Type, UnOp};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) const FIXED: &str = "$atto_local_fixed_array_binding";
 pub(crate) const VECTOR: &str = "$atto_local_vector_binding";
 pub(crate) const LIST: &str = "$atto_local_list_binding";
 pub(crate) const MAP: &str = "$atto_local_string_int_map";
@@ -14,7 +15,7 @@ pub(crate) const SET: &str = "$atto_local_int_set";
 pub(crate) const MAX_ELEMENTS: usize = 16;
 
 pub(crate) fn is_marker(name: &str) -> bool {
-    matches!(name, VECTOR | LIST | MAP | SET | ENTRIES)
+    matches!(name, FIXED | VECTOR | LIST | MAP | SET | ENTRIES)
 }
 
 const MAX_BINDINGS: usize = 16;
@@ -228,6 +229,31 @@ impl Scope {
         }
     }
 
+    // Borrow the existing element names. Each range is relative to its
+    // immediate parent, so a nested read cannot select a sibling element.
+    fn sequence_window(&self, source: &Expr) -> Option<&[String]> {
+        let (parent, start, end) = match &source.kind {
+            ExprKind::Var(name) => return Some(&self.sequences.get(name)?.elements),
+            ExprKind::Slice { base, start, end, step: None } => (base, start.as_deref(), end.as_deref()),
+            ExprKind::MethodCall(base, method, args) if method == "slice" => {
+                let [lo, hi] = args.as_slice() else { return None };
+                (base, Some(lo), Some(hi))
+            }
+            _ => return None,
+        };
+        let values = self.sequence_window(parent)?;
+        let bound = |expr: &Expr| match &expr.kind {
+            ExprKind::Unary(UnOp::Neg, magnitude) => match static_index(magnitude)? {
+                0 => Some(0),
+                n => values.len().checked_sub(n),
+            },
+            _ => static_index(expr).filter(|&i| i <= values.len()),
+        };
+        let lo = start.map_or(Some(0), bound)?;
+        let hi = end.map_or(Some(values.len()), bound)?;
+        values.get(lo..hi.max(lo))
+    }
+
     fn scalar(&self, source: &Expr) -> Option<Expr> {
         let rewrite = |expr| self.scalar(expr).map(Box::new);
         let kind = match &source.kind {
@@ -248,6 +274,10 @@ impl Scope {
                     ("is_none", []) => ExprKind::Bool(value.is_none()),
                     _ => return None,
                 }
+            }
+            ExprKind::MethodCall(base, method, args) if args.is_empty() && method == "len"
+                && !matches!(base.kind, ExprKind::Var(_)) => {
+                ExprKind::Int(Some(self.sequence_window(base)?.len() as u64))
             }
             ExprKind::MethodCall(base, method, args) => {
                 let ExprKind::Var(name) = &base.kind else { return None };
@@ -275,8 +305,7 @@ impl Scope {
                 }
             }
             ExprKind::Index(base, index) => {
-                let ExprKind::Var(owner) = &base.kind else { return None };
-                ExprKind::Var(self.sequences.get(owner)?.elements.get(static_index(index)?)?.clone())
+                ExprKind::Var(self.sequence_window(base)?.get(static_index(index)?)?.clone())
             }
             _ => return None,
         };
@@ -424,7 +453,7 @@ impl Scope {
                         return Some(());
                     }
                 }
-                let family = if marker == VECTOR { VECTOR } else { LIST };
+                let family = match marker.as_str() { VECTOR => VECTOR, FIXED => FIXED, _ => LIST };
                 let elements = self.sequence(value, family, *kind == BindKind::Const)?;
                 self.sequences.insert(
                     name.clone(),

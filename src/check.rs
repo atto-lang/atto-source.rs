@@ -924,6 +924,7 @@ struct FnCx<'a> {
     shared_handles: BTreeSet<u32>,
     /// Borrowed class locals keyed by their own slot.
     loans: paths::Loans,
+    windows: BTreeMap<u32, scalar_arrays::Window>,
     /// Loans held for the arguments of calls being checked.
     call_loans: u32,
     /// Parameters marked `rebind` without `mut`.
@@ -3321,6 +3322,7 @@ const ARITHMETIC_DIAGNOSTICS: [&str; 3] =
 /// ordinary arithmetic error.
 pub(crate) fn may_fail_arithmetic(value: &TE) -> bool {
     match &value.e {
+        TExpr::RefinementCheck(_, _, _, crate::wasm::PANIC_OVERFLOW) => true,
         TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv, _, _) => true,
         TExpr::Bin(op, a, _) => a.ty == Type::Int && matches!(op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
@@ -4762,6 +4764,7 @@ impl<'a> FnCx<'a> {
             nll_fuel: NLL_WORK_BUDGET,
             shared_handles: BTreeSet::new(),
             loans: Default::default(),
+            windows: BTreeMap::new(),
             call_loans: 0,
             read_only_params: BTreeSet::new(),
             const_scalars: BTreeMap::new(),
@@ -5262,7 +5265,7 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                 "explicit set requires a rebindable local"));
         }
-        if local.ty != Type::Int {
+        if !matches!(local.ty, Type::Int | Type::Narrow(_)) {
             return Err(type_err(pos, "explicit scalar set requires an int destination"));
         }
         if self.moved.contains_key(&local.slot) {
@@ -5579,6 +5582,12 @@ impl<'a> FnCx<'a> {
                     if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
                     if let Some(ix) = self.ix.as_mut() { ix.gap("nominal Error ownership and allocation provenance not qualified"); }
                     return Ok(TStmt::Set(slot, operand.0));
+                }
+                if self.array_window(init) {
+                    if *kind != BindKind::Val || ty.is_some() {
+                        return Err(type_err(*pos, "bind a borrowed slice with an inferred val"));
+                    }
+                    return self.bind_window(name, init, *pos);
                 }
                 let init = match &init.kind {
                     ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs) => {
@@ -6044,11 +6053,14 @@ impl<'a> FnCx<'a> {
                     "yield and yield* require a compiled generator continuation"));
             }
             Stmt::ForIn { name, source, body, pos } => {
+                if self.array_window(source) {
+                    return self.window_loop(name, source, body, *pos);
+                }
                 let lent = self.lent_array(source)?;
                 let named = lent.is_some();
                 let gen = match lent { Some(array) => array, None => self.consume(source)? };
                 if let Some(element) = scalar_arrays::is_array(self.g, gen.ty) {
-                    return self.array_loop(name, source, (gen, element, named), body, *pos);
+                    return self.array_loop(name, source, (gen, element, named), body, *pos, None);
                 }
                 if gen.ty != Type::GeneratorInt {
                     return Err(type_err(source.pos,
@@ -7221,7 +7233,36 @@ impl<'a> FnCx<'a> {
 
     /// Construct an ADT only where the full expected type is unambiguous.
     /// Neither Null nor a bare payload implicitly converts to an ADT.
+    fn width_operand(value: TE, width: Narrow, pos: Pos) -> R<TE> {
+        let ty = Type::Narrow(width);
+        if value.ty == ty { return Ok(value); }
+        if let (Type::Int, TExpr::I64(n)) = (value.ty, &value.e) {
+            let (min, max) = width.bounds();
+            if !(min..=max).contains(n) {
+                return Err(Diagnostic::new(pos, "E_INTEGER_RANGE",
+                    format!("integer literal does not fit {}", ty.name())));
+            }
+            return Ok(TE { ty, e: value.e });
+        }
+        Err(type_err(pos, format!("expected {} or a fitting integer literal", ty.name())))
+    }
+
+    fn checked_width(&mut self, width: Narrow, expr: TExpr, pos: Pos) -> TE {
+        if let Some(ix) = self.ix.as_mut() {
+            ix.overflow_sites.insert((pos.line, pos.col));
+        }
+        let (min, max) = width.bounds();
+        let carrier = TE { ty: Type::Int, e: expr };
+        TE {
+            ty: Type::Narrow(width),
+            e: TExpr::RefinementCheck(Box::new(carrier), min, max, crate::wasm::PANIC_OVERFLOW),
+        }
+    }
+
     fn consume_expected(&mut self, e: &Expr, want: Type) -> R<TE> {
+        if let Type::Narrow(width) = want {
+            return Self::width_operand(self.consume(e)?, width, e.pos);
+        }
         if let ExprKind::Array(items) = &e.kind { return self.array_literal(items, Some(want), e.pos); }
         let (variant, argument): (&str, Option<&Expr>) = match &e.kind {
             ExprKind::Call(name, args) if crate::prelude::core_constructor(name) && name != "None" => {
@@ -8168,6 +8209,26 @@ impl<'a> FnCx<'a> {
                 let obj = self.value(base)?;
                 self.member_on(obj, name, e.pos)
             }
+            ExprKind::MethodCall(base, name, args) if name == "is_empty" && args.is_empty()
+                && (self.named_array(base) || self.array_window(base)) => self.window_empty(base, e.pos),
+            ExprKind::MethodCall(base, name, args) if name == "len" && args.is_empty() && self.named_array(base) =>
+                self.slice_read(base, None, e.pos),
+            ExprKind::Index(base, index) if self.tuple_window(base).is_some() =>
+                self.tuple_read(base, Some(index), e.pos),
+            ExprKind::MethodCall(base, name, args) if name == "len" && args.is_empty() && self.tuple_window(base).is_some() =>
+                self.tuple_read(base, None, e.pos),
+            ExprKind::Index(base, index) if self.array_window(base) =>
+                self.slice_read(base, Some(index), e.pos),
+            ExprKind::MethodCall(base, name, args) if self.array_window(base) =>
+                match (name.as_str(), args.as_slice()) {
+                    ("len", []) => self.slice_read(base, None, e.pos),
+                    ("get" | "get_copy", [index]) => self.window_option(base, Some(index), false, e.pos),
+                    ("first" | "last", []) => self.window_option(base, None, name == "last", e.pos),
+                    ("to_array", []) => self.copy_window(base, e.pos),
+                    ("set" | crate::scalar_array::STORE, [index, value]) =>
+                        self.window_store(base, index, value, e.pos),
+                    _ => Err(type_err(e.pos, "unknown slice method or invalid argument count")),
+                },
             ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
                 let recv = self.value(base)?;
                 self.method_on(base, recv, name, args, e.pos)
@@ -8182,6 +8243,11 @@ impl<'a> FnCx<'a> {
         Ok({
             let v = self.value(inner)?;
             match op {
+                UnOp::Neg | UnOp::Plus if matches!(v.ty, Type::Narrow(_)) => {
+                    let Type::Narrow(width) = v.ty else { unreachable!() };
+                    if *op == UnOp::Plus { v }
+                    else { self.checked_width(width, TExpr::Neg(Box::new(v)), pos) }
+                }
                 UnOp::Neg | UnOp::Plus if v.ty == Type::Float => {
                     if *op == UnOp::Plus {
                         v
@@ -8286,6 +8352,17 @@ impl<'a> FnCx<'a> {
     }
 
     fn binary_values(&mut self, op: BinOp, a: TE, b: TE, pos: Pos) -> R<TE> {
+        if let (Type::Narrow(width), _) | (_, Type::Narrow(width)) = (a.ty, b.ty) {
+            let left = Self::width_operand(a, width, pos)?;
+            let right = Self::width_operand(b, width, pos)?;
+            let expression = TExpr::Bin(op, Box::new(left), Box::new(right));
+            return match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => Ok(self.checked_width(width, expression, pos)),
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge =>
+                    Ok(TE { ty: Type::Bool, e: expression }),
+                _ => Err(type_err(pos, "unsupported sized integer operation")),
+            };
+        }
         let op = &op;
         Ok({
             // `xor` and `^^` on two bools are the eager Xor(bool,bool) builtin.
@@ -8604,6 +8681,8 @@ impl<'a> FnCx<'a> {
                 self.value(&literal)?
             }
             ExprKind::Var(name) => match self.lookup(name) {
+                Some(l) if self.windows.contains_key(&l.slot) =>
+                    return Err(Diagnostic::new(pos, "E_BORROW", "a slice cannot escape as an owned array")),
                 Some(l) if l.ty == Type::Error => {
                     self.reject_moved_error(name, pos)?;
                     return Err(Diagnostic::new(pos, "E_ERROR_ESCAPE",
@@ -10464,7 +10543,7 @@ pub(crate) fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
 /// Identity-free admitted scalars: value copies, never ownership roots.
 /// Strings and scalars are values: naming one never lends or moves it.
 fn is_value(t: Type) -> bool {
-    matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_))
+    matches!(t, Type::Int | Type::Narrow(_) | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_))
 }
 
 fn arrow_field_loan(pos: Pos) -> Diagnostic {
@@ -10482,7 +10561,7 @@ enum ArrowSource<'e> {
 }
 
 fn is_copy_scalar(t: Type) -> bool {
-    matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_)
+    matches!(t, Type::Int | Type::Narrow(_) | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_)
         | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr)
 }
 
