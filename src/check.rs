@@ -9798,8 +9798,28 @@ impl<'a> FnCx<'a> {
             TExpr::Local(slot) if !self.moved.contains_key(slot) => Some(*slot),
             _ => None,
         };
+        let is_array = scalar_arrays::is_array(self.g, Type::Class(c)).is_some();
+        // `self` is not read as a value, so nothing checked its loans yet.
+        if live_receiver.is_some_and(|slot| self.loans.values().any(|loan|
+            loan.owner == slot && loan.mutable && loan.field.is_none())) {
+            return Err(Diagnostic::new(pos, "E_BORROW",
+                "cannot use this object while it is lent to a method that changes it"));
+        }
+        // A method that changes its object borrows it before the arguments are
+        // evaluated (atto-spec language/implicit-argument-borrow-v1.md, step 2),
+        // so no argument may read the object. Arrays evaluate the arguments of
+        // their members first, also those with a layout.
+        let array = is_array || cname.starts_with(crate::layout_array_lower::CLASS_PREFIX);
+        let writes = live_receiver.filter(|_| m.mutable_receiver && !array);
+        if let Some(slot) = writes {
+            if let Some(tr) = self.trace.as_mut() { tr.unavailable("loan of a method receiver"); }
+            self.hold(slot, true);
+        }
+        let shared = if writes.is_some() { None } else { live_receiver };
+        let checked = self.args_of(m.idx, shared, &label, args, &m.params);
+        if writes.is_some() { self.release(); }
         let mut targs = vec![recv];
-        targs.extend(self.args_of(m.idx, live_receiver, &label, args, &m.params)?);
+        targs.extend(checked?);
         if live_receiver.is_some_and(|slot| self.moved.contains_key(&slot)) {
             return Err(Diagnostic::new(pos, "E_BORROW",
                 "cannot move a method receiver while evaluating its arguments"));
@@ -9808,7 +9828,6 @@ impl<'a> FnCx<'a> {
             if live_receiver.is_some_and(|slot| self.read_only_params.contains(&slot)) {
                 return Err(receives::read_only_param(pos));
             }
-            let is_array = scalar_arrays::is_array(self.g, Type::Class(c)).is_some();
             // A mutable loan of the whole object is exclusive while it lives.
             let loan = live_receiver.and_then(|slot| self.loans.get(&slot));
             let lent_to_write = loan.is_some_and(|loan| loan.mutable && loan.field.is_none());
