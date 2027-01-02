@@ -262,16 +262,17 @@ fn separate(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         ("--scalar-callers", [header, pairs @ ..]) => {
-            if pairs.is_empty() || pairs.len() > 8192 || pairs.len() % 2 != 0 {
+            let (pairs, extra) = pairs.as_chunks::<2>();
+            if pairs.is_empty() || pairs.len() > 4096 || !extra.is_empty() {
                 return Err("expected 1..4096 unit/source pairs".into());
             }
             let mut remaining = 4 * 1024 * 1024;
             let mut units = Vec::new();
-            for pair in pairs.chunks_exact(2) {
-                let bytes = bounded_bytes(&pair[1], remaining.min(MAX_SOURCE_BYTES))?;
+            for [id, path] in pairs {
+                let bytes = bounded_bytes(path, remaining.min(MAX_SOURCE_BYTES))?;
                 remaining -= bytes.len();
                 units.push((
-                    pair[0].as_str(),
+                    id.as_str(),
                     String::from_utf8(bytes).map_err(|e| e.to_string())?,
                 ));
             }
