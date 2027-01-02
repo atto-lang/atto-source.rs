@@ -2,8 +2,8 @@
 //!
 //! `atto-nominal-source` reads and checks the program, with the same rules as the
 //! Cranelift and LLVM compilers; this crate only writes code. Anything that needs a
-//! host beyond printing and the clock, such as HTTP, is refused. Actors need a tenant
-//! VM: see `tenant`.
+//! host beyond printing and the clock, such as HTTP, is refused. Local request
+//! turns run to completion. For tenant hosts, see `tenant`.
 /// Appends code to the function being written.
 macro_rules! put {
     ($lower:expr, $($format:tt)*) => {{ use std::fmt::Write; let _ = write!($lower.body, $($format)*); $lower.body.push(' '); }};
@@ -11,13 +11,14 @@ macro_rules! put {
 
 mod asm;
 mod codec;
+mod local_requests;
 mod runtime;
 mod sha256;
 mod tenant;
 
 use asm::{Function, Import, Kind, Module, Signature};
 use atto_nominal_source::{
-    Binary, CliOp, DoubleOp, ERROR_SCHEMA, Instruction, LoopScratch, NioOp, ProcessOp, Program, TrapLayers, Ty, Unary, Value,
+    Binary, CliOp, DoubleOp, ERROR_SCHEMA, Instruction, LoopScratch, NioOp, ProcessOp, Program, RESULT_SCHEMAS, TrapLayers, Ty, Unary, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -44,15 +45,19 @@ const PANICKED: i64 = 1;
 const THROWN: i64 = 2;
 const RAISED: i64 = 3;
 
-/// Errors of arithmetic. `error` holds the number; a record is made where one is caught.
-const FAULTS: [(i64, &str); 3] = [
+/// Errors of arithmetic and of `unwrap()`. `error` holds the number; a record is made where one is caught.
+const FAULTS: [(i64, &str); 5] = [
     (OVERFLOW, "integer overflow"),
     (ZERO_DIVISOR, "division by zero"),
     (SHIFT_COUNT, "shift count out of range"),
+    (OPTION_UNWRAP, "called Option::unwrap() on a None value"),
+    (RESULT_UNWRAP, "called Result::unwrap() on an Err value"),
 ];
 const OVERFLOW: i64 = -1;
 const ZERO_DIVISOR: i64 = -2;
 const SHIFT_COUNT: i64 = -3;
+const OPTION_UNWRAP: i64 = -4;
+const RESULT_UNWRAP: i64 = -5;
 /// What `trap!` makes of a `None`, as the native compilers write it.
 const ABSENT: i64 = 1 << 62;
 const ABSENT_MESSAGE: &str = "value is None";
@@ -320,10 +325,13 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     let program = output.program;
     let hook = index.checked_sub(program.functions.len()).map(|task| &program.tasks[task]);
     let function = hook.map_or_else(|| &program.functions[index], |hook| &hook.function);
-    if output.tenant.is_none() && function.actor.is_some() {
+    if output.tenant.is_none() && function.actor.is_some_and(|i| !local_requests::supported(&program.actors[i])) {
         return unsupported("an actor outside a tenant VM");
     }
-    if hook.is_none() && function.suspends {
+    if hook.is_none()
+        && function.suspends
+        && !(output.tenant.is_none() && index == program.entry && program.actors.iter().any(local_requests::supported))
+    {
         return unsupported("a suspending function");
     }
     let kind = (function.actor).and_then(|actor| program.actor_interfaces.iter().position(|kind| kind.actor == actor));
@@ -551,11 +559,11 @@ impl Lower<'_, '_> {
                 self.value(sum)?;
                 put!(self, "i32.wrap_i64 i64.load offset=8 i64.const {tag} i64.eq i64.extend_i32_u");
             }
-            Value::SumUnwrap(_, tag, sum) => {
+            Value::SumUnwrap(schema, tag, sum) => {
                 self.value(sum)?;
                 self.take(1);
                 put!(self, "local.get t0 i32.wrap_i64 i64.load offset=8 i64.const {tag} i64.ne");
-                self.fail_if();
+                self.fault_if(if *schema < RESULT_SCHEMAS { OPTION_UNWRAP } else { RESULT_UNWRAP });
                 put!(self, "local.get t0 i32.wrap_i64 i64.load offset=16");
             }
             Value::SumUnwrapOr(_, sum, fallback) => {
@@ -728,7 +736,21 @@ impl Lower<'_, '_> {
                 self.value(result)?;
             }
             Value::Http(..) | Value::HttpServe(..) => return unsupported("HTTP"),
+            Value::Cli(op, arguments) if self.output.tenant.is_none() => self.local_request(op, arguments)?,
             Value::Cli(op, arguments) => self.actor_operation(op, arguments)?,
+            Value::Await(_, pending)
+                if self.output.tenant.is_none()
+                    && matches!(
+                        &**pending,
+                        Value::Cli(
+                            CliOp::ActorAwaitSpawn | CliOp::ActorAwaitRequest(_) | CliOp::ActorAwaitRequestV2(_) | CliOp::ActorAwaitDone,
+                            _
+                        )
+                    ) =>
+            {
+                self.value(pending)?
+            }
+
             Value::CliStaticSelect(..) | Value::CliMixedSelect(..) => return unsupported("select"),
             Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) | Value::ChannelNew(..) => {
                 return unsupported("a task or channel");

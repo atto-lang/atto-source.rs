@@ -1,0 +1,16 @@
+// expect-exit: 42
+// expect-stdout: six
+// expect-stdout: 3
+// expect-stdout: x
+// java: not-tested
+// t.0 is the first element of a tuple; its type is the type at that position.
+fnc pair(): Tuple<int, string> { return Tuple.of(4, "x"); }
+fnc sum(Tuple<int, int> t): int { return t.0 + t.1; }
+pub fnc main(): int {
+  val t = (5, "six", true);
+  stdio.println(t.1);
+  stdio.println(t.0 - 2);
+  stdio.println(pair().1);
+  if (t.2) { return t.0 + sum(Tuple.of(30, 3)) + pair().0; }
+  return 0;
+}

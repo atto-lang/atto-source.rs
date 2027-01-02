@@ -1,5 +1,5 @@
 define serial actor Logger as
-  let int seen = 0;
+  state { let int seen = 0; }
   receive(ActorMail<int> mail): void {
     self.handle_state(critical-write |s| -> { s.seen = s.seen + 1; });
     stdio.println(mail.value);

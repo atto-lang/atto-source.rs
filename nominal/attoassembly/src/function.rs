@@ -7,6 +7,7 @@
 //! There is no instruction that returns. A return in the last place just leaves the value. For any other the whole body
 //! becomes a loop that runs once, and a return leaves it. A function that calls itself last goes round again.
 use crate::code::*;
+use crate::copies;
 use crate::sums::{self, Part};
 use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, MAX_SLOTS, Module, limit, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Unary, Value as Source};
@@ -95,10 +96,11 @@ impl Module<'_> {
     }
 
     fn write(&mut self, function: &Function, callee: Callee, reply: Option<Type>) -> Result<Compiled, String> {
-        let function = &sums::apart(self, function, callee.plain())?;
+        let mut function = sums::apart(self, function, callee.plain())?;
+        copies::share(&mut function);
         for wrapped in [false, true] {
             let slots = self.slots;
-            match Writer::new(self, function, callee, reply, wrapped).and_then(Writer::finish) {
+            match Writer::new(self, &function, callee, reply, wrapped).and_then(Writer::finish) {
                 Ok(compiled) => return Ok(compiled),
                 Err(Stop::Refused(error)) => return Err(error),
                 Err(Stop::Wrap) => self.slots = slots,
@@ -141,7 +143,7 @@ fn modulo() -> Compiled {
         height: 2,
         host: false,
         throws: false,
-        tells_case: false,
+        tells: 0,
     }
 }
 
@@ -188,20 +190,20 @@ fn large_product() -> Compiled {
         height: 4,
         host: false,
         throws: false,
-        tells_case: false,
+        tells: 0,
     }
 }
 
 /// How a local of the source is used.
 #[derive(Clone, Copy, Default)]
-struct Uses {
+pub(crate) struct Uses {
     /// Every place that names it.
     all: usize,
-    lets: usize,
-    sets: usize,
+    pub(crate) lets: usize,
+    pub(crate) sets: usize,
 }
 
-fn uses(code: &[Instruction], out: &mut BTreeMap<usize, Uses>) {
+pub(crate) fn uses(code: &[Instruction], out: &mut BTreeMap<usize, Uses>) {
     for instruction in code {
         instruction_uses(instruction, out);
     }
@@ -247,7 +249,7 @@ fn value_uses(value: &Source, out: &mut BTreeMap<usize, Uses>) {
 }
 
 /// The values directly inside a value. Empty for everything that is refused anyway.
-fn parts(value: &Source) -> Vec<&Source> {
+pub(crate) fn parts(value: &Source) -> Vec<&Source> {
     if let Some(part) = Part::of(value) {
         return part.inside().into_iter().collect();
     }
@@ -273,7 +275,7 @@ fn simple(value: &Source) -> bool {
             matches!(op, Eq | Ne | Lt | Le | Gt | Ge | And | Or | BitAnd | BitOr | BitXor)
         }
         Source::Cli(op, _) => matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
-        _ => Part::of(value).is_some_and(|part| !matches!(part, Part::ReturnCase(_))),
+        _ => Part::of(value).is_some_and(|part| !matches!(part, Part::Return(..))),
     };
     itself && parts(value).into_iter().all(simple)
 }
@@ -378,8 +380,8 @@ struct Writer<'a, 'p> {
     handlers: Vec<Handler>,
     /// Says that the function throws, if it can.
     threw: Option<usize>,
-    /// The case of the `Option` or `Result` that the function returns.
-    case: Option<usize>,
+    /// All words but the last of the enum, `Option` or `Result` that the function returns.
+    words: BTreeMap<usize, usize>,
     blocks: usize,
     /// Says which loop to leave next, when that is not the innermost one.
     exit: Option<usize>,
@@ -410,7 +412,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             protected: Vec::new(),
             handlers: Vec::new(),
             threw: None,
-            case: None,
+            words: BTreeMap::new(),
             blocks: 0,
             exit: None,
             result: None,
@@ -470,8 +472,9 @@ impl<'a, 'p> Writer<'a, 'p> {
             self.emit(&Value::apply(&both, Type::I32, |code| code.op(STORE)));
         }
         // A cleanup may have called such a function too, so this comes last.
-        if let Some(case) = self.case {
-            let both = [self.module.case(), self.read(case)];
+        let words = std::mem::take(&mut self.words);
+        for (word, local) in &words {
+            let both = [self.module.returned(*word), self.read(*local)];
             self.emit(&Value::apply(&both, Type::I64, |code| code.op(STORE64)));
         }
         self.emit(&last);
@@ -485,7 +488,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             height: self.height,
             host: self.host,
             throws: self.threw.is_some(),
-            tells_case: self.case.is_some(),
+            tells: words.len(),
         })
     }
 
@@ -1054,9 +1057,9 @@ impl<'a, 'p> Writer<'a, 'p> {
     fn type_of(&self, value: &Source) -> Option<Type> {
         use Binary::*;
         match Part::of(value) {
-            Some(Part::Content(_) | Part::ReturnedCase) => return Some(Type::I64),
+            Some(Part::Content(_) | Part::Returned(_)) => return Some(Type::I64),
             Some(Part::ContentOf(_)) => return None,
-            Some(Part::ReturnCase(_)) => return Some(Type::I32),
+            Some(Part::Return(..)) => return Some(Type::I32),
             None => {}
         }
         match value {
@@ -1093,7 +1096,7 @@ impl<'a, 'p> Writer<'a, 'p> {
     /// Whether statements have to come before the instructions that push the value.
     fn needs_statements(&self, value: &Source) -> bool {
         use Binary::*;
-        if matches!(Part::of(value), Some(Part::ReturnCase(_))) {
+        if matches!(Part::of(value), Some(Part::Return(..))) {
             return true;
         }
         let itself = match value {
@@ -1254,15 +1257,15 @@ impl<'a, 'p> Writer<'a, 'p> {
                     _ => value,
                 }
             }
-            Part::ReturnedCase => Value::apply(&[self.module.case()], Type::I64, |code| code.op(LOAD64)),
-            Part::ReturnCase(value) => {
+            Part::Returned(word) => Value::apply(&[self.module.returned(word)], Type::I64, |code| code.op(LOAD64)),
+            Part::Return(word, value) => {
                 let value = self.operand(value, Some(Type::I64), kept)?;
-                let case = match self.case {
-                    Some(case) => case,
+                let local = match self.words.get(&word) {
+                    Some(local) => *local,
                     None => self.local(Type::I64)?,
                 };
-                self.case = Some(case);
-                self.store(case, &value);
+                self.words.insert(word, local);
+                self.store(local, &value);
                 Value::constant(Type::I32, 0)
             }
         })
@@ -1490,7 +1493,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 let target = self.operand(target, Some(Type::I32), kept)?;
                 self.host(vec![target], |code| code.op(STOP), kept)?
             }
-            CliOp::MailSpawn(actor, _, _) => {
+            CliOp::MailSpawn(actor, _, _, None) => {
                 if !arguments.is_empty() {
                     return refuse("an actor started with arguments");
                 }

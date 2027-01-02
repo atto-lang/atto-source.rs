@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/vrtl-timeline/timeline_actor.atto)" = "2979c95674e4d38140cf5650ab6af0dda5167245"
+          test "$(git hash-object tests/vrtl-timeline/timeline_actor.atto)" = "7b7b34ccf0d244242db8e5396a1bae625eb4ce3b"
           rustup toolchain install 1.85.1 --profile minimal
           rustup default 1.85.1
       - name: Compile and execute actual actor guests

@@ -2,7 +2,7 @@
 // expect-stdout: 40
 // expect-stdout: 42
 define serial actor W as
-    let int seen = 0;
+    state { let int seen = 0; }
     bump(int v): int { return v * 2; }
     receive(ActorMail<int> mail): void {
         val next_seen = self.handle_state(critical-read |s| -> s.seen) + self.bump(mail.value);
