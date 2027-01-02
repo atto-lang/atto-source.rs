@@ -24,7 +24,7 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `b67523f3e598cd543228df5e04136df2197e43f4`. Fix the checker there, not here.
+come from atto-source.llvm at `5c10501f74be4d7cd563544c23c62dbd6253ea7c`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
