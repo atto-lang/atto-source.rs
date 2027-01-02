@@ -319,6 +319,23 @@ impl Scope<'_> {
                     value => Statement::Assign(*index, value),
                 }
             }
+            6 if depth > 0 && self.random.one_in(2) => {
+                // Opens the value that the condition asks for, where it is there and where it is not.
+                let content = Ty::Enum(id);
+                let Some(Value::Variable(sum)) = self.known(&Ty::Option(Box::new(content.clone()))) else {
+                    return self.statement(depth);
+                };
+                let mut arm = || {
+                    let outer = self.visible.len();
+                    let opened = Value::Unwrap(Box::new(Value::Variable(sum)));
+                    let mut code = vec![Statement::Declare(self.declare(&content, true), content.clone(), opened)];
+                    code.extend(self.block(deeper));
+                    self.visible.truncate(outer);
+                    code
+                };
+                let (with, without) = (arm(), arm());
+                Statement::If(Value::IsSome(Box::new(Value::Variable(sum))), with, without)
+            }
             6 if depth > 0 => Statement::If(self.condition(), self.block(deeper), self.block(deeper)),
             7..=9 if depth > 0 => {
                 let Some(value) = self.clear(&Ty::Enum(id), 2) else {
