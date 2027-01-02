@@ -1,0 +1,13 @@
+// expect: 7
+// None of these comparisons are type arguments.
+import * as b from "./support/bounds.atto";
+import const {LOW, HIGH} from "./support/bounds.atto";
+fnc both(bool x, bool y): int { return x && y ? 1 : 0; }
+pub fnc main(): int {
+  val int n = 5;
+  let int found = both(b.LOW < b.HIGH, b.HIGH > 3);
+  found += both(LOW < HIGH, HIGH > (3));
+  found += both(b.LOW < n, n > b.LOW) * 2;
+  if b.LOW < b.HIGH then found += 3; fi
+  return found;
+}

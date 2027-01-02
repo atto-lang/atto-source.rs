@@ -36,15 +36,39 @@ enum Value {
     And(Box<Value>, Box<Value>),
     Or(Box<Value>, Box<Value>),
     Choose(Box<Value>, Box<Value>, Box<Value>),
-    Call(usize, Vec<Value>),
+    Call(usize, Vec<Value>, Vec<Maybe>),
     /// Changes a field and gives its new value.
     Write(usize, Box<Value>),
+    /// Whether there is a value.
+    Present(Box<Maybe>),
+    /// The value, or this one.
+    UnwrapOr(Box<Maybe>, Box<Value>),
+    /// The value. Without one the turn ends.
+    Unwrap(Box<Maybe>),
+}
+
+/// An `Option`, or what `trap!` gives.
+#[derive(Clone)]
+enum Maybe {
+    Ok(Box<Value>),
+    /// An error.
+    Fail,
+    Some(Box<Value>),
+    None,
+    Variable(usize),
+    /// A call of a function that returns an `Option`.
+    Call(usize, Vec<Value>, Vec<Maybe>),
+    Trap(Box<Value>),
+    Flatten(Box<Maybe>),
 }
 
 #[derive(Clone)]
 enum Statement {
     Declare(usize, Value),
     Assign(usize, Value),
+    DeclareMaybe(usize, Maybe),
+    /// The variable for the value, and the two arms.
+    Match(Maybe, usize, Vec<Statement>, Vec<Statement>),
     If(Value, Vec<Statement>, Vec<Statement>),
     /// The counter, how many rounds, and the body.
     Count(usize, i64, Vec<Statement>),
@@ -59,6 +83,7 @@ enum Statement {
     Break,
     Continue,
     Return(Value),
+    ReturnMaybe(Maybe),
     /// Ends the turn with a reply.
     Reply(Value),
     Panic,
@@ -67,10 +92,15 @@ enum Statement {
 struct Function {
     /// Whether each parameter is a bool.
     parameters: Vec<bool>,
+    /// The parameters after them are an `Option`, of a bool or not.
+    maybes: Vec<bool>,
     result: bool,
+    /// It returns an `Option` of that, or a `Result`.
+    maybe: bool,
+    outcome: bool,
     body: Vec<Statement>,
     /// Calls itself last, with the first parameter counting down.
-    again: Option<Vec<Value>>,
+    again: Option<(Vec<Value>, Vec<Maybe>)>,
     /// It is one value and assigns nothing, so a conditional value can call it.
     plain: bool,
 }
@@ -82,6 +112,14 @@ pub struct Program {
     body: Vec<Statement>,
     reply: Value,
     types: Vec<Vec<bool>>,
+    sums: Vec<Vec<Sum>>,
+}
+
+/// What a variable holds: an `Option` or a `Result`, of a bool or an int.
+#[derive(Clone, Copy, PartialEq)]
+struct Sum {
+    result: bool,
+    truth: bool,
 }
 
 struct Scope<'a> {
@@ -91,6 +129,12 @@ struct Scope<'a> {
     /// Types of all variables declared so far, and the ones in scope: number and whether it may be changed.
     types: Vec<bool>,
     visible: Vec<(usize, bool)>,
+    sums: Vec<Sum>,
+    seen: Vec<usize>,
+    /// The `Result`s that a `match` has moved, which nothing can use any more.
+    taken: Vec<usize>,
+    /// The first that the current round of the loop makes. The others can't be moved in it.
+    fresh: usize,
     /// Only the receiver can use the message and the state.
     receiver: bool,
     /// Inside a loan of the state, which cannot contain another one.
@@ -103,13 +147,16 @@ struct Scope<'a> {
     /// Inside a `try` or `catch`. The checker takes no reply there if another one follows.
     trying: bool,
     result: Option<bool>,
+    maybe: bool,
+    outcome: bool,
 }
 
 /// Whether nothing can follow the statement.
 fn leaves(statement: &Statement) -> bool {
     use Statement::*;
     match statement {
-        Break | Continue | Return(_) | Reply(_) | Panic | Throw => true,
+        Break | Continue | Return(_) | ReturnMaybe(_) | Reply(_) | Panic | Throw => true,
+        Match(_, _, some, none) => some.last().is_some_and(leaves) && none.last().is_some_and(leaves),
         Try(body, catch) => body.last().is_some_and(leaves) && catch.last().is_some_and(leaves),
         Guard(_, body, cleanup) => body.last().is_some_and(leaves) || cleanup.last().is_some_and(leaves),
         _ => false,
@@ -141,7 +188,22 @@ impl Scope<'_> {
         }
         let d = depth - 1;
         let part = |scope: &mut Self, truth| Box::new(scope.value(truth, d));
-        match self.random.below(14) {
+        match self.random.below(16) {
+            14 if !self.plain && !self.lent && self.random.one_in(2) => {
+                let sum = Sum { result: false, truth };
+                match self.subject(sum, d) {
+                    Some(maybe) if self.random.one_in(4) => Value::Unwrap(Box::new(maybe)),
+                    Some(maybe) => Value::UnwrapOr(Box::new(maybe), part(self, truth)),
+                    None => self.value(truth, d),
+                }
+            }
+            14 | 15 if truth && !self.plain && !self.lent => {
+                let truth = self.random.one_in(3);
+                match self.subject(Sum { result: false, truth }, d) {
+                    Some(maybe) => Value::Present(Box::new(maybe)),
+                    None => self.value(true, d),
+                }
+            }
             0 => {
                 let outer = std::mem::replace(&mut self.plain, true);
                 let value = Value::Choose(part(self, true), part(self, truth), part(self, truth));
@@ -150,19 +212,17 @@ impl Scope<'_> {
             }
             1 | 2 => {
                 let fitting: Vec<usize> = (0..self.functions.len())
-                    .filter(|index| self.functions[*index].result == truth && (self.functions[*index].plain || !self.plain))
+                    .filter(|index| self.functions[*index].result == truth && !self.functions[*index].maybe)
+                    .filter(|index| {
+                        (self.functions[*index].maybes.is_empty() || !self.lent) && (self.functions[*index].plain || !self.plain)
+                    })
                     .collect();
                 if fitting.is_empty() {
                     return self.value(truth, d);
                 }
                 let function = fitting[self.random.below(fitting.len())];
-                let functions = self.functions;
-                let mut arguments: Vec<Value> = functions[function].parameters.iter().map(|truth| self.value(*truth, d)).collect();
-                if functions[function].again.is_some() {
-                    let count = arguments.remove(0);
-                    arguments.insert(0, Value::Arithmetic("mod", Box::new(count), Box::new(Value::Number(6))));
-                }
-                Value::Call(function, arguments)
+                let (arguments, maybes) = self.arguments(function, d);
+                Value::Call(function, arguments, maybes)
             }
             3 if self.receiver && !self.lent && !self.plain => {
                 let field = self.random.below(self.fields.len());
@@ -200,6 +260,92 @@ impl Scope<'_> {
         }
     }
 
+    fn arguments(&mut self, function: usize, depth: usize) -> (Vec<Value>, Vec<Maybe>) {
+        let functions = self.functions;
+        let mut arguments: Vec<Value> = functions[function]
+            .parameters
+            .iter()
+            .map(|truth| self.value(*truth, depth))
+            .collect();
+        if functions[function].again.is_some() {
+            let count = arguments.remove(0);
+            arguments.insert(0, Value::Arithmetic("mod", Box::new(count), Box::new(Value::Number(6))));
+        }
+        let maybes = functions[function].maybes.iter();
+        let maybes = maybes
+            .map(|truth| {
+                self.any_maybe(
+                    Sum {
+                        result: false,
+                        truth: *truth,
+                    },
+                    depth,
+                )
+            })
+            .collect();
+        (arguments, maybes)
+    }
+
+    /// One whose type is clear without its surroundings, if there is any.
+    fn subject(&mut self, sum: Sum, depth: usize) -> Option<Maybe> {
+        let known: Vec<usize> = self
+            .seen
+            .iter()
+            .copied()
+            .filter(|index| self.sums[*index] == sum && !self.taken.contains(index))
+            .collect();
+        let fitting: Vec<usize> = (0..self.functions.len())
+            .filter(|index| self.functions[*index].sum() == Some(sum))
+            .collect();
+        match self.random.below(3) {
+            0 | 1 if !known.is_empty() => Some(Maybe::Variable(known[self.random.below(known.len())])),
+            _ if !fitting.is_empty() && depth > 0 => {
+                let function = fitting[self.random.below(fitting.len())];
+                let (arguments, maybes) = self.arguments(function, depth - 1);
+                Some(Maybe::Call(function, arguments, maybes))
+            }
+            _ if known.is_empty() => None,
+            _ => Some(Maybe::Variable(known[self.random.below(known.len())])),
+        }
+    }
+
+    /// A new one. A variable is only inspected or passed on, since another name cannot have its value.
+    fn maybe(&mut self, sum: Sum, depth: usize) -> Maybe {
+        match self.any_maybe(sum, depth) {
+            Maybe::Variable(_) => Maybe::None,
+            maybe => maybe,
+        }
+    }
+
+    fn any_maybe(&mut self, sum: Sum, depth: usize) -> Maybe {
+        if sum.result {
+            let inner = Sum {
+                result: self.random.one_in(4),
+                truth: sum.truth,
+            };
+            return match self.subject(inner, depth) {
+                _ if self.random.one_in(4) => Maybe::Ok(Box::new(self.value(sum.truth, depth))),
+                _ if self.random.one_in(6) => Maybe::Fail,
+                Some(maybe @ Maybe::Call(..)) if inner.result && self.random.one_in(2) => maybe,
+                Some(maybe @ Maybe::Call(..)) => Maybe::Flatten(Box::new(maybe)),
+                _ => Maybe::Trap(Box::new(self.value(sum.truth, depth.max(1)))),
+            };
+        }
+        match (self.random.below(6), self.subject(sum, depth)) {
+            (0..=2, Some(maybe)) => maybe,
+            (3, _) => Maybe::None,
+            _ => Maybe::Some(Box::new(self.value(sum.truth, depth))),
+        }
+    }
+
+    /// An `Option` or a `Result` with a type of its own.
+    fn sum(&mut self) -> Sum {
+        Sum {
+            result: self.random.one_in(2),
+            truth: self.random.one_in(3),
+        }
+    }
+
     fn stored(&mut self, field: usize, depth: usize) -> Value {
         self.lent = true;
         let value = self.value(self.fields[field].1, depth);
@@ -214,7 +360,7 @@ impl Scope<'_> {
     }
 
     fn block(&mut self, depth: usize) -> Vec<Statement> {
-        let outer = self.visible.len();
+        let (outer, seen) = (self.visible.len(), self.seen.len());
         let mut code = Vec::new();
         for _ in 0..1 + self.random.below(3) {
             // Ways out of a loop from inside a condition, after other statements, are where a compiler can go wrong.
@@ -229,6 +375,7 @@ impl Scope<'_> {
             }
         }
         self.visible.truncate(outer);
+        self.seen.truncate(seen);
         code
     }
 
@@ -246,19 +393,76 @@ impl Scope<'_> {
         !self.cleanup && (!self.trying || self.result.is_some())
     }
 
+    fn returned(&mut self, truth: bool, depth: usize) -> Statement {
+        if self.maybe {
+            Statement::ReturnMaybe(self.maybe(
+                Sum {
+                    result: self.outcome,
+                    truth,
+                },
+                depth,
+            ))
+        } else {
+            Statement::Return(self.value(truth, depth))
+        }
+    }
+
+    fn guard(&mut self, body: Vec<Statement>, depth: usize) -> Statement {
+        let (loops, cleanup) = (std::mem::take(&mut self.loops), std::mem::replace(&mut self.cleanup, true));
+        let mut after = self.block(depth);
+        // A call that can spoil what is returned.
+        let others: Vec<usize> = (0..self.functions.len()).filter(|index| self.functions[*index].maybe).collect();
+        if self.maybe && !others.is_empty() {
+            let function = others[self.random.below(others.len())];
+            let (arguments, maybes) = self.arguments(function, 1);
+            self.sums.extend(self.functions[function].sum());
+            after.insert(
+                0,
+                Statement::DeclareMaybe(self.sums.len() - 1, Maybe::Call(function, arguments, maybes)),
+            );
+        }
+        (self.loops, self.cleanup) = (loops, cleanup);
+        Statement::Guard(self.random.one_in(2), body, after)
+    }
+
     fn way_out(&mut self) -> Statement {
         match (self.random.below(4), self.result) {
             (0 | 1, _) => Statement::Continue,
             (2, _) => Statement::Break,
             _ if !self.may_return() => Statement::Continue,
-            (_, Some(result)) => Statement::Return(self.value(result, 1)),
+            (_, Some(result)) => self.returned(result, 1),
             (_, None) => Statement::Reply(self.value(false, 1)),
         }
     }
 
     fn statement(&mut self, depth: usize) -> Statement {
         let truth = self.random.one_in(3);
-        match self.random.below(18) {
+        match self.random.below(24) {
+            18..=21 => {
+                let sum = self.sum();
+                let maybe = self.maybe(sum, 2);
+                self.sums.push(sum);
+                self.seen.push(self.sums.len() - 1);
+                Statement::DeclareMaybe(self.sums.len() - 1, maybe)
+            }
+            22 | 23 if depth > 0 => {
+                let sum = self.sum();
+                let Some(maybe) = self.subject(sum, 2) else {
+                    return self.statement(depth);
+                };
+                if let (true, Maybe::Variable(index)) = (sum.result, &maybe) {
+                    if *index < self.fresh {
+                        return self.statement(depth);
+                    }
+                    self.taken.push(*index);
+                }
+                let outer = self.visible.len();
+                let variable = self.declare(sum.truth, false);
+                let some = self.block(depth - 1);
+                self.visible.truncate(outer);
+                let none = self.block(depth - 1);
+                Statement::Match(maybe, variable, some, none)
+            }
             0..=2 => {
                 let value = self.value(truth, 2);
                 Statement::Declare(self.declare(truth, true), value)
@@ -294,7 +498,9 @@ impl Scope<'_> {
                 let outer = self.visible.len();
                 let counter = self.declare(false, false);
                 self.loops += 1;
+                let fresh = std::mem::replace(&mut self.fresh, self.sums.len());
                 let body = self.block(depth - 1);
+                self.fresh = fresh;
                 self.loops -= 1;
                 self.visible.truncate(outer);
                 if self.random.one_in(2) {
@@ -315,17 +521,14 @@ impl Scope<'_> {
                 }
             }
             12 if self.may_return() && !self.random.one_in(3) => match self.result {
-                Some(result) => Statement::Return(self.value(result, 2)),
+                Some(result) => self.returned(result, 2),
                 None => Statement::Reply(self.value(false, 2)),
             },
             13 if self.random.one_in(4) => Statement::Panic,
             13 if self.random.one_in(2) => Statement::Throw,
             14 | 15 if depth > 0 => {
                 let body = self.block(depth - 1);
-                let (loops, cleanup) = (std::mem::take(&mut self.loops), std::mem::replace(&mut self.cleanup, true));
-                let after = self.block(depth - 1);
-                (self.loops, self.cleanup) = (loops, cleanup);
-                Statement::Guard(self.random.one_in(2), body, after)
+                self.guard(body, depth - 1)
             }
             16 | 17 if depth > 0 => {
                 let trying = std::mem::replace(&mut self.trying, true);
@@ -355,11 +558,14 @@ pub fn program(random: &mut Random) -> Program {
         })
         .collect();
     fields.push((0, false));
-    let (mut functions, mut types) = (Vec::new(), Vec::new());
+    let (mut functions, mut types, mut sums) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..random.below(4) {
         let mut parameters: Vec<bool> = (0..random.below(3)).map(|_| random.one_in(3)).collect();
         let (result, repeats) = (random.one_in(3), random.one_in(3));
-        let plain = !repeats && random.one_in(2);
+        let plain = !repeats && random.one_in(3);
+        let maybe = !plain && random.one_in(2);
+        let outcome = maybe && random.one_in(2);
+        let maybes: Vec<bool> = (0..if plain { 0 } else { random.below(2) }).map(|_| random.one_in(3)).collect();
         if repeats {
             parameters.insert(0, false);
         }
@@ -369,6 +575,16 @@ pub fn program(random: &mut Random) -> Program {
             fields: &fields,
             types: parameters.clone(),
             visible: (0..parameters.len()).map(|index| (index, false)).collect(),
+            sums: maybes
+                .iter()
+                .map(|truth| Sum {
+                    result: false,
+                    truth: *truth,
+                })
+                .collect(),
+            seen: (0..maybes.len()).collect(),
+            taken: Vec::new(),
+            fresh: 0,
             receiver: false,
             lent: false,
             plain,
@@ -376,15 +592,43 @@ pub fn program(random: &mut Random) -> Program {
             cleanup: false,
             trying: false,
             result: Some(result),
+            maybe,
+            outcome,
         };
         let mut body: Vec<Statement> = (0..if plain { 0 } else { scope.random.below(4) }).map(|_| scope.first(2)).collect();
-        let end = scope.value(result, 2);
-        let again = repeats.then(|| parameters[1..].iter().map(|truth| scope.value(*truth, 2)).collect());
-        body.push(Statement::Return(end));
+        if maybe && scope.random.one_in(2) {
+            let returned = scope.returned(result, 2);
+            let guard = scope.guard(vec![returned], 1);
+            body.push(Statement::If(scope.value(true, 1), vec![guard], Vec::new()));
+        }
+        let end = scope.returned(result, 2);
+        let again = repeats.then(|| {
+            let values = parameters[1..].iter().map(|truth| scope.value(*truth, 2)).collect();
+            (
+                values,
+                maybes
+                    .iter()
+                    .map(|truth| {
+                        scope.maybe(
+                            Sum {
+                                result: false,
+                                truth: *truth,
+                            },
+                            2,
+                        )
+                    })
+                    .collect(),
+            )
+        });
+        body.push(end);
         types.push(scope.types);
+        sums.push(scope.sums);
         functions.push(Function {
             parameters,
+            maybes,
             result,
+            maybe,
+            outcome,
             body,
             again,
             plain,
@@ -396,6 +640,10 @@ pub fn program(random: &mut Random) -> Program {
         fields: &fields,
         types: Vec::new(),
         visible: Vec::new(),
+        sums: Vec::new(),
+        seen: Vec::new(),
+        taken: Vec::new(),
+        fresh: 0,
         receiver: true,
         lent: false,
         plain: false,
@@ -403,16 +651,20 @@ pub fn program(random: &mut Random) -> Program {
         cleanup: false,
         trying: false,
         result: None,
+        maybe: false,
+        outcome: false,
     };
     let body = (0..1 + scope.random.below(4)).map(|_| scope.first(3)).collect();
     let reply = scope.value(false, 2);
     types.push(scope.types);
+    sums.push(scope.sums);
     Program {
         functions,
         fields,
         body,
         reply,
         types,
+        sums,
     }
 }
 
@@ -423,6 +675,8 @@ struct Text<'a> {
     /// Inside a loan of the state, where a field has a shorter name.
     lent: std::cell::Cell<bool>,
     types: &'a [bool],
+    sums: &'a [Sum],
+    functions: &'a [Function],
 }
 
 impl Text<'_> {
@@ -448,14 +702,44 @@ impl Text<'_> {
             Value::Choose(condition, yes, no) => {
                 format!("(if {} then {} else {} fi)", self.value(condition), self.value(yes), self.value(no))
             }
-            Value::Call(function, arguments) => {
-                let arguments: Vec<String> = arguments.iter().map(|argument| self.value(argument)).collect();
-                format!("g{function}({})", arguments.join(", "))
-            }
+            Value::Call(function, arguments, maybes) => self.call(*function, arguments, maybes),
+            Value::Present(maybe) => match maybe.as_ref() {
+                maybe if self.is_result(maybe) => format!("{}.is_ok()", self.maybe(maybe)),
+                maybe => format!("{}.is_some()", self.maybe(maybe)),
+            },
+            Value::UnwrapOr(maybe, other) => format!("{}.unwrap_or({})", self.maybe(maybe), self.value(other)),
+            Value::Unwrap(maybe) => format!("{}.unwrap()", self.maybe(maybe)),
             Value::Write(field, stored) => {
                 let stored = self.stored(stored);
                 format!("self.handle_state(critical-write |s| -> {{ set s.f{field} <- {stored}; return s.f{field}; }})")
             }
+        }
+    }
+
+    fn call(&self, function: usize, arguments: &[Value], maybes: &[Maybe]) -> String {
+        let values = arguments.iter().map(|argument| self.value(argument));
+        let all: Vec<String> = values.chain(maybes.iter().map(|maybe| self.maybe(maybe))).collect();
+        format!("g{function}({})", all.join(", "))
+    }
+
+    fn maybe(&self, maybe: &Maybe) -> String {
+        match maybe {
+            Maybe::Some(value) => format!("Some({})", self.value(value)),
+            Maybe::None => "None".into(),
+            Maybe::Ok(value) => format!("Ok({})", self.value(value)),
+            Maybe::Fail => "Err(new Error(\"no\"))".into(),
+            Maybe::Variable(index) => format!("m{index}"),
+            Maybe::Call(function, arguments, maybes) => self.call(*function, arguments, maybes),
+            Maybe::Trap(value) => format!("trap! ({})", self.value(value)),
+            Maybe::Flatten(maybe) => format!("trap! {}", self.maybe(maybe)),
+        }
+    }
+
+    fn is_result(&self, maybe: &Maybe) -> bool {
+        match maybe {
+            Maybe::Variable(index) => self.sums[*index].result,
+            Maybe::Call(function, ..) => self.functions[*function].outcome,
+            maybe => unreachable!("{}", self.maybe(maybe)),
         }
     }
 
@@ -484,6 +768,22 @@ impl Text<'_> {
             }
             Statement::Assign(index, value) => {
                 let _ = writeln!(self.out, "{pad}v{index} = {};", self.value(value));
+            }
+            Statement::DeclareMaybe(index, maybe) => {
+                let _ = writeln!(self.out, "{pad}let {} m{index} = {};", self.sums[*index].name(), self.maybe(maybe));
+            }
+            Statement::Match(maybe, variable, some, none) => {
+                let result = self.is_result(maybe);
+                let (yes, no) = if result { ("Ok", "Err(_)") } else { ("Some", "None") };
+                let _ = writeln!(
+                    self.out,
+                    "{pad}do match {} over\n{pad}  on {yes}(v{variable}) -> {{",
+                    self.maybe(maybe)
+                );
+                self.block(some, depth + 2);
+                let _ = writeln!(self.out, "{pad}  }}\n{pad}  on {no} -> {{");
+                self.block(none, depth + 2);
+                let _ = writeln!(self.out, "{pad}  }}\n{pad}end");
             }
             Statement::If(condition, yes, no) => {
                 let _ = writeln!(self.out, "{pad}if {} {{", self.value(condition));
@@ -541,6 +841,9 @@ impl Text<'_> {
             Statement::Return(value) => {
                 let _ = writeln!(self.out, "{pad}return {};", self.value(value));
             }
+            Statement::ReturnMaybe(maybe) => {
+                let _ = writeln!(self.out, "{pad}return {};", self.maybe(maybe));
+            }
             Statement::Reply(value) => {
                 let _ = writeln!(self.out, "{pad}mail.respond_with(new R({}));\n{pad}return;", self.value(value));
             }
@@ -553,32 +856,67 @@ fn ty(truth: bool) -> &'static str {
     if truth { "bool" } else { "int" }
 }
 
+impl Function {
+    fn sum(&self) -> Option<Sum> {
+        let sum = Sum {
+            result: self.outcome,
+            truth: self.result,
+        };
+        self.maybe.then_some(sum)
+    }
+}
+
+impl Sum {
+    fn name(self) -> String {
+        match self.result {
+            true => format!("Result<{}, Error>", ty(self.truth)),
+            false => format!("Option<{}>", ty(self.truth)),
+        }
+    }
+}
+
 impl Program {
     pub fn source(&self) -> String {
         let mut out =
             String::from("define class N implements UnaryRequest<R> as\n  pub val int n;\nend\ndefine class R as\n  pub val int r;\nend\n");
         for (at, function) in self.functions.iter().enumerate() {
-            let parameters: Vec<String> = function
+            let mut parameters: Vec<String> = function
                 .parameters
                 .iter()
                 .enumerate()
                 .map(|(index, truth)| format!("{} v{index}", ty(*truth)))
                 .collect();
-            let _ = writeln!(out, "fnc g{at}({}): {} {{", parameters.join(", "), ty(function.result));
+            let sum = |truth| Sum { result: false, truth }.name();
+            parameters.extend(
+                function
+                    .maybes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, truth)| format!("{} m{index}", sum(*truth))),
+            );
+            let result = function.sum().map_or_else(|| ty(function.result).into(), Sum::name);
+            let _ = writeln!(out, "fnc g{at}({}): {result} {{", parameters.join(", "));
             let mut text = Text {
                 out,
                 lent: false.into(),
                 types: &self.types[at],
+                sums: &self.sums[at],
+                functions: &self.functions,
             };
-            let Some((Statement::Return(end), body)) = function.body.split_last() else {
-                unreachable!()
-            };
+            let (end, body) = function.body.split_last().expect("a return");
             text.block(body, 1);
-            let end = text.value(end);
+            let end = match end {
+                Statement::Return(end) => text.value(end),
+                Statement::ReturnMaybe(end) => text.maybe(end),
+                _ => unreachable!(),
+            };
             match &function.again {
                 None => text.out += &format!("  return {end};\n}}\n"),
-                Some(next) => {
-                    let next: String = next.iter().map(|value| format!(", {}", text.value(value))).collect();
+                Some((next, maybes)) => {
+                    let values = next.iter().map(|value| text.value(value));
+                    let next: String = (values.chain(maybes.iter().map(|maybe| text.maybe(maybe))))
+                        .map(|argument| format!(", {argument}"))
+                        .collect();
                     text.out += &format!("  if v0 <= 0 {{\n    return {end};\n  }}\n  return g{at}(v0 - 1{next});\n}}\n");
                 }
             }
@@ -594,6 +932,8 @@ impl Program {
             out,
             lent: false.into(),
             types: self.types.last().expect("the receiver"),
+            sums: self.sums.last().expect("the receiver"),
+            functions: &self.functions,
         };
         text.block(&self.body, 2);
         text.statement(&Statement::Reply(self.reply.clone()), 2);
@@ -612,9 +952,12 @@ impl Program {
             message,
             state: state.clone(),
         };
-        let mut variables = vec![0; self.types.last().expect("the receiver").len()];
+        let mut variables = Variables {
+            numbers: vec![0; self.types.last().expect("the receiver").len()],
+            maybes: vec![None; self.sums.last().expect("the receiver").len()],
+        };
         let reply = match run.block(&self.body, &mut variables).ok()? {
-            Flow::Return(reply) => reply,
+            Flow::Return(reply) => reply?,
             _ => run.value(&self.reply, &mut variables).ok()?,
         };
         *state = run.state;
@@ -637,7 +980,13 @@ enum Flow {
     Next,
     Break,
     Continue,
-    Return(i64),
+    /// Without a value it is `None`.
+    Return(Option<i64>),
+}
+
+struct Variables {
+    numbers: Vec<i64>,
+    maybes: Vec<Option<i64>>,
 }
 
 struct Run<'a> {
@@ -647,11 +996,11 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    fn value(&mut self, value: &Value, variables: &mut Vec<i64>) -> Result<i64, Failure> {
+    fn value(&mut self, value: &Value, variables: &mut Variables) -> Result<i64, Failure> {
         Ok(match value {
             Value::Number(number) => *number,
             Value::Truth(truth) => i64::from(*truth),
-            Value::Variable(index) => variables[*index],
+            Value::Variable(index) => variables.numbers[*index],
             Value::Message => self.message,
             Value::State(field) => self.state[*field],
             Value::Arithmetic(op, left, right) => {
@@ -704,13 +1053,14 @@ impl Run<'_> {
                 let chosen = if self.value(condition, variables)? == 1 { yes } else { no };
                 self.value(chosen, variables)?
             }
-            Value::Call(function, arguments) => {
-                let arguments = arguments
-                    .iter()
-                    .map(|argument| self.value(argument, variables))
-                    .collect::<Result<_, _>>()?;
-                self.call(*function, arguments)?
+            Value::Call(function, arguments, maybes) => self.called(*function, arguments, maybes, variables)?.expect("a value"),
+            Value::Present(maybe) => i64::from(self.maybe(maybe, variables)?.is_some()),
+            Value::UnwrapOr(maybe, other) => {
+                let found = self.maybe(maybe, variables)?;
+                let other = self.value(other, variables)?;
+                found.unwrap_or(other)
             }
+            Value::Unwrap(maybe) => self.maybe(maybe, variables)?.ok_or(Fatal)?,
             Value::Write(field, stored) => {
                 self.state[*field] = self.value(stored, variables)?;
                 self.state[*field]
@@ -718,32 +1068,56 @@ impl Run<'_> {
         })
     }
 
-    fn call(&mut self, index: usize, mut arguments: Vec<i64>) -> Result<i64, Failure> {
+    fn maybe(&mut self, maybe: &Maybe, variables: &mut Variables) -> Result<Option<i64>, Failure> {
+        let caught = |found: Result<Option<i64>, Failure>| if found == Err(Thrown) { Ok(None) } else { found };
+        match maybe {
+            Maybe::Some(value) | Maybe::Ok(value) => self.value(value, variables).map(Some),
+            Maybe::None | Maybe::Fail => Ok(None),
+            Maybe::Variable(index) => Ok(variables.maybes[*index]),
+            Maybe::Call(function, arguments, maybes) => self.called(*function, arguments, maybes, variables),
+            Maybe::Trap(value) => caught(self.value(value, variables).map(Some)),
+            Maybe::Flatten(maybe) => caught(self.maybe(maybe, variables)),
+        }
+    }
+
+    fn called(&mut self, function: usize, values: &[Value], maybes: &[Maybe], variables: &mut Variables) -> Result<Option<i64>, Failure> {
+        let numbers = values.iter().map(|value| self.value(value, variables)).collect::<Result<_, _>>()?;
+        let maybes = maybes.iter().map(|maybe| self.maybe(maybe, variables)).collect::<Result<_, _>>()?;
+        self.call(function, Variables { numbers, maybes })
+    }
+
+    fn call(&mut self, index: usize, mut arguments: Variables) -> Result<Option<i64>, Failure> {
         let program = self.program;
         let function = &program.functions[index];
         loop {
             let mut variables = arguments;
-            variables.resize(program.types[index].len(), 0);
-            let Some((Statement::Return(end), body)) = function.body.split_last() else {
-                unreachable!()
-            };
+            variables.numbers.resize(program.types[index].len(), 0);
+            variables.maybes.resize(program.sums[index].len(), None);
+            let (end, body) = function.body.split_last().expect("a return");
             if let Flow::Return(value) = self.block(body, &mut variables)? {
                 return Ok(value);
             }
             match &function.again {
-                Some(next) if variables[0] > 0 => {
-                    arguments = vec![variables[0] - 1];
+                Some((next, maybes)) if variables.numbers[0] > 0 => {
+                    let mut numbers = vec![variables.numbers[0] - 1];
                     for value in next {
-                        let value = self.value(value, &mut variables)?;
-                        arguments.push(value);
+                        numbers.push(self.value(value, &mut variables)?);
                     }
+                    let maybes = maybes
+                        .iter()
+                        .map(|maybe| self.maybe(maybe, &mut variables))
+                        .collect::<Result<_, _>>()?;
+                    arguments = Variables { numbers, maybes };
                 }
-                _ => return self.value(end, &mut variables),
+                _ => match self.statement(end, &mut variables)? {
+                    Flow::Return(value) => return Ok(value),
+                    _ => unreachable!(),
+                },
             }
         }
     }
 
-    fn block(&mut self, code: &[Statement], variables: &mut Vec<i64>) -> Result<Flow, Failure> {
+    fn block(&mut self, code: &[Statement], variables: &mut Variables) -> Result<Flow, Failure> {
         for statement in code {
             match self.statement(statement, variables)? {
                 Flow::Next => {}
@@ -753,10 +1127,22 @@ impl Run<'_> {
         Ok(Flow::Next)
     }
 
-    fn statement(&mut self, statement: &Statement, variables: &mut Vec<i64>) -> Result<Flow, Failure> {
+    fn statement(&mut self, statement: &Statement, variables: &mut Variables) -> Result<Flow, Failure> {
         match statement {
             Statement::Declare(index, value) | Statement::Assign(index, value) => {
-                variables[*index] = self.value(value, variables)?;
+                variables.numbers[*index] = self.value(value, variables)?;
+            }
+            Statement::DeclareMaybe(index, maybe) => {
+                variables.maybes[*index] = self.maybe(maybe, variables)?;
+            }
+            Statement::Match(maybe, variable, some, none) => {
+                return match self.maybe(maybe, variables)? {
+                    Some(value) => {
+                        variables.numbers[*variable] = value;
+                        self.block(some, variables)
+                    }
+                    None => self.block(none, variables),
+                };
             }
             Statement::If(condition, yes, no) => {
                 let arm = if self.value(condition, variables)? == 1 { yes } else { no };
@@ -765,7 +1151,7 @@ impl Run<'_> {
             Statement::Count(index, rounds, body) | Statement::While(index, rounds, body) => {
                 let first = matches!(statement, Statement::While(..)) as i64;
                 for round in 0..*rounds {
-                    variables[*index] = round + first;
+                    variables.numbers[*index] = round + first;
                     match self.block(body, variables)? {
                         Flow::Break => break,
                         Flow::Return(value) => return Ok(Flow::Return(value)),
@@ -791,7 +1177,10 @@ impl Run<'_> {
             }
             Statement::Break => return Ok(Flow::Break),
             Statement::Continue => return Ok(Flow::Continue),
-            Statement::Return(value) | Statement::Reply(value) => return Ok(Flow::Return(self.value(value, variables)?)),
+            Statement::Return(value) | Statement::Reply(value) => {
+                return Ok(Flow::Return(Some(self.value(value, variables)?)));
+            }
+            Statement::ReturnMaybe(maybe) => return Ok(Flow::Return(self.maybe(maybe, variables)?)),
             Statement::Panic => return Err(Fatal),
             Statement::Throw => return Err(Thrown),
         }
