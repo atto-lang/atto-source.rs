@@ -34,7 +34,7 @@ Event sourcing is an optional **trusted runtime policy** `#event_sourced` for an
 
 ```atto
 define durable actor BankAccount as
-    state balance: int = 0;
+    state { let int balance = 0; }
 
     receive(ActorMail<int> mail): void {
         // Runtime-controlled event decision/commit will be compiled later.

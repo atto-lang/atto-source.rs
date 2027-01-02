@@ -1428,7 +1428,7 @@ impl Emit<'_> {
             TExpr::Send { target, value } => {
                 self.expr(target);
                 self.expr(value);
-                if value.ty == Type::Bool {
+                if matches!(value.ty, Type::Bool | Type::Enum(_)) {
                     self.op(0xAD); // i64.extend_i32_u
                 }
                 self.call(self.l.import(Import::ActorSend));
@@ -1784,7 +1784,7 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
 
 /// Whether everything a receive allocates is dead when it returns.
 ///
-/// Actor state is this instance's globals and mail is `int` or `bool`, so the
+/// Actor state is this instance's globals and mail is one number, so the
 /// only pointers that leave a receive are the texts of String fields, which
 /// `keep_state_text` saves. A receive that suspends keeps its frame across
 /// turns, so its memory is reclaimed when the last frame closes instead.
@@ -1795,7 +1795,7 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
 /// tests/actor_receive_memory.rs).
 fn reclaims_after_receive(p: &TProgram) -> bool {
     p.heap
-        && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str))
+        && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)))
 }
 
 /// An actor's String field can hold text that a receive made.
@@ -2677,16 +2677,13 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                 // local.get 2; i64.const 0; i64.lt_s; if; unreachable; end.
                 c.extend_from_slice(&[0x20, 2, 0x42, 0, 0x53, 0x04, 0x40, 0x00, 0x0B]);
 
-                // The i64 mail transport is untagged. Only canonical 0/1
-                // encodes bool; treating any nonzero number as true would
-                // admit forged, ill-typed host messages.
-                if a.payload == Type::Bool {
-                    // (value == 0 || value == 1) else unreachable.
-                    c.extend_from_slice(&[
-                        0x20, 1, 0x42, 0, 0x51,
-                        0x20, 1, 0x42, 1, 0x51,
-                        0x72, 0x45, 0x04, 0x40, 0x00, 0x0B,
-                    ]);
+                // The i64 mail transport is untagged. Only 0 and 1 are bools
+                // and only the numbers of its variants are an enum; anything
+                // else is a forged, ill-typed host message.
+                if let Some(values) = a.payload_values {
+                    c.extend_from_slice(&[0x20, 1, 0x42]);
+                    sleb(&mut c, i64::from(values));
+                    c.extend_from_slice(&[0x5A, 0x04, 0x40, 0x00, 0x0B]); // value >=u values: unreachable
                 }
 
                 c.extend_from_slice(&[0x20, 1, 0x20, 2, 0x10]);
@@ -3487,6 +3484,12 @@ mod class_getter_current_main_tests {
         let computed = S.replace("return p.get();", "return new Parcel().get();");
         let local = S.replace("return p.get();", "let q = new Parcel(); return q.value;");
         assert_ne!(crate::compile(&computed).expect("computed"), crate::compile(&local).expect("local"));
+    }
+    #[test]
+    fn checked_projection_preserves_owner_without_eliding_the_call() {
+        let s = "define class Parcel as pub let int value = 42; end\nfnc get(Parcel p): int { return p.value; }\npub fnc main(): int { let p = new Parcel(); return get(p) + p.value; }";
+        assert!(crate::compile(s).is_ok());
+        assert!(crate::compile(&s.replace("get(p)", "get(take! p)")).is_err());
     }
     #[test]
     fn legacy_consumption_is_not_relaxed_by_physical_elision() {

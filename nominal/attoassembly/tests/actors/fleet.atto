@@ -28,13 +28,13 @@ define serial actor Summer receives N sends Seen as
   }
 end
 define actor Listener as
-  let int seen = 0;
+  state { let int seen = 0; }
   receive(ActorMail<int> mail): void using state.read, state.write {
     self.handle_state(critical-write |s| -> { set s.seen <- next_in_order(s.seen, mail.value); });
   }
 end
 define actor Boss as
-  let int sent = 7;
+  state { let int sent = 7; }
   receive(ActorMail<int> mail): void using state.read, state.write {
     val a = spawn Listener();
     val b = spawn Listener();

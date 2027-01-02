@@ -31,14 +31,15 @@ jobs:
         include:
           - profile: full
             flags: ''
+          # Vary browser exports only. All size measurements use v2 local permissions.
           - profile: core
-            flags: '--no-default-features'
+            flags: '--no-default-features --features local-owner-permissions'
           - profile: strict
-            flags: '--no-default-features --features browser-strict-export'
+            flags: '--no-default-features --features local-owner-permissions,browser-strict-export'
           - profile: js
-            flags: '--no-default-features --features browser-js-export'
+            flags: '--no-default-features --features local-owner-permissions,browser-js-export'
           - profile: index
-            flags: '--no-default-features --features browser-index-export'
+            flags: '--no-default-features --features local-owner-permissions,browser-index-export'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

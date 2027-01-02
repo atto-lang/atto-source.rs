@@ -1,0 +1,10 @@
+// expect: E_ISOLATION
+import fnc starts from "./support/hard.atto";
+define actor Worker as
+  receive(ActorMail<int> mail): void {
+    val int n = mail.value;
+    stdio.println(starts(n));
+    return;
+  }
+end
+pub fnc main(): int { val w = spawn Worker(); w.send(1); w.send(4); return 0; }

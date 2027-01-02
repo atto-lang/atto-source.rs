@@ -5,7 +5,7 @@ define class Line as
   pub val int total;
 end
 define actor Printer as
-  let int lines = 0;
+  state { let int lines = 0; }
   receive(ActorMail<Line> mail): void using state.write {
     self.handle_state(critical-write |s| -> { s.lines += 1; });
   }
@@ -19,8 +19,7 @@ fnc allow(bool fail): void {
   if fail do throw! new Error("asked to"); fi
 }
 define actor Guard as
-  let int starts = 0;
-  let int seen;
+  state { let int starts = 0; let int seen; }
   on_start(): void using state.write { self.handle_state(critical-write |s| -> { s.starts += 1; set s.seen <- 0; }); }
   receive(ActorMail<Ask> mail): void using state.read, state.write {
     allow(mail.value.fail);
@@ -33,11 +32,13 @@ define actor Guard as
   }
 end
 define actor Clerk as
-  let String last = "none";
-  let Array<int> lengths = new Array<int>();
-  let Job job = Job.Forget;
-  let int starts = 0;
-  val ActorRef<Printer> printer;
+  state {
+    let String last = "none";
+    let Array<int> lengths = new Array<int>();
+    let Job job = Job.Forget;
+    let int starts = 0;
+    val ActorRef<Printer> printer;
+  }
   init(ActorRef<Printer> printer, String first): void using state.write {
     self.handle_state(critical-write |s| -> { set s.printer <- printer; set s.last <- first; });
   }
@@ -75,7 +76,7 @@ define actor Clerk as
 end
 // Starts others when it starts.
 define actor Boss as
-  let int sent = 0;
+  state { let int sent = 0; }
   receive(ActorMail<int | String> mail): void using state.read, state.write {
     do match mail.value over
       on is int as val n -> {

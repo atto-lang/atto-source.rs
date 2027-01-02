@@ -14,6 +14,26 @@ use std::{
 // Keep file reading and frontend parsing on exactly the same source-byte budget.
 const MAX_SOURCE_BYTES: usize = frontend::MAX_SOURCE_BYTES;
 
+// Only a declaration in token position can select the closed struct path.
+// Do not route on comments, string contents or a coincidental ::make spelling.
+#[cfg(feature = "struct-values")]
+fn struct_entry(source: &str) -> bool {
+    use atto_compiler::lexer::{lex, Tok};
+    if source.len() > atto_compiler::SOURCE_CAP {
+        return false;
+    }
+    let Ok(tokens) = lex(source) else { return false };
+    let word = |i: usize| match tokens.get(i).map(|t| &t.tok) {
+        Some(Tok::Ident(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let member = if word(1) == Some("pub") { 2 } else { 1 };
+    word(0) == Some("define")
+        && (word(member) == Some("struct")
+            || (matches!(word(member), Some("constructor" | "mtd"))
+                && word(member + 1) == Some("on")))
+}
+
 fn canonical_destination(path: &str) -> Result<std::path::PathBuf, String> {
     let destination = Path::new(path);
     let parent = destination
@@ -322,6 +342,15 @@ fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
         match &raw_args[1..] {
+            #[cfg(feature = "struct-values")]
+            [mode, input, output] if mode == "--struct-values" => {
+                let source = bounded_read(input)?;
+                if canonical_destination(output)? == fs::canonicalize(input).map_err(|e| e.to_string())? {
+                    return Err("refusing to overwrite source with compiler output".into());
+                }
+                let bytes = oreslang_source_rs::compile_struct_values(&source)?;
+                return publish_artifact(output, &bytes);
+            }
             [mode, path] if mode == "--describe-header" => {
                 println!(
                     "{}",
@@ -520,6 +549,18 @@ fn main() -> ExitCode {
         // Decide the byte budget before UTF-8 decoding, even when the bounded
         // read ends inside a multibyte character.
         let source = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+        #[cfg(feature = "struct-values")]
+        if mode == "object"
+            && !profile_seen
+            && !freestanding
+            && Path::new(input).extension().and_then(|s| s.to_str()) == Some("atto")
+            && struct_entry(&source)
+        {
+            // Reuse admission and publication from the explicit driver.
+            // A rejected struct never falls back to the scalar parser.
+            let object = oreslang_source_rs::compile_struct_values(&source)?;
+            return publish_artifact(output.ok_or("missing object destination")?, &object);
+        }
         if matches!(
             mode,
             "actor"

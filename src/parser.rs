@@ -452,6 +452,8 @@ pub struct ActorMachineInspection {
 /// An actor written inside a spawn expression is called this and a number.
 const INLINE_ACTOR: &str = "$inline_actor_";
 
+pub(crate) fn is_inline_actor(name: &str) -> bool { name.starts_with(INLINE_ACTOR) }
+
 /// The program does not contain that name, so a message does not either.
 pub(crate) fn without_inline_actor_names(mut error: Diagnostic) -> Diagnostic {
     while let Some(at) = error.message.find(INLINE_ACTOR) {
@@ -1644,6 +1646,15 @@ impl Parser {
                     continue;
                 }
             }
+            // `define pub serial actor` is `pub define serial actor`. An actor
+            // has no members that another file reaches, so the linker alone
+            // needs to know that it is public.
+            let (public, at) = if !public && self.word_at(0) == Some("define") && self.word_at(1) == Some("pub")
+                && (matches!(self.word_at(2), Some("actor" | "isoactor"))
+                    || matches!(self.word_at(2), Some("serial" | "shared" | "isolated" | "untrusted")) && self.word_at(3) == Some("actor")) {
+                self.toks.swap(self.i, self.i + 1);
+                (true, 1)
+            } else { (public, at) };
             match (self.word_at(at), self.word_at(at + 1)) {
                 (Some("define"), Some("pub")) if !public
                     && matches!(self.word_at(2), Some("trait" | "interface")) => {
@@ -1675,10 +1686,7 @@ impl Parser {
                     prog.classes.push(self.parse_state_container(public)?);
                 }
                 (Some("define"), Some("actor")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
-                    self.i += 2;
+                    self.i += at + 2;
                     let decl = self.parse_actor(true, ActorPersistenceMode::Volatile, ActorKind::Default)?;
                     prog.actors.push(decl);
                 }
@@ -1686,9 +1694,6 @@ impl Parser {
                 // The checker rejects unavailable isolation modes; syntax must
                 // never silently downgrade a declared untrusted actor.
                 (Some("define"), Some("serial" | "shared" | "isolated" | "untrusted")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
                     let kind = match self.word_at(at + 1) {
                         Some("serial") => ActorKind::Serial,
                         Some("shared") => ActorKind::Shared,
@@ -1700,16 +1705,10 @@ impl Parser {
                     prog.actors.push(self.parse_actor(true, ActorPersistenceMode::Volatile, kind)?);
                 }
                 (Some("define"), Some("isoactor")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
                     self.i += at + 2;
                     prog.actors.push(self.parse_actor(true, ActorPersistenceMode::Volatile, ActorKind::Isolated)?);
                 }
                 (Some("serial" | "shared" | "untrusted"), Some("actor")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
                     let kind = match self.word_at(at) {
                         Some("serial") => ActorKind::Serial,
                         Some("shared") => ActorKind::Shared,
@@ -1719,17 +1718,11 @@ impl Parser {
                     prog.actors.push(self.parse_actor(false, ActorPersistenceMode::Volatile, kind)?);
                 }
                 (Some("isoactor"), Some(w)) if w != "fnc" => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
                     self.i += at + 1;
                     prog.actors.push(self.parse_actor(false, ActorPersistenceMode::Volatile, ActorKind::Isolated)?);
                 }
                 (Some("actor"), Some(w)) if w != "fnc" => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
-                    self.i += 1;
+                    self.i += at + 1;
                     let decl = self.parse_actor(false, ActorPersistenceMode::Volatile, ActorKind::Default)?;
                     prog.actors.push(decl);
                 }
@@ -2710,11 +2703,8 @@ impl Parser {
         } else if let Some(machine) = &m.machine {
             return Err(Diagnostic::new(machine.pos, "E_MACHINE_LOWERING_UNSUPPORTED",
                 "flat actor state machine parsed; typed ownership/effect lowering is not implemented"));
-        } else if let Some((at, fields)) = m.storage.take() {
-            if persistence != ActorPersistenceMode::Volatile {
-                return Err(Diagnostic::new(at, "E_UNSUPPORTED", "inline storage of a persistent actor is not implemented in this profile"));
-            }
-            m.fields = fields;
+        } else if let Some((_, fields)) = m.storage.take() {
+            m.fields.extend(fields);
         }
         Ok(ActorDecl {
             name,
@@ -3321,6 +3311,21 @@ impl Parser {
                         if fields.len() >= 64 {
                             return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many sealed state fields"));
                         }
+                        let word = match self.word_at(0) {
+                            Some(w @ ("let" | "val")) => w.to_owned(),
+                            Some("pub") => {
+                                return Err(Diagnostic::new(
+                                    self.pos(),
+                                    "E_SEALED",
+                                    "actor state is never public; a field is 'let' or 'val' in the state block",
+                                ));
+                            }
+                            _ => return Err(self.expected("'let' or 'val' in a state block")),
+                        };
+                        if !self.inspect_machines {
+                            fields.push(self.parse_declared_field(&word, FieldVisibility::Private, true)?);
+                            continue;
+                        }
                         self.expect_word("let")?;
                         let parsed = self.parse_type_first_field(FieldVisibility::Private, FieldMode::ActorState, FieldBinding::ActorState, false)?;
                         if !matches!(parsed.field.ty, Type::Int | Type::Bool) {
@@ -3343,21 +3348,18 @@ impl Parser {
                     }
                     m.storage = Some((mpos, fields));
                 }
-                Some("state") if actor => {
-                    self.advance();
-                    // Explicit actor-owned sealed state with a typed initializer.
-                    // The browser profile currently admits only int/bool.
-                    let mut f = self.parse_named_field(visibility, true)?;
-                    f.mode = FieldMode::ActorState;
-                    m.fields.push(f);
+                Some("state" | "let" | "val" | "var" | "final") if actor => {
+                    return Err(Diagnostic::new(
+                        mpos,
+                        "E_ACTOR_FIELD",
+                        "an actor keeps its fields in a state block: state { let int count = 0; }",
+                    ));
                 }
                 Some("final") => {
                     self.advance();
                     if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
                         let f = self.parse_named_field(visibility, actor)?;
                         m.fields.push(f);
-                    } else if actor {
-                        return Err(self.expected("'name: type' after 'final' in an actor"));
                     } else {
                         let referent_mutable = self.eat_word("mut");
                         let f = self.parse_type_first_field(visibility, FieldMode::Final, FieldBinding::Final, referent_mutable)?;
@@ -3370,34 +3372,9 @@ impl Parser {
                     m.fields.push(f.field);
                 }
                 Some(w @ ("let" | "val" | "const")) => {
-                    let mode = match (w, actor) {
-                        ("let", true) => FieldMode::ActorState,
-                        ("let", false) => FieldMode::Constructor,
-                        _ => FieldMode::Final,
-                    };
-                    let binding = match (w, actor) {
-                        ("let", true) => FieldBinding::ActorState,
-                        ("let", false) => FieldBinding::Let,
-                        ("val", _) => FieldBinding::Val,
-                        ("const", _) => FieldBinding::Const,
-                        _ => unreachable!("exhaustive field keyword"),
-                    };
-                    self.advance();
-                    // In 'val mut T x', val still forbids name rebinding while
-                    // mut requests separately checked writes through the object.
-                    let referent_mutable = self.eat_word("mut");
-                    if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
-                        return Err(self.expected("a field type before the field name"));
-                    }
-                    let f = self.parse_type_first_field(visibility, mode, binding, referent_mutable)?;
-                    if f.init_was_colon {
-                        return Err(Diagnostic::new(
-                            f.field.pos,
-                            "E_SYNTAX",
-                            "a 'let'/'val'/'const' field initializer uses '='",
-                        ));
-                    }
-                    m.fields.push(f.field);
+                    let word = w.to_owned();
+                    let field = self.parse_declared_field(&word, visibility, actor)?;
+                    m.fields.push(field);
                 }
                 Some("fnc") => {
                     self.advance();
@@ -3495,12 +3472,33 @@ impl Parser {
                 }
             }
         }
-        if let Some((pos, _)) = &m.storage {
-            if !m.fields.is_empty() {
-                return Err(Diagnostic::new(*pos, "E_SYNTAX", "sealed actor storage cannot mix legacy fields"));
-            }
-        }
         Ok(m)
+    }
+
+    /// A field that starts with `let`, `val` or `const`; the parser is at that word.
+    fn parse_declared_field(&mut self, word: &str, visibility: FieldVisibility, actor: bool) -> R<Field> {
+        let (mode, binding) = match (word, actor) {
+            ("let", true) => (FieldMode::ActorState, FieldBinding::ActorState),
+            ("let", false) => (FieldMode::Constructor, FieldBinding::Let),
+            ("val", _) => (FieldMode::Final, FieldBinding::Val),
+            _ => (FieldMode::Final, FieldBinding::Const),
+        };
+        self.advance();
+        // In 'val mut T x', val still forbids name rebinding while
+        // mut requests separately checked writes through the object.
+        let referent_mutable = self.eat_word("mut");
+        if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+            return Err(self.expected("a field type before the field name"));
+        }
+        let f = self.parse_type_first_field(visibility, mode, binding, referent_mutable)?;
+        if f.init_was_colon && !(actor && word != "const") {
+            return Err(Diagnostic::new(
+                f.field.pos,
+                "E_SYNTAX",
+                "a 'let'/'val'/'const' field initializer uses '='",
+            ));
+        }
+        Ok(f.field)
     }
 
     /// `name: type [= expr]` (immutable field).
@@ -6476,8 +6474,12 @@ impl Parser {
             if self.state_binder.as_ref() == Some(&name) { ExprKind::SelfRef } else { ExprKind::Var(name) }
         };
         self.expect(Tok::Dot, "'.'")?;
-        let (field, _) = self.ident("a field name")?;
-        let target = Expr { kind: owner, pos };
+        let (mut field, _) = self.ident("a field name")?;
+        let mut target = Expr { kind: owner, pos };
+        if self.eat(&Tok::Dot) {
+            target = Expr { kind: ExprKind::Member(Box::new(target), field), pos };
+            field = self.ident("a nested field name")?.0;
+        }
         let (at, one) = (self.pos(), Expr { kind: ExprKind::Int(Some(1)), pos });
         let arrow = *self.peek() == Tok::LeftArrow;
         let (op, value) = if self.eat(&Tok::PlusPlus) {
@@ -9789,7 +9791,7 @@ impl Parser {
             {
                 // Lifetime binders are type-level. Do not emit guest values.
                 return Err(Diagnostic::new(pos, "E_LIFETIME_CONTEXT",
-                    "lt! a / lifetime! a binds a lifetime, not an expression; lifetime generic lowering is unavailable in this browser subset"));
+                    "declare lt! a in the generic parameter list and use lt=a on borrowed types"));
             }
             Tok::Ident(s) if s == "trap!" => {
                 self.advance();
@@ -9976,6 +9978,14 @@ impl Parser {
     }
 
     fn parse_args(&mut self) -> R<Vec<Expr>> {
+        self.parse_call_args(false)
+    }
+
+    pub(crate) fn has_named_arguments(args: &[Expr]) -> bool {
+        args.iter().any(|a| matches!(&a.kind, ExprKind::Call(m, _) if m.starts_with(STRUCT_LABEL)))
+    }
+
+    fn parse_call_args(&mut self, direct: bool) -> R<Vec<Expr>> {
         if self.struct_target { return self.struct_args(); }
         self.expect(Tok::LParen, "'('")?;
         let mut args = Vec::new();
@@ -9990,13 +10000,13 @@ impl Parser {
                     args.push(self.parse_comma_sequence(Tok::RParen, pos)?);
                     break;
                 }
-                // Both explicit call-label spellings belong to the same
-                // unsupported lowering slice. Do not mistake == for a label,
-                // or let equals labels fall through as positional expressions.
-                if matches!(self.peek(), Tok::Ident(w) if !RESERVED.contains(&w.as_str()))
+                // Keep the argument in source order until the checker resolves
+                // its formal. Equality and the contiguous Pair separator are
+                // still expressions, never labels.
+                let labelled = matches!(self.peek(), Tok::Ident(w) if !RESERVED.contains(&w.as_str()))
                     && matches!(self.peek_at(1), Tok::Colon | Tok::Assign)
-                    && !self.pair_separator(1)
-                {
+                    && !self.pair_separator(1);
+                if labelled && !direct {
                     return Err(unsupported(self.pos(), "named arguments"));
                 }
                 // Only the library resolver can consume a second-position
@@ -10011,7 +10021,16 @@ impl Parser {
                         return Ok(args);
                     }
                 }
-                if *self.peek() == Tok::Ellipsis {
+                if labelled {
+                    let (label, pos) = self.ident("an argument label")?;
+                    self.advance();
+                    self.refuse_mut_argument()?;
+                    let value = self.parse_expr()?;
+                    args.push(Expr {
+                        kind: ExprKind::Call(format!("{STRUCT_LABEL}{label}"), vec![value]),
+                        pos,
+                    });
+                } else if *self.peek() == Tok::Ellipsis {
                     let pos = self.pos();
                     self.advance();
                     // Operand shapes outside the parsed subset keep the established
@@ -10154,7 +10173,7 @@ impl Parser {
                         ExprKind::Var(n) => n.clone(),
                         _ => return Err(unsupported(self.pos(), "calling a computed value")),
                     };
-                    let args = self.parse_args()?;
+                    let args = self.parse_call_args(true)?;
                     e = Expr {
                         kind: ExprKind::Call(name, args),
                         pos,
@@ -10220,6 +10239,8 @@ impl Parser {
                             && matches!(&e.kind, ExprKind::Var(base)
                                 if matches!(base.as_str(), "Map" | "Set" | "Record" | "Entry"))
                             && *self.peek_at(1) == Tok::LParen => m,
+                        // `t.0` is the first element of a tuple.
+                        Tok::Int(Some(element)) => element.to_string(),
                         _ => return Err(self.expected("a member name after '.'")),
                     };
                     self.advance();

@@ -97,7 +97,7 @@ clang -std=c11 -O2 -pthread -Wall -Wextra -Werror -c \
 # The relocated compiler must prove parser-owned target body ranges, sealed
 # state, two independent actor instances and real linked native C runtime.
 actor_src="$root/experimental/llvm-aot/fixtures/188-critical-read-write.atto"
-test "$(git hash-object "$actor_src")" = "3550660aa86317c4d9c08366e278e2b25ff8c68d"
+test "$(git hash-object "$actor_src")" = "74619a6330def97a21afabbc5c3cc082307720cb"
 "$compiler" "$actor_src" -o "$work/actor.ll" --emit-llvm
 grep -q 'define void @atto_actor_init(i32 %kind)' "$work/actor.ll"
 grep -q 'define void @atto_actor_receive(i32 %kind,' "$work/actor.ll"
@@ -199,13 +199,13 @@ while read -r blob_sha expected_diag case_file; do
   grep -Fq "$expected_diag" "$case_base.native.log"
   test ! -e "$case_base.exe"
 done <<'ATTO_NEGATIVES'
-63aa2946aaad15324b70987500891b83f8e9694c E_SEALED 189-target-direct-state-in-receive.atto
-823ca9b9de6ce0647a281548f43194d978e7da33 E_READONLY 191-target-critical-read-mutation.atto
-345f02958e2ce250531398992f58173e183c9eb2 E_ESCAPE 192-target-critical-state-escape.atto
-6012ef9237241940d2aa301bad6892530d7744f1 E_BORROW 193-target-critical-suspension.atto
+430706e827dc789ec72f8edf8949b541cc8e95d3 E_SEALED 189-target-direct-state-in-receive.atto
+7db9f7e21ed60529745d572e9236534f0c42f1ff E_READONLY 191-target-critical-read-mutation.atto
+bba5c474c0cdb930a3895fd500879856d0bb766d E_ESCAPE 192-target-critical-state-escape.atto
+86ce87ba2101ff1bb8eb1dbf6e2738d4aa0b2e25 E_BORROW 193-target-critical-suspension.atto
 f38dbb70875c6e333037cacfb597daabc0c6bb0a E_UNLINKED 194-target-unlinked-forward.atto
-ae14c1de73d52b9438aa92f1406734c6e94cde91 E_MUTABILITY 196-target-immutable-critical-write.atto
-b7fa449891da4ec771a80d38c95f4eb89f99279a E_SEALED 201-target-public-sealed-state.atto
+a5ffcbf7d3718dbc71f3b005bb7176a3c811517b E_MUTABILITY 196-target-immutable-critical-write.atto
+ae6f8aef8efa5bd86fb679c9b3e06323474102d3 E_SEALED 201-target-public-sealed-state.atto
 ATTO_NEGATIVES
 
 sha256sum "$compiler" "$work/positive.ll" "$work/positive.exe" "$work/actor.ll" "$work/actor.exe"

@@ -192,8 +192,43 @@ impl FnCx<'_> {
     /// argument is evaluated, so `f(a, take! a)` is rejected.
     pub(super) fn args_of(&mut self, index: u32, receiver: Option<u32>, callee: &str,
                           args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
+        self.check_call_args(index, receiver, callee, args, params, None)
+    }
+
+    /// The direct call has already selected an exact-arity top-level signature.
+    /// Labels choose a parameter's permissions, never the evaluation order.
+    pub(super) fn named_args_of(&mut self, index: u32, callee: &str, args: &[Expr],
+                                params: &[Type], pos: Pos) -> R<Vec<TE>> {
+        let formals = &self.g.funcs[index as usize].params;
+        let slots = crate::parser::supplied_slots(args, std::iter::once(formals.as_slice()), pos)?;
+        let values = self.check_call_args(index, None, callee, args, params, Some(&slots))?;
+        if slots.iter().copied().eq(0..args.len()) { return Ok(values); }
+
+        // Evaluate each actual exactly once before loading any formal. Put
+        // the stores on the first operand so the outer Call retains its
+        // identity for the ownership and return-origin checks.
+        let mut steps = Vec::with_capacity(values.len());
+        let mut locals = vec![0; params.len()];
+        for ((arg, slot), value) in args.iter().zip(slots).zip(values) {
+            let local = self.temp(value.ty, arg.pos)?;
+            steps.push(TStmt::Set(local, value));
+            locals[slot] = local;
+        }
+        Ok(params.iter().zip(locals).enumerate().map(|(i, (&ty, local))| {
+            let read = TE { e: TExpr::Local(local), ty };
+            if i == 0 {
+                TE { e: TExpr::Sequence(std::mem::take(&mut steps), Box::new(read)), ty }
+            } else {
+                read
+            }
+        }).collect())
+    }
+
+    fn check_call_args(&mut self, index: u32, receiver: Option<u32>, callee: &str,
+                       args: &[Expr], params: &[Type], slots: Option<&[usize]>) -> R<Vec<TE>> {
         let g = self.g;
-        let Some(passing) = g.receives.get(&index) else { return self.args(callee, args, params) };
+        let passing = g.receives.get(&index);
+        if passing.is_none() && slots.is_none() { return self.args(callee, args, params); }
         let floor = self.call_loans;
         if let Some(slot) = receiver {
             if let Some(tr) = self.trace.as_mut() { tr.unavailable("loan of a method receiver"); }
@@ -203,12 +238,20 @@ impl FnCx<'_> {
         let mut out = Vec::new();
         let mut failed = None;
         // The table of an extension method also covers its receiver.
-        let passing = &passing[passing.len().saturating_sub(args.len())..];
-        for (i, ((arg, want), passing)) in args.iter().zip(params).zip(passing).enumerate() {
-            let checked = match passing {
-                None => self.args(callee, std::slice::from_ref(arg), std::slice::from_ref(want))
-                    .map(|mut one| one.remove(0)),
-                Some(passing) => self.marked_arg(callee, i, arg, *want, *passing),
+        let passing = passing.map(|p| &p[p.len().saturating_sub(args.len())..]);
+        for (i, raw) in args.iter().enumerate() {
+            let (slot, arg) = match slots {
+                Some(order) => (order[i], crate::parser::supplied_value(raw)),
+                None => (i, raw),
+            };
+            let want = params[slot];
+            let checked = match passing.and_then(|p| p[slot]) {
+                Some(mode) => self.marked_arg(callee, slot, arg, want, mode),
+                None => self.consume_expected(arg, want).and_then(|v| {
+                    if v.ty == want { return Ok(v); }
+                    Err(type_err(arg.pos, format!("argument {} of '{callee}' has type {} but expected {}",
+                        slot + 1, self.tn(v.ty), self.tn(want))))
+                }),
             };
             match checked {
                 Ok(value) => out.push(value),
@@ -261,7 +304,7 @@ impl FnCx<'_> {
             | ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, ..)
             | ExprKind::New(..) | ExprKind::Array(_) | ExprKind::Call(..) | ExprKind::MethodCall(..));
         if passing.plain && matches!(arg.kind, ExprKind::Ownership(OwnershipOp::Take, ..)) {
-            return Err(Diagnostic::new(arg.pos, "E_OWNERSHIP", format!(
+            return Err(Diagnostic::new(arg.pos, "E_BORROW", format!(
                 "parameter {} of '{callee}' only {} its value; {}", i + 1, if passing.writes { "borrows" } else { "reads" },
                 if passing.writes { "lend it with borrow!" } else { "declare it rebind or mut to receive ownership" })));
         }

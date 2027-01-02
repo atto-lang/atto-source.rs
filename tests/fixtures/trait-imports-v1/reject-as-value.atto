@@ -1,0 +1,3 @@
+// expect: E_UNSUPPORTED
+import interface Area from "./support/shapes.atto";
+pub fnc main(): int { val a = Area; return 0; }

@@ -339,6 +339,32 @@ pub fn compile_with_gradual_bounds(
 }
 
 pub const SOURCE_CAP: usize = 64 * 1024;
+
+/// Host front end for closed struct values. No Wasm or JS artifact is emitted.
+/// The native adapter still has to admit the typed IR to its own MIR subset.
+pub fn check_closed_struct(source: &str) -> Result<check::TProgram, Diagnostic> {
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "struct source exceeds 64 KiB"));
+    }
+    let tokens = lexer::lex(source)?;
+    if !matches!(tokens.first().map(|t| &t.tok), Some(lexer::Tok::Ident(s)) if s == "define") {
+        return Err(Diagnostic::new(Pos::default(), "E_SYNTAX", "expected a struct declaration"));
+    }
+    check_struct_tokens(tokens)
+}
+
+fn check_struct_tokens(tokens: Vec<lexer::Token>) -> Result<check::TProgram, Diagnostic> {
+    let pos = tokens[0].pos;
+    let program = struct_value_guest::lower(tokens)?;
+    let typed = check::check(&program)?;
+    actor_stack_bound::verify(&typed)?;
+    if typed.heap || typed.strings || !typed.actors.is_empty() {
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+            "scalar struct lowering must not allocate a class, heap, string or actor"));
+    }
+    Ok(typed)
+}
+
 pub const ABI_VERSION: u32 = 2;
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -757,6 +783,20 @@ pub(crate) fn coverage_unsupported() -> Diagnostic {
         "coverage is not available for this program: generators, tasks, JavaScript output and specialized emitters are not instrumented, and --coverage=functions accepts only scalar programs")
 }
 
+/// Return the ordinary checked, synchronous program to an in-process
+/// backend. The caller must still admit each IR operation for its target.
+/// No serialized IR input or executable guest is accepted by this API.
+pub fn check_hosted_ir(source: &str) -> Result<check::TProgram, Diagnostic> {
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "source exceeds 64 KiB"));
+    }
+    let expanded = library::expand(source)?;
+    let mut program = None;
+    compile_inner_mode_with_direct_declarations(&expanded, None, false, WasmOutput::CheckedIr,
+        Some(&mut program), None, None)?;
+    program.ok_or_else(|| WasmOutput::CheckedIr.unsupported())
+}
+
 /// Compile the checked scalar ESM profile; unsupported IR fails closed.
 pub fn compile_js(source: &str) -> Result<String, Diagnostic> {
     let source = library::expand(source)?;
@@ -1075,6 +1115,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WasmOutput {
     Plain,
+    CheckedIr,
     Coverage,
     CheckedWakes,
 }
@@ -1085,6 +1126,10 @@ impl WasmOutput {
     }
 
     fn unsupported(self) -> Diagnostic {
+        if self == Self::CheckedIr {
+            return Diagnostic::new(Pos::default(), "E_CHECKED_IR_PROFILE",
+                "this source requires a specialized target or runtime");
+        }
         if self == Self::CheckedWakes {
             return Diagnostic::new(Pos { line: 1, col: 1 }, "E_TASK_WAKE_PROFILE",
                 "checked wake epochs require a suspending Wasm main in the ordinary task compiler");
@@ -1498,13 +1543,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // top-level declaration headers using lexer tokens, not source text.
     let mut depth = 0usize;
     let emit_struct = || {
-        let program = struct_value_guest::lower(original_tokens.clone())?;
-        let typed = check::check(&program)?;
-        actor_stack_bound::verify(&typed)?;
-        if typed.heap || typed.strings || !typed.actors.is_empty() {
-            return Err(Diagnostic::new(original_tokens[0].pos, "E_UNSUPPORTED",
-                "scalar struct lowering must not allocate a class, heap, string or actor"));
-        }
+        let typed = check_struct_tokens(original_tokens.clone())?;
         if javascript {
             return js_scalar::emit(&typed).map(String::into_bytes);
         }
@@ -1651,8 +1690,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     if let Some(program) = layout_program {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if coverage_export::enabled() { return Err(coverage_unsupported()); }
-        if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
+        if javascript { return js_scalar::emit(&program).map(String::into_bytes); }
         let bytes = wasm::emit(&program);
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -1993,6 +2032,16 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
+    if output == WasmOutput::CheckedIr {
+        if !visibility.exports.is_empty() || typed.task_main || !typed.tasks.is_empty()
+            || !typed.actors.is_empty() || !typed.generators.is_empty() || !typed.globals.is_empty()
+            || !typed.imports.is_empty() || typed.guest_eh || typed.raise_tag || typed.catch_depth
+            || typed.arith_errors.is_some() || coverage_export::enabled() {
+            return Err(output.unsupported());
+        }
+        *capture.ok_or_else(|| output.unsupported())? = Some(typed);
+        return Ok(Vec::new());
+    }
     // Full-site profile: synchronous programs, including strings, heap values,
     // host imports and guest error handling (throw, raise, trap, catch, defer,
     // recover, finally). Counters are the only permitted source globals: they sit
@@ -2011,6 +2060,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
     coverage_export::admit();
     let mut bytes = match output {
+        WasmOutput::CheckedIr => return Err(output.unsupported()),
         WasmOutput::Plain if startup.is_some() => {
             let plan=startup.unwrap();
             let start=typed.funcs.iter().position(|f|f.name==plan.start());

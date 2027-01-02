@@ -6,8 +6,7 @@
 // expect-stdout: cafcaf é|1.0
 // expect-stdout: cafcaf écafcaf é é|1.5
 define serial actor Log as
-    let String text = "";
-    let float weight = 0.0;
+    state { let String text = ""; let float weight = 0.0; }
 
     receive(ActorMail<int> mail): void {
         val String old = self.handle_state(critical-read |s| -> s.text);

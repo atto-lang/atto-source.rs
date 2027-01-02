@@ -1,0 +1,3 @@
+use namespace own_step;
+fnc step(int n): int { return n + 1; }
+pub fnc go(int n): int { return step(n); }
