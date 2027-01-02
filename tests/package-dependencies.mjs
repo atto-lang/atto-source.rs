@@ -171,7 +171,7 @@ end
 define pub actor Worker as
   receive(ActorMail<int> mail): void { return; }
 end
-pub extension mtd int.raised(): int { return self + 1; }
+pub extension mtd (int self) raised(): int { return self + 1; }
 define pub[pkg] enum Inner as One, Two; end
 define pub[pkg] const int secret = 4;
 define pub[pkg] actor Quiet as
