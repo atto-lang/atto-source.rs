@@ -8766,7 +8766,9 @@ impl Parser {
         }
         if self.is_word("new") && self.word_at(1).is_some() && self.named_tail(1) {
             self.advance();
-            let (owner, _) = self.ident("a class name after 'new'")?;
+            // named_line consumes the head itself. Keep the cursor on the class.
+            let owner = self.word_at(0).filter(|n| !is_reserved(n))
+                .ok_or_else(|| self.expected("a class name after 'new'"))?.to_owned();
             let args = self.named_line(grouped)?;
             return Ok(Expr { kind: ExprKind::New(owner, args), pos });
         }
