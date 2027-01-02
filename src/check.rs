@@ -2891,10 +2891,14 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
-    for (actor, callee, pos) in g.actor_calls.take() {
+    let actor_calls = g.actor_calls.take();
+    let errors = if actor_calls.is_empty() { Vec::new() } else { escaping_errors(&funcs) };
+    for (actor, callee, pos) in actor_calls {
         let resumes = |at: usize| tasks.iter().any(|t| t.function as usize == at)
             || p.funcs.get(at).is_some_and(|f| f.is_generator || f.is_suspending);
-        if let Some(why) = crate::actor_stack_bound::call_effect(&funcs, resumes, callee as usize) {
+        let why = crate::actor_stack_bound::call_effect(&funcs, resumes, callee as usize)
+            .or_else(|| errors[callee as usize].any().then_some("can end with an error that it does not catch"));
+        if let Some(why) = why {
             return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
                 "actor '{}' cannot call '{}': it {why}",
                 g.actors[actor as usize].name, p.funcs[callee as usize].name)));
@@ -3481,14 +3485,9 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
     all
 }
 
-/// Infer escaping effects by monotone fixed point, so recursion and
-/// mutually recursive call groups converge without unsound assumptions.
-/// Validate each cleanup body with those exact effects. A callee that
-/// catches its own throw, or a call wrapped in \`trap\`, can now be used
-/// safely within cleanup; an escaping raise can never be suppressed by
-/// an ordinary catch/trap. Unreachable-code precision remains deliberately
-/// conservative until the CFG effect solver is complete.
-fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
+/// The errors that leave each function, by monotone fixed point, so recursion
+/// and mutually recursive call groups converge without unsound assumptions.
+fn escaping_errors(funcs: &[TFunc]) -> Vec<EscapeEffects> {
     let mut effects = vec![EscapeEffects::default(); funcs.len()];
     loop {
         let mut changed = false;
@@ -3499,8 +3498,17 @@ fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
                 changed = true;
             }
         }
-        if !changed { break; }
+        if !changed { return effects; }
     }
+}
+
+/// Validate each cleanup body with those exact effects. A callee that
+/// catches its own throw, or a call wrapped in \`trap\`, can now be used
+/// safely within cleanup; an escaping raise can never be suppressed by
+/// an ordinary catch/trap. Unreachable-code precision remains deliberately
+/// conservative until the CFG effect solver is complete.
+fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
+    let effects = escaping_errors(funcs);
     // A clause list asserts an upper bound on the ordinary exceptional
     // channels, not merely an annotation for documentation. Omission of a
     // clause inside an explicit list means that effect cannot escape.
@@ -8519,16 +8527,9 @@ impl<'a> FnCx<'a> {
     #[inline(never)]
     fn expr_cold(&mut self, e: &Expr) -> R<TE> {
         let pos = e.pos;
-        if let Owner::FieldInit { actor } = self.owner {
+        if let Owner::FieldInit { .. } = self.owner {
             if let ExprKind::Member(base, variant) = &e.kind {
                 if let ExprKind::Var(n) = &base.kind {
-                    if actor {
-                        return Err(Diagnostic::new(
-                            pos,
-                            "E_UNSUPPORTED",
-                            "actor field initializers must be int, bool, float or string constants",
-                        ));
-                    }
                     return self.enum_value(n, variant, base.pos, pos);
                 }
             }

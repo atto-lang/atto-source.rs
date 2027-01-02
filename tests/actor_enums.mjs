@@ -75,6 +75,20 @@ pub fnc main(): int { val m = spawn Meter(); m.send(Level.High); m.send(Level.Mi
     stdio.println(self.size(s));`, `fnc size(Step s): int { return match s over on Step.Wait -> 0, on Step.Go { by, to } -> by * rank(to) end; }`)}
 pub fnc main(): int { val m = spawn Meter(); m.send(1); m.send(5); return 0; }`, ['0', '15']);
 
+  for (const kind of ['actor', 'serial actor']) ran(`an enum as state of ${/^[aeiou]/.test(kind) ? 'an' : 'a'} ${kind}`, `${LEVEL}define ${kind} Meter as
+  state { let Level level = Level.Low; let int count = 0; val Level limit = Level.High; }
+  receive(ActorMail<Level> mail): void using state.read, state.write {
+    val before = self.handle_state(critical-read |s| -> s.level);
+    val sent = mail.value;
+    self.handle_state(critical-write |s| -> { s.level = sent; s.count += 1; });
+    val now = self.handle_state(critical-read |s| -> s.level);
+    stdio.println(rank(before) * 10 + rank(now));
+    stdio.println(now == self.handle_state(critical-read |s| -> s.limit));
+  }
+end
+pub fnc main(): int { val a = spawn Meter(); val b = spawn Meter(); a.send(Level.High); a.send(Level.Mid); b.send(Level.Mid); return 0; }`,
+  ['13', 'true', '32', 'false', '12', 'false']);
+
   // The memory of each turn is given back, also that of the records.
   const turns = 20_000;
   const many = run(`${actor('int', `
@@ -94,6 +108,8 @@ pub fnc main(): int { val m = spawn Meter(); m.send(1); return 0; }`);
   refused('another enum with the same variants as mail', `define enum Other as Low Mid High end\n${actor('Level', 'stdio.println(rank(mail.value));')}
 pub fnc main(): int { val m = spawn Meter(); m.send(Other.Low); return 0; }`, 'E_TYPE');
   refused('an int as mail for an enum', `${actor('Level', 'stdio.println(rank(mail.value));')}${spawned}`, 'E_TYPE');
+  refused('an enum with fields as state', `${actor('int', 'stdio.println(1);', 'state { let Step step = Step.Wait; }')}${spawned}`, 'E_UNSUPPORTED_TYPE');
+  refused('another enum as the value of state', `define enum Other as Low Mid High end\n${actor('int', 'stdio.println(1);', 'state { let Level level = Other.Low; }')}${spawned}`, 'E_TYPE');
   refused('an enum with fields as mail', `${actor('Step', 'stdio.println(1);')}pub fnc main(): int { return 0; }`, 'E_UNSUPPORTED_TYPE');
 } finally {
   rmSync(root, { recursive: true, force: true });
