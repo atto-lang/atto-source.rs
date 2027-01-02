@@ -75,7 +75,6 @@ fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) 
         | Value::ToText(_, a)
         | Value::ChannelNew(_, a)
         | Value::Await(_, a)
-        | Value::HeldAwait(a, _, _)
         | Value::TrapAwait(_, a)
         | Value::TrapCall(_, _, a)
         | Value::TrapFlat(_, a) => vec![&mut **a],
@@ -88,8 +87,7 @@ fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) 
         | Value::ArrayGetCopy(_, a, b)
         | Value::ArrayAdd(a, b, _)
         | Value::FlatArrayAdd(_, a, b)
-        | Value::Row(a, b)
-        | Value::SumUnwrapOr(_, a, b) => vec![&mut **a, &mut **b],
+        | Value::Row(a, b) => vec![&mut **a, &mut **b],
         Value::Choose(a, b, c)
         | Value::Replace(a, b, c)
         | Value::ArraySet(a, b, c, _)
@@ -109,6 +107,9 @@ fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) 
         Value::InterfaceCall(_, receiver, all) => {
             std::iter::once(&mut **receiver).chain(all).collect()
         }
+        Value::HeldAwait(from, _, calls) => std::iter::once(&mut **from)
+            .chain(calls.iter_mut().flat_map(|(_, _, all)| all))
+            .collect(),
         Value::Sum(_, _, payload) => payload.iter_mut().map(|a| &mut **a).collect(),
         Value::CliStaticSelect(_, _, all, arms) => all
             .iter_mut()
@@ -278,8 +279,11 @@ fn keep_value_in_record(value: &mut Value, place: &dyn Fn(usize) -> Option<(usiz
 #[derive(Clone, Default, PartialEq)]
 struct Origin {
     held: BTreeSet<usize>,
-    /// A task that the program started.
+    /// A task that the program started, or an operation on a channel. Both belong
+    /// to a scope, and a function that returns one hands it to its caller.
     task: bool,
+    /// An operation that `nb` started. Nothing can cancel it.
+    channel: bool,
     /// A response or another operation of the runtime.
     runtime: bool,
     /// Read from a place this pass does not follow, such as a field.
@@ -290,6 +294,7 @@ impl Origin {
         let before = self.clone();
         self.held.extend(&other.held);
         self.task |= other.task;
+        self.channel |= other.channel;
         self.runtime |= other.runtime;
         self.unknown |= other.unknown;
         *self != before
@@ -342,6 +347,11 @@ impl Origins {
             Value::Block(_, value) | Value::StateGuard(_, value) | Value::ActorInline(_, value) => {
                 self.of(body, value)
             }
+            value if started::starts(value) => Origin {
+                task: true,
+                channel: true,
+                ..Origin::default()
+            },
             Value::Http(..) | Value::Cli(..) => Origin {
                 runtime: true,
                 ..Origin::default()
@@ -472,10 +482,11 @@ pub(super) fn resolve(
             let discards = matches!(value, Value::Http(HttpOp::FutureDiscard, _));
             needs.discards_response |= discards;
             responses |= matches!(value, Value::Http(..)) && !discards;
-            spawns |= matches!(
-                value,
-                Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
-            );
+            spawns |= started::starts(value)
+                || matches!(
+                    value,
+                    Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..)
+                );
             cancels |= matches!(value, Value::Cli(CliOp::TaskCancel, _));
             Ok(())
         })?;
@@ -554,7 +565,12 @@ pub(super) fn resolve(
                 }
                 Value::Cli(CliOp::TaskCancel, all) => {
                     let origin = from(&all[0]);
-                    if origin.runtime || origin.unknown || !origin.held.is_empty() || !spawns {
+                    if origin.channel
+                        || origin.runtime
+                        || origin.unknown
+                        || !origin.held.is_empty()
+                        || !spawns
+                    {
                         return Err(error(
                             "E_TASK_CANCEL_TARGET: only a Future that is known to come from a \
                              task can be cancelled",

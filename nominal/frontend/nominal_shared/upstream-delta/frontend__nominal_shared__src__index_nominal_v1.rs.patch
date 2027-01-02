@@ -1,0 +1,32 @@
+--- a/frontend/nominal_shared/src/index_nominal_v1.rs
++++ b/frontend/nominal_shared/src/index_nominal_v1.rs
+@@ -8,7 +8,6 @@
+     functional_pipelines::LinkedUnit,
+-    index_declarations_v1::logical_unit,
+     module_link::{Reads, WholeProgram, absolute_entry, load_for_index},
+-    nominal_frontend as nominal,
++    frontend::nominal,
++    sha256::hex_digest,
+ };
+-use orescranelift::sha256::hex_digest;
+ use std::{
+@@ -21,2 +20,10 @@
+ const MATCH_GAP: &str = "match arms are guarded by the subject only";
++
++fn logical_unit(s: &str) -> bool {
++    // Logical identity is not a physical filename; bound the fact stream separately.
++    !s.contains(':')
++        && !s.contains('\\')
++        && !s.chars().any(char::is_control)
++        && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
++}
+ 
+@@ -52,2 +59,3 @@
+ 
++#[allow(dead_code)] // a command of Cranelift
+ pub(crate) fn emit(source: &str, unit: &str) -> Result<String, String> {
+@@ -208,3 +216,3 @@
+     format!(
+-        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.cranelift","compiler_version":"cranelift-nominal-sites-v7","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
++        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.llvm","compiler_version":"llvm-nominal-sites-v7","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
+         quoted(header.unit),

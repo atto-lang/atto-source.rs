@@ -33,7 +33,7 @@
 //! which the host calls after `atto_restore`, in an instance that it uses for nothing else. Afterwards the block is what
 //! the other version reads. The first byte of the input is the way: 0 carries the fields over by name and gives new ones
 //! their literals, and `w` runs the `w`-th block of the actor, in source order. Then come 3 bytes for each cell of the
-//! module that does not run the code: its form (`I`, `B` or `S`), and its number in the code's own count, low byte first.
+//! module that does not run the code: its form (`I`, `B` or `S`, `A` for an array of numbers and `T` for one of strings), and its number in the code's own count, low byte first.
 //! For `upgrade from` and way 0 those are the cells of the block that is read, in its order. For `downgrade to`, which the
 //! old module runs, they are the cells of the block to write. The host gets the fields of both from the section: a `field`
 //! line has the name and type, the forms of its cells, and whether it has a literal. `upgrade` and `downgrade` start a
@@ -56,7 +56,7 @@ use crate::sha256::sha256;
 use crate::{Lower, Needs, Output, function_name, output, settled, unsupported, wait, written};
 use Kind::{I32, I64};
 use atto_nominal_source::{
-    ActorInterface, ActorKind, CliOp, MAIL_SCHEMA, MailActorProgram, MailDefault, Program, SEND_ERROR_SCHEMA, Value,
+    ActorInterface, ActorKind, CliOp, MAIL_SCHEMA, MailActorProgram, MailDefault, Program, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY, Value,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -72,7 +72,7 @@ const NO_ROOM: i64 = -3;
 const MAIN_RAN: i64 = -4;
 /// A general actor's state cells, as the checker numbers their kinds.
 const CELLS: [Shape; 3] = [Shape::Int, Shape::Bool, Shape::Text];
-const ARRAY_CELL: u64 = 4;
+const STATE_ARRAY: u64 = 4;
 
 struct Actor {
     name: String,
@@ -137,10 +137,14 @@ impl Actor {
         let state: Vec<Shape> = match interface.kind {
             ActorKind::Mail(mail) => (program.mail_actors[mail].state_kinds.iter())
                 .map(|kind| match *kind {
-                    ARRAY_CELL => Shape::Array(Box::new(Shape::Int)),
-                    kind => CELLS[kind as usize - 1].clone(),
+                    STATE_ARRAY => Ok(Shape::Array(Box::new(Shape::Int))),
+                    STATE_TEXT_ARRAY => Ok(Shape::Array(Box::new(Shape::Text))),
+                    kind => match CELLS.get(kind as usize - 1) {
+                        Some(shape) => Ok(shape.clone()),
+                        None => unsupported(&format!("a state field of actor {}", interface.name)),
+                    },
                 })
-                .collect(),
+                .collect::<Result<_, _>>()?,
             ActorKind::Request => (interface.state.iter().zip(&signature.fields))
                 .map(|(ty, field)| match ty {
                     Some(ty) => Shape::of(&ty.layout),
@@ -191,12 +195,17 @@ impl Actor {
     }
 }
 
-/// The letter of a cell that a migration can move. Blocks do not take arrays either.
+/// The letter of a cell that a migration can move.
 fn form(cell: &Shape) -> Option<char> {
     match cell {
         Shape::Int => Some('I'),
         Shape::Bool => Some('B'),
         Shape::Text => Some('S'),
+        Shape::Array(element) => match **element {
+            Shape::Int => Some('A'),
+            Shape::Text => Some('T'),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -751,6 +760,17 @@ fn migrate(output: &mut Output, kind: usize, most: usize, throwing: &BTreeSet<us
     let (cells, next, state_at) = (guest.cells, guest.next_cells, guest.state_at);
     let state_end = state_at + guest.state_bytes;
     let [flag, text] = [Shape::Bool, Shape::Text].map(|shape| guest.codec.of(&shape));
+    let own = guest.actors[kind].state.clone();
+    // The other version can have arrays that this one does not keep, but only a block can read or write those.
+    let other_arrays = (actor.migrations.iter()).any(|block| block.fields.iter().any(|field| field.text.contains("Array<")));
+    let arrays: Vec<(char, usize)> = if other_arrays || own.iter().any(|cell| matches!(cell, Shape::Array(_))) {
+        ([Shape::Int, Shape::Text].into_iter())
+            .map(|element| Shape::Array(Box::new(element)))
+            .map(|shape| (form(&shape).expect("an array"), guest.codec.of(&shape)))
+            .collect()
+    } else {
+        vec![]
+    };
     output.tenant = Some(guest);
     let first_cell = cells + 16;
     let after_arguments = format!("i32.const {} i32.const {state_at} i32.load i32.add", state_at + 4);
@@ -769,21 +789,43 @@ fn migrate(output: &mut Output, kind: usize, most: usize, throwing: &BTreeSet<us
              end end "
         )
     };
-    let by_form = |int: &str, flag: &str, text: &str| {
+    let by_form = |verb: &str, int: &str, code: &dyn Fn(&str) -> String, before_array: &str| {
+        let plain = [
+            ('I', int.to_owned()),
+            ('B', format!("{verb}{flag}")),
+            ('S', format!("{verb}{text}")),
+        ];
+        let plain = plain.map(|(form, function)| (form, code(&function)));
+        let arrays = arrays
+            .iter()
+            .map(|(form, function)| (*form, format!("{before_array} {}", code(&format!("{verb}{function}")))));
+        let cases: Vec<(char, String)> = plain.into_iter().chain(arrays).collect();
+        let tests = cases
+            .iter()
+            .map(|(form, code)| format!("local.get form i32.const {} i32.eq if form{form} {code} else ", *form as u32));
+        format!("{} unreachable {}", tests.collect::<String>(), "end ".repeat(cases.len()))
+    };
+    // A block writes for an array the number of the cell that has it, and nothing for one without elements. This puts
+    // the array itself there.
+    let nothing = |cell: usize| format!("i32.const {} i64.const -1 i64.store ", next as usize + 8 * cell);
+    let found = |cells: usize| {
         format!(
-            "local.get form i32.const 73 i32.eq if int {int} else
-             local.get form i32.const 66 i32.eq if flag {flag} else
-             local.get form i32.const 83 i32.eq if text {text} else unreachable end end end"
+            "local.get cell i64.load i64.const -1 i64.eq if none local.get cell call array_new i64.store else
+             local.get cell i64.load i64.const {cells} i64.ge_u if outside unreachable end
+             local.get cell local.get cell i64.load i32.wrap_i64 i32.const 3 i32.shl i32.const {first_cell} i32.add i64.load i64.store end "
         )
     };
-    let read = |function: &str| format!("local.get cell call {function} i64.store");
-    let write = |function: &str| format!("local.get cell i64.load call {function}");
     let read = format!(
         "{after_arguments} local.tee at i32.const {state_at} global.get state_length i32.add local.get at i32.sub call open
          i32.const {cells} call get_int i64.store {} call finished i32.eqz if wrong unreachable end ",
         each(
             first_cell,
-            &by_form(&read("get_int"), &read(&format!("read{flag}")), &read(&format!("read{text}")))
+            &by_form(
+                "read",
+                "get_int",
+                &|function| format!("local.get cell call {function} i64.store"),
+                ""
+            )
         )
     );
     let write = format!(
@@ -792,7 +834,12 @@ fn migrate(output: &mut Output, kind: usize, most: usize, throwing: &BTreeSet<us
          global.get refused if full unreachable end global.get cursor i32.const {state_at} i32.sub global.set state_length ",
         each(
             next,
-            &by_form(&write("put_int"), &write(&format!("write{flag}")), &write(&format!("write{text}")))
+            &by_form(
+                "write",
+                "put_int",
+                &|function| format!("local.get cell i64.load call {function}"),
+                &found(own.len())
+            )
         )
     );
 
@@ -800,12 +847,16 @@ fn migrate(output: &mut Output, kind: usize, most: usize, throwing: &BTreeSet<us
     let mut at = 0;
     for field in &actor.fields {
         let value = match &field.default {
-            Some(MailDefault::Word(word)) => Some(*word),
-            Some(MailDefault::Text(text)) => Some(i64::from(output.text(text))),
+            Some(MailDefault::Word(word)) => Some(format!("i64.const {word}")),
+            Some(MailDefault::Text(text)) => Some(format!("i64.const {}", output.text(text))),
+            Some(MailDefault::Empty) => Some("call array_new".into()),
             None => None,
         };
-        if let Some(value) = value {
-            let _ = write!(defaults, "i32.const {} i64.const {value} i64.store ", first_cell as usize + 8 * at);
+        // Only an array can have more than one cell and a default.
+        for cell in at..at + field.cells {
+            if let Some(value) = &value {
+                let _ = write!(defaults, "i32.const {} {value} i64.store ", first_cell as usize + 8 * cell);
+            }
         }
         at += field.cells;
     }
@@ -819,11 +870,21 @@ fn migrate(output: &mut Output, kind: usize, most: usize, throwing: &BTreeSet<us
     for (way, block) in (1..).zip(&actor.migrations) {
         let hook = run(output.program.functions.len() + block.task, throwing);
         let _ = write!(body, "local.get way i32.const {way} i32.eq if block{way} ");
+        let others = block.fields.iter().map(|field| field.cells).sum();
+        let arrays: Vec<usize> = (0..own.len()).filter(|cell| matches!(own[*cell], Shape::Array(_))).collect();
         let _ = match block.reverse {
-            true => write!(body, "call load{kind} {hook} drop {write} return end "),
+            true => write!(
+                body,
+                "call load{kind} {} {hook} drop {write} return end ",
+                (0..others).map(nothing).collect::<String>()
+            ),
             false => write!(
                 body,
-                "{read} {hook} drop i32.const {first_cell} i32.const {next} i32.const {} call copy call save{kind} return end ",
+                "{read} {} {hook} drop {} i32.const {first_cell} i32.const {next} i32.const {} call copy call save{kind} return end ",
+                arrays.iter().copied().map(nothing).collect::<String>(),
+                (arrays.iter())
+                    .map(|cell| format!("i32.const {} local.set cell {}", next as usize + 8 * cell, found(others)))
+                    .collect::<String>(),
                 8 * at
             ),
         };

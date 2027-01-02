@@ -406,7 +406,6 @@ impl Apart<'_> {
             }
             Source::Sum(schema, ..) | Source::Product(schema, _) => self.widths.of_schema(*schema),
             Source::SumUnwrap(schema, case, _) => self.widths.part(*schema, *case as usize).1,
-            Source::SumUnwrapOr(schema, ..) => self.widths.part(*schema, 1).1,
             Source::TrapCall(_, true, operand) => self.width(operand),
             Source::TrapCall(schema, false, _) => self.widths.of_schema(*schema),
             Source::TrapFlat(layers, _) => self.widths.of_schema(layers.target),
@@ -448,7 +447,6 @@ impl Apart<'_> {
                 found => found,
             },
             Source::SumUnwrap(schema, case, _) => word(*schema, *case as usize),
-            Source::SumUnwrapOr(schema, ..) => word(*schema, 1),
             Source::Choose(_, value, _) | Source::Block(_, value) | Source::StateGuard(_, value) => return self.array_type(value),
             Source::ActorInline(_, value) | Source::ArrayView(value) => return self.array_type(value),
             Source::Cli(CliOp::ActorStateGet(field, ..), _) => self.state_field(*field).map(|field| field.ty),
@@ -859,10 +857,6 @@ impl Apart<'_> {
                 let held = self.opened(*schema, sum, *case, out)?;
                 out.extend(to.all().zip(held.all()).map(|(to, from)| store(first, to, Source::Local(from))));
             }
-            Source::SumUnwrapOr(schema, sum, other) => {
-                let found = self.opened_or(*schema, sum, other, out)?;
-                out.extend(to.all().zip(found).map(|(to, found)| store(first, to, found)));
-            }
             Source::TrapFlat(layers, trapped) => match trapped.as_ref() {
                 Source::TrapCall(_, false, operand) => self.trap(to, operand, (layers.target, Trapped::Joined(*layers)), first, out)?,
                 trapped => {
@@ -1046,31 +1040,6 @@ impl Apart<'_> {
         Ok(self.case(held, schema, case))
     }
 
-    /// The words of the content, or of the other value.
-    fn opened_or(&mut self, schema: i64, sum: &Source, other: &Source, out: &mut Vec<Instruction>) -> Result<Vec<Source>, String> {
-        // Kept apart from the local, which the other value may change.
-        let held = self.words(self.width(sum));
-        self.assign(held, sum, true, out)?;
-        let content = self.case(held, schema, 1);
-        if at_hand(other) {
-            // Nobody sees whether it was found, so it takes the place of what is missing.
-            let mut missing = Vec::new();
-            self.assign_content(content, other, false, &mut missing)?;
-            out.push(Instruction::If(is_case(held, 1, Binary::Ne), missing, vec![]));
-            return Ok(content.all().map(Source::Local).collect());
-        }
-        let fallback = self.words(content.count);
-        self.assign_content(fallback, other, true, out)?;
-        let choose = |(word, other)| {
-            Source::Choose(
-                Box::new(is_case(held, 1, Binary::Eq)),
-                Box::new(Source::Local(word)),
-                Box::new(Source::Local(other)),
-            )
-        };
-        Ok(content.all().zip(fallback.all()).map(choose).collect())
-    }
-
     fn values(&mut self, values: &[Source]) -> Result<Vec<Source>, String> {
         values.iter().map(|value| self.value(value)).collect()
     }
@@ -1189,11 +1158,6 @@ impl Apart<'_> {
                 let mut code = Vec::new();
                 let held = self.opened(*schema, sum, *case, &mut code)?;
                 Source::Block(code, Box::new(part(CONTENT_OF, 0, Source::Local(held.first))))
-            }
-            Source::SumUnwrapOr(schema, sum, other) => {
-                let mut code = Vec::new();
-                let mut found = self.opened_or(*schema, sum, other, &mut code)?;
-                Source::Block(code, Box::new(part(CONTENT_OF, 0, found.remove(0))))
             }
             Source::ProductIndex(schema, _, record, at) if self.widths.of_schema(*schema) > 1 => {
                 let Source::Int(at) = at.as_ref() else {

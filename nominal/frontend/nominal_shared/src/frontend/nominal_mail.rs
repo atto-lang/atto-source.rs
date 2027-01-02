@@ -410,6 +410,9 @@ impl FirstValues<'_> {
         mut set: Assigned,
     ) -> Result<Option<Assigned>, String> {
         for statement in body {
+            if let Some(state) = state {
+                attempts::refuse_first_values(statement, state, self.open)?;
+            }
             let ends: Vec<Option<Assigned>> = match statement {
                 Stmt::Eval(Expr::StateGuard(true, binding, body, _))
                 | Stmt::Let(_, _, Expr::StateGuard(true, binding, body, _), _) => {
@@ -688,7 +691,7 @@ impl Declarations {
         let hooks: Vec<_> = std::iter::once(&first.0)
             .chain(on_start.as_ref().map(|(hook, _)| hook))
             .collect();
-        let replaced = migration::start_may_assign(&hooks, &actor.members);
+        let (replaced, named) = migration::start_may_assign(&hooks, &actor.members);
         let (mut fields, mut defaults) = (vec![], vec![]);
         let (mut state_kinds, mut slots, mut literals) = (vec![], vec![], vec![]);
         for field in actor.fields {
@@ -705,7 +708,8 @@ impl Declarations {
                 cell: state_kinds.len(),
             });
             let mut kinds = self.state_array_kinds(ty)?;
-            if kinds.is_empty() {
+            let array = !kinds.is_empty();
+            if !array {
                 kinds = self.state_kinds(ty)?;
             }
             state_kinds.extend(kinds);
@@ -713,7 +717,13 @@ impl Declarations {
                 .init
                 .as_ref()
                 .filter(|_| !replaced.contains(&field.name));
-            literals.push(kept.and_then(migration::literal));
+            literals.push(if array {
+                // No elements, unless a start hook may add some.
+                kept.filter(|value| migration::no_elements(value) && !named.contains(&field.name))
+                    .map(|_| MailDefault::Empty)
+            } else {
+                kept.and_then(migration::literal)
+            });
             if self.target_message(ty).is_some() && (field.mutable || field.init.is_some()) {
                 return Err(error(
                     "E_STATE: an ActorTargets field is `val` and set by init",
@@ -969,7 +979,8 @@ impl Checker<'_> {
             {
                 if let Some(initial) = initial {
                     let value = self
-                        .expression_expected(&mut Scope::new(), initial, Some(field.ty))?
+                        .expression_expected(&mut Scope::new(), initial, Some(field.ty))
+                        .map(|value| self.share_copy_sum(value))?
                         .expect(field.ty, field.ty.owner())?;
                     let write = self.mail_state_write(actor, index, field.ty, value)?;
                     code.push(Instruction::Eval(write));
@@ -1170,6 +1181,9 @@ impl Checker<'_> {
         self.exclusive_arms(scope, vec![], lowered, false, None)
     }
     /// `do match result over on Ok(v) -> {...} on Err(e) -> {...} end`.
+    /// A named result is lent to its arms, and `match take! result` gives it to
+    /// them. One with a payload that has to be used, such as a thread handle, is
+    /// still taken by its name alone.
     pub(super) fn result_match(
         &mut self,
         scope: &mut Scope,
@@ -1182,6 +1196,7 @@ impl Checker<'_> {
                     binding.access == Access::Read
                         || matches!(binding.ty, Ty::Owning(_))
                         || self.declarations.copy_sum(binding.ty)
+                        || self.declarations.enum_owns(binding.ty)
                 }) =>
             {
                 self.consume(scope, name)?
@@ -1245,14 +1260,14 @@ impl Checker<'_> {
         owned: bool,
         lender: Option<usize>,
     ) -> Result<(Vec<Instruction>, bool), String> {
-        self.uses_text = true;
-        let mut chain = vec![Instruction::Panic(Value::Text("invalid match tag".into()))];
+        let mut chain = vec![];
         let mut all_return = true;
         let mut continuing: Option<Scope> = None;
         let reply_before = self.claimed_http;
         let mut continuing_reply = false;
         let mut ends = Vec::new();
-        let (mut left, mut audit_ends) = (arms.len(), Vec::new());
+        let count = arms.len();
+        let (mut left, mut audit_ends) = (count, Vec::new());
         if let Some(audit) = &mut self.audit {
             audit.statement_end();
         }
@@ -1260,6 +1275,7 @@ impl Checker<'_> {
             self.claimed_http = reply_before;
             left -= 1;
             // One of the arms runs, so the last one needs no branch of its own.
+            // A failure after it would count as an effect of this code.
             let other = self.audit.as_mut().filter(|_| left > 0).map(|audit| {
                 let (arm, other) = audit.split();
                 audit.enter(arm);
@@ -1321,7 +1337,10 @@ impl Checker<'_> {
                 ends.push(arm_scope.clone());
                 continuing = Some(arm_scope);
             }
-            chain = vec![Instruction::If(condition, selected, chain)];
+            chain = match left + 1 == count {
+                true => selected,
+                false => vec![Instruction::If(condition, selected, chain)],
+            };
         }
         self.claimed_http = continuing_reply;
         if let Some(audit) = &mut self.audit {
@@ -1725,7 +1744,8 @@ impl Checker<'_> {
         for (arg, ty) in args.iter().zip(types) {
             self.check_kept_targets(ty, arg)?;
             operands.push(
-                self.expression_expected(scope, arg, Some(ty))?
+                self.expression_expected(scope, arg, Some(ty))
+                    .map(|value| self.share_copy_sum(value))?
                     .expect(ty, ty.owner())?,
             );
         }

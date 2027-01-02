@@ -102,7 +102,7 @@
 +            if matches!(ty, Ty::Class(_)) || self.declarations.state_cells(ty).is_none() {
 +                return self.mail_state_owner(scope, index, ty, mutable);
              }
-@@ -863,3 +863,3 @@
+@@ -860,3 +860,3 @@
              in_init: false,
 -            state_arrays: BTreeMap::new(),
 +            state_owners: BTreeMap::new(),

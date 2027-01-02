@@ -186,8 +186,7 @@ fn operands(value: &mut Value) -> Option<Vec<&mut Value>> {
         | Value::ArrayGet(a, b)
         | Value::ArrayGetCopy(_, a, b)
         | Value::ArrayAdd(a, b, _)
-        | Value::FlatArrayAdd(_, a, b)
-        | Value::SumUnwrapOr(_, a, b) => vec![a, b],
+        | Value::FlatArrayAdd(_, a, b) => vec![a, b],
         Value::Choose(a, b, c)
         | Value::Replace(a, b, c)
         | Value::ArraySet(a, b, c, _)

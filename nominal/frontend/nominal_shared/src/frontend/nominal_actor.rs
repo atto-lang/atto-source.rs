@@ -55,7 +55,7 @@ pub struct PipeActorSignature {
 }
 fn no_control(name: &str, owner: &str) -> String {
     error(format!(
-        "E_TASK_CONTROL_TARGET: a Future has no {name}; declare {owner} without a type, or as a TaskFuture"
+        "E_TASK_CONTROL_TARGET: a Future has no {name}; if {owner} is a task, declare it without a type, or as a TaskFuture"
     ))
 }
 impl Declarations {
@@ -767,12 +767,7 @@ impl Checker<'_> {
         result: Ty,
         body: &[Stmt],
     ) -> Result<TypedValue, String> {
-        // An ordinary function starts a task in the scope of its caller.
-        let ordinary = self.signature.actor.is_none()
-            && !self.signature.routine
-            && self.signature.constructor.is_none()
-            && self.member_suspends.is_none();
-        if !(self.can_suspend() || ordinary) || self.state_guard.is_some() {
+        if !self.can_start() {
             return Err(error("task admission requires suspendable owner scope"));
         }
         let shape = self.declarations.actor_value_shape(result).ok();
@@ -835,8 +830,10 @@ impl Checker<'_> {
             awaits_future: false,
             uses_cli: true,
             uses_channel_probe: false,
+            starts_channels: false,
             uses_nio: false,
             uses_files: false,
+            uses_durable_calls: false,
             uses_env: false,
             tail_initial_reads: 0,
             channel_reads: 0,
@@ -869,12 +866,14 @@ impl Checker<'_> {
             member_suspends: None,
             loop_edges: Vec::new(),
             exceptional_ownership: Vec::new(),
+            given: Vec::new(),
             caught: Vec::new(),
             enclosing_loans: EnclosingLoans::default(),
             needs: Default::default(),
             arm_needs: Default::default(),
             handler_needs: Default::default(),
             value_needs: None,
+            around_value: liveness::Needs::default(),
             cleanup_suspends: true,
             uses_cleanup: false,
             in_cleanup: false,
@@ -955,7 +954,7 @@ impl Checker<'_> {
         self.adopt_uses(&inner);
         self.uses_cli = true;
         self.lambdas.extend(inner.lambdas);
-        let spawns_tasks = !inner.tasks.is_empty();
+        let spawns_tasks = !inner.tasks.is_empty() || inner.starts_channels;
         self.tasks.extend(inner.tasks);
         let index = self.task_base + self.tasks.len();
         let function = Function {

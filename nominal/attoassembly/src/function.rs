@@ -1492,7 +1492,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             Source::TextCodepoints(text) => self.text_routine(Routine::Codepoints, &[text], kept)?,
             Source::TextFromCodepoints(_, array) => self.text_routine(Routine::FromCodepoints, &[array], kept)?,
             Source::Product(..) | Source::ProductIndex(..) => return refuse("a tuple or error"),
-            Source::Sum(..) | Source::SumTest(..) | Source::SumUnwrap(..) | Source::SumUnwrapOr(..) => {
+            Source::Sum(..) | Source::SumTest(..) | Source::SumUnwrap(..) => {
                 return refuse("an enum, Option or Result");
             }
             Source::InterfaceCast(_) | Source::InterfaceCall(..) => return refuse("an interface or function value"),
