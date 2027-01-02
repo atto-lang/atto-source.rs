@@ -5011,6 +5011,16 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// The body of a loop may move a local from outside: `looped` refuses it if
+    /// another iteration can follow. The condition and the update are parts of
+    /// every iteration, so they may not.
+    fn check_move_in_loop(&self, slot: u32, name: &str, pos: Pos) -> R<()> {
+        if self.loop_floors.len() > self.loop_edges.len() && self.loop_floors.last().is_some_and(|floor| slot < *floor) {
+            return Err(paths::moved_again(name, pos));
+        }
+        Ok(())
+    }
+
     /// A loop condition is evaluated before EACH iteration, not once.
     /// Reject ownership moves from already-live locals even if a conditional
     /// branch, break, or early return would make the second evaluation rare.
@@ -7615,9 +7625,7 @@ impl<'a> FnCx<'a> {
                 if self.borrowed_slots.contains(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                     return Err(Diagnostic::new(pos, "E_BORROW", "take! cannot move a borrowed class alias or owner with live loans"));
                 }
-                if self.loop_floors.last().is_some_and(|floor| slot < *floor) {
-                    return Err(Diagnostic::new(pos, "E_MOVED", format!("cannot take '{name}' from outside a loop")));
-                }
+                self.check_move_in_loop(slot, name, pos)?;
                 self.moved.insert(slot, Some(pos));
                 Ok(value)
             }
@@ -7641,13 +7649,7 @@ impl<'a> FnCx<'a> {
             if self.borrowed_slots.contains(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                 return Err(Diagnostic::new(e.pos, "E_BORROW", "cannot transfer a borrowed class alias or owner while a loan is live"));
             }
-            if self.loop_floors.last().is_some_and(|floor| slot < *floor) {
-                return Err(Diagnostic::new(
-                    e.pos,
-                    "E_MOVED",
-                    format!("cannot move '{name}' inside a loop: it is declared outside the loop"),
-                ));
-            }
+            self.check_move_in_loop(slot, name, e.pos)?;
             self.moved.insert(slot, Some(e.pos));
         }
         self.owned_array(&v, e.pos)?;
