@@ -34,7 +34,8 @@ impl Lower<'_, '_> {
                     function_name(start), capacity.unwrap_or(512));
                 put!(self, "i64.const 0 i64.const 0");
                 put!(self, "i64.const 0 i64.const 0");
-                self.object(-1 - *index as i64, 8);
+                put!(self, "i64.const 0 i64.const 0 i64.const 0 i64.const 1");
+                self.object(-1 - *index as i64, 12);
             }
             CliOp::MailDirectory(mode, schema) if args.len() == 2 => {
                 self.output.found.timers = true;
@@ -61,25 +62,38 @@ impl Lower<'_, '_> {
                         i64.extend_i32_u local.get p i64.load offset=64 i64.and");
                 }
             }
+            CliOp::MailSupervise if args.len() == 3 => {
+                self.output.found.timers = true;
+                self.all(args)?;
+                self.take(3);
+                put!(self, "local.get t0 i32.wrap_i64 local.tee p local.get t1 i64.store offset=72
+                    local.get p local.get t2 i64.const 1000000 i64.mul i64.store offset=80 local.get t0");
+            }
             CliOp::MailObserve(mode) if args.len() == 1 => {
                 // A standalone actor has one incarnation. Each observer owns
                 // a private detached bit alongside the reference it watches.
                 self.all(args)?;
                 match mode {
                     0 => {
-                        put!(self, "i64.const 0");
-                        self.object(-100, 2);
+                        self.take(1);
+                        put!(self, "local.get t0 i64.const 0 local.get t0 i32.wrap_i64 i64.load offset=96");
+                        self.object(-100, 3);
                     }
                     1 => {}
-                    2 | 4 => put!(self, "drop i64.const 1"),
+                    2 => put!(self, "i32.wrap_i64 i64.load offset=96"),
+                    4 => put!(self, "i32.wrap_i64 i64.load offset=24"),
                     3 => put!(self, "i32.wrap_i64 i64.load offset=8"),
                     5 => put!(self, "i32.wrap_i64 local.tee p i64.load offset=16
                         i64.eqz if attached =>i64
-                            local.get p i64.load offset=8 i32.wrap_i64 i64.load offset=8
+                            local.get p i64.load offset=8 i32.wrap_i64 i64.load offset=96
+                            local.get p i64.load offset=24 i64.eq if current =>i64
+                                local.get p i64.load offset=8 i32.wrap_i64 i64.load offset=8
+                            else i64.const 4 end
                         else i64.const 3 end"),
                     6 => put!(self, "i32.wrap_i64 local.tee p i64.load offset=16
                         local.get p i64.load offset=8 i32.wrap_i64 i64.load offset=8 i64.or
-                        i64.eqz if open =>i64 local.get p i64.const 1 i64.store offset=16
+                        i64.eqz local.get p i64.load offset=8 i32.wrap_i64 i64.load offset=96
+                        local.get p i64.load offset=24 i64.eq i32.and if open =>i64 local.get p i64.const 1 i64.store offset=16
                             i64.const 1 else i64.const 0 end"),
                     7 => put!(self, "i32.wrap_i64 local.tee p i64.load offset=16
                         i64.eqz if attached =>i64 local.get p i64.load offset=8 else unreachable end"),
@@ -109,11 +123,13 @@ impl Lower<'_, '_> {
                     global.get timer_owner local.get p global.set timer_owner {}
                     local.get t1 local.get t2 i64.const 0 call {} drop global.set timer_owner
                     local.get p local.get p i64.load offset=32 i64.const 1 i64.sub i64.store offset=32
-                    global.get failed if failed_turn local.get p i64.const 1 i64.store offset=8
+                    global.get failed if failed_turn {}
                     i32.const 0 global.set failed i32.const 0 global.set error end
                     i64.const {schema} i64.const 1 local.get t2 call sum end
                     else i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA} i64.const 3 i64.const {closed} call sum call sum end",
-                    if self.output.needs.timers { "local.get p call activity" } else { "" }, function_name(receive));
+                    if self.output.needs.timers { "local.get p call activity" } else { "" }, function_name(receive),
+                    if self.output.needs.timers { "local.get p call supervise_failure" }
+                    else { "local.get p i64.const 2 i64.store offset=8" });
             }
             CliOp::ActorSpawn(index, SupervisorSelection::InheritedLegacy)
             | CliOp::ActorSpawnV2(index, SupervisorSelection::InheritedLegacy)

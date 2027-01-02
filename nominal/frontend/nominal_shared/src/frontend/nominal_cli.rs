@@ -103,6 +103,7 @@ pub enum CliOp {
     MailRestarted,
     MailDirectory(u8, i64),
     MailBehavior(bool),
+    MailSupervise,
     MailObserve(u8),
     MailTimer(u8),
     MailStart(Option<u32>),

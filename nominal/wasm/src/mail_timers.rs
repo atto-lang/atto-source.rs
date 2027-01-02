@@ -40,6 +40,32 @@ pub(super) fn functions() -> Vec<Function> {
                 local.get free local.get actor i64.store offset=8 i64.const 1 return
             end
             i64.const 0"),
+        // The standalone runtime only admits stateless handlers. Keep a
+        // circular queue of restart timestamps, bounded by the declared cap.
+        function("supervise_failure", &[("a", I32)], None,
+            &[("limit", I32), ("q", I32), ("slot", I32), ("now", I64)], "
+            local.get a i64.load offset=72 i32.wrap_i64 local.tee limit if retry
+                local.get a i64.load offset=88 i32.wrap_i64 local.tee q i32.eqz if first
+                    local.get limit i32.const 1 i32.add i32.const 8 i32.mul call alloc local.set q
+                    local.get a local.get q i64.extend_i32_u i64.store offset=88
+                end
+                local.get q local.get q i32.load i32.const 8 i32.mul i32.add local.set slot
+                call monotonic_ns local.set now
+                local.get slot i64.load offset=8 i64.eqz
+                local.get now local.get slot i64.load offset=8 i64.sub
+                local.get a i64.load offset=80 i64.ge_u i32.or if allow
+                    local.get slot local.get now i64.store offset=8
+                    local.get q local.get q i32.load i32.const 1 i32.add i32.store
+                    local.get q i32.load local.get limit i32.eq if wrap
+                        local.get q i32.const 0 i32.store
+                    end
+                    local.get a local.get a i64.load offset=96 i64.const 1 i64.add i64.store offset=96
+                    local.get a i64.const 0 i64.store offset=64
+                    local.get a i64.const 0 i64.store offset=40
+                    return
+                end
+            end
+            local.get a i64.const 2 i64.store offset=8"),
         function("alarm", &[("key", I64), ("delay", I64), ("payload", I64), ("mode", I64)],
             Some(I64), &[("a", I32), ("p", I32), ("end", I32), ("slot", I32), ("id", I64)], "
             global.get timer_owner local.tee a i32.eqz if no_owner unreachable end
