@@ -56,7 +56,7 @@ fn scalar_only_transport_is_preserved() {
     let declares_bytes = |module: &[u8]| module.windows(18).any(|part| part == b"atto.mail_bytes.v1");
     assert!(!declares_bytes(&nominal("Ready, Busy").unwrap()));
     assert!(declares_bytes(&nominal("Ready, Busy { by: int }").unwrap()));
-    let other = BASE.replace("receives int", "receives double").replace("ActorMail<int>", "ActorMail<double>");
+    let other = BASE.replace("receives int", "receives float").replace("ActorMail<int>", "ActorMail<float>");
     assert_eq!(compile(&other).unwrap_err().code, "E_UNSUPPORTED_TYPE");
     let mut forged = parse(BASE);
     forged.actors[0].receives = Some(Type::Bool);

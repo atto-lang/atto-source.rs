@@ -1,5 +1,5 @@
 // expect-error: E_UNSUPPORTED_TYPE
 define actor W as
-    receive(ActorMail<double> mail): void { return; }
+    receive(ActorMail<float> mail): void { return; }
 end
 pub fnc main(): int { return 0; }
