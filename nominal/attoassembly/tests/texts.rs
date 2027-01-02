@@ -102,6 +102,27 @@ fn array<T: Clone + Into<Item>>(all: &[T]) -> Item {
     all.into()
 }
 
+/// What the WebAssembly compiler makes of the same functions, as `what n text|answer`.
+const ERRORS: &str = include_str!("actors/errors.out");
+
+#[test]
+fn an_actor_reads_what_it_catches() {
+    assert_eq!(ERRORS.lines().count(), 60);
+    for limits in [Limits::default(), LITTLE] {
+        let actors = actors("errors", &limits);
+        for line in ERRORS.lines() {
+            let (asked, answer) = line.split_once('|').expect("an answer");
+            let mut words = asked.splitn(3, ' ');
+            let mut next = || words.next().expect("a word");
+            let message = [0, 1].map(|_| Item::from(next().parse::<i64>().expect("a number")));
+            let message = [message.as_slice(), &[next().into()]].concat();
+            let (actor, plan) = &actors[usize::from(asked.as_bytes()[0] >= b'4')];
+            let given = strings::ask(plan, &actor.reply_words, &mut strings::nothing(plan), &message, 50_000_000);
+            assert_eq!(given, Ok(vec![answer.into()]), "{asked}");
+        }
+    }
+}
+
 #[test]
 fn an_actor_gets_and_gives_arrays() {
     for limits in [Limits::default(), LITTLE] {
@@ -403,10 +424,10 @@ fn the_memory_has_to_be_possible() {
 const NUMBERS: [i64; 8] = [0, 7, 3, -1, 7, 250, 2, 1];
 const TEXTS: [&str; 8] = ["", "a", "ab-ab", "ä€x", "0", "some words of it", "b", "baba"];
 
-/// Counts of programs compared and refused for their size, and of answers compared and not clear.
-fn random(seed: u64, count: usize, limits: &Limits) -> [usize; 4] {
+/// Counts of programs compared and refused for their size, of answers, of turns that fail as they must, and not clear.
+fn random(seed: u64, count: usize, limits: &Limits) -> [usize; 5] {
     let mut random = random_numbers::Random(seed);
-    let mut counts = [0; 4];
+    let mut counts = [0; 5];
     for number in 0..count {
         let program = random_strings::program(&mut random);
         let source = program.source();
@@ -427,11 +448,10 @@ fn random(seed: u64, count: usize, limits: &Limits) -> [usize; 4] {
         let (mut state, mut kept) = (program.first(), strings::nothing(&plan));
         for (at, n) in NUMBERS.into_iter().enumerate() {
             let (one, two) = (TEXTS[at], TEXTS[(at * 3 + number) % 8]);
-            let Some((text, sum, all)) = program.turn(n, one, two, &mut state) else {
-                counts[3] += 1;
+            let Some(expected) = program.turn(n, one, two, &mut state) else {
+                counts[4] += 1;
                 continue;
             };
-            let expected = Ok(vec![text.into(), sum.into(), all.into()]);
             let given = strings::ask(
                 &plan,
                 &actor.reply_words,
@@ -439,8 +459,17 @@ fn random(seed: u64, count: usize, limits: &Limits) -> [usize; 4] {
                 &[n.into(), one.into(), two.into()],
                 50_000_000,
             );
-            assert_eq!(given, expected, "message {at} {n} {one:?} {two:?} of {}", about());
-            counts[2] += 1;
+            let about = || format!("message {at} {n} {one:?} {two:?} of {}", about());
+            match expected {
+                Ok((text, sum, all)) => {
+                    assert_eq!(given, Ok(vec![text.into(), sum.into(), all.into()]), "{}", about());
+                    counts[2] += 1;
+                }
+                Err(_) => {
+                    assert_eq!(given, Err(machine::Failure::Trap), "{}", about());
+                    counts[3] += 1;
+                }
+            }
         }
     }
     counts
@@ -454,15 +483,16 @@ fn random_strings_mean_what_the_language_says() {
         state: 1 << 10,
         start: 1 << 10,
     };
-    let all: Vec<[usize; 4]> = std::thread::scope(|scope| {
+    let all: Vec<[usize; 5]> = std::thread::scope(|scope| {
         let runs: Vec<_> = (1..=8u64)
             .map(|seed| scope.spawn(move || random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 150, &limits)))
             .collect();
         runs.into_iter().map(|run| run.join().expect("the same answers")).collect()
     });
-    let [compared, refused, answers, unclear] = all.iter().fold([0; 4], |sum, run| std::array::from_fn(|at| sum[at] + run[at]));
-    println!("strings: {compared} programs, {refused} too large, {answers} answers, {unclear} not clear");
-    assert!(compared > 800 && answers > 3000);
+    let sum = all.iter().fold([0; 5], |sum, run| std::array::from_fn(|at| sum[at] + run[at]));
+    let [compared, refused, answers, failures, unclear] = sum;
+    println!("strings: {compared} programs, {refused} too large, {answers} answers, {failures} failures, {unclear} not clear");
+    assert!(compared > 800 && answers > 3000 && failures > 100);
 }
 
 /// Counts of programs compared and refused for their size, of answers, of turns that fail as they must, and not clear.

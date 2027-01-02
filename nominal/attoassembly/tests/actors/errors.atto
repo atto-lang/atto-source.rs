@@ -1,0 +1,209 @@
+// What a `catch` and a `Result` say about an error: its code, its message, its class and the fields of that.
+define class Ask implements UnaryRequest<String> as
+  pub val int what;
+  pub val int n;
+  pub val String text;
+end
+define class Missing extends Error as
+  pub val String name;
+  pub val int place;
+end
+define class Far extends Missing as
+  pub val bool very;
+  pub val String where;
+end
+define class Empty extends Error as end
+define class Count extends Error as
+  pub val int count;
+end
+
+fnc big(int n): int { return 9223372036854775807 + n; }
+fnc least(int n): int { return 0 - 9223372036854775807 - n; }
+fnc less(int n): int { return -least(n); }
+fnc product(int n): int { return n * 4611686018427387904; }
+fnc left(int n): int { return Integer.mod(5, n); }
+fnc shift(int n): int { return 1 <<< n; }
+fnc maybe(int n): Option<int> { return if n > 0 then None else Some(n) fi; }
+fnc nothing(int n): int { return maybe(n).unwrap(); }
+fnc good(int n): Result<int, String> { return if n > 0 then Err("x") else Ok(n) fi; }
+fnc bad(int n): int { return good(n).unwrap(); }
+fnc mine(int n): int { throw! new Error("mine " + to_string(n)); }
+fnc fault(int which): int {
+  if which == 0 { return big(1); }
+  if which == 1 { return less(1); }
+  if which == 2 { return product(2); }
+  if which == 3 { return left(0); }
+  if which == 4 { return shift(64); }
+  if which == 5 { return nothing(1); }
+  if which == 6 { return bad(1); }
+  if which == 7 { throw! new Error("constant"); }
+  if which == 8 { return shift(3); }
+  return mine(which);
+}
+fnc faults(): String {
+  let String out = "";
+  for (let int i = 0; i < 10; i++) {
+    try { set out <- out + to_string(fault(i)) + ";"; } catch (e) { set out <- out + to_string(e.code) + "|" + e.message + ";"; }
+  }
+  return out;
+}
+
+fnc find(int n, String name): int {
+  if n == 0 { throw! new Missing("no " + name, name, 7 * n + 3); }
+  if n == 1 { throw! new Far(name + " is far", "the " + name, n, true, "over there"); }
+  if n == 2 { throw! new Empty(); }
+  if n == 3 { throw! new Count("too many", n * 1000); }
+  if n == 4 { throw! new Error(name); }
+  return left(n - 5);
+}
+fnc found(int n, String name): String {
+  try {
+    return to_string(find(n, name));
+  } catch (Far e) {
+    return "far " + e.name + "," + to_string(e.place) + "," + to_string(e.very) + "," + e.where + "," + e.message;
+  } catch (Missing e) {
+    return "missing " + e.name + "," + to_string(e.place) + "," + e.message;
+  } catch (Count e) {
+    return "count " + to_string(e.count) + "," + e.message + "," + to_string(e.code);
+  } catch (Empty e) {
+    return "empty [" + e.message + "]";
+  } catch (Error e) {
+    return "error " + to_string(e.code) + "," + e.message;
+  }
+}
+
+fnc own(int n): String {
+  try { return to_string(mine(n)); } catch (e) { return "(" + e.message + ")"; }
+}
+// The cleanup catches an error of its own while the first is on its way.
+fnc cleaned(int n, String text): String {
+  let String out = "";
+  try {
+    try {
+      if n > 0 do throw! new Error("first " + text); fi
+      set out <- out + "fine ";
+    } finally {
+      try { set out <- out + to_string(mine(n)); } catch (e) { set out <- out + "[" + e.message + "]"; }
+      set out <- out + own(n + 1);
+    }
+  } catch (e) {
+    set out <- out + e.message;
+  }
+  return out;
+}
+fnc again(int n, String text): String {
+  try {
+    try { return to_string(find(n, text)); } catch (Missing e) { throw! new Error(e.message + "!" + e.name); }
+  } catch (e) {
+    return e.message;
+  }
+}
+
+fnc half(int n): Result<int, Error> { return if Integer.mod(n, 2) == 0 then Ok(n >>> 1) else Err(new Error(to_string(n) + " is odd")) fi; }
+fnc word(int n, String text): Result<String, Error> { return if n > 0 then Ok(text) else Err(new Error("no " + text)) fi; }
+fnc told(Result<int, Error> r): String {
+  do match r over
+    on Ok(n) -> { return to_string(n); }
+    on Err(e) -> { return to_string(e.code) + "|" + e.message; }
+  end
+}
+fnc said(Result<String, Error> r): String {
+  do match r over
+    on Ok(text) -> { return "<" + text + ">"; }
+    on Err(e) -> { return to_string(e.code) + "|" + e.message; }
+  end
+}
+fnc perhaps(int n): Option<Result<int, Error>> { return if n > 0 then Some(half(n)) else None fi; }
+fnc surely(int n): Result<Option<int>, Error> {
+  if n == 0 { return Err(new Error("zero")); }
+  return Ok(maybe(n));
+}
+fnc results(int n, String text): String {
+  let String out = told(half(n)) + ";" + said(word(n, text)) + ";";
+  val Result<int, Error> one = trap! left(n);
+  val Result<int, Error> two = trap! maybe(n);
+  val Result<int, Error> three = trap! half(n);
+  val Result<String, Error> four = trap! word(n, text).unwrap();
+  val Result<int, Error> five = trap! surely(n);
+  val Result<int, Error> six = trap! find(n, text);
+  set out <- out + told(one) + ";" + told(two) + ";" + told(three) + ";" + said(four) + ";" + told(five) + ";" + told(six) + ";";
+  do match half(n) over
+    on Ok(v) -> { set out <- out + "ok"; }
+    on Err(e) -> { set out <- out + worst(e, text); }
+  end
+  return out;
+}
+fnc worst(Error e, String text): String { return e.message + "/" + text; }
+
+// Much more memory than a turn has, and the last error is still there after the loop.
+fnc many(int n, String text): String {
+  let String last = "";
+  let int sum = 0;
+  for (let int i = 0; i < n; i++) {
+    try {
+      let String all = "";
+      for (let int j = 0; j < 5; j++) { set all <- all + text + to_string(j); }
+      if Integer.mod(i, 3) == 0 do throw! new Missing(all, text + to_string(i), i); fi
+      set sum <- sum + all.length;
+      set sum <- sum + left(Integer.mod(i, 3) - 1);
+    } catch (Missing e) {
+      set last <- e.name + ":" + e.message;
+      set sum <- sum + e.place;
+    } catch (Error e) {
+      set sum <- sum + e.message.length;
+    }
+  }
+  return last + "," + to_string(sum);
+}
+// Only the messages of the language take memory here.
+fnc worn(int n): String {
+  let int sum = 0;
+  for (let int i = 0; i < n; i++) { try { set sum <- sum + left(0); } catch (e) { set sum <- sum + e.message.length; } }
+  return to_string(sum);
+}
+define class Report as
+  pub val int at;
+  pub val Error why;
+end
+define class Row as
+  pub val String name;
+  pub val Result<int, Error> found;
+end
+fnc small(int n): Result<int, Count> { return if n < 3 then Ok(n) else Err(new Count("not small", n)) fi; }
+fnc report(int n, String text): Report { return new Report(n, if n == 2 then new Empty() else new Error("about " + text) fi); }
+fnc objects(int n, String text): String {
+  val Report r = report(n, text);
+  let mut Array<Row> rows = [];
+  for (let int i = 0; i < n; i++) { rows.add(new Row(text + to_string(i), half(i))); }
+  let String out = to_string(r.at) + ":" + r.why.message;
+  for (let int i = 0; i < n; i++) { set out <- out + ";" + rows[i].name + "=" + told(rows[i].found); }
+  do match small(n) over
+    on Ok(v) -> { return out + " small " + to_string(v); }
+    on Err(e) -> { return out + " " + e.message + " " + to_string(e.count); }
+  end
+}
+fnc letters(int n): String {
+  val Array<int> points = [72, 105, 8364 + n];
+  return said(String.from_codepoints(borrow! points));
+}
+fnc caught(int what, int n, String text): String {
+  if what == 0 { return faults(); }
+  if what == 1 { return found(n, text); }
+  if what == 2 { return cleaned(n, text); }
+  return again(n, text);
+}
+fnc given(int what, int n, String text): String {
+  if what == 4 { return results(n, text); }
+  if what == 5 { return many(n, text); }
+  if what == 7 { return worn(n); }
+  if what == 8 { return objects(n, text); }
+  return letters(n);
+}
+// The actors.
+define serial actor Catches receives Ask sends String as
+  receive(ActorMail<Ask> mail): void { mail.respond_with(caught(mail.value.what, mail.value.n, mail.value.text)); }
+end
+define serial actor Results receives Ask sends String as
+  receive(ActorMail<Ask> mail): void { mail.respond_with(given(mail.value.what, mail.value.n, mail.value.text)); }
+end
+pub fnc main(): int { return 0; }

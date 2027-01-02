@@ -66,6 +66,8 @@ pub enum Routine {
     Pop,
     /// The same string, for bytes that move down by the third operand if they are at or after the second.
     Slid,
+    /// The message of an error with this code word, which the second operand is unless that is the number of a `Fault`.
+    FaultText,
 }
 
 /// Parameters, locals, result and body.
@@ -479,6 +481,22 @@ impl Routine {
                  r",
             ),
             Routine::Slid => ("text from by", "r", I64, "text =r text off from >= if text by - =r else end r"),
+            Routine::FaultText => (
+                "code text",
+                "at n",
+                I64,
+                "code 0 < if
+                   40 take =at
+                   code -1 == if at 2338042651316874857 store at 8 + 8606216600190023279 store 16 =n else
+                   code -2 == if at 7957695010998479204 store at 8 + 8030592660760257056 store 16 =n else
+                   code -3 == if at 8026294645210835059 store at 8 + 2338623226658451061 store at 16 + 7306930285237528175 store 24 =n else
+                   code -4 == if at 5701667515024564579 store at 8 + 8447128297076782192 store at 16 + 2317427946395170670 store at 24 + 7957664967562391151 store at 32 + 28558080999825509 store 39 =n else
+                     at 5917840297138348387 store at 8 + 8447128322797040485 store at 16 + 2317427946395170670 store at 24 + 8234023152164826735 store at 32 + 28558080999825522 store 39 =n
+                   end end end end
+                   n 32 << at | =text
+                 else end
+                 text",
+            ),
         }
     }
 
@@ -488,7 +506,7 @@ impl Routine {
         use Routine::*;
         matches!(
             self,
-            Concat | Replace | FromInt | FromBool | Moved | NewArray | Split | Codepoints | FromCodepoints
+            Concat | Replace | FromInt | FromBool | Moved | NewArray | Split | Codepoints | FromCodepoints | FaultText
         )
     }
 

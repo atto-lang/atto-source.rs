@@ -80,6 +80,13 @@ enum Parent {
     /// It extends nothing and is thrown on its own capabilities.
     None,
 }
+/// The words of an error for a compiler that keeps no record of it in memory.
+pub(super) struct ErrorLayout {
+    /// The code word, the message and then the fields.
+    pub(super) words: Vec<Ty>,
+    /// The word of each field of each class.
+    pub(super) fields: Vec<Vec<usize>>,
+}
 pub(super) struct ErrorClass {
     unit: usize,
     public: Visibility,
@@ -368,6 +375,25 @@ impl Declarations {
             return Err(error(format!("private class {name}")));
         }
         Ok(Some(Ty::ErrorClass(class)))
+    }
+    /// The fields at the same position share a word, unless only some of them
+    /// are strings.
+    pub(super) fn error_layout(&self) -> ErrorLayout {
+        let mut words = vec![Ty::Int, Ty::Text];
+        let mut places = BTreeMap::new();
+        let mut place = |(at, field): (usize, &ErrorField)| {
+            let text = field.ty == Ty::Text;
+            *places.entry((at, text)).or_insert_with(|| {
+                words.push(if text { Ty::Text } else { Ty::Int });
+                words.len() - 1
+            })
+        };
+        let fields = self
+            .errors
+            .iter()
+            .map(|class| class.fields.iter().enumerate().map(&mut place).collect())
+            .collect();
+        ErrorLayout { words, fields }
     }
     /// The code word and the name of every class.
     pub(super) fn error_identities(&self) -> Vec<(i64, String)> {
