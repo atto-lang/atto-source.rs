@@ -754,7 +754,7 @@ fn external_class_lexical_read_loans_require_read_only_receiver_proof() {
         ("val a: Data = new Data(); val b: Data = borrow! a; return a.update();","E_BORROW"),
         ("val a: Data = new Data(); val b: Data = borrow! a; return b.hidden();","E_PRIVATE"),
         ("val a: Data = new Data(); val b: Data = borrow! a; return b.value;","E_PRIVATE"),
-        ("val a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(22);","E_BORROW"),
+        ("let a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(22);","E_BORROW"),
         ("val a: Data = new Data(); val b: Data = borrow! a; val c: Data = borrow! b; return c.answer(22);","E_BORROW"),
         ("val a: Data = new Data(); val b: p.other.Item = borrow! a; return b.answer(22);","E_TYPE"),
         ("val a: Data = borrow! a; return a.answer(22);","E_BORROW"),
@@ -780,6 +780,7 @@ fn external_class_exclusive_lexical_loan_checks_receiver_effects_and_conflicts()
     for (i,body) in [
         "val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.adjust(22);",
         "val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(1)+b.answer(1);",
+        "val a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(22);",
     ].iter().enumerate(){
         let source=format!("{prefix}pub fnc main(): int {{ {body} }}");
         let wasm=compile_registry_guest(&source,&[&p]).unwrap_or_else(|d|panic!("{source}: {d}"));

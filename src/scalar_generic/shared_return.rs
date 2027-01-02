@@ -431,7 +431,7 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
             continue;
         }
         if set { return None; }
-        if !matches!(c.peek(), Some("val" | "let")) {
+        if !matches!(c.peek(), Some("val" | "let" | "const")) {
             break;
         }
         let rebind = c.peek() == Some("let");
@@ -462,6 +462,17 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
         } else {
             if rebind || explicit_mut || annotated.is_some() {
                 return None;
+            }
+            // Preserve the explicit transfer in the original statement. The
+            // checker rejects an active loan or any later use of the old root.
+            if calls > 0 && plan.inputs.len() == 1 && c.keyword("take").is_some() {
+                c.eat(Tok::Bang)?;
+                let source = c.id()?;
+                let ty = owners.remove(source)?;
+                c.eat(Tok::Semi)?;
+                owners.insert(local, ty);
+                out.extend_from_slice(&tokens[start..c.i]);
+                continue;
             }
             if c.keyword("spawn").is_some() {
                 if !actors.contains(c.id()?) {

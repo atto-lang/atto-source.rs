@@ -305,6 +305,8 @@ fn forwarded_views_block_writes_and_drops_until_the_last_read() {
                 assert_eq!(compile(&ended).unwrap_err().code, "E_DROP_UNSUPPORTED");
                 let moved = ended.replace("drop! one;", "val moved = take! one;")
                     .replace("before + before", "before + moved.value");
+                let live_move = program(&decl, "val v = view(one); val moved = take! one; return v.value;");
+                assert_eq!(compile(&live_move).unwrap_err().code, "E_BORROW");
                 let reference = moved.replace("view(one)", "borrow! one").replace(&decl, "");
                 assert_eq!(compile(&moved).unwrap(), compile(&reference).unwrap());
                 continue;
