@@ -11,6 +11,7 @@
 //! is stored combined with its first value by exclusive or. Then no turn has to find out whether it is the first.
 mod code;
 mod function;
+mod sums;
 
 pub use code::{Type, listing};
 
@@ -119,6 +120,8 @@ pub(crate) struct Compiled {
     pub host: bool,
     /// It tells its caller when it threw.
     pub throws: bool,
+    /// It returns an `Option` or a `Result`, whose case it leaves in memory.
+    pub tells_case: bool,
 }
 
 /// The module being written: one actor and the functions it reaches.
@@ -193,7 +196,7 @@ fn actor(program: &Program, records: &BTreeMap<usize, Type>, interface: &ActorIn
         .transpose()?;
     module.function(entry, reply)?;
     // Turns overlap only where nothing is shared: the actor slots are, like all of the memory.
-    let serial = signature.serial || !module.state.is_empty() || module.slots > 0 || module.throws();
+    let serial = signature.serial || !module.state.is_empty() || module.slots > 0 || module.answers_in_memory();
     Ok(Actor {
         name: interface.name.clone(),
         module: module.assemble(serial)?,
@@ -234,19 +237,41 @@ fn first_state(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
 }
 
 impl Module<'_> {
+    /// What a general actor of the program takes.
+    pub(crate) fn mail_message(&self, actor: usize) -> Result<Type, String> {
+        let of = |interface: &&ActorInterface| matches!(interface.kind, ActorKind::Mail(mail) if mail == actor);
+        match self
+            .program
+            .actor_interfaces
+            .iter()
+            .find(of)
+            .map(|interface| interface.messages.as_slice())
+        {
+            Some([message]) => scalar(&message.layout, "a message"),
+            _ => unsupported("an actor with more than one message type"),
+        }
+    }
+
     /// Where a function that throws says so, behind the state. Nothing reads it in another turn.
     pub(crate) fn thrown(&self) -> code::Value {
         code::Value::constant(Type::I32, 8 * self.state.len() as i64)
     }
 
-    fn throws(&self) -> bool {
-        self.functions.iter().any(|function| function.throws)
+    /// Where a function that returns an `Option` or a `Result` says which case it is. The caller reads it at once.
+    pub(crate) fn case(&self) -> code::Value {
+        code::Value::constant(Type::I32, 8 * self.state.len() as i64 + 8)
+    }
+
+    fn answers_in_memory(&self) -> bool {
+        self.functions.iter().any(|function| function.throws || function.tells_case)
     }
 
     pub(crate) fn ty(&self, ty: Ty) -> Option<Type> {
         match ty {
             // An enum without fields is the number of its case.
             Ty::Int | Ty::Enum(_) => Some(Type::I64),
+            // What a function returns of one. No local holds one.
+            Ty::Option(_) | Ty::Result(_) => Some(Type::I64),
             // A reference is the number of the slot that holds it.
             Ty::Bool | Ty::ActorRef(_) => Some(Type::I32),
             Ty::Class(class) => self.records.get(&class).copied(),
@@ -262,7 +287,7 @@ impl Module<'_> {
         if self.functions.len() > MAX_FUNCTIONS {
             return limit("functions that the actor uses", self.functions.len(), MAX_FUNCTIONS);
         }
-        let memory = (kept + 8).next_power_of_two().max(256).ilog2() as u8;
+        let memory = (kept + 16).next_power_of_two().max(256).ilog2() as u8;
         let mut out = b"ATAB".to_vec();
         out.extend([VERSION, memory, u8::from(serial), self.message.tag()]);
         out.extend((kept as u16).to_le_bytes());
