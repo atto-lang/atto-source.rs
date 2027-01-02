@@ -48,8 +48,12 @@ fn external_senders_are_not_constrained_by_destination_never() {
 fn scalar_only_transport_is_preserved() {
     let bool_source = BASE.replace("receives int", "receives bool").replace("ActorMail<int>", "ActorMail<bool>");
     assert!(compile(&bool_source).unwrap().starts_with(b"\0asm"));
-    let nominal = format!("define enum Msg as Ready end\n{}", BASE.replace("receives int", "receives Msg").replace("ActorMail<int>", "ActorMail<Msg>"));
-    assert!(compile(&nominal).is_err(), "nominal transport is not implemented");
+    // A variant without fields travels as its number. A record would have to be
+    // copied into the memory of the receiver, which is not implemented.
+    let nominal = |variant: &str| compile(&format!("define enum Msg {{ {variant} }}\n{}",
+        BASE.replace("receives int", "receives Msg").replace("ActorMail<int>", "ActorMail<Msg>")));
+    assert!(nominal("Ready, Busy").unwrap().starts_with(b"\0asm"));
+    assert_eq!(nominal("Ready, Busy { by: int }").unwrap_err().code, "E_UNSUPPORTED_TYPE");
     let mut forged = parse(BASE);
     forged.actors[0].receives = Some(Type::Bool);
     assert_eq!(check::check(&forged).unwrap_err().code, "E_ACTOR_RECEIVES");
@@ -103,11 +107,11 @@ fn explicit_contract_scalar_profile_and_ordinary_helper_controls() {
     ] {
         assert!(compile(&source).unwrap().starts_with(b"\0asm"), "{source}");
     }
-    // Explicit outbound effects do not grant ambient access to file-level
-    // functions. Preserve current actor isolation, including pure helpers.
+    // An actor may call a function of its file. What the function sends counts
+    // as sent by the actor.
     let ambient = format!("fnc helper(): int {{ return 42; }}\n{}",
         BASE.replace("mail): void { return; }", "mail): void { val value = helper(); return; }"));
-    assert_eq!(compile(&ambient).unwrap_err().code, "E_ISOLATION");
+    assert!(compile(&ambient).unwrap().starts_with(b"\0asm"));
     let legacy_missing = BASE.replace(" receives int sends never", "")
         .replace("receive(ActorMail<int> mail): void { return; }", "");
     assert_eq!(compile(&legacy_missing).unwrap_err().code, "E_TYPE");

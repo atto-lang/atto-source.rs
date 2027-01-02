@@ -6,7 +6,7 @@ import {join,resolve} from 'node:path';
 const cli=resolve(process.env.ATTOC || 'target/release/attoc');
 const dir=mkdtempSync(join(tmpdir(),'atto-durable-actor-'));
 const source=`define durable actor Counter as
-    state count: int = 0;
+    state { let int count = 0; }
     receive(ActorMail<int> mail) -> void {
         self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
     }
@@ -108,7 +108,8 @@ try {
         source.replace('durable actor','actor'),
         source.replace('durable actor','persistent actor'),
         source.replace('= 0;','= 1;'),
-        source.replace('state count','pub state count'),
+        source.replace('state {','pub state {'),
+        source.replace('let int count','pub let int count'),
         source.replace('s.count + mail.value','s.count - mail.value'),
         source.replace('mail.value','9'),
         source.replace('ActorMail<int>','ActorMail<bool>'),
@@ -118,7 +119,10 @@ try {
         // Ordinary actors reach their state only through handle_state.
         source.replace('self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });','self.count = self.count + mail.value;'),
         source+'\npub fnc main()->int {return 0;}',
-    ]) compile(invalid,true,false);
+    ]) {
+        assert.notEqual(invalid,source,'this variant changes nothing');
+        compile(invalid,true,false);
+    }
     // The regular compiler must still fail closed on durable actors.
     compile(source+'\npub fnc main()->int {return 0;}',false,false);
     console.log('COMPILED_DURABLE_COUNTER_ACTOR_ABI_PASS');

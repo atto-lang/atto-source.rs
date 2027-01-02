@@ -182,6 +182,23 @@ fn mutable_scalar_violations_fail_closed() {
 }
 
 #[test]
+fn a_variable_is_set_with_an_arrow() {
+    for source in [
+        "pub fnc main(): int { let x = 1; set x <- x + 41; return x; }",
+        "pub fnc main(): int { let x = 1; set x<-42; return x; }",
+    ] {
+        checked(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
+    for source in [
+        "pub fnc main(): int { let x = 1; x <- 42; return x; }",
+        "pub fnc main(): int { let x = 1; set x < -42; return x; }",
+        "pub fnc main(): int { let x = 1; set x += <- 42; return x; }",
+    ] {
+        assert!(checked(source).is_err(), "{source}");
+    }
+}
+
+#[test]
 fn generated_ssa_names_cannot_capture_source_identifiers() {
     let source = concat!(
         "pub fnc main(): int { let x = 1; const __atto_scalar_rebind_0 = 3; ",

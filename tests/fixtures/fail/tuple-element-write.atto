@@ -1,0 +1,7 @@
+// expect-error: E_IMMUTABLE
+// expect-line: 5
+pub fnc main(): int {
+  let t = (1, 2);
+  t[0] = 4;
+  return t[0];
+}

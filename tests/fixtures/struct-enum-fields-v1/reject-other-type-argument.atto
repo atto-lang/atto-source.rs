@@ -1,0 +1,4 @@
+// expect: E_TYPE
+define enum Poll<T> { Pending, Ready { item: T } }
+define struct Gauge as Poll<int> level; end
+pub fnc main(): int { val g = Gauge{level: Poll<bool>.Ready { item: true }}; return 0; }

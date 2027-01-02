@@ -1,0 +1,4 @@
+// expect: E_SHAPE
+define enum Level as Low High end
+define struct Gauge as Level level; int n; end
+pub fnc main(): int { val g = Gauge{n: 1}; return 0; }

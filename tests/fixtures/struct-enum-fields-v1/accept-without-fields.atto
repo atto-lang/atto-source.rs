@@ -1,0 +1,8 @@
+// expect: 12
+define enum Level as Low Mid High end
+define struct Gauge as Level level; int count; end
+pub fnc main(): int {
+  val g = Gauge{level: Level.Mid, count: 10};
+  if g.level == Level.Mid then return g.count + 2; fi
+  return 0;
+}

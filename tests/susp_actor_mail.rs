@@ -4,7 +4,7 @@ use atto_compiler::compile;
 
 const FLAG: &str = r#"
 define serial actor Flag receives bool sends never as
-  let bool enabled = false;
+  state { let bool enabled = false; }
   susp receive(ActorMail<bool> mail): void {
     self.handle_state(critical-write |s| -> { s.enabled = mail.value; });
     stdio.println(self.handle_state(critical-read |s| -> s.enabled));

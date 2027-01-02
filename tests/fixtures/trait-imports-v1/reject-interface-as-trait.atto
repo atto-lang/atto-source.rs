@@ -1,0 +1,3 @@
+// expect: E_IMPORT_KIND
+import trait Area from "./support/shapes.atto";
+pub fnc main(): int { return 0; }

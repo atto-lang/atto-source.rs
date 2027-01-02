@@ -1,0 +1,87 @@
+// Enums with fields, and an `Option` or `Result` inside another one: in locals, parameters, results, matches and `trap!`.
+define enum Color { Red, Green }
+define enum Shape {
+  Dot,
+  Circle { radius: int },
+  Box { wide: int, high: int },
+  Painted { color: Color, solid: bool, size: int }
+}
+define enum Plan { Nothing, Draw { shape: Shape, times: int }, Wait { rounds: int } }
+define class N implements UnaryRequest<Seen> as
+  pub val int n;
+end
+define class Seen as
+  pub val int seen;
+end
+fnc shape(int n): Shape {
+  if n == 0 { return Shape.Dot; }
+  if n == 1 { return Shape.Circle { radius: n + 4 }; }
+  if n == 2 { return Shape.Box { high: n * 10, wide: n }; }
+  return Shape.Painted { color: Color.Green, solid: n > 3, size: n };
+}
+fnc area(Shape s): int {
+  return match s over
+    on Dot -> 0
+    on Circle { radius } -> 3 * radius * radius
+    on Box { wide, high } -> wide * 1000 + high
+    on Painted { color, solid, size } -> (color == Color.Green ? 7 : 8) * 100 + (solid ? 50 : 0) + size
+  end;
+}
+fnc plan(int n): Plan {
+  if n < 0 { return Plan.Wait { rounds: n }; }
+  return Plan.Draw { shape: shape(n), times: 2 };
+}
+fnc cost(Plan p): int {
+  do match p over
+    on Nothing -> { return 0; }
+    on Draw { shape, times } -> { return area(shape) * times; }
+    on Wait { rounds } -> { return rounds; }
+  end
+}
+// The other way round. Each new field needs an old one.
+fnc turned(Shape s): Shape {
+  let Shape r = s;
+  do match r over
+    on Box { wide, high } -> { set r <- Shape.Box { wide: high, high: wide }; }
+    on _ -> { }
+  end
+  return r;
+}
+fnc deep(int n): Option<Option<int>> {
+  if n == 0 { return None; }
+  if n == 1 { return Some(None); }
+  return Some(Some(n * n));
+}
+fnc maybe(int n): Option<Shape> {
+  if n > 5 { throw! new Error("too many"); }
+  if n == 4 { return None; }
+  return Some(shape(n));
+}
+fnc nested(int n): int {
+  do match deep(n) over
+    on Some(inner) -> { return inner.unwrap_or(0 - 1) * 1000000; }
+    on None -> { return 1000000000; }
+  end
+}
+fnc held(int n): int {
+  let Shape kept = Shape.Circle { radius: 1 };
+  let int more = 0;
+  try { set kept <- Shape.Box { wide: n, high: area(maybe(n).unwrap_or(Shape.Dot)) }; } catch (e) { set more <- 7000000000; }
+  return area(kept) * 10000000000 + more;
+}
+fnc turn(int n): int {
+  let int got = cost(plan(n));
+  if n < 0 { return got; }
+  if turned(shape(n)) == shape(n) { set got <- got + 100000; }
+  return got + nested(n) + held(n);
+}
+define serial actor Drawing receives N sends Seen as
+  state { let int drawn = 0; }
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    val int n = mail.value.n;
+    self.handle_state(critical-write |s| -> { set s.drawn <- s.drawn + 1; });
+    mail.respond_with(new Seen(turn(n)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }
