@@ -1158,6 +1158,22 @@ fn name_imported_types(tokens: Vec<Token>, imports: &[Import]) -> Vec<Token> {
     out
 }
 
+/// `Dyn<Area>` becomes a plain type name. Which class stands behind it is
+/// known in the linked program only, and the check of one file needs no more.
+fn without_dyn(tokens: Vec<Token>) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let erased = word(&tokens, i, "Dyn") && tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::Lt)
+            && matches!(tokens.get(i + 2).map(|t| &t.tok), Some(Tok::Ident(_)))
+            && tokens.get(i + 3).map(|t| &t.tok) == Some(&Tok::Gt);
+        let token = &tokens[i];
+        out.push(if erased { Token { tok: Tok::Ident("ImportedLinkType".into()), pos: token.pos } } else { token.clone() });
+        i += if erased { 4 } else { 1 };
+    }
+    out
+}
+
 /// Write the type of an import at `tokens[i..i + 3]` as `name`. Returns the next token.
 fn push_imported_type(out: &mut Vec<Token>, tokens: &[Token], i: usize, name: String) -> usize {
     let pos = tokens[i].pos;
@@ -1199,7 +1215,7 @@ fn linked_module(imp: &Import, hdr: &Header, added: u32, imports: &[Import], dep
             format!("import '{}' does not match exactly one declared module in its source", imp.name),
         ));
     }
-    let parsed = crate::shape_lower::lower(name_imported_types(lowered.tokens, imports))
+    let parsed = crate::shape_lower::lower(without_dyn(name_imported_types(lowered.tokens, imports)))
         .and_then(|tokens| parser::Parser::new(tokens).parse_program()).map_err(here)?;
     // Module-owned classes and enums are flattened with the module prefix; any
     // other top-level type would be ambient authority outside the import.
@@ -1396,6 +1412,15 @@ fn names_own(t: &[Token], i: usize) -> bool {
     !as_type && (0..t.len()).any(binds)
 }
 
+/// Whether every call of `name` in this file reaches the function of that name
+/// that the file declares. `module_lower` gives up on a name that the file also
+/// uses in another way, and the call could then reach the entry's function.
+fn calls_own(t: &[Token], name: &str) -> bool {
+    let uses = || (0..t.len()).filter(|&at| word(t, at, name) && (at == 0 || t[at - 1].tok != Tok::Dot));
+    uses().any(|at| at > 0 && word(t, at - 1, "fnc"))
+        && uses().all(|at| t.get(at + 1).map(|t| &t.tok) == Some(&Tok::LParen))
+}
+
 /// Validate file-local import authority before flattening source scopes.
 /// Concatenation MUST NOT turn an import in A into ambient authority in B.
 /// In this module profile, each file can use only its own named module
@@ -1458,6 +1483,7 @@ fn preflight_file_authority(
             && tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen)
             && (i == 0 || tokens[i - 1].tok != Tok::Dot)
             && (i == 0 || !word(&tokens, i - 1, "fnc"))
+            && !calls_own(&tokens, name)
         {
             return Err(err(
                 token.pos,
@@ -1662,7 +1688,9 @@ fn compile_linked_impl(
             && (local.tokens.get(k + 3).map(|t| &t.tok) != Some(&Tok::LParen)
                 || (k > 0 && word(&local.tokens, k - 1, "new")));
         if folds {
-            k = push_imported_type(&mut pre, &local.tokens, k, "ImportedLinkType".into());
+            // A class may implement several, and names each of them once.
+            let name = if in_parent_list(&local.tokens, k) { format!("ImportedLinkType{k}") } else { "ImportedLinkType".into() };
+            k = push_imported_type(&mut pre, &local.tokens, k, name);
         } else {
             pre.push(local.tokens[k].clone());
             k += 1;
@@ -1693,7 +1721,7 @@ fn compile_linked_impl(
         crate::target_syntax::lower_class_receivers(&pre, &headers)?
     } else { pre };
     let pre = if entry_records.is_empty() { pre } else { crate::shape_lower::lower(pre)? };
-    let root_parsed = parser::Parser::new(pre).parse_program()?;
+    let root_parsed = parser::Parser::new(without_dyn(pre)).parse_program()?;
     let mut root_funcs = BTreeMap::new();
     for function in root_parsed.funcs {
         if !function.name.starts_with("__atto_internal_module_") {
