@@ -104,7 +104,7 @@ pub fnc main(): int {
   defer { stdio.println("stage defer"); };
   recover |err, cursor| -> { stdio.println("UNEXPECTED recovery"); return 99; };
   try { return selected; }
-  finally { selected = 99; stdio.println("stage finally"); }
+  finally { set selected <- 99; stdio.println("stage finally"); }
 }
 pub fnc main(): int {
   defer { stdio.println("caller defer"); };
@@ -246,7 +246,7 @@ pub fnc main(): int {
         defer (current, "tuple") |> (|int x, string msg| -> _ -> {
           stdio.println(msg); stdio.println(x);
         });
-        current = 9;
+        set current <- 9;
         stdio.println("body");
         return current;
       }`,
@@ -490,7 +490,7 @@ pub fnc main(): int {
     fnc f(): int {
       let int current = 1;
       defer (|int value| -> _ -> { stdio.println(value); })(capture());
-      current = 99;
+      set current <- 99;
       stdio.println("body");
       return current;
     }
@@ -557,7 +557,7 @@ pub fnc main(): int {
     src: `fnc f(): int {
       let int x = 1;
       try {
-        try { return x; } finally { stdio.println("inner"); x = 50; }
+        try { return x; } finally { stdio.println("inner"); set x <- 50; }
       } finally { stdio.println("outer"); }
     }
     pub fnc main(): int { return f(); }`,

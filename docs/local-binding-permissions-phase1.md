@@ -1,13 +1,18 @@
-# Local binding permissions migration, phase 1
+# Local binding permissions
 
-Current-main checker refactor: ordinary Local slots store separate rebinding and direct referent-write flags. The legacy parser/AST continues to map the historical boolean to both flags. Ordinary assignment, suspension assignment, scalar let-shadow checks and index-export mutable metadata continue to use the rebind flag. The direct class field write path uses the separate referent flag; every existing provenance, move, visibility, sealed-state, final-field and live-loan guard is unchanged. Existing explicit borrow! mut compatibility semantics are not altered by this refactor.
+The default compiler enables `local-owner-permissions` together with all three browser export groups. For direct local class owners, changing a name and changing its referent are separate permissions.
 
-This is deliberately NOT source admission for val mut or the strict four-way language profile. The old implementation #102 is under release hold and its checker predates current loan checks; no old carrier evidence is reused. Next: AST source qualifier retention across parser, desugar, generator/lambda and typed lowering; profile-aware owner mutable-loan and receiver permission checks; then independent compiler guest evidence. The local checker flags are not yet a new MIR ABI or proof export. AttoIndex still exposes historical rebinding only. PR #920 overlaps src/check.rs and must be semantically reconciled before either merge.
+| Binding | Replace the binding | Write to a mutable field or call a writer |
+| --- | --- | --- |
+| `const` | No | No |
+| `let` | Yes | No |
+| `val`, `const mut`, `val mut` | No | Yes |
+| `let mut` | Yes | Yes |
 
-Tests: two unit truth-table checks and two focused compile-test groups. Not executed during authoring; source-local exact-head CI required.
+A redundant `mut` on `val` produces a warning. Writable access still requires ownership, a valid lifetime, an accessible field and the absence of conflicting loans. A move or an assignment that creates a borrow cannot grant write access.
 
-## Default build, 2027-01-01
+For existing code that writes through a plain `let`, declare the root `let mut` if it is rebound or use `val` for a fixed root. The [build instructions](../README.md#local-owner-permissions) show how to keep the older rule with the browser exports intact. A bare `--no-default-features` also removes those exports.
 
-A class object held by `val`, `val mut` or `const mut` may now change in the default build, as in the local bindings v2 table of atto-spec chapter 27. A `const` object may not: it refuses direct writes, writing methods, `borrow! mut` and a `mut` parameter. Plain `let` still may change its object here. Only the `local-owner-permissions` feature makes it read-only, because existing programs depend on it.
+`tests/local_owner_permissions.rs` checks the default profile. `tests/local_binding_permission_compat.rs` checks the legacy behavior and invariants common to both builds. These tests cover source checking. Index metadata still describes rebinding separately.
 
 Methods declared outside their class carry the receiver as written: `(mut self: X)` and `(mut X self)` may write, `(self: X)` and `(X self)` promise not to, and `(X)` and `(X _)` leave it to the body. `tests/field_receivers.rs` checks this.

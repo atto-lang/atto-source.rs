@@ -224,7 +224,7 @@ impl FrozenRegistry {
                 let mut body=normalized[end..].to_vec();
                 if pub_before{body.remove(0);}else if pub_after{body.remove(1);}
                 let ast=crate::parser::Parser::new(body).parse_program()?;
-                if ast.enums.len()!=1 || !ast.classes.is_empty() || !ast.funcs.is_empty()
+                if ast.enums.len()!=1 || !ast.enums[0].params.is_empty() || ast.enums[0].fields.iter().any(|f| !f.is_empty()) || !ast.classes.is_empty() || !ast.funcs.is_empty()
                     || !ast.actors.is_empty() || ast.actor_interface.is_some(){
                     return Err(err("E_UNSUPPORTED","registry enum metadata requires exactly one payload-free enum per source file"));
                 }
@@ -913,7 +913,9 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
         let mut locals:BTreeMap<String,Key>=BTreeMap::new();
         let mut mutable_owners=BTreeSet::new();
         let mut loans:BTreeMap<String,(String,bool)>=BTreeMap::new();
-        while word(root.get(j),"val") || word(root.get(j),"const") {
+        // Preserve binding permissions when lowering an imported nominal type.
+        // Rebinding the name alone never grants an exclusive loan on the object.
+        while word(root.get(j),"val") || word(root.get(j),"const") || word(root.get(j),"let") {
             if locals.len()>=16{return Err(err("E_SOURCE_LIMIT","external class local budget exceeded"));}
             let explicit_mut=word(root.get(j+1),"mut");
             let local_at=j+1+usize::from(explicit_mut);
@@ -928,14 +930,8 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
             let (p,target)=resolve(&annotation)?;
             let key=load(p,&target,&mut units)?;
             if locals.insert(local.clone(),key.clone()).is_some(){return Err(err("E_DUPLICATE","duplicate external class local"));}
-            // Keep the production parser's binding spelling intact:
-            // val mut is currently rejected as a duplicate qualifier.
-            // Use explicit const mut for this bounded exclusive-loan lane.
-            if explicit_mut && word(root.get(j),"val"){
-                return Err(err("E_SYNTAX","duplicate val mut qualifier; use const mut"));
-            }
             caller.extend_from_slice(&root[j..type_at]);
-            if explicit_mut {mutable_owners.insert(local.clone());}
+            if explicit_mut || word(root.get(j),"val") {mutable_owners.insert(local.clone());}
             caller.push(id(&units[&key].generated,root[type_at].pos));
             caller.push(root[eq].clone());
             if word(root.get(eq+1),"new"){

@@ -238,8 +238,8 @@ end";
         passes(more, body);
     }
     for (decls, body, code) in [
-        ("", "val a = new P(); return plain(take! a);", "E_OWNERSHIP"),
-        (more, "val a = new P(); val r = new Reader(take! a); return r.get();", "E_OWNERSHIP"),
+        ("", "val a = new P(); return plain(take! a);", "E_BORROW"),
+        (more, "val a = new P(); val r = new Reader(take! a); return r.get();", "E_BORROW"),
         ("fnc f(P p): P { return p; }", "return 0;", "E_BORROW"),
         ("fnc f(P p): P { return take! p; }", "return 0;", "E_BORROW"),
         ("fnc f(P p): int { p.v = 1; return p.v; }", "return 0;", "E_BORROW"),

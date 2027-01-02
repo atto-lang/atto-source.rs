@@ -1,0 +1,4 @@
+// expect: E_CAPTURE
+import fnc steal from "./support/lambda_borrows_entry.atto";
+define const int of_entry = 1;
+pub fnc main(): int { return steal(); }

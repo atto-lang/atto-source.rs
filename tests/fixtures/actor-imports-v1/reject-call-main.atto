@@ -1,0 +1,5 @@
+// expect: E_ISOLATION
+define actor Worker as
+  receive(ActorMail<int> mail): void { stdio.println(main()); return; }
+end
+pub fnc main(): int { return 0; }

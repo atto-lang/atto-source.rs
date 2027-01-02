@@ -1,0 +1,4 @@
+// expect: E_CONST_CYCLE
+
+import const a from "./support/looped.atto";
+pub fnc main(): int { return a; }

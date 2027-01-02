@@ -1,0 +1,4 @@
+use namespace posts;
+define actor Door as
+  receive(ActorMail<int> mail): void { stdio.println(mail.value + 70); return; }
+end

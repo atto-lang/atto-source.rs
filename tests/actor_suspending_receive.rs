@@ -102,8 +102,7 @@ fn run(source: &str, repeat: u32) -> String {
 fn waits(kind: &str) -> String {
     format!(r#"
 define {kind} Waits as
-  let int total = 0;
-  let String log = "";
+  state {{ let int total = 0; let String log = ""; }}
   susp receive(ActorMail<int> mail): void {{
     val String name = mail.value == 1 ? "one" : "two";
     val String label = name + "!";
@@ -143,13 +142,12 @@ susp fnc twice(int x): int {
   return x * 2;
 }
 define serial actor Many as
-  let int total = 0;
-  let String last = "";
+  state { let int total = 0; let String last = ""; }
   susp receive(ActorMail<int> mail): void {
     val String word = "message with text that fills the heap " + (mail.value == 5 ? "five" : "six");
     val int a = await twice(mail.value);
     val int b = await twice(a);
-    for (let int i = 0; i < 3; i = i + 1) { await sleeper(1); }
+    for (let int i = 0; i < 3; set i <- i + 1) { await sleeper(1); }
     self.handle_state(critical-write |s| -> { s.total = s.total + b; s.last = word; });
     stdio.print(self.handle_state(critical-read |s| -> s.last));
     stdio.print(" ");
@@ -169,9 +167,40 @@ fn memory_and_frames_come_back_after_every_message() {
 }
 
 #[test]
+fn an_enum_with_fields_in_state_outlives_waiting_messages() {
+    let source = r#"
+define enum Note { Empty, Text { text: String, n: int } }
+fnc text(Note n): String { return match n over on Note.Empty -> "empty", on Note.Text { text, n } -> text end; }
+fnc number(Note n): int { return match n over on Note.Empty -> 0, on Note.Text { text, n } -> n end; }
+define KIND Many as
+  state { let Note note = Note.Empty; let String word = ""; }
+  susp receive(ActorMail<int> mail): void {
+    val String word = "message with text that fills the heap " + (mail.value == 5 ? "five" : "six");
+    await sleeper(1);
+    val int old = number(self.handle_state(critical-read |s| -> s.note));
+    val made = Note.Text { text: word, n: old + mail.value };
+    self.handle_state(critical-write |s| -> { s.note = made; s.word = word; });
+    await sleeper(1);
+    stdio.print(text(self.handle_state(critical-read |s| -> s.note)) + " " + self.handle_state(critical-read |s| -> s.word) + " ");
+    stdio.println(number(self.handle_state(critical-read |s| -> s.note)));
+  }
+end
+pub susp fnc main(): int { val a = spawn Many(); a.send(5); a.send(6); return 0; }
+"#;
+    let text = "message with text that fills the heap six";
+    // An ordinary actor starts every message at once, and each needs a frame.
+    for (kind, repeat) in [("serial actor", 10_000), ("actor", 20)] {
+        let out = run(&source.replace("KIND", kind), repeat);
+        let tail: Vec<_> = out.lines().rev().take(3).collect();
+        assert_eq!((tail[0], tail[2]), ("ok", format!("{text} {text} {}", 11 * repeat).as_str()), "{out}");
+        assert!(tail[1].strip_prefix("held ").unwrap().parse::<u32>().unwrap() < 120, "{out}");
+    }
+}
+
+#[test]
 fn a_message_that_needs_too_much_memory_fails_the_actor() {
     let source = MANY.replace("await sleeper(1); }", "await sleeper(1); big = big + big; }")
-        .replace("    val int a =", "    let String big = word;\n    for (let int i = 0; i < 13; i = i + 1) { big = big + big; }\n    val int a =");
+        .replace("    val int a =", "    let String big = word;\n    for (let int i = 0; i < 13; set i <- i + 1) { set big <- big + big; }\n    val int a =");
     assert!(run(&source, 1).ends_with("panic 3"));
 }
 
@@ -179,7 +208,7 @@ fn a_message_that_needs_too_much_memory_fails_the_actor() {
 fn a_bool_message_and_a_plain_receive_share_a_module() {
     let source = r#"
 define serial actor Flag as
-  let bool seen = false;
+  state { let bool seen = false; }
   susp receive(ActorMail<bool> mail): void {
     await sleeper(1);
     self.handle_state(critical-write |s| -> { s.seen = mail.value; });
@@ -187,7 +216,7 @@ define serial actor Flag as
   }
 end
 define actor Plain as
-  let String text = "";
+  state { let String text = ""; }
   receive(ActorMail<int> mail): void {
     val String next = self.handle_state(critical-read |s| -> s.text) + "x";
     self.handle_state(critical-write |s| -> { s.text = next; });
@@ -224,7 +253,7 @@ fn a_trap_around_an_await_in_a_receive_is_refused() {
     let error = atto_compiler::compile(r#"
 susp fnc bad(int n): int { if n > 0 { throw new Error("x"); } return 1; }
 define actor A as
-  let int total = 0;
+  state { let int total = 0; }
   susp receive(ActorMail<int> mail): void {
     val r = trap! await bad(1);
     if r.is_err() { stdio.println("caught"); }
@@ -252,7 +281,7 @@ fnc fire(int n): void {{ do task {{ stdio.println(n); }}; }}
 fnc outer(int n): void {{ fire(n); }}
 susp fnc ready(): int {{ return 1; }}
 define actor A as
-  let int total = 0;
+  state {{ let int total = 0; }}
   susp receive(ActorMail<int> mail): void {{ {statement} }}
 end
 pub susp fnc main(): int {{ val a = spawn A(); return 0; }}

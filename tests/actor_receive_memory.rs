@@ -71,7 +71,7 @@ fn run(source: &str, turns: u32) -> String {
 
 const JOIN: &str = r#"
 define actor Log as
-  let int count = 0;
+  state { let int count = 0; }
   receive(ActorMail<int> mail): void {
     val String kind = mail.value < 500 ? "low" : "high";
     self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
@@ -96,7 +96,7 @@ fn a_receive_that_reads_its_string_after_many_turns_sees_its_own_text() {
 define actor Grow as
   receive(ActorMail<int> mail): void {
     let String s = "x";
-    for (let int i = 0; i < 40; i = i + 1) { s = s + "ab"; }
+    for (let int i = 0; i < 40; set i <- i + 1) { set s <- s + "ab"; }
     stdio.println(s);
   }
 end
@@ -113,7 +113,7 @@ fn one_receive_still_fails_when_it_needs_more_than_the_memory() {
 define actor Big as
   receive(ActorMail<int> mail): void {
     let String s = "0123456789abcdef";
-    for (let int i = 0; i < 20; i = i + 1) { s = s + s; }
+    for (let int i = 0; i < 20; set i <- i + 1) { set s <- s + s; }
     stdio.println("unreachable");
   }
 end
@@ -185,11 +185,7 @@ pub fnc main(): int {{ val a = spawn Log(); a.send(1); return 0; }}"#)).unwrap_e
 
 const TEXT_STATE: &str = r#"
 define actor Keep as
-  let String first = "start";
-  let int turns = 0;
-  let String second = "";
-  let float ratio = 0.5;
-  let String third = "é";
+  state { let String first = "start"; let int turns = 0; let String second = ""; let float ratio = 0.5; let String third = "é"; }
   receive(ActorMail<int> mail): void {
     val int step = Integer.mod(mail.value, 7);
     val String a = self.handle_state(critical-read |s| -> s.first);
@@ -260,10 +256,10 @@ fn a_replaced_text_gives_its_memory_back() {
     // 2,000 texts of 64 KiB through a 1 MiB memory.
     let source = r#"
 define actor Last as
-  let String text = "";
+  state { let String text = ""; }
   receive(ActorMail<int> mail): void {
     let String s = Integer.mod(mail.value, 2) == 0 ? "even....even....even....even...." : "odd.....odd.....odd.....odd.....";
-    for (let int i = 0; i < 11; i = i + 1) { s = s + s; }
+    for (let int i = 0; i < 11; set i <- i + 1) { set s <- s + s; }
     val String made = s;
     self.handle_state(critical-write |s| -> { s.text = made; });
     val String now = self.handle_state(critical-read |s| -> s.text);
@@ -279,7 +275,7 @@ pub fnc main(): int { val a = spawn Last(); a.send(1); return 0; }
 fn state_text_that_no_longer_fits_fails_the_receive() {
     let source = r#"
 define actor Grow as
-  let String text = "0123456789abcdef";
+  state { let String text = "0123456789abcdef"; }
   receive(ActorMail<int> mail): void {
     val String old = self.handle_state(critical-read |s| -> s.text);
     val String made = old + old;
@@ -292,4 +288,111 @@ pub fnc main(): int { val a = spawn Grow(); a.send(1); return 0; }
     // 16 << 15 is 512 KiB. Doubling it needs 1.5 MiB at once.
     let out = run(source, 100);
     assert!(out.starts_with("panic 3 at 15 | main 0 | printed 15 | last true"), "{out}");
+}
+
+const RECORD_STATE: &str = r#"
+define enum Leaf { None, Text { text: String, n: int } }
+define enum Pair { Empty, Two { a: Leaf, ratio: float, b: Leaf } }
+fnc leaf(Leaf l): String { return match l over on Leaf.None -> "-", on Leaf.Text { text, n } -> text end; }
+fnc number(Leaf l): int { return match l over on Leaf.None -> 0, on Leaf.Text { text, n } -> n end; }
+fnc left(Pair p): Leaf { return match p over on Pair.Empty -> Leaf.None, on Pair.Two { a, ratio, b } -> a end; }
+fnc right(Pair p): Leaf { return match p over on Pair.Empty -> Leaf.None, on Pair.Two { a, ratio, b } -> b end; }
+fnc ratio(Pair p): float { return match p over on Pair.Empty -> 0.25, on Pair.Two { a, ratio, b } -> ratio end; }
+define actor Keep as
+  state {
+    let Pair pair = Pair.Empty;
+    let Leaf last = Leaf.Text { text: "first", n: 1 };
+    let String word = "w";
+  }
+  receive(ActorMail<int> mail): void {
+    val int n = mail.value;
+    val int step = Integer.mod(n, 5);
+    val Leaf last = self.handle_state(critical-read |s| -> s.last);
+    val Pair pair = self.handle_state(critical-read |s| -> s.pair);
+    if step == 0 {
+      val one = Leaf.Text { text: (n > 99 ? "big" : "small") + "!", n: n };
+      val both = Pair.Two { a: one, ratio: 0.5, b: one };
+      self.handle_state(critical-write |s| -> { s.last = one; s.pair = both; });
+    }
+    if step == 1 {
+      val String word = leaf(left(pair)) + "?";
+      self.handle_state(critical-write |s| -> { s.word = word; });
+    }
+    if step == 2 {
+      val turned = Pair.Two { a: Leaf.None, ratio: 1.5, b: last };
+      val other = Leaf.Text { text: self.handle_state(critical-read |s| -> s.word), n: 0 - n };
+      self.handle_state(critical-write |s| -> { s.pair = turned; s.last = other; });
+    }
+    if step == 4 { self.handle_state(critical-write |s| -> { s.pair = Pair.Empty; }); }
+    val Leaf now = self.handle_state(critical-read |s| -> s.last);
+    val Pair kept = self.handle_state(critical-read |s| -> s.pair);
+    stdio.print(leaf(left(kept)) + "|" + leaf(right(kept)) + "|" + leaf(now) + "|" + self.handle_state(critical-read |s| -> s.word) + "|");
+    stdio.print(number(left(kept))); stdio.print("|");
+    stdio.print(number(right(kept))); stdio.print("|");
+    stdio.print(number(now)); stdio.print("|");
+    stdio.println(ratio(kept));
+  }
+end
+pub fnc main(): int { val a = spawn Keep(); a.send(1); return 0; }
+"#;
+
+/// The same steps in Rust.
+fn record_model(turns: i64) -> String {
+    type Leaf = (String, i64);
+    let none = || ("-".to_string(), 0);
+    let empty = || (none(), none(), 0.25);
+    let (mut pair, mut last, mut word): ((Leaf, Leaf, f64), Leaf, String) = (empty(), ("first".into(), 1), "w".into());
+    for n in 0..turns {
+        match n % 5 {
+            0 => { last = ((if n > 99 { "big!" } else { "small!" }).into(), n); pair = (last.clone(), last.clone(), 0.5); }
+            1 => word = pair.0.0.clone() + "?",
+            2 => { pair = (none(), last, 1.5); last = (word.clone(), -n); }
+            4 => pair = empty(),
+            _ => {}
+        }
+    }
+    let (a, b, ratio) = pair;
+    format!("{}|{}|{}|{word}|{}|{}|{}|{ratio}", a.0, b.0, last.0, a.1, b.1, last.1)
+}
+
+#[test]
+fn enums_with_fields_stay_in_state_and_nothing_else_does() {
+    for turns in (1..25).chain([1000, 1001, 1002, 1003, 1004, 20_000]) {
+        let out = run(RECORD_STATE, turns);
+        let (kept, held) = out.split_once(" | held ").unwrap();
+        assert_eq!(kept, format!("ok | main 0 | printed {turns} | last {}", record_model(i64::from(turns))), "{turns} turns");
+        assert!(held.parse::<u32>().unwrap() < 100, "{out}");
+    }
+}
+
+/// Every level holds the one below it twice. Copied once per use, the lowest
+/// would take 16,384 copies.
+#[test]
+fn a_part_that_two_values_share_is_kept_once() {
+    let mut source = String::from("define enum L0 { None, Some { n: int } }\nfnc sum0(L0 v): int { return match v over on L0.None -> 0, on L0.Some { n } -> n end; }\n");
+    let mut build = String::from("val v0 = L0.Some { n: mail.value };\n");
+    for i in 1..=14 {
+        let below = i - 1;
+        source += &format!("define enum L{i} {{ None, Two {{ a: L{below}, b: L{below} }} }}\n\
+            fnc sum{i}(L{i} v): int {{ return match v over on L{i}.None -> 0, on L{i}.Two {{ a, b }} -> sum{below}(a) end; }}\n");
+        build += &format!("    val v{i} = L{i}.Two {{ a: v{below}, b: v{below} }};\n");
+    }
+    source += &format!(r#"
+define actor Deep as
+  state {{ let L14 top = L14.None; let L14 same = L14.None; let L3 part = L3.None; }}
+  receive(ActorMail<int> mail): void {{
+    val int old = sum14(self.handle_state(critical-read |s| -> s.top));
+    {build}
+    self.handle_state(critical-write |s| -> {{ s.top = v14; s.same = v14; s.part = v3; }});
+    stdio.print(old); stdio.print(" ");
+    stdio.print(sum14(self.handle_state(critical-read |s| -> s.same))); stdio.print(" ");
+    stdio.println(sum3(self.handle_state(critical-read |s| -> s.part)));
+  }}
+end
+pub fnc main(): int {{ val a = spawn Deep(); a.send(1); return 0; }}
+"#);
+    let out = run(&source, 5_000);
+    let (kept, held) = out.split_once(" | held ").unwrap();
+    assert_eq!(kept, "ok | main 0 | printed 5000 | last 4998 4999 4999");
+    assert!(held.parse::<u32>().unwrap() < 15 * 24, "{out}");
 }

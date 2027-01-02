@@ -5,6 +5,6 @@ end
 
 pub fnc main(): int {
     let p = new P();
-    p = new P();
+    set p <- new P();
     return p.x;
 }

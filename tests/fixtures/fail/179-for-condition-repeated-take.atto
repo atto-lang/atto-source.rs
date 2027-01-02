@@ -5,7 +5,7 @@ pub fnc main(): int {
   val limit = 5;
   let result = 0;
   for (let i = 0; i < take! limit; i++) {
-    result = result + 1;
+    set result <- result + 1;
   }
   return result;
 }

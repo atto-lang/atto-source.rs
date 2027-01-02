@@ -1,0 +1,4 @@
+export pub module Steps;
+define module Steps as
+  pub fnc double(int n): int { return n * 2; }
+end

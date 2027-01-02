@@ -44,6 +44,17 @@ fn unsupported_parts_are_refused_by_name() {
             "define enum Shape { Dot, Circle { radius: int } }\n".to_string() + &actor(quiet, "Shape", "", ""),
             "a message that is not one int or bool",
         ),
+        (
+            "enum_with_an_option",
+            "define enum Shape { Dot, Circle { radius: Option<int> } }\n".to_string()
+                + &actor(
+                    quiet,
+                    "int",
+                    "val Shape s = Shape.Circle { radius: Some(mail.value) }; do match s over on Dot -> { return; } on _ -> { } end",
+                    "",
+                ),
+            "another kind than int, bool and reference",
+        ),
         ("union", actor(quiet, "int | bool", "", ""), "more than one message type"),
         (
             "sequence",
@@ -81,6 +92,23 @@ fn unsupported_parts_are_refused_by_name() {
             ),
             "a field of an error",
         ),
+        (
+            "text_option",
+            "fnc name(int n): Option<String> { if n > 1 { return Some(to_string(n)); } return None; }\n".to_string()
+                + &actor(quiet, "int", "if name(mail.value).is_some() do return; fi", ""),
+            "a string",
+        ),
+        (
+            "error_of_a_result",
+            "fnc next(int n): int { return n + 1; }\n".to_string()
+                + &actor(
+                    quiet,
+                    "int",
+                    "let Result<int, Error> r = trap! next(mail.value); do match r over on Ok(v) -> { } on Err(e) -> { if e.code == 7 { return; } } end",
+                    "",
+                ),
+            "a field of an error",
+        ),
         ("end", actor(quiet, "int", "", "  tear_down(): void { }\n"), "tear_down"),
         (
             "start",
@@ -108,7 +136,7 @@ fn unsupported_parts_are_refused_by_name() {
 fn programs_that_are_too_large_are_refused() {
     let actor = |helpers: &str, body: &str| {
         format!(
-            "{helpers}define actor A as\n  let int n = 0;\n  receive(ActorMail<int> mail): void using state.write {{\n{body}  }}\nend\npub fnc main(): int {{ return 0; }}\n"
+            "{helpers}define actor A as\n  state {{ let int n = 0; }}\n  receive(ActorMail<int> mail): void using state.write {{\n{body}  }}\nend\npub fnc main(): int {{ return 0; }}\n"
         )
     };
     let store = |value: &str| format!("    self.handle_state(critical-write |s| -> {{ set s.n <- {value}; }});\n");

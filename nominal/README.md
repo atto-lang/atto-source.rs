@@ -17,30 +17,29 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 | --- | --- |
 | `wasm/` | The code generator, its runtime for memory, arrays and strings, and the tests |
 | `attoassembly/` | A second code generator, for actors only |
-| `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
+| `frontend/nominal_shared/` | Parser and checker derived from atto-source.llvm |
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
 | `stdlib/` | The five library files the checker embeds, also unchanged copies |
 
-The base is atto-source.llvm commit `daa364c893997e7d77a26b0a58df242d4b1bffba`.
-The only checker update on top of that base is the broadcast report diagnostic
-and test from [LLVM #2974](https://github.com/atto-lang/atto-source.llvm/pull/2974).
-Keep changes upstream. To reproduce this snapshot from a sibling LLVM checkout
-containing both commits, run the following from the Wasm repository root.
+The checker snapshot starts at [the upstream Wasm repository revision](https://github.com/atto-lang/atto-source.rs/commit/09e8952766c047e74df2bd895fbe4018a986c81e).
+That revision already contains local changes beyond the older LLVM snapshot.
+The only additional checker change here is the diagnostic and test from
+[LLVM #2974](https://github.com/atto-lang/atto-source.llvm/pull/2974). Keep
+checker fixes upstream. Verify the entire frontend from the Wasm repository
+root with a sibling LLVM checkout containing the referenced commit.
 
 ```sh
 llvm=../atto-source.llvm
-base=daa364c893997e7d77a26b0a58df242d4b1bffba
+base=09e8952766c047e74df2bd895fbe4018a986c81e
 report=78806afc2016b9ec77df51cc9ca31ce82f89bae3
 snapshot=$(mktemp -d)
-git -C "$llvm" archive "$base" frontend/nominal_shared frontend/src/primitive_spelling.rs | tar -x -C "$snapshot"
-git -C "$llvm" diff "$report^" "$report" -- frontend/nominal_shared/src frontend/nominal_shared/tests | git -C "$snapshot" apply
-diff -qr -x target nominal/frontend/nominal_shared "$snapshot/frontend/nominal_shared"
-cmp nominal/frontend/src/primitive_spelling.rs "$snapshot/frontend/src/primitive_spelling.rs"
+git archive "$base" nominal/frontend | tar -x -C "$snapshot"
+git -C "$llvm" diff "$report^" "$report" -- frontend/nominal_shared/src frontend/nominal_shared/tests | git -C "$snapshot" apply --directory=nominal
+diff -qr -x target nominal/frontend "$snapshot/nominal/frontend"
 ```
 
-`diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
-copy is one folder deeper. That library is smaller here than in atto-source.llvm, so importing one of the
-files it lacks is refused here.
+The comparison should print nothing. The smaller standard library in this
+repository still limits which imports a program can use.
 
 ## Actors for a tenant VM
 
@@ -84,14 +83,19 @@ lists them. Use `--text` instead of `-o folder` to read the code. An AttoAssembl
 tenant VM. This is experimental: no Atto host accepts AttoAssembly from strangers yet.
 
 - It takes actors with `int`, `bool` and plain enum messages, replies and state, or classes with one such
-  field. They may use functions, loops, conditions, errors and cleanups, and start, message and stop general actors.
+  field. They may use functions, loops, conditions, errors, cleanups, enums with fields, `Option` and `Result`, also in each other,
+  and start, message and stop general actors.
 - `catch` takes what is thrown and every fault of arithmetic, here or in a function that is called. The handler cannot look at
   the error yet, and an error that something may catch has to be made of constants.
+- `trap!` and `trap!?` work, and `match` can take the value, but not look at the error. An enum with fields can be in the state of a
+  general actor, but not in a message yet, and an enum with an `Option` in a field is refused. The checker takes no `Option`
+  in the state.
+- Such a value takes one of the 16 places for its case and one for each int, bool or plain enum in it. Cases share places.
 - A message is eight little-endian bytes for an `int` or an enum and four for a `bool`, without the frame
   the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
-- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, enums with fields, `double`,
-  other objects, `trap!`, `init`, `on_start`, `tear_down`, `await`, references in messages, and recursion, unless a function returns
+- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, `double`,
+  other objects, `init`, `on_start`, `tear_down`, `await`, references in messages, and recursion, unless a function returns
   the call of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 16 values at a time in one function, 16 functions, and 4,096 steps with all calls expanded. A program that
   needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
@@ -145,3 +149,20 @@ The fixture VM in `wasm/tests/tenant.mjs` exercises prewired lists with
 a single receiver type, partial backpressure and failed turns. It has no
 production authorization or multi-tenant isolation role. Run
 `cargo test --locked --manifest-path nominal/wasm/Cargo.toml --test tenant`.
+
+### Local serial requests
+
+Standalone Wasm also supports stateless serial request actors with one
+nominal UnaryRequest protocol, an explicit ActorMail handler and no
+initialization or retirement hooks. The actor turn runs synchronously in
+the module. An ask returns its own receipt, which can be awaited later.
+A successful staged reply commits when the turn returns. A missing reply
+or an aborted turn yields an error. A stopped actor refuses new requests.
+
+Use `target.ask(message)` or `target.request(message)` and
+`mail.reply(value).unwrap()` or `mail.respond_with(value).unwrap()`.
+The receiver cannot suspend. The standalone implementation supports
+awaiting completion after stop. Waiting on a live target without a runnable
+producer traps. Stateful actors, worker selection, timers and concurrent
+scheduling require additional lowering. This profile is separate from
+the tenant VM ABI.

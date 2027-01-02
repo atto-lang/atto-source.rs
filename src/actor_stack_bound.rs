@@ -1,7 +1,7 @@
 //! Fail-closed static bound for synchronous actor call chains in the browser
 //! compiler. This is AOT admission, NOT resumable actor-owned frame lowering.
 //! The generator runtime has a separate bounded continuation-frame ABI.
-use crate::check::{TExpr, TProgram, TStmt, TE};
+use crate::check::{TExpr, TFunc, TProgram, TStmt, TE};
 use crate::diag::{Diagnostic, Pos};
 
 /// Conservative bound on statically nested source calls reachable from an
@@ -10,9 +10,13 @@ pub const MAX_ACTOR_STATIC_CALL_DEPTH: usize = 64;
 
 enum Work<'a> { Stmt(&'a TStmt), Expr(&'a TE) }
 
-fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
+fn direct_calls(work: Vec<Work<'_>>) -> Vec<usize> { inspect(work, &mut |_| {}) }
+
+/// The direct calls of `work`. `seen` gets every statement and expression in it.
+fn inspect<'a>(mut work: Vec<Work<'a>>, seen: &mut dyn FnMut(&Work<'a>)) -> Vec<usize> {
     let mut calls = Vec::new();
     while let Some(item) = work.pop() {
+        seen(&item);
         match item {
             Work::Stmt(stmt) => match stmt {
                 TStmt::Set(_, v) | TStmt::GlobalSet(_, v) | TStmt::Expr(v) |
@@ -73,7 +77,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::ErrorNew { message: v, .. } |
                 TExpr::RefinementCheck(v, ..) |
                 TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v) |
-                TExpr::Not(v) | TExpr::AdtPayload(v) | TExpr::FieldGet { obj: v, .. } |
+                TExpr::Not(v) | TExpr::AdtPayload(v) | TExpr::DataField(v, _) | TExpr::FieldGet { obj: v, .. } |
                 TExpr::StateFieldRead { obj: v, .. } |
                 TExpr::CollectionLoad { array: v, .. } |
                 TExpr::AdtIs { obj: v, .. } | TExpr::AdtPropagate { source: v, .. } |
@@ -104,6 +108,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::Send { target, value } => {
                     work.push(Work::Expr(target)); work.push(Work::Expr(value));
                 }
+                TExpr::DataNew { values, .. } => for (_, v) in values { work.push(Work::Expr(v)); },
                 TExpr::AdtNew { payload, .. } => {
                     if let Some(v) = payload { work.push(Work::Expr(v)); }
                 }
@@ -118,6 +123,61 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
     calls.sort_unstable();
     calls.dedup();
     calls
+}
+
+/// What a statement or expression does that a function may not do for an actor.
+///
+/// A panic in an actor runs no cleanup, and state containers would outlive the
+/// memory of the turn. An error matters only where it leaves the function that
+/// the actor calls, so `check::escaping_errors` decides that.
+fn effect(item: &Work<'_>) -> Option<&'static str> {
+    match item {
+        Work::Stmt(stmt) => match stmt {
+            TStmt::Defer { .. } | TStmt::Recover { .. } | TStmt::RecoverNext
+            | TStmt::Try { finally: Some(_), .. } => Some("has cleanup to run"),
+            TStmt::Suspend { .. } => Some("can wait"),
+            TStmt::ForIn { .. } => Some("reads from a generator"),
+            TStmt::StateRegister(_) | TStmt::StateFieldWrite { .. } | TStmt::StateCriticalWrite(_) =>
+                Some("uses a class with guarded state"),
+            TStmt::Throw(_) | TStmt::Raise(_) | TStmt::Try { finally: None, .. } | TStmt::UnwindFrame { .. }
+            | TStmt::Set(..) | TStmt::CollectionStore { .. } | TStmt::FieldSet { .. } | TStmt::GlobalSet(..)
+            | TStmt::Expr(_) | TStmt::Return(_) | TStmt::If(..) | TStmt::Loop { .. } | TStmt::Break
+            | TStmt::Continue | TStmt::Block(_) | TStmt::Panic(_) | TStmt::Unreachable => None,
+        },
+        Work::Expr(expr) => match &expr.e {
+            TExpr::Spawn(_) => Some("starts an actor"),
+            TExpr::Send { .. } | TExpr::RemoteActor(_) => Some("sends to an actor"),
+            TExpr::StateFieldRead { .. } => Some("uses a class with guarded state"),
+            TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } => Some("writes a trace"),
+            TExpr::Trap { .. } | TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
+            | TExpr::ErrorSameIdentity(..)
+            | TExpr::I64(_) | TExpr::RefinementCheck(..) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::StrConst(..)
+            | TExpr::IntToFloat(_) | TExpr::FNeg(_) | TExpr::Str(..) | TExpr::PrintStrVal { .. } | TExpr::Local(_)
+            | TExpr::Neg(_) | TExpr::Not(_) | TExpr::Bin(..) | TExpr::Sequence(..) | TExpr::Ternary(..)
+            | TExpr::Call(..) | TExpr::Builtin(..) | TExpr::Print { .. } | TExpr::PrintStr { .. }
+            | TExpr::EnumVal(_) | TExpr::DataNew { .. } | TExpr::DataField(..) | TExpr::AdtNew { .. } | TExpr::AdtIs { .. } | TExpr::AdtPayload(_)
+            | TExpr::AdtExpect { .. } | TExpr::AdtPropagate { .. } | TExpr::CollectionLoad { .. }
+            | TExpr::LayoutCell { .. } | TExpr::CollectionAlloc(_) | TExpr::ArrayCell { .. }
+            | TExpr::ArrayStorage { .. } | TExpr::FieldGet { .. } | TExpr::GlobalGet(_) | TExpr::Alloc(_)
+            | TExpr::PrintObj { .. } => None,
+        },
+    }
+}
+
+/// Why an actor may not call function `root`, if something that `root` reaches
+/// says so. `resumes` tells which functions are lowered apart
+/// from `funcs`, so that their bodies here do not show what they do.
+pub(crate) fn call_effect(funcs: &[TFunc], resumes: impl Fn(usize) -> bool, root: usize) -> Option<&'static str> {
+    let (mut open, mut seen) = (vec![root], std::collections::BTreeSet::from([root]));
+    while let Some(at) = open.pop() {
+        if resumes(at) { return Some("can wait"); }
+        let Some(func) = funcs.get(at) else { return Some("has no known body") };
+        let mut found = None;
+        let calls = inspect(func.body.iter().map(Work::Stmt).collect(), &mut |item| found = found.or_else(|| effect(item)));
+        if found.is_some() { return found; }
+        open.extend(calls.into_iter().filter(|callee| seen.insert(*callee)));
+    }
+    None
 }
 
 // Reuse the exhaustive typed call inventory for scalar resource certificates.
@@ -208,7 +268,7 @@ pub fn verify(program: &TProgram) -> Result<(), Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::{TActor, TFunc};
+    use crate::check::TActor;
     use crate::ast::Type;
     fn call(idx: u32) -> TStmt {
         TStmt::Expr(TE { e: TExpr::Call(idx, vec![]), ty: Type::Void })
@@ -222,10 +282,10 @@ mod tests {
             tasks: vec![], task_main: false,
             funcs: bodies.into_iter().map(function).collect(),
             generators: vec![], main: 0, imports: vec![], data: vec![],
-            heap: false, globals: vec![], strings: false, guest_eh: false,
+            heap: false, globals: vec![], state_records: Default::default(), strings: false, guest_eh: false,
             raise_tag: false, catch_depth: false, arith_errors: None,
             actors: vec![TActor { name: "Worker".into(), kind: crate::ast::ActorKind::Default,
-                                 payload: Type::Int, inits: vec![], state: vec![],
+                                 payload: Type::Int, payload_values: None, inits: vec![], init_locals: vec![], state: vec![],
                                  receive: Some(root) }],
         }
     }

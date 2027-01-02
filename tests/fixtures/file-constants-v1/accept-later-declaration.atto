@@ -1,0 +1,5 @@
+// expect: 9
+
+pub fnc main(): int { return last; }
+define const int last = first * 3;
+define const int first = 3;

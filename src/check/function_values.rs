@@ -12,6 +12,7 @@
 use super::callable_ir::CallableSignature;
 use super::lambda_types::declared_parameter_types;
 use crate::ast::*;
+use crate::file_constants;
 use crate::diag::{Diagnostic, Pos};
 use crate::parser::{APPLY_TUPLE_LITERAL_NAME, SIGNED_BARE_CALL};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +72,10 @@ struct Lower {
     generated: Vec<Func>,
     /// Linked file of the code being lowered; empty for the entry file.
     file: String,
+    /// A lambda leaves its place, so its constants get their values here.
+    constants: file_constants::Table,
+    const_scope: file_constants::Scope,
+    in_lambda: bool,
     lambdas: usize,
     depth: usize,
 }
@@ -90,7 +95,7 @@ pub(super) fn is_dispatcher(name: &str) -> bool {
     name.starts_with("$call_")
 }
 
-pub(super) fn lower(input: &Program, starters: &super::task_desugar::Starters) -> R<Program> {
+pub(super) fn lower(input: &Program, starters: &super::task_desugar::Starters, constants: file_constants::Table) -> R<Program> {
     let mut program = input.clone();
     let mut functions = BTreeMap::<String, Vec<Target>>::new();
     for f in &program.funcs {
@@ -131,23 +136,30 @@ pub(super) fn lower(input: &Program, starters: &super::task_desugar::Starters) -
         dispatched: BTreeSet::new(),
         generated: Vec::new(),
         file: String::new(),
+        constants,
+        const_scope: file_constants::Scope::File,
+        in_lambda: false,
         lambdas: 0,
         depth: 0,
     };
     for f in &mut program.funcs {
         lower.file = crate::import_link::file_scope(&f.name).unwrap_or_default();
+        lower.const_scope = file_constants::Scope::of(&f.name);
         lower.body(&mut f.params, &mut f.ret, &mut f.body, BTreeSet::new())?;
     }
     lower.file = String::new();
     for class in &mut program.classes {
+        lower.const_scope = file_constants::Scope::of(&class.name);
         if let Some(ctor) = &mut class.ctor {
             lower.body(&mut ctor.params, &mut Type::Void, &mut ctor.body, BTreeSet::new())?;
         }
         for m in &mut class.methods {
+            lower.const_scope = crate::file_constants::Scope::of(lower.constants.method_home(&class.name, m.pos));
             lower.body(&mut m.params, &mut m.ret, &mut m.body, BTreeSet::new())?;
         }
     }
     for actor in &mut program.actors {
+        lower.const_scope = file_constants::Scope::of(&actor.name);
         if let Some(receive) = &mut actor.receive {
             let mut scope = Scope { frames: vec![BTreeMap::new()], ..Scope::default() };
             scope.define(&receive.mail, None);
@@ -260,103 +272,125 @@ impl Lower {
         false
     }
 
+    /// Each form that nests or keeps values has a method of its own, as in
+    /// `expr_inner`. This frame stays small then, and statements can nest deeply.
     fn statement(&mut self, stmt: &mut Stmt, scope: &mut Scope, top: bool) -> R<()> {
-        let is_lambda = matches!(stmt, Stmt::Bind { init, .. } if matches!(init.kind, ExprKind::Lambda { .. }));
-        if is_lambda && self.stays_direct(stmt, scope, top) {
-            if let Stmt::Bind { name, .. } = stmt {
-                scope.define(name, None);
+        match stmt {
+            Stmt::Bind { .. } => self.bind(stmt, scope, top),
+            Stmt::Assign { name, value, pos } => self.assign(name, value, *pos, scope),
+            Stmt::FieldAssign { target, value, .. } => self.both(target, value, scope),
+            Stmt::Return(Some(value), _) => self.value(value, scope.result, scope),
+            Stmt::Expr(e) | Stmt::Throw(e, _) | Stmt::Raise(e, _) | Stmt::Yield(e, _) | Stmt::YieldFrom(e, _) => {
+                self.value(e, None, scope)
             }
+            Stmt::Return(None, _) | Stmt::Break(_) | Stmt::Continue(_) => Ok(()),
+            Stmt::StateWrite { body, .. } | Stmt::Block(body) | Stmt::Loop { body, .. } => self.block(body, scope),
+            Stmt::UsingTelemetry { alias, body, .. } => self.binding_block(&[alias], body, scope),
+            Stmt::Try { .. } => self.try_statement(stmt, scope),
+            Stmt::Defer { params, body, args, .. } => self.cleanup(params, &[], body, args, scope),
+            Stmt::Recover { params, err, cursor, body, args, .. } => self.cleanup(params, &[err, cursor], body, args, scope),
+            Stmt::If { arms, otherwise, .. } => self.conditional(arms, otherwise.as_deref_mut(), scope),
+            Stmt::While { cond, body, .. } => self.guarded(cond, body, scope),
+            Stmt::For { .. } => self.for_loop(stmt, scope),
+            Stmt::ForIn { name, source, body, .. } => self.for_in(name, source, body, scope),
+            Stmt::Match { subject, arms, .. } => self.match_statement(subject, arms, scope),
+        }
+    }
+
+    fn value(&mut self, e: &mut Expr, expected: Option<Signature>, scope: &mut Scope) -> R<()> {
+        self.expr(e, expected, scope).map(|_| ())
+    }
+
+    fn both(&mut self, first: &mut Expr, second: &mut Expr, scope: &mut Scope) -> R<()> {
+        self.value(first, None, scope)?;
+        self.value(second, None, scope)
+    }
+
+    fn bind(&mut self, stmt: &mut Stmt, scope: &mut Scope, top: bool) -> R<()> {
+        let is_lambda = matches!(stmt, Stmt::Bind { init, .. } if matches!(init.kind, ExprKind::Lambda { .. }));
+        if let Stmt::Bind { init, .. } = stmt { if is_lambda { self.fill_lambda(init, scope); } }
+        let direct = is_lambda && self.stays_direct(stmt, scope, top);
+        let Stmt::Bind { kind, name, ty, init, .. } = stmt else { unreachable!("checked binding") };
+        if direct {
+            scope.define(name, None);
             return Ok(());
         }
-        match stmt {
-            Stmt::Bind { kind, name, ty, init, .. } => {
-                let mut expected = ty.and_then(callable);
-                if is_lambda && expected.is_none() && ty.is_none() {
-                    expected = Some(self.lambda_type(init)?);
-                }
-                let found = self.expr(init, expected, scope)?;
-                if let Some(ty) = ty {
-                    self.replace(ty);
-                }
-                let bound = expected.or(found);
-                if bound.is_some() && *kind == BindKind::Const {
-                    *kind = BindKind::Val;
-                }
-                scope.define(name, bound);
+        let mut expected = ty.and_then(callable);
+        if is_lambda && expected.is_none() && ty.is_none() {
+            expected = Some(self.lambda_type(init)?);
+        }
+        let found = self.expr(init, expected, scope)?;
+        if let Some(ty) = ty {
+            self.replace(ty);
+        }
+        let bound = expected.or(found);
+        if bound.is_some() && *kind == BindKind::Const {
+            *kind = BindKind::Val;
+        }
+        scope.define(name, bound);
+        Ok(())
+    }
+
+    fn assign(&mut self, name: &str, value: &mut Expr, pos: Pos, scope: &mut Scope) -> R<()> {
+        let expected = self.local(name, scope, pos)?.flatten();
+        self.value(value, expected, scope)
+    }
+
+    fn try_statement(&mut self, stmt: &mut Stmt, scope: &mut Scope) -> R<()> {
+        let Stmt::Try { body, catch, finally, .. } = stmt else { unreachable!("checked try") };
+        self.block(body, scope)?;
+        if let Some((name, handler)) = catch {
+            self.binding_block(&[name], handler, scope)?;
+        }
+        finally.as_mut().map_or(Ok(()), |cleanup| self.block(cleanup, scope))
+    }
+
+    fn conditional(&mut self, arms: &mut [(Expr, Vec<Stmt>)], otherwise: Option<&mut [Stmt]>, scope: &mut Scope) -> R<()> {
+        for (cond, body) in arms {
+            self.guarded(cond, body, scope)?;
+        }
+        otherwise.map_or(Ok(()), |body| self.block(body, scope))
+    }
+
+    fn guarded(&mut self, cond: &mut Expr, body: &mut [Stmt], scope: &mut Scope) -> R<()> {
+        self.value(cond, None, scope)?;
+        self.block(body, scope)
+    }
+
+    fn for_loop(&mut self, stmt: &mut Stmt, scope: &mut Scope) -> R<()> {
+        let Stmt::For { init, cond, update, body, .. } = stmt else { unreachable!("checked loop") };
+        scope.frames.push(BTreeMap::new());
+        if let Some(init) = init {
+            self.statement(init, scope, false)?;
+        }
+        if let Some(cond) = cond {
+            self.value(cond, None, scope)?;
+        }
+        if let Some(update) = update {
+            self.statement(update, scope, false)?;
+        }
+        self.block(body, scope)?;
+        scope.frames.pop();
+        Ok(())
+    }
+
+    fn for_in(&mut self, name: &String, source: &mut Expr, body: &mut [Stmt], scope: &mut Scope) -> R<()> {
+        self.value(source, None, scope)?;
+        self.binding_block(&[name], body, scope)
+    }
+
+    fn match_statement(&mut self, subject: &mut Expr, arms: &mut [MatchArm], scope: &mut Scope) -> R<()> {
+        self.value(subject, None, scope)?;
+        for arm in arms {
+            scope.frames.push(BTreeMap::new());
+            for name in arm.pattern.names() {
+                scope.define(name, None);
             }
-            Stmt::Assign { name, value, pos } => {
-                let expected = self.local(name, scope, *pos)?.flatten();
-                self.expr(value, expected, scope)?;
+            if let Some(guard) = &mut arm.guard {
+                self.value(guard, None, scope)?;
             }
-            Stmt::FieldAssign { target, value, .. } => {
-                self.expr(target, None, scope)?;
-                self.expr(value, None, scope)?;
-            }
-            Stmt::Return(Some(value), _) => {
-                self.expr(value, scope.result, scope)?;
-            }
-            Stmt::Expr(e) | Stmt::Throw(e, _) | Stmt::Raise(e, _) | Stmt::Yield(e, _) | Stmt::YieldFrom(e, _) => {
-                self.expr(e, None, scope)?;
-            }
-            Stmt::Return(None, _) | Stmt::Break(_) | Stmt::Continue(_) => {}
-            Stmt::StateWrite { body, .. } | Stmt::Block(body) | Stmt::Loop { body, .. } => self.block(body, scope)?,
-            Stmt::UsingTelemetry { alias, body, .. } => self.binding_block(&[alias], body, scope)?,
-            Stmt::Try { body, catch, finally, .. } => {
-                self.block(body, scope)?;
-                if let Some((name, handler)) = catch {
-                    self.binding_block(&[name], handler, scope)?;
-                }
-                if let Some(cleanup) = finally {
-                    self.block(cleanup, scope)?;
-                }
-            }
-            Stmt::Defer { params, body, args, .. } => self.cleanup(params, &[], body, args, scope)?,
-            Stmt::Recover { params, err, cursor, body, args, .. } => self.cleanup(params, &[err, cursor], body, args, scope)?,
-            Stmt::If { arms, otherwise, .. } => {
-                for (cond, body) in arms {
-                    self.expr(cond, None, scope)?;
-                    self.block(body, scope)?;
-                }
-                if let Some(body) = otherwise {
-                    self.block(body, scope)?;
-                }
-            }
-            Stmt::While { cond, body, .. } => {
-                self.expr(cond, None, scope)?;
-                self.block(body, scope)?;
-            }
-            Stmt::For { init, cond, update, body, .. } => {
-                scope.frames.push(BTreeMap::new());
-                if let Some(init) = init {
-                    self.statement(init, scope, false)?;
-                }
-                if let Some(cond) = cond {
-                    self.expr(cond, None, scope)?;
-                }
-                if let Some(update) = update {
-                    self.statement(update, scope, false)?;
-                }
-                self.block(body, scope)?;
-                scope.frames.pop();
-            }
-            Stmt::ForIn { name, source, body, .. } => {
-                self.expr(source, None, scope)?;
-                self.binding_block(&[name], body, scope)?;
-            }
-            Stmt::Match { subject, arms, .. } => {
-                self.expr(subject, None, scope)?;
-                for arm in arms {
-                    scope.frames.push(BTreeMap::new());
-                    if let Some(name) = pattern_name(&arm.pattern) {
-                        scope.define(name, None);
-                    }
-                    if let Some(guard) = &mut arm.guard {
-                        self.expr(guard, None, scope)?;
-                    }
-                    self.block(&mut arm.body, scope)?;
-                    scope.frames.pop();
-                }
-            }
+            self.block(&mut arm.body, scope)?;
+            scope.frames.pop();
         }
         Ok(())
     }
@@ -486,6 +520,7 @@ impl Lower {
             return Ok(found);
         }
         if !self.functions.contains_key(name.as_str()) {
+            if let Some(literal) = self.constants.literal(&self.const_scope, name, e.pos).filter(|_| self.in_lambda) { *e = literal; }
             return Ok(None);
         }
         let (index, variant) = self.named(name, expected, e.pos)?;
@@ -593,6 +628,52 @@ impl Lower {
         Ok(expected)
     }
 
+    /// Put the constants into a lambda before its type is worked out. Later
+    /// steps, `direct_lambda` too, read every name that is left as a capture.
+    fn fill_lambda(&self, lambda: &mut Expr, scope: &Scope) {
+        let ExprKind::Lambda { params, body, .. } = &mut lambda.kind else { return };
+        let mut own: BTreeSet<String> = params.iter().cloned().collect();
+        match body {
+            LambdaBody::Expression(value) => self.put_constants(value, &own, scope, 0),
+            LambdaBody::Statement(statement) => self.put_constants_in(std::slice::from_mut(statement), &mut own, scope, 0),
+            LambdaBody::Block(body) => self.put_constants_in(body, &mut own, scope, 0),
+        }
+    }
+
+    /// The statements that `lambda_types` admits. A name that one of them
+    /// declares hides a constant from there on.
+    fn put_constants_in(&self, body: &mut [Stmt], own: &mut BTreeSet<String>, scope: &Scope, depth: usize) {
+        if depth >= MAX_DEPTH { return; }
+        for statement in body {
+            match statement {
+                Stmt::Bind { name, init, .. } => {
+                    self.put_constants(init, own, scope, depth);
+                    own.insert(name.clone());
+                }
+                Stmt::Assign { value: e, .. } | Stmt::Expr(e) | Stmt::Return(Some(e), _) => self.put_constants(e, own, scope, depth),
+                Stmt::Block(body) => self.put_constants_in(body, &mut own.clone(), scope, depth + 1),
+                Stmt::If { arms, otherwise, .. } => {
+                    for (condition, body) in arms {
+                        self.put_constants(condition, own, scope, depth);
+                        self.put_constants_in(body, &mut own.clone(), scope, depth + 1);
+                    }
+                    if let Some(body) = otherwise { self.put_constants_in(body, &mut own.clone(), scope, depth + 1); }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn put_constants(&self, e: &mut Expr, own: &BTreeSet<String>, scope: &Scope, depth: usize) {
+        if depth >= MAX_DEPTH || matches!(e.kind, ExprKind::Sequence(..)) { return; }
+        if let ExprKind::Var(name) = &e.kind {
+            if own.contains(name) || scope.outer.contains(name) || scope.lookup(name).is_some() { return; }
+            if let Some(literal) = self.constants.literal(&self.const_scope, name, e.pos) { *e = literal; }
+            return;
+        }
+        for child in children(&mut e.kind) { self.put_constants(child, own, scope, depth + 1); }
+    }
+
     fn sequence(&mut self, e: &mut Expr, expected: Option<Signature>, scope: &mut Scope) -> R<Option<Signature>> {
         let ExprKind::Sequence(steps, tail) = &mut e.kind else { unreachable!("checked sequence") };
         scope.frames.push(BTreeMap::new());
@@ -668,7 +749,9 @@ impl Lower {
         }
         self.lambdas += 1;
         let mut ret = want.result;
+        let around = std::mem::replace(&mut self.in_lambda, true);
         self.body(&mut params, &mut ret, &mut body, outer)?;
+        self.in_lambda = around;
         self.generated.push(function(name.clone(), params, ret, body, false, pos));
         self.members.entry(index).or_default().insert(name.clone(), (name.clone(), false));
         Ok(name)
@@ -717,7 +800,7 @@ impl Lower {
                 self.generated.push(function(dispatcher(index), params, want.result, body, pure, pos));
             }
             let variants = members.keys().map(|variant| (variant.clone(), pos)).collect();
-            program.enums.push(EnumDecl { name, pos, variants });
+            program.enums.push(EnumDecl { name, pos, params: Vec::new(), fields: vec![Vec::new(); members.len()], variants });
         }
         program.type_names = self.type_names;
         if program.funcs.len().saturating_add(self.generated.len()) > crate::parser::MAX_FUNCS {
@@ -757,13 +840,6 @@ fn parameter(name: String, ty: Type, pos: Pos) -> Param {
 
 fn function(name: String, params: Vec<Param>, ret: Type, body: Vec<Stmt>, is_pure: bool, pos: Pos) -> Func {
     Func { name, pos, is_generator: false, is_suspending: false, is_pure, declared_effects: None, params, ret, body }
-}
-
-fn pattern_name(pattern: &Pattern) -> Option<&String> {
-    match pattern {
-        Pattern::Bind(name) | Pattern::Adt(_, Some(name)) | Pattern::Approval { binding: name, .. } => Some(name),
-        _ => None,
-    }
 }
 
 /// The direct operands of an expression, without statements inside it.

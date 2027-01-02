@@ -1,0 +1,6 @@
+// expect: E_UNBOUND
+
+define module Sizes as
+  define pub const int small = 3;
+end
+pub fnc main(): int { return small; }

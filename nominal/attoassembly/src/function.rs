@@ -7,6 +7,8 @@
 //! There is no instruction that returns. A return in the last place just leaves the value. For any other the whole body
 //! becomes a loop that runs once, and a return leaves it. A function that calls itself last goes round again.
 use crate::code::*;
+use crate::copies;
+use crate::sums::{self, Part};
 use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, MAX_SLOTS, Module, limit, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Unary, Value as Source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,9 +96,11 @@ impl Module<'_> {
     }
 
     fn write(&mut self, function: &Function, callee: Callee, reply: Option<Type>) -> Result<Compiled, String> {
+        let mut function = sums::apart(self, function, callee.plain())?;
+        copies::share(&mut function);
         for wrapped in [false, true] {
             let slots = self.slots;
-            match Writer::new(self, function, callee, reply, wrapped).and_then(Writer::finish) {
+            match Writer::new(self, &function, callee, reply, wrapped).and_then(Writer::finish) {
                 Ok(compiled) => return Ok(compiled),
                 Err(Stop::Refused(error)) => return Err(error),
                 Err(Stop::Wrap) => self.slots = slots,
@@ -139,6 +143,7 @@ fn modulo() -> Compiled {
         height: 2,
         host: false,
         throws: false,
+        tells: 0,
     }
 }
 
@@ -185,19 +190,20 @@ fn large_product() -> Compiled {
         height: 4,
         host: false,
         throws: false,
+        tells: 0,
     }
 }
 
 /// How a local of the source is used.
 #[derive(Clone, Copy, Default)]
-struct Uses {
+pub(crate) struct Uses {
     /// Every place that names it.
     all: usize,
-    lets: usize,
-    sets: usize,
+    pub(crate) lets: usize,
+    pub(crate) sets: usize,
 }
 
-fn uses(code: &[Instruction], out: &mut BTreeMap<usize, Uses>) {
+pub(crate) fn uses(code: &[Instruction], out: &mut BTreeMap<usize, Uses>) {
     for instruction in code {
         instruction_uses(instruction, out);
     }
@@ -226,7 +232,7 @@ fn instruction_uses(instruction: &Instruction, out: &mut BTreeMap<usize, Uses>) 
         }
         Instruction::Loop(body, _) => uses(body, out),
         Instruction::Try(body, _, catch) => [body, catch].into_iter().for_each(|code| uses(code, out)),
-        Instruction::Protect(body, _, _, cleanup) => [body, cleanup].into_iter().for_each(|code| uses(code, out)),
+        Instruction::Protect(body, _, _, cleanup, _) => [body, cleanup].into_iter().for_each(|code| uses(code, out)),
         Instruction::Return(Some(value)) | Instruction::Eval(value) => value_uses(value, out),
         _ => {}
     }
@@ -243,7 +249,10 @@ fn value_uses(value: &Source, out: &mut BTreeMap<usize, Uses>) {
 }
 
 /// The values directly inside a value. Empty for everything that is refused anyway.
-fn parts(value: &Source) -> Vec<&Source> {
+pub(crate) fn parts(value: &Source) -> Vec<&Source> {
+    if let Some(part) = Part::of(value) {
+        return part.inside().into_iter().collect();
+    }
     match value {
         Source::Unary(_, operand) | Source::Field(_, _, operand) => vec![operand],
         Source::Binary(_, left, right) => vec![left, right],
@@ -266,13 +275,13 @@ fn simple(value: &Source) -> bool {
             matches!(op, Eq | Ne | Lt | Le | Gt | Ge | And | Or | BitAnd | BitOr | BitXor)
         }
         Source::Cli(op, _) => matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
-        _ => false,
+        _ => Part::of(value).is_some_and(|part| !matches!(part, Part::Return(..))),
     };
     itself && parts(value).into_iter().all(simple)
 }
 
 /// Whether all of an error is known in advance, so that making it can neither fail nor take long.
-fn plain_error(value: &Source) -> bool {
+pub(crate) fn plain_error(value: &Source) -> bool {
     match value {
         Source::Text(_) | Source::Int(_) | Source::Local(_) => true,
         Source::Product(_, parts) => parts.iter().all(plain_error),
@@ -286,7 +295,7 @@ fn leaves(instruction: &Instruction) -> bool {
         Instruction::Return(_) | Instruction::Throw(_) | Instruction::Raise(_) | Instruction::Panic(_) => true,
         Instruction::Break | Instruction::Continue => true,
         Instruction::If(_, yes, no) => yes.iter().any(leaves) && no.iter().any(leaves),
-        Instruction::Protect(body, _, _, cleanup) => body.iter().chain(cleanup).any(leaves),
+        Instruction::Protect(body, _, _, cleanup, _) => body.iter().chain(cleanup).any(leaves),
         Instruction::Try(body, _, catch) => body.iter().any(leaves) && catch.iter().any(leaves),
         _ => false,
     }
@@ -297,7 +306,7 @@ fn continues(code: &[Instruction]) -> bool {
     code.iter().any(|instruction| match instruction {
         Instruction::Continue => true,
         Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => continues(yes) || continues(no),
-        Instruction::Protect(body, _, _, cleanup) => continues(body) || continues(cleanup),
+        Instruction::Protect(body, _, _, cleanup, _) => continues(body) || continues(cleanup),
         _ => false,
     })
 }
@@ -309,7 +318,7 @@ fn jumps(code: &[Instruction], inside: bool) -> bool {
         Instruction::Break | Instruction::Continue => !inside,
         Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => jumps(yes, inside) || jumps(no, inside),
         Instruction::For(_, _, _, body, _) | Instruction::Loop(body, _) => jumps(body, true),
-        Instruction::Protect(body, _, _, cleanup) => jumps(body, inside) || jumps(cleanup, inside),
+        Instruction::Protect(body, _, _, cleanup, _) => jumps(body, inside) || jumps(cleanup, inside),
         _ => false,
     })
 }
@@ -343,8 +352,11 @@ struct Protected {
 enum Handler {
     /// A `catch`, behind this loop of the module.
     Catch(usize),
-    /// It leaves a cleanup, and nothing catches that.
+    /// It leaves a `defer`, and nothing catches that.
     Cleanup,
+    /// It leaves a `finally`, and goes on to the handler around it. But if this local of the
+    /// module says that another error is going there already, nothing catches it.
+    Finally(usize),
 }
 
 struct Writer<'a, 'p> {
@@ -368,6 +380,8 @@ struct Writer<'a, 'p> {
     handlers: Vec<Handler>,
     /// Says that the function throws, if it can.
     threw: Option<usize>,
+    /// All words but the last of the enum, `Option` or `Result` that the function returns.
+    words: BTreeMap<usize, usize>,
     blocks: usize,
     /// Says which loop to leave next, when that is not the innermost one.
     exit: Option<usize>,
@@ -398,6 +412,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             protected: Vec::new(),
             handlers: Vec::new(),
             threw: None,
+            words: BTreeMap::new(),
             blocks: 0,
             exit: None,
             result: None,
@@ -456,6 +471,12 @@ impl<'a, 'p> Writer<'a, 'p> {
             let both = [self.module.thrown(), self.read(threw)];
             self.emit(&Value::apply(&both, Type::I32, |code| code.op(STORE)));
         }
+        // A cleanup may have called such a function too, so this comes last.
+        let words = std::mem::take(&mut self.words);
+        for (word, local) in &words {
+            let both = [self.module.returned(*word), self.read(*local)];
+            self.emit(&Value::apply(&both, Type::I64, |code| code.op(STORE64)));
+        }
         self.emit(&last);
         let mut locals = self.locals;
         let own = locals.split_off(parameters);
@@ -467,6 +488,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             height: self.height,
             host: self.host,
             throws: self.threw.is_some(),
+            tells: words.len(),
         })
     }
 
@@ -722,7 +744,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             // Nothing can see the error: the turn is undone and the actor restarts.
             Instruction::Raise(_) | Instruction::Panic(_) => self.code.op(FAIL),
             Instruction::Try(body, _, catch) => self.catch(body, catch)?,
-            Instruction::Protect(body, _, _, cleanup) => self.protect(body, cleanup)?,
+            Instruction::Protect(body, _, _, cleanup, finally) => self.protect(body, cleanup, *finally)?,
             Instruction::For(..) | Instruction::ForEach(..) => return refuse("a loop over an array or host input"),
             Instruction::SetField(..) => return refuse("a change of a field of an object"),
             Instruction::DropArray(_) => return refuse("an array"),
@@ -752,16 +774,33 @@ impl<'a, 'p> Writer<'a, 'p> {
 
     /// Whether something catches an error thrown here.
     fn catches(&self) -> bool {
-        match self.handlers.last() {
+        match self.handlers.iter().rfind(|handler| !matches!(handler, Handler::Finally(_))) {
             Some(handler) => *handler != Handler::Cleanup,
             None => matches!(self.callee, Callee::Caught(_)),
         }
+    }
+
+    /// The loop that an error leaves on its way to what catches it.
+    fn caught_behind(&self) -> usize {
+        (self.handlers.iter().rev())
+            .find_map(|handler| match handler {
+                Handler::Catch(around) => Some(*around),
+                _ => None,
+            })
+            .unwrap_or(1)
     }
 
     /// Throws, and runs the cleanups on the way.
     fn throw(&mut self) -> Step<()> {
         match self.handlers.last() {
             Some(Handler::Catch(around)) => self.leave(*around),
+            Some(Handler::Finally(pending)) if self.catches() => {
+                let (pending, own) = (*pending, self.handlers.pop().expect("the last handler"));
+                self.fail_if_another(pending)?;
+                let thrown = self.throw();
+                self.handlers.push(own);
+                thrown
+            }
             None if matches!(self.callee, Callee::Caught(_)) => {
                 if !self.wrapped {
                     return Err(Stop::Wrap);
@@ -782,6 +821,32 @@ impl<'a, 'p> Writer<'a, 'p> {
         }
     }
 
+    /// Fails if an error was on its way when the cleanup began.
+    fn fail_if_another(&mut self, pending: usize) -> Step<()> {
+        let target = self.caught_behind();
+        // A `return` leaves the same loop as an error that leaves the function.
+        let threw = match (target, self.threw) {
+            (1, None) => return Ok(()),
+            (1, threw) => threw,
+            _ => None,
+        };
+        self.height = self.height.max(2);
+        self.code.get(pending);
+        self.code.constant(Type::I32, target as i64);
+        self.code.op(EQ);
+        if let Some(threw) = threw {
+            self.code.get(threw);
+            self.code.op(AND);
+        }
+        self.enter()?;
+        self.code.begin_if();
+        self.code.op(FAIL);
+        self.code.begin_else();
+        self.code.end();
+        self.blocks -= 1;
+        Ok(())
+    }
+
     fn throw_if(&mut self, condition: &Value) -> Step<()> {
         self.emit(condition);
         self.enter()?;
@@ -793,8 +858,8 @@ impl<'a, 'p> Writer<'a, 'p> {
         Ok(())
     }
 
-    fn cleanup(&mut self, cleanup: &[Instruction]) -> Step<()> {
-        self.handlers.push(Handler::Cleanup);
+    fn cleanup(&mut self, cleanup: &[Instruction], errors: Handler) -> Step<()> {
+        self.handlers.push(errors);
         self.block(cleanup)?;
         self.handlers.pop();
         Ok(())
@@ -802,10 +867,10 @@ impl<'a, 'p> Writer<'a, 'p> {
 
     /// Statements and then a cleanup. If nothing catches an error of the statements, the turn is undone, and nobody could
     /// see what the cleanup did. So it runs on the other ways out, and there is one copy of it.
-    fn protect(&mut self, body: &[Instruction], cleanup: &[Instruction]) -> Step<()> {
+    fn protect(&mut self, body: &[Instruction], cleanup: &[Instruction], finally: bool) -> Step<()> {
         if !jumps(body, false) && !self.catches() {
             self.block(body)?;
-            return self.cleanup(cleanup);
+            return self.cleanup(cleanup, Handler::Cleanup);
         }
         let pending = self.local(Type::I32)?;
         self.store(pending, &Value::constant(Type::I32, 0));
@@ -822,7 +887,8 @@ impl<'a, 'p> Writer<'a, 'p> {
             self.break_if();
         }
         self.end_loop();
-        self.cleanup(cleanup)?;
+        let errors = if finally { Handler::Finally(pending) } else { Handler::Cleanup };
+        self.cleanup(cleanup, errors)?;
         for target in targets {
             self.height = self.height.max(2);
             self.code.get(pending);
@@ -990,6 +1056,12 @@ impl<'a, 'p> Writer<'a, 'p> {
     /// The type of a value, if it does not depend on where it stands.
     fn type_of(&self, value: &Source) -> Option<Type> {
         use Binary::*;
+        match Part::of(value) {
+            Some(Part::Content(_) | Part::Returned(_)) => return Some(Type::I64),
+            Some(Part::ContentOf(_)) => return None,
+            Some(Part::Return(..)) => return Some(Type::I32),
+            None => {}
+        }
         match value {
             Source::Int(_) => None,
             Source::Local(index) => match self.known.get(index) {
@@ -1024,6 +1096,9 @@ impl<'a, 'p> Writer<'a, 'p> {
     /// Whether statements have to come before the instructions that push the value.
     fn needs_statements(&self, value: &Source) -> bool {
         use Binary::*;
+        if matches!(Part::of(value), Some(Part::Return(..))) {
+            return true;
+        }
         let itself = match value {
             Source::Choose(..) => true,
             Source::Binary(And | Or, _, right) => !simple(right),
@@ -1079,6 +1154,9 @@ impl<'a, 'p> Writer<'a, 'p> {
     }
 
     fn write_value(&mut self, source: &Source, wanted: Option<Type>, kept: &mut Vec<usize>) -> Step<Value> {
+        if let Some(part) = Part::of(source) {
+            return self.part(part, wanted, kept);
+        }
         Ok(match source {
             Source::Int(value) => Value::constant(wanted.unwrap_or(Type::I64), *value),
             Source::Local(index) => match (self.known.get(index), self.homes.get(index)) {
@@ -1158,6 +1236,38 @@ impl<'a, 'p> Writer<'a, 'p> {
                 return refuse("a task or channel");
             }
             _ => return refuse("an array, stream or select"),
+        })
+    }
+
+    fn part(&mut self, part: Part, wanted: Option<Type>, kept: &mut Vec<usize>) -> Step<Value> {
+        Ok(match part {
+            Part::Content(value) => {
+                let ty = self.type_of(value).unwrap_or(Type::I64);
+                let value = self.operand(value, Some(ty), kept)?;
+                match (ty, value.constant) {
+                    (Type::I64, _) => value,
+                    (_, Some(known)) => Value::constant(Type::I64, known),
+                    _ => Value::apply(&[value], Type::I64, |code| code.op(EXTEND)),
+                }
+            }
+            Part::ContentOf(value) => {
+                let value = self.operand(value, Some(Type::I64), kept)?;
+                match wanted {
+                    Some(Type::I32) => Value::apply(&[value], Type::I32, |code| code.op(NARROW)),
+                    _ => value,
+                }
+            }
+            Part::Returned(word) => Value::apply(&[self.module.returned(word)], Type::I64, |code| code.op(LOAD64)),
+            Part::Return(word, value) => {
+                let value = self.operand(value, Some(Type::I64), kept)?;
+                let local = match self.words.get(&word) {
+                    Some(local) => *local,
+                    None => self.local(Type::I64)?,
+                };
+                self.words.insert(word, local);
+                self.store(local, &value);
+                Value::constant(Type::I32, 0)
+            }
         })
     }
 
@@ -1368,11 +1478,12 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.store(result, &given);
                 nothing
             }
-            CliOp::MailSend(_, _, _, _) => {
+            CliOp::MailSend(actor, _, _, _) => {
                 let [target, message] = arguments else {
                     return Err(Stop::Refused("E_NOMINAL_ATTOASSEMBLY_SEND".into()));
                 };
-                let both = self.operands(&[(target, Some(Type::I32)), (message, self.type_of(message))], kept)?;
+                let wanted = self.module.mail_message(*actor)?;
+                let both = self.operands(&[(target, Some(Type::I32)), (message, Some(wanted))], kept)?;
                 self.host(both, |code| code.op(SEND), kept)?
             }
             CliOp::ActorStop => {
@@ -1382,7 +1493,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 let target = self.operand(target, Some(Type::I32), kept)?;
                 self.host(vec![target], |code| code.op(STOP), kept)?
             }
-            CliOp::MailSpawn(actor, _, _) => {
+            CliOp::MailSpawn(actor, _, _, None) => {
                 if !arguments.is_empty() {
                     return refuse("an actor started with arguments");
                 }

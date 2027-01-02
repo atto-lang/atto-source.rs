@@ -1,0 +1,10 @@
+// expect: 9
+define enum Poll<T> { Pending, Ready { item: T } }
+define struct Two as Poll<int> left; Poll<bool> right; end
+fnc number(Poll<int> p): int { return match p over on Poll.Pending -> 0, on Poll.Ready { item } -> item end; }
+fnc truth(Poll<bool> p): bool { return match p over on Poll.Pending -> false, on Poll.Ready { item } -> item end; }
+pub fnc main(): int {
+  val t = Two{left: Poll<int>.Ready { item: 8 }, right: Poll<bool>.Ready { item: true }};
+  if truth(t.right) then return number(t.left) + 1; fi
+  return 0;
+}

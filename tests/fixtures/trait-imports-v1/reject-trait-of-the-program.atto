@@ -1,0 +1,6 @@
+// expect: E_VISIBILITY
+import class Taken from "./support/borrows_entry.atto";
+define trait Local as
+  pub fnc two(): int { return 2; }
+end
+pub fnc main(): int { return 0; }

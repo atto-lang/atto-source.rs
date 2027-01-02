@@ -15,7 +15,7 @@ fn folder(name: &str) -> PathBuf {
 #[test]
 fn actors_answer_typed_messages() {
     let (sources, output) = (Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"), folder("tenant"));
-    for name in ["broadcast", "shop", "echo", "office", "careful", "store", "store_blocks"] {
+    for name in ["broadcast", "shop", "echo", "office", "careful", "store", "store_blocks", "late"] {
         let source = sources.join("tenant").join(name).with_extension("atto");
         let module = compile(&source).expect("compiles");
         assert_eq!(compile(&source).as_ref(), Ok(&module), "the same module every time");
@@ -46,7 +46,7 @@ fn actors_answer_typed_messages() {
         .expect("node");
     let printed = String::from_utf8_lossy(&done.stdout);
     assert!(done.status.success(), "{printed}{}", String::from_utf8_lossy(&done.stderr));
-    assert!(printed.ends_with("19 of 19 passed\n"), "{printed}");
+    assert!(printed.ends_with("20 of 20 passed\n"), "{printed}");
 }
 
 fn shop() -> String {
@@ -128,7 +128,7 @@ fn an_enum_of_the_file_is_a_value_that_one_name_can_give_away() {
             "define enum Level {{ Low, High {{ by: int, note: String, to: ActorRef<Meter> }} }}\n\
              define enum Held {{ Empty, Full {{ it: Array<int> }} }}\n\
              fnc look(Level l): int {{ return match l over on Level.Low -> 0, on Level.High {{ by }} -> by end; }}\n\
-             define actor Meter as\n  let Level level = Level.Low;\n  let int n = 0;\n\
+             define actor Meter as\n  state {{ let Level level = Level.Low;\n  let int n = 0; }}\n\
              \x20 init(Level first): void using state.write {{ self.handle_state(critical-write |s| -> {{ s.level = first; }}); }}\n\
              \x20 receive(ActorMail<Level> mail): void using state.read, state.write {{\n    val now = mail.value;\n    {body}\n  }}\nend\n\
              pub fnc main(): int {{ return 0; }}\n"

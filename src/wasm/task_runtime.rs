@@ -140,9 +140,9 @@ fn receive_start(e: &mut Emit<'_>, p: &TProgram, heap_global: u32, cells: Receiv
         let Some(task) = receive_task(p, a) else { continue };
         e.get(0); e.i32c(ai as i32); e.op(0x46);
         e.open(0x04, 0x40, Frame::Other);
-        if a.payload == Type::Bool {
+        if let Some(values) = a.payload_values {
             // Only 0 and 1 are bools, as in actor_receive.
-            e.get(1); e.i64c(1); e.op(0x56); // value >u 1
+            e.get(1); e.i64c(i64::from(values) - 1); e.op(0x56); // value >u the last one
             e.open(0x04, 0x40, Frame::Other); task_panic(e); e.close();
         }
         e.i32c(task as i32); e.call(rt(e.l, RT_NEW)); e.set(PTR);
@@ -155,7 +155,7 @@ fn receive_start(e: &mut Emit<'_>, p: &TProgram, heap_global: u32, cells: Receiv
 }
 
 /// Gives back the memory of all receives since `mark`. Called when the last
-/// frame closes, so only the texts of the actor's String fields are in use.
+/// frame closes, so only what the fields of the actor refer to is in use.
 fn receives_idle(c: &mut Vec<u8>, p: &TProgram, l: &Layout, heap_global: u32, free_base: u32,
     cells: ReceiveCells, text: Option<StateText>) {
     let global = |c: &mut Vec<u8>, g: u32| { c.push(0x23); uleb(c, g as u64); };
@@ -169,10 +169,7 @@ fn receives_idle(c: &mut Vec<u8>, p: &TProgram, l: &Layout, heap_global: u32, fr
     c.extend_from_slice(&[0x41, 6, 0x76, 0x20, MARK, 0x41, 6, 0x76, 0x6B, 0x41, 1, 0x6A, 0xFC, 0x0B, 0x00]); // memory.fill
     if let Some(text) = text {
         // The instance runs one actor type; the fields of others hold no text.
-        let fields: Vec<u32> = p.actors.iter().flat_map(|a| &a.inits)
-            .filter(|(g, _)| p.globals[*g as usize] == Type::Str)
-            .map(|(g, _)| l.state_base + g).collect();
-        keep_state_text(c, &fields, text);
+        keep_state(c, p, l, p.actors.iter(), text);
     }
     let free = l.gen_free_base.unwrap_or(0);
     reclaim_receive(c, heap_global, free..free + l.gen_free_count, text);

@@ -1,0 +1,5 @@
+// expect: E_UNSUPPORTED
+define enum Level as Low High end
+define struct Gauge as Level level; int n; end
+fnc one(): int { return 1; }
+pub fnc main(): int { val g = Gauge{n: one(), level: Level.Low}; return 0; }
