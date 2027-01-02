@@ -26,7 +26,7 @@ fn not_compiles_like_the_sign() {
         "val bool c = NOT big(n); return NOT c ? 1 : 2;",
         "let c = b; set c <- NOT c; return NOT c ? 1 : 2;",
         "return NOT b ? 1 : 2;",
-        "return big(NOT b ? 1 : 2) ? 1 : 0;",
+        "return n > (NOT b ? 1 : 2) ? 1 : 0;",
     ] {
         let word = compile(&main(&body.replace("NOT", "not"))).unwrap_or_else(|d| panic!("{body}: {d}"));
         let sign = compile(&main(&body.replace("NOT ", "!"))).unwrap_or_else(|d| panic!("{body}: {d}"));
