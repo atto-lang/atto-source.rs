@@ -17,7 +17,7 @@ mod tenant;
 
 use asm::{Function, Import, Kind, Module, Signature};
 use atto_nominal_source::{
-    Binary, CliOp, DoubleOp, ERROR_SCHEMA, Instruction, LoopScratch, NioOp, ProcessOp, Program, TrapLayers, Ty, Unary, Value,
+    Binary, CliOp, DoubleOp, ERROR_SCHEMA, Instruction, LoopScratch, NioOp, ProcessOp, Program, RESULT_SCHEMAS, TrapLayers, Ty, Unary, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -44,15 +44,19 @@ const PANICKED: i64 = 1;
 const THROWN: i64 = 2;
 const RAISED: i64 = 3;
 
-/// Errors of arithmetic. `error` holds the number; a record is made where one is caught.
-const FAULTS: [(i64, &str); 3] = [
+/// Errors of arithmetic and of `unwrap()`. `error` holds the number; a record is made where one is caught.
+const FAULTS: [(i64, &str); 5] = [
     (OVERFLOW, "integer overflow"),
     (ZERO_DIVISOR, "division by zero"),
     (SHIFT_COUNT, "shift count out of range"),
+    (OPTION_UNWRAP, "called Option::unwrap() on a None value"),
+    (RESULT_UNWRAP, "called Result::unwrap() on an Err value"),
 ];
 const OVERFLOW: i64 = -1;
 const ZERO_DIVISOR: i64 = -2;
 const SHIFT_COUNT: i64 = -3;
+const OPTION_UNWRAP: i64 = -4;
+const RESULT_UNWRAP: i64 = -5;
 /// What `trap!` makes of a `None`, as the native compilers write it.
 const ABSENT: i64 = 1 << 62;
 const ABSENT_MESSAGE: &str = "value is None";
@@ -551,11 +555,11 @@ impl Lower<'_, '_> {
                 self.value(sum)?;
                 put!(self, "i32.wrap_i64 i64.load offset=8 i64.const {tag} i64.eq i64.extend_i32_u");
             }
-            Value::SumUnwrap(_, tag, sum) => {
+            Value::SumUnwrap(schema, tag, sum) => {
                 self.value(sum)?;
                 self.take(1);
                 put!(self, "local.get t0 i32.wrap_i64 i64.load offset=8 i64.const {tag} i64.ne");
-                self.fail_if();
+                self.fault_if(if *schema < RESULT_SCHEMAS { OPTION_UNWRAP } else { RESULT_UNWRAP });
                 put!(self, "local.get t0 i32.wrap_i64 i64.load offset=16");
             }
             Value::SumUnwrapOr(_, sum, fallback) => {

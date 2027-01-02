@@ -92,6 +92,8 @@ struct Apart<'a> {
     places: Vec<usize>,
     locals: Vec<Ty>,
     own: Option<usize>,
+    /// The case of a value that a condition around this place has tested already.
+    known: Vec<(usize, i64)>,
 }
 
 /// The same function without `Option`, `Result` and enums with fields.
@@ -112,6 +114,7 @@ pub fn apart(module: &Module<'_>, function: &Function, own: Option<usize>) -> Re
         places,
         locals,
         own,
+        known: Vec::new(),
     };
     let apart = widths.of(function.result) > 1;
     let body = parts.code(&function.body, apart)?;
@@ -209,7 +212,12 @@ impl Apart<'_> {
                 Instruction::Return(Some(Source::Local(last)))
             }
             Instruction::Return(Some(value)) => Instruction::Return(Some(self.value(value)?)),
-            Instruction::If(condition, yes, no) => Instruction::If(self.value(condition)?, self.code(yes, apart)?, self.code(no, apart)?),
+            Instruction::If(condition, yes, no) => {
+                let found = self.value(condition)?;
+                let yes = self.knowing(condition, true, |parts| parts.code(yes, apart))?;
+                let no = self.knowing(condition, false, |parts| parts.code(no, apart))?;
+                Instruction::If(found, yes, no)
+            }
             Instruction::For(init, condition, step, body, scratch) => Instruction::For(
                 self.code(init, apart)?,
                 self.value(condition)?,
@@ -267,11 +275,11 @@ impl Apart<'_> {
                 out.extend((to.first..last).map(|word| store(first, word, part(RETURNED, word - to.first, Source::Int(0)))));
             }
             Source::Choose(condition, yes, no) => {
-                let condition = self.value(condition)?;
+                let found = self.value(condition)?;
                 let (mut first_arm, mut second_arm) = (Vec::new(), Vec::new());
-                self.assign(to, yes, first, &mut first_arm)?;
-                self.assign(to, no, first, &mut second_arm)?;
-                out.push(Instruction::If(condition, first_arm, second_arm));
+                self.knowing(condition, true, |parts| parts.assign(to, yes, first, &mut first_arm))?;
+                self.knowing(condition, false, |parts| parts.assign(to, no, first, &mut second_arm))?;
+                out.push(Instruction::If(found, first_arm, second_arm));
             }
             Source::Block(code, result) | Source::StateGuard(code, result) | Source::ActorInline(code, result) => {
                 out.extend(self.code(code, false)?);
@@ -355,11 +363,27 @@ impl Apart<'_> {
         Ok(to)
     }
 
-    /// The content of the value, which must be in this case.
+    /// Does this where the condition has turned out so.
+    fn knowing<T>(&mut self, condition: &Source, holds: bool, work: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.known.len();
+        if let Source::SumTest(_, case, sum) = condition
+            && let Source::Local(index) = sum.as_ref()
+        {
+            // There are two cases, and an `Option` or a `Result` never changes.
+            self.known.push((*index, if holds { *case } else { 1 - *case }));
+        }
+        let done = work(self);
+        self.known.truncate(outer);
+        done
+    }
+
+    /// The content of the value. It throws if the value is in another case.
     fn opened(&mut self, sum: &Source, case: i64, out: &mut Vec<Instruction>) -> Result<Words, String> {
         let held = self.held(sum, out)?;
-        let wrong = vec![Instruction::Panic(Source::Int(0))];
-        out.push(Instruction::If(is_case(held, case, Binary::Ne), wrong, vec![]));
+        if !matches!(sum, Source::Local(index) if self.known.contains(&(*index, case))) {
+            let wrong = vec![Instruction::Throw(Source::Int(0))];
+            out.push(Instruction::If(is_case(held, case, Binary::Ne), wrong, vec![]));
+        }
         Ok(held.content())
     }
 
@@ -402,7 +426,12 @@ impl Apart<'_> {
             Source::Local(index) => Source::Local(self.places[*index]),
             Source::Unary(op, operand) => Source::Unary(*op, self.boxed(operand)?),
             Source::Binary(op, left, right) => Source::Binary(*op, self.boxed(left)?, self.boxed(right)?),
-            Source::Choose(condition, yes, no) => Source::Choose(self.boxed(condition)?, self.boxed(yes)?, self.boxed(no)?),
+            Source::Choose(condition, yes, no) => {
+                let found = self.boxed(condition)?;
+                let yes = self.knowing(condition, true, |parts| parts.boxed(yes))?;
+                let no = self.knowing(condition, false, |parts| parts.boxed(no))?;
+                Source::Choose(found, yes, no)
+            }
             Source::New(class, mask, fields) => Source::New(*class, *mask, self.values(fields)?),
             Source::Field(class, field, object) => Source::Field(*class, *field, self.boxed(object)?),
             Source::Cli(op, operands) => Source::Cli(*op, self.values(operands)?),

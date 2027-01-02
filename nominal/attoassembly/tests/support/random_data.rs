@@ -754,7 +754,7 @@ impl Run<'_> {
                 let other = self.value(other)?;
                 found.unwrap_or(other)
             }
-            Value::Unwrap(sum) => self.content(sum)?.ok_or(Failure::Fatal)?,
+            Value::Unwrap(sum) => self.content(sum)?.ok_or(Failure::Thrown)?,
             Value::IsSome(sum) => Data::Bool(self.content(sum)?.is_some()),
             Value::Choose(condition, yes, no) => {
                 let chosen = if self.truth(condition)? { yes } else { no };
