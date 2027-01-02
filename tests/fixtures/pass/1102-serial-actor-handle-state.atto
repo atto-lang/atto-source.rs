@@ -5,7 +5,7 @@
 // expect-stdout: 41
 // expect-stdout: 44
 define serial actor Counter as
-    let int total = 0;
+    state { let int total = 0; }
 
     bump(): void { self.handle_state(critical-write |s| -> { s.total += 1; }); return; }
 

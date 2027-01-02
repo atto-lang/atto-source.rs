@@ -4,7 +4,7 @@ use atto_compiler::browser_worker::{compile_browser_tenant, GUEST_ABI, TENANT_PR
 fn rust_compiler_packages_actor_names_for_browser_tenant() {
     let source = r#"
 define serial actor Counter as
-  let int total = 0;
+  state { let int total = 0; }
   receive(ActorMail<int> mail): void {
     self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
     return;

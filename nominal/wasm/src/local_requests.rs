@@ -2,12 +2,16 @@
 //! resumes. The returned future owns a distinct receipt, so awaiting in a
 //! different order cannot read another request's response.
 use super::{CliOp, Lower, Value, function_name, unsupported};
-use atto_nominal_source::{SEND_ERROR_SCHEMA, ActorSignature, MAIL_SCHEMA, REQUEST_ERROR_SCHEMA, SupervisorSelection};
+use atto_nominal_source::{ActorSignature, MAIL_SCHEMA, REQUEST_ERROR_SCHEMA, SEND_ERROR_SCHEMA, SupervisorSelection};
 
 pub(super) fn supported(actor: &ActorSignature) -> bool {
     if let Some(mail) = &actor.mail {
-        return actor.serial && !actor.isolated && actor.fields.is_empty() && actor.retire.is_none()
-            && mail.messages.len() == 1 && mail.init_types.is_empty();
+        return actor.serial
+            && !actor.isolated
+            && actor.fields.is_empty()
+            && actor.retire.is_none()
+            && mail.messages.len() == 1
+            && mail.init_types.is_empty();
     }
     actor.generic.as_ref().is_some_and(|contract| contract.protocols.len() == 1)
         && !actor.isolated
@@ -21,17 +25,26 @@ impl Lower<'_, '_> {
     pub(super) fn local_request(&mut self, op: &CliOp, args: &[Value]) -> Result<(), String> {
         let program = self.output.program;
         let actors = || program.actors.iter().filter(|actor| actor.generic.is_some());
-        let mail = |index: usize| program.actors.iter().filter(|actor| actor.mail.is_some())
-            .nth(index).is_some_and(supported);
+        let mail = |index: usize| {
+            program
+                .actors
+                .iter()
+                .filter(|actor| actor.mail.is_some())
+                .nth(index)
+                .is_some_and(supported)
+        };
         match op {
-            CliOp::MailSpawn(index, SupervisorSelection::InheritedLegacy, _, capacity)
-                if args.is_empty() && mail(*index) => {
+            CliOp::MailSpawn(index, SupervisorSelection::InheritedLegacy, _, capacity) if args.is_empty() && mail(*index) => {
                 let start = program.functions.len() + program.mail_actors[*index].start;
                 self.output.wanted.insert(start);
                 // One local turn at a time. The actor owns its closed bit,
                 // next sequence, capacity and number of occupied slots.
-                put!(self, "call {} drop i64.const 0 i64.const 0 i64.const {} i64.const 0",
-                    function_name(start), capacity.unwrap_or(512));
+                put!(
+                    self,
+                    "call {} drop i64.const 0 i64.const 0 i64.const {} i64.const 0",
+                    function_name(start),
+                    capacity.unwrap_or(512)
+                );
                 self.object(*index as i64, 4);
             }
             CliOp::MailSend(index, 0, schema, _) if args.len() == 2 && mail(*index) => {

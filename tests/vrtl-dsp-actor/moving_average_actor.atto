@@ -3,11 +3,13 @@
 // Replies are truncated signed averages, 65536 on reset, 65537 on invalid input.
 // All history is actor-owned; no caller can nominate an oldest sample.
 define serial actor VirtualMovingAverage as
-    let int first = 0;
-    let int second = 0;
-    let int third = 0;
-    let int used = 0;
-    let int sum = 0;
+    state {
+      let int first = 0;
+      let int second = 0;
+      let int third = 0;
+      let int used = 0;
+      let int sum = 0;
+    }
     receive(ActorMail<int> mail): void {
         if mail.value == -65536 then
             self.handle_state(critical-write |s| -> {
