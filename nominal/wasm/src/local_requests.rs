@@ -1,0 +1,118 @@
+//! Local serial request actors. A synchronous turn finishes before the caller
+//! resumes. The returned future owns a distinct receipt, so awaiting in a
+//! different order cannot read another request's response.
+use super::{CliOp, Lower, Value, function_name, unsupported};
+use atto_nominal_source::{ActorSignature, MAIL_SCHEMA, REQUEST_ERROR_SCHEMA, SupervisorSelection};
+
+pub(super) fn supported(actor: &ActorSignature) -> bool {
+    actor.generic.as_ref().is_some_and(|contract| contract.protocols.len() == 1)
+        && !actor.isolated
+        && actor.serial
+        && actor.fields.is_empty()
+        && actor.init.is_none()
+        && actor.retire.is_none()
+}
+
+impl Lower<'_, '_> {
+    pub(super) fn local_request(&mut self, op: &CliOp, args: &[Value]) -> Result<(), String> {
+        let program = self.output.program;
+        let actors = || program.actors.iter().filter(|actor| actor.generic.is_some());
+        match op {
+            CliOp::ActorSpawn(index, SupervisorSelection::InheritedLegacy)
+            | CliOp::ActorSpawnV2(index, SupervisorSelection::InheritedLegacy)
+                if args.is_empty() && actors().nth(*index).is_some_and(supported) =>
+            {
+                // The fresh allocation is the incarnation. Never reuse a stopped slot.
+                put!(self, "i64.const 0");
+                self.object(*index as i64, 1);
+            }
+            CliOp::ActorAwaitSpawn if args.len() == 1 => self.all(args)?,
+            CliOp::ActorStop if args.len() == 1 => {
+                self.all(args)?;
+                put!(self, "i32.wrap_i64 i64.const 1 i64.store offset=8 i64.const 0");
+            }
+            CliOp::ActorAwaitDone if args.len() == 1 => {
+                self.all(args)?;
+                put!(self, "i32.wrap_i64 i64.load offset=8 i64.eqz if live unreachable end i64.const 0");
+            }
+            CliOp::ActorRequest | CliOp::ActorRequestV2(0) if args.len() == 2 && self.kind.is_none() => {
+                self.all(args)?;
+                self.take(2);
+                // ActorMail header, reply capability (the current receipt),
+                // payload, ordinal, staged value, status. Status 0 is missing,
+                // 1 committed, 2 stopped. Fresh bump allocations are zeroed.
+                put!(
+                    self,
+                    "i32.const 48 call alloc local.tee p i64.const {MAIL_SCHEMA} i64.store
+                    local.get p local.get p i64.extend_i32_u i64.store offset=8
+                    local.get p local.get t1 i64.store offset=16
+                    local.get t0 i32.wrap_i64 i64.load offset=8 i64.eqz if admitted
+                    block dispatched"
+                );
+                for (index, actor) in actors().enumerate().filter(|(_, actor)| supported(actor)) {
+                    let f = actor.function;
+                    self.output.wanted.insert(f);
+                    put!(
+                        self,
+                        "local.get t0 i32.wrap_i64 i64.load i64.const {index} i64.eq if receiver
+                        local.get p i64.extend_i32_u call {}",
+                        function_name(f)
+                    );
+                    if actor.unary {
+                        put!(
+                            self,
+                            "local.set t1 local.get p local.get t1 i64.store offset=32
+                            local.get p i64.const 1 i64.store offset=40"
+                        );
+                    } else {
+                        put!(self, "drop");
+                    }
+                    // A thrown turn cannot commit an earlier staged response.
+                    put!(
+                        self,
+                        "global.get failed if aborted
+                        local.get p i64.const 0 i64.store offset=40
+                        local.get t0 i32.wrap_i64 i64.const 1 i64.store offset=8
+                        i32.const 0 global.set failed i32.const 0 global.set error end
+                        br dispatched end"
+                    );
+                }
+                put!(
+                    self,
+                    "unreachable end else local.get p i64.const 2 i64.store offset=40 end
+                    local.get p i64.extend_i32_u"
+                );
+            }
+            CliOp::ActorStageReply(schema) | CliOp::ActorStageReplyV2(schema) if args.len() == 2 && self.kind.is_some() => {
+                self.all(args)?;
+                self.take(2);
+                put!(
+                    self,
+                    "local.get t0 i32.wrap_i64 local.tee p i64.load offset=40 i64.eqz
+                    if first local.get p local.get t1 i64.store offset=32
+                    local.get p i64.const 1 i64.store offset=40 else unreachable end
+                    i64.const {schema} i64.const 1 i64.const 0 call sum"
+                );
+            }
+            CliOp::ActorAwaitRequest(schema) | CliOp::ActorAwaitRequestV2(schema) if args.len() == 1 => {
+                self.all(args)?;
+                let stopped = self.output.text("actor stopped");
+                let missing = self.output.text("reply not committed");
+                put!(
+                    self,
+                    "i32.wrap_i64 local.tee p i64.load offset=40 i64.const 1 i64.eq
+                    if success =>i64 i64.const {schema} i64.const 1 local.get p i64.load offset=32 call sum
+                    else i64.const {schema} i64.const 0
+                    local.get p i64.load offset=40 i64.const 2 i64.eq
+                    if send =>i64 i64.const 1 else i64.const 2 end i64.const 1
+                    local.get p i64.load offset=40 i64.const 2 i64.eq
+                    if message =>i64 i64.const {stopped} else i64.const {missing} end"
+                );
+                self.object(REQUEST_ERROR_SCHEMA, 3);
+                put!(self, "call sum end");
+            }
+            _ => return unsupported(&format!("local actor operation {op:?}")),
+        }
+        Ok(())
+    }
+}
