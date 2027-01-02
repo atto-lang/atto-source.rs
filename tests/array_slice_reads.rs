@@ -12,6 +12,11 @@ fn source(expr: &str) -> String {
 fn windows_check_both_the_array_and_the_relative_index() {
     for (expr, expected) in [
         ("a[lo:2][0]", 42),
+        ("a.slice(lo,2)[0]", 42),
+        ("a.slice(-2,3).get(0)", 42),
+        ("a.slice(1,2).len()", 1),
+        ("a.len() + a[0]", 13),
+        ("a.slice(0,1)[1]", -1),
         ("a[:2].get(1)", 42),
         ("a[lo:][0]", 42),
         ("a[:].len()", 3),
@@ -47,7 +52,7 @@ fn windows_check_both_the_array_and_the_relative_index() {
 
 #[test]
 fn no_escaping_writable_or_strided_view() {
-    for expr in ["a[:]", "a[::2][0]", "a[true:].len()", "a[:].set(0,1)", "a[:].get()"] {
+    for expr in ["a.slice(0,1)", "a.slice(1).len()", "a[:]", "a[::2][0]", "a[true:].len()", "a[:].set(0,1)", "a[:].get()"] {
         assert!(compile(&source(expr)).is_err(), "{expr}");
     }
 }

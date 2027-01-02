@@ -7962,9 +7962,11 @@ impl<'a> FnCx<'a> {
                 let obj = self.value(base)?;
                 self.member_on(obj, name, e.pos)
             }
-            ExprKind::Index(base, index) if matches!(base.kind, ExprKind::Slice { .. }) =>
+            ExprKind::MethodCall(base, name, args) if name == "len" && args.is_empty() && self.named_array(base) =>
+                self.slice_read(base, None, e.pos),
+            ExprKind::Index(base, index) if self.array_window(base) =>
                 self.slice_read(base, Some(index), e.pos),
-            ExprKind::MethodCall(base, name, args) if matches!(base.kind, ExprKind::Slice { .. }) =>
+            ExprKind::MethodCall(base, name, args) if self.array_window(base) =>
                 match (name.as_str(), args.as_slice()) {
                     ("len", []) => self.slice_read(base, None, e.pos),
                     ("get", [index]) => self.slice_read(base, Some(index), e.pos),

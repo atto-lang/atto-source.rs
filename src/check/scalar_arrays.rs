@@ -230,9 +230,26 @@ impl FnCx<'_> {
 
     // Consume the slice immediately. No alias can escape, and an index must be
     // in the window even when the backing array has more elements after it.
+    pub(super) fn named_array(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Var(n) if self.lookup(n)
+            .is_some_and(|l| l.mail.is_none() && is_array(self.g, l.ty).is_some()))
+    }
+
+    pub(super) fn array_window(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Slice { .. })
+            || matches!(&e.kind, ExprKind::MethodCall(base, name, _) if name == "slice" && self.named_array(base))
+    }
+
     pub(super) fn slice_read(&mut self, slice: &Expr, index: Option<&Expr>, pos: Pos) -> R<TE> {
-        let ExprKind::Slice { base, start, end, step: None } = &slice.kind else {
-            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "strided array slices need a strided view"));
+        let (base, start, end) = match &slice.kind {
+            ExprKind::Slice { base, start, end, step: None } =>
+                (base.as_ref(), start.as_deref(), end.as_deref()),
+            ExprKind::MethodCall(base, _, args) => {
+                let [lo, hi] = args.as_slice() else { return Err(type_err(pos, "slice requires two bounds")); };
+                (base.as_ref(), Some(lo), Some(hi))
+            }
+            ExprKind::Var(_) => (slice, None, None),
+            _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "strided array slices need a strided view")),
         };
         let Some(array) = self.lent_array(base)? else {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "slice reads require a named scalar array"));
@@ -254,9 +271,9 @@ impl FnCx<'_> {
             steps.push(TStmt::Set(slot, value));
             Ok(local(slot, Type::Int))
         };
-        let lo = start.as_deref().map(&mut operand).transpose()?.unwrap_or_else(|| int(0));
+        let lo = start.map(&mut operand).transpose()?.unwrap_or_else(|| int(0));
         let size = field(&array, SIZE);
-        let hi = end.as_deref().map(&mut operand).transpose()?.unwrap_or_else(|| size.clone());
+        let hi = end.map(&mut operand).transpose()?.unwrap_or_else(|| size.clone());
         let relative = index.map(&mut operand).transpose()?;
         let arith = |op, a, b| TE { e: TExpr::Bin(op, Box::new(a), Box::new(b)), ty: Type::Int };
         let cmp = |op, a, b| TE { e: TExpr::Bin(op, Box::new(a), Box::new(b)), ty: Type::Bool };
