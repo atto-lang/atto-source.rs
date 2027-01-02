@@ -37,10 +37,10 @@ fn labels_follow_receiver_and_constructor_declarations() {
         }";
     equivalent(src, "new Sample :seed", "new Sample(seed);");
     equivalent(src, "Sample::new seed: 40", "new Sample(40);");
-    equivalent(src, "new Sample\n    seed=40", "new Sample(40);");
+    equivalent(src, "new Sample\n                seed=40", "new Sample(40);");
     let ordinary = src.replace("CALL", "new Sample(seed);").replace("c.add delta=2", "CALL");
     equivalent(&ordinary, "c.add delta=2", "c.add(2);");
-    for invalid in ["new Sample total=40", "new Sample seed=1 seed=2"] {
+    for invalid in ["new Sample total=40", "new Sample seed=1 seed=2", "new Sample\n    seed=40"] {
         assert!(compile(&src.replace("CALL", invalid)).is_err(), "{invalid}");
     }
 }
