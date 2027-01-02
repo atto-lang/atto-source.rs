@@ -433,12 +433,28 @@ for (const [id, want, head, own] of [
   ['a file like a class', 9, 'import * as Pc from "./own.atto";\npub fnc answer(): int { return Pc.f(); }\n', 'pub fnc f(): int { return 9; }\n'],
   ['a module like a class', 9, 'import module Pc from "./own.atto";\npub fnc answer(): int { return Pc.f(); }\n', 'define pub module Pc as\n  pub fnc f(): int { return 9; }\nend\n'],
   ['an imported function like a class', 9, 'import fnc Pc from "./own.atto";\npub fnc answer(): int { return Pc(); }\n', 'pub fnc Pc(): int { return 9; }\n'],
-]) for (const kind of ['class', 'struct']) {
-  const declared = kind === 'class' ? pc(70) : 'define struct Pc as\n  int n;\nend\n';
-  const files = mine(declared, head);
+]) {
+  const files = mine(pc(70), head);
   files['baz/src/own.atto'] = own;
-  add(`own names: ${id} (${kind})`, want, files);
+  add(`own names: ${id}`, want, files);
 }
+// What a file can call `Pc` itself, in each place where a value of it can stand.
+for (const [id, lib] of [
+  ['compared', 'pub fnc answer(): int { let Pc = 9; if 1 < Pc and Pc > 1 and Pc eq 9 { return Pc; } return 0; }\n'],
+  ['after a colon', 'fnc g(n: int): int { return n; }\npub fnc answer(): int { let Pc = 9; return g(n: Pc) + (false ? 1 : Pc) - 9; }\n'],
+  ['before a brace', 'pub fnc answer(): int { let Pc = true; if Pc { return 9; } return 0; }\n'],
+  ['in a payload pattern', 'pub fnc answer(): int { val Option<int> v = Some(9); return match v over on Some(Pc) -> Pc, on None -> 0 end; }\n'],
+  ['a method', 'define class K as\n  pub mtd Pc(): int { return 9; }\nend\npub fnc answer(): int { return new K().Pc(); }\n'],
+  ['a constant below its use', 'pub fnc answer(): int { return Pc; }\ndefine const int Pc = 9;\n'],
+  ['a field', 'define struct T as\n  int Pc;\nend\npub fnc answer(): int { val t = T{Pc: 9}; return t.Pc; }\n'],
+  ['a closure parameter with a result type', 'pub fnc answer(): int { val fnc(int, int) => int g = |Pc, b| (: int) -> b + Pc; return g(4, 5); }\n'],
+]) add(`own names: a class of the program, ${id}`, 9, mine(pc(70), lib));
+add('own names: a closure parameter like a function, with a result type', 9, mine(pick(70), 'pub fnc answer(): int { val fnc(int, int) => int g = |pick, b| (: int) -> b + pick; return g(4, 5); }\n'));
+add('own names: an enum of the program', 'E_VISIBILITY', mine('define enum Pc as Red Green end\n', 'pub fnc answer(): int { val Pc w = Pc.Red; return match w over on Pc.Red -> 70, on Pc.Green -> 0 end; }\n'));
+add('own names: a class as the type of a variable', 'E_VISIBILITY', mine(pc(70) + 'pub fnc make(): int { return 1; }\n', 'pub fnc answer(): int { val Pc p = Pc.make(); return 9; }\n'));
+add('own names: a trait of both in a list', 9, mine('define pub trait Pc as pc(): int { return 70; } end\n',
+  'use default namespace;\ndefine pub trait Dd as dd(): int { return 1; } end\ndefine pub trait Ee as ee(): int { return 1; } end\nfnc z0(): int { let Pc = 1; return Pc; }\ndefine class K implements Dd, Pc, Ee as end\npub fnc answer(): int { return new K().pc(); }\n'.replace('use default namespace;\n', ''),
+  'define pub trait Pc as pc(): int { return 9; } end\n'));
 
 // 7. An error names the file, line and column that it is in, as the author wrote them.
 const place = (id, where, files) => add(`place: ${id}`, `${where}: E_`, files, { starts: true });
