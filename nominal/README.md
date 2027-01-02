@@ -99,7 +99,9 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   16 KiB. `--turn`, `--state` and `--start` change that. Every round of a loop gives back what nobody can reach any more.
   A turn that needs more fails, and its actor restarts.
 - The state is made of `int`, `bool`, `String` and, in a general actor, enums with or without fields and `Option`s of these,
-  which start as `None`. It cannot hold a reference yet.
+  which start as `None`. In a general actor it can have references to actors too, but not in an enum that has a number in
+  the same place. Then all places that start, receive or read an actor have 15 slots together, with one for each reference
+  in the state.
 - They may use functions, loops, conditions, errors, cleanups and `Result`, and start, message and stop general actors. An
   object never changes, and functions take and return copies of it.
 - `init` and `on_start` run before the first message, and `on_start` also after a restart. Then it does not touch the fields
@@ -108,7 +110,7 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   has the error of a `Result`, can read its code, its message and the fields of its class. Only then does an actor need memory
   for that.
 - A variable cannot get another reference to an actor, nor can a function return one: each place that starts an actor has one
-  slot for it.
+  slot for it, or chooses one that nobody uses if the state has references.
 - A message starts with eight bytes that say how many words follow and which are references. Then come the words, eight
   little-endian bytes each. This is not the frame that the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.

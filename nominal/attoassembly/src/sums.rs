@@ -11,7 +11,7 @@
 //!
 //! A local of such a type becomes one local for each word, a parameter one parameter and a result one result. What is left
 //! is a function with ints, bools and references only, apart from the forms that `Part` recognises.
-use crate::function::{Callee, Uses, type_name, uses};
+use crate::function::{Callee, Uses, type_name, uses, walk};
 use crate::{Mail, Module, in_tail, unsupported};
 use atto_nominal_source::{
     ActorStateField, Binary, CliOp, ERROR_SCHEMA, Function, Instruction, LoopScratch, RESULT_SCHEMAS, TrapLayers, Ty, Value as Source,
@@ -251,7 +251,7 @@ pub fn apart(module: &Module<'_>, function: &Function, callee: Callee) -> Result
         let words = widths.words(*ty);
         // A place that starts an actor uses its slot again the next time. So nothing may keep a reference for longer.
         let Uses { lets, sets, .. } = all.get(&index).copied().unwrap_or_default();
-        if *ty != Ty::Void && refers(&words) && (lets > 1 || sets > 0) {
+        if *ty != Ty::Void && refers(&words) && (sets > 0 || lets > 1 && !(lets == 2 && chosen(&function.body, index))) {
             return unsupported("a variable reference to an actor");
         }
         if let Some(word) = words
@@ -306,6 +306,17 @@ pub fn apart(module: &Module<'_>, function: &Function, callee: Callee) -> Result
         local_types: parts.locals,
         body,
     })
+}
+
+/// Whether both arms of a condition end with a value for this local.
+fn chosen(code: &[Instruction], local: usize) -> bool {
+    let mut found = false;
+    let mut look = |instruction: &Instruction| {
+        let gives = |arm: &[Instruction]| matches!(arm.last(), Some(Instruction::Let(index, _)) if *index == local);
+        found |= matches!(instruction, Instruction::If(_, yes, no) if gives(yes) && gives(no));
+    };
+    walk(code, &mut look, &mut |_| {});
+    found
 }
 
 impl Apart<'_> {

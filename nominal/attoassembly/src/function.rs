@@ -233,7 +233,13 @@ fn large_product() -> Compiled {
 
 /// Calls this for every value in the code.
 fn values(code: &[Instruction], look: &mut dyn FnMut(&Source)) {
+    walk(code, &mut |_| {}, look);
+}
+
+/// Calls these for every instruction and every value in the code, also for the code in values.
+pub(crate) fn walk(code: &[Instruction], each: &mut dyn FnMut(&Instruction), look: &mut dyn FnMut(&Source)) {
     for instruction in code {
+        each(instruction);
         let (own, inside): (Option<&Source>, Vec<&[Instruction]>) = match instruction {
             Instruction::Let(_, value) | Instruction::Set(_, value) => (Some(value), vec![]),
             Instruction::Return(Some(value)) | Instruction::Eval(value) | Instruction::Throw(value) => (Some(value), vec![]),
@@ -245,18 +251,18 @@ fn values(code: &[Instruction], look: &mut dyn FnMut(&Source)) {
             _ => (None, vec![]),
         };
         if let Some(value) = own {
-            value_values(value, look);
+            walk_value(value, each, look);
         }
-        inside.into_iter().for_each(|code| values(code, look));
+        inside.into_iter().for_each(|code| walk(code, each, look));
     }
 }
 
-fn value_values(value: &Source, look: &mut dyn FnMut(&Source)) {
+fn walk_value(value: &Source, each: &mut dyn FnMut(&Instruction), look: &mut dyn FnMut(&Source)) {
     look(value);
     if let Source::Block(code, _) | Source::StateGuard(code, _) | Source::ActorInline(code, _) = value {
-        values(code, look);
+        walk(code, each, look);
     }
-    parts(value).into_iter().for_each(|part| value_values(part, look));
+    parts(value).into_iter().for_each(|part| walk_value(part, each, look));
 }
 
 /// How a local of the source is used.
@@ -465,7 +471,7 @@ struct Writer<'a, 'p> {
     /// What the message has, or what the actor was started with.
     inputs: &'a Mail,
     /// The slot for each word of it that is a reference.
-    slots: BTreeMap<usize, usize>,
+    slots: BTreeMap<usize, Value>,
     /// Holds each word that is either a reference or a number.
     mixed: BTreeMap<usize, usize>,
     /// Holds the reply that `respond_with` gives, if that is how the actor replies.
@@ -651,10 +657,11 @@ impl<'a, 'p> Writer<'a, 'p> {
     /// Puts the actors that the message refers to in slots, and says where the program finds its words.
     fn take_inputs(&mut self) -> Step<()> {
         for (word, _) in self.inputs.sent().enumerate().filter(|(_, reference)| *reference) {
-            let slot = self.module.slot()?;
-            self.slots.insert(word, slot);
+            // It is not in `kept`, so its local stays its own.
+            let slot = self.place(&mut Vec::new())?;
+            self.slots.insert(word, slot.clone());
             self.host = true;
-            self.code.constant(Type::I32, slot as i64);
+            self.emit(&slot);
             self.code.op(RECEIVE);
             self.code.bytes.push(word as u8);
         }
@@ -672,8 +679,8 @@ impl<'a, 'p> Writer<'a, 'p> {
             self.emit(&reference);
             self.enter()?;
             self.code.begin_if();
-            let slot = self.slots[&(self.inputs.words.len() + at)];
-            self.store(local, &Value::constant(Type::I64, slot as i64));
+            let slot = self.slots[&(self.inputs.words.len() + at)].clone();
+            self.store(local, &widened(slot));
             self.code.begin_else();
             self.code.end();
             self.blocks -= 1;
@@ -764,7 +771,7 @@ impl<'a, 'p> Writer<'a, 'p> {
     /// A word of the message, as what it is or as an i64.
     fn input(&self, word: usize, native: bool) -> Value {
         if let Some(slot) = self.slots.get(&word) {
-            return Value::constant(if native { Type::I32 } else { Type::I64 }, *slot as i64);
+            return if native { slot.clone() } else { widened(slot.clone()) };
         }
         if let Some(local) = self.mixed.get(&word) {
             return self.read(*local);
@@ -1367,7 +1374,8 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.catches() || result == Ty::Void || self.module.widths.of(result) > 1
             }
             Source::Block(code, _) | Source::StateGuard(code, _) | Source::ActorInline(code, _) => !code.is_empty(),
-            Source::Cli(op, _) => !matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
+            Source::Cli(CliOp::MailStateGet(cell), _) => self.module.state[*cell].reference,
+            Source::Cli(op, _) => !matches!(op, CliOp::ActorStateGet(..)),
             _ => false,
         };
         itself || parts(value).into_iter().any(|part| self.needs_statements(part))
@@ -1775,6 +1783,7 @@ impl<'a, 'p> Writer<'a, 'p> {
     fn actor_operation(&mut self, op: &CliOp, arguments: &[Source], kept: &mut Vec<usize>) -> Step<Value> {
         let nothing = Value::constant(Type::I32, 0);
         Ok(match op {
+            CliOp::MailStateGet(index) if self.module.state[*index].reference => self.reference(*index, kept)?,
             CliOp::ActorStateGet(index, ..) | CliOp::MailStateGet(index) => {
                 self.text_state |= self.module.state[*index].text;
                 self.state(*index)
@@ -1784,6 +1793,9 @@ impl<'a, 'p> Writer<'a, 'p> {
                     return Err(Stop::Refused("E_NOMINAL_ATTOASSEMBLY_STATE".into()));
                 };
                 let cell = self.module.state[*index];
+                if cell.reference && !matches!(self.callee, Callee::Start(_)) {
+                    self.module.met.rebinds.set(true);
+                }
                 let value = self.operand(value, Some(cell.ty), kept)?;
                 if self.module.limits.is_some() {
                     self.keep_word(*index, value);
@@ -1850,10 +1862,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 let start = self.module.mail_start(*actor)?;
                 let sent = start.iter().flat_map(Mail::sent);
                 let wanted: Vec<_> = arguments.iter().zip(sent.map(|word| Some(sent_as(word)))).collect();
-                // One slot for each place that starts an actor. A reference never outlives the turn, and is never
-                // assigned again, so the place can use its slot again the next time.
-                let (slot, kind) = (self.module.slot()?, self.module.kinds[*actor]);
-                let slot = Value::constant(Type::I32, slot as i64);
+                let (slot, kind) = (self.place(kept)?, self.module.kinds[*actor]);
                 let mut all = vec![slot.clone()];
                 all.append(&mut self.operands(&wanted, kept)?);
                 let tail = match start.as_ref().filter(|start| start.has_tail()) {
@@ -1897,6 +1906,50 @@ impl<'a, 'p> Writer<'a, 'p> {
             }
             _ => return refuse("a host input, file, task or this actor operation"),
         })
+    }
+
+    /// The slot for an actor that is started or received here. A reference that is not in the state never outlives the turn and
+    /// is never assigned again, so the place can use its slot again the next time. The state may have taken the last one, though.
+    /// Then there are more slots than anyone can use, and the place takes one that nobody does.
+    fn place(&mut self, kept: &mut Vec<usize>) -> Step<Value> {
+        let own = self.module.slot()?;
+        if !self.module.has_references() {
+            return Ok(Value::constant(Type::I32, own as i64));
+        }
+        let state = (0..self.module.state.len()).filter(|cell| self.module.state[*cell].reference);
+        let others = (1..=self.module.met.holders.get()).filter(|place| *place != own);
+        let words = state.chain(others.map(|place| self.module.holder(place)));
+        let wide = |op, one: Value, other: Value| Value::apply(&[one, other], Type::I64, |code| code.op(op));
+        let number = |value| Value::constant(Type::I64, value);
+        // Slot 0 stays empty.
+        let used = words.fold(number(1), |used, word| {
+            wide(OR64, used, wide(SHL64, number(1), widened(self.kept_word(word))))
+        });
+        let free = self.routine(Routine::FreeSlot, &[used])?;
+        let slot = self.keep(&Value::apply(&[free], Type::I32, |code| code.op(NARROW)), kept)?;
+        self.occupy(own, &slot);
+        Ok(slot)
+    }
+
+    /// Says that the slot is in use, for every place that chooses one later.
+    fn occupy(&mut self, place: usize, slot: &Value) {
+        self.emit(&widened(slot.clone()));
+        self.code.kept(KEPT_SET, self.module.holder(place));
+    }
+
+    /// A reference in the state. If the state can get another one while this is in use, its slot counts as used here too.
+    fn reference(&mut self, cell: usize, kept: &mut Vec<usize>) -> Step<Value> {
+        if self.module.starting {
+            self.module.met.rebinds.set(true);
+        }
+        let slot = self.state(cell);
+        if !self.module.met.rebinds.get() {
+            return Ok(slot);
+        }
+        let place = self.module.slot()?;
+        let slot = self.keep(&slot, kept)?;
+        self.occupy(place, &slot);
+        Ok(slot)
     }
 
     /// Runs an operation of the host at once, and keeps what it says.

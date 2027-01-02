@@ -85,9 +85,23 @@ fn unsupported_parts_are_refused_by_name() {
             "a function that returns a reference to an actor",
         ),
         (
-            "a_reference_in_the_state",
-            format!("{sink}define enum To {{ Nobody, One {{ to: ActorRef<Sink> }} }}\n") + &actor("let To to = To.Nobody;", "int", "", ""),
-            "a state field that holds a reference to an actor",
+            "a_reference_or_a_number_in_the_state",
+            format!("{sink}define enum To {{ Count {{ n: int }}, One {{ to: ActorRef<Sink> }} }}\n")
+                + &actor("let To to = To.Count { n: 1 };", "int", "", ""),
+            "a state field that holds a reference in some cases and a number in others",
+        ),
+        (
+            "many_references",
+            sink.to_string()
+                + &actor(
+                    "let Option<ActorRef<Sink>> to = None;",
+                    "int",
+                    &(0..15)
+                        .map(|at| format!("val a{at} = spawn Sink(); a{at}.send(1); "))
+                        .collect::<String>(),
+                    "",
+                ),
+            "places that start, receive or keep an actor: 16, and AttoAssembly allows 15",
         ),
         (
             "enum_with_an_option",
@@ -191,7 +205,7 @@ fn programs_that_are_too_large_are_refused() {
         .collect();
     let taker = "define actor B as\n  receive(ActorMail<int> mail): void { }\nend\n";
     let error = refusal("slots", &actor(taker, &spawns));
-    assert!(error.contains("places that start or receive an actor: 16"), "{error}");
+    assert!(error.contains("places that start, receive or keep an actor: 16"), "{error}");
     // Every function calls the one before it four times.
     let mut helpers = "fnc f0(int n): int { return n + 1; }\n".to_string();
     for at in 1..8 {
