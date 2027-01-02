@@ -68,32 +68,17 @@
 +pub use migration::{MailDefault, MailField};
 +pub use stream::StreamStage;
  
-@@ -408,2 +413,4 @@
-     durable: bool,
-+    /// Implements a protocol.
-+    converses: bool,
-     /// Calls `self.send`, which only a host can take.
-@@ -477,3 +484,3 @@
+@@ -481,3 +486,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum SupervisorSelection {
 +pub enum SupervisorSelection {
      InheritedLegacy,
-@@ -2918,3 +2925,4 @@
-         // One client takes one step at a time, so its turns are serial anyway.
--        let serial = serial || implemented.is_some();
-+        let converses = implemented.is_some();
-+        let serial = serial || converses;
-         let mut one_way = None;
-@@ -3150,2 +3158,3 @@
-             pipe_contract,
-+            converses,
-             isolated,
-@@ -3900,3 +3909,3 @@
+@@ -3906,3 +3911,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Ty {
 +pub enum Ty {
      Int,
-@@ -4021,7 +4030,7 @@
+@@ -4027,7 +4032,7 @@
  /// The schemas of `Result` types start here, those of `Option` types below.
 -pub(crate) const RESULT_SCHEMAS: i64 = 1 << 21;
 -pub(crate) const ERROR_SCHEMA: i64 = 1 << 25;
@@ -104,22 +89,22 @@
 -    pub(crate) fn persistent_array_element(self) -> bool {
 +    pub fn persistent_array_element(self) -> bool {
          matches!(
-@@ -4102,3 +4111,3 @@
+@@ -4108,3 +4113,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Unary {
 +pub enum Unary {
      Not,
-@@ -4110,3 +4119,3 @@
+@@ -4116,3 +4121,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 -pub(crate) enum Binary {
 +pub enum Binary {
      Add,
-@@ -4139,3 +4148,3 @@
+@@ -4145,3 +4150,3 @@
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 -pub(crate) enum ProcessOp {
 +pub enum ProcessOp {
      UniqueId,
-@@ -4145,9 +4154,9 @@
+@@ -4151,9 +4156,9 @@
  #[derive(Clone, Copy)]
 -pub(crate) struct FlatShape {
 -    pub(crate) schema: i64,
@@ -134,7 +119,7 @@
 -pub(crate) enum Value {
 +pub enum Value {
      Int(i64),
-@@ -4231,10 +4240,10 @@
+@@ -4237,10 +4242,10 @@
  #[derive(Clone, Copy, PartialEq, Eq)]
 -pub(crate) struct TrapLayers {
 -    pub(crate) target: i64,
@@ -151,17 +136,17 @@
 -pub(crate) enum LoopScratch {
 +pub enum LoopScratch {
      None,
-@@ -4244,3 +4253,3 @@
+@@ -4250,3 +4255,3 @@
  #[derive(Clone)]
 -pub(crate) enum Instruction {
 +pub enum Instruction {
      Let(usize, Value),
-@@ -4277,3 +4286,3 @@
+@@ -4283,3 +4288,3 @@
  }
 -pub(crate) fn loop_can_exit(body: &[Instruction]) -> bool {
 +pub fn loop_can_exit(body: &[Instruction]) -> bool {
      body.iter().any(|instruction| match instruction {
-@@ -4287,20 +4296,20 @@
+@@ -4293,20 +4298,20 @@
  }
 -pub(crate) struct Function {
 -    pub(crate) routine: bool,
@@ -197,32 +182,32 @@
 +    pub captures: Vec<(usize, Ty)>,
 +    pub layout: Option<ActorValueLayout>,
  }
-@@ -4309,3 +4318,3 @@
+@@ -4315,3 +4320,3 @@
  #[derive(Default, PartialEq)]
 -pub(crate) struct ArrayFreeTypes {
 +pub struct ArrayFreeTypes {
      /// Per class, whether each field is free of arrays.
-@@ -4317,3 +4326,3 @@
+@@ -4323,3 +4328,3 @@
  impl ArrayFreeTypes {
 -    pub(crate) fn ty(&self, ty: Ty) -> bool {
 +    pub fn ty(&self, ty: Ty) -> bool {
          match ty {
-@@ -4331,3 +4340,3 @@
+@@ -4337,3 +4342,3 @@
      }
 -    pub(crate) fn class(&self, class: usize) -> bool {
 +    pub fn class(&self, class: usize) -> bool {
          self.classes
-@@ -4336,3 +4345,3 @@
+@@ -4342,3 +4347,3 @@
      }
 -    pub(crate) fn field(&self, class: usize, field: usize) -> bool {
 +    pub fn field(&self, class: usize, field: usize) -> bool {
          self.classes
-@@ -4343,3 +4352,3 @@
+@@ -4349,3 +4354,3 @@
  }
 -pub(crate) struct Program {
 +pub struct Program {
      /// The types of the locals, by statement. Empty in an ordinary build.
-@@ -4349,45 +4358,45 @@
+@@ -4355,45 +4360,45 @@
      other_constants: HashSet<String>,
 -    pub(crate) functions: Vec<Function>,
 -    pub(crate) array_free: ArrayFreeTypes,
@@ -302,12 +287,12 @@
 -    pub(crate) widths_with_errors: Widths,
 +    pub widths_with_errors: Widths,
      /// For each function and then each task that suspends, how each local is laid
-@@ -4395,3 +4404,3 @@
+@@ -4401,3 +4406,3 @@
      #[allow(dead_code)]
 -    pub(crate) local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
 +    pub local_layouts: Vec<Vec<Option<ActorValueLayout>>>,
      /// For each error class the fields that follow the message, in the same way. The
-@@ -4400,5 +4409,5 @@
+@@ -4406,5 +4411,5 @@
      #[allow(dead_code)]
 -    pub(crate) error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
 +    pub error_layouts: Vec<Option<Vec<ActorValueLayout>>>,
@@ -315,7 +300,7 @@
 -    pub(crate) errors: Vec<(i64, String)>,
 +    pub errors: Vec<(i64, String)>,
  }
-@@ -4609,20 +4618,20 @@
+@@ -4615,20 +4620,22 @@
  }
 -pub(crate) struct ActorStateField {
 -    pub(crate) name: String,
@@ -349,77 +334,66 @@
 +    pub isolated: bool,
 +    pub serial: bool,
 +    pub unary: bool,
++    /// It implements a protocol, so only whoever started it may talk to it.
++    pub converses: bool,
 +    pub function: usize,
 +    pub fields: Vec<ActorStateField>,
 +    pub init: Option<usize>,
      /// Whether `init` runs each time the actor starts, as a lone `on_start`
-@@ -4630,4 +4639,4 @@
+@@ -4636,4 +4643,4 @@
      #[allow(dead_code)]
 -    pub(crate) starts_again: bool,
 -    pub(crate) retire: Option<usize>,
 +    pub starts_again: bool,
 +    pub retire: Option<usize>,
      retire_effects: (bool, bool),
-@@ -6161,31 +6170,3 @@
-                     let reply = result.resolve_sent(unit, &reply)?;
--                    let requests = result.union_members(message);
--                    let allowed = result.union_members(reply);
--                    let mut protocols = Vec::new();
--                    for request in requests {
--                        let Ty::Class(class) = request else {
--                            return Err(error("UnaryRequest payload must be nominal"));
--                        };
--                        let response = *result
--                            .unary_requests
--                            .get(&class)
--                            .ok_or_else(|| error("nominal UnaryRequest required"))?;
--                        if !allowed.contains(&response) {
--                            return Err(error(
--                                "declared actor reply differs from nominal contract",
--                            ));
--                        }
--                        protocols.push(ActorProtocol {
--                            message: class,
--                            reply: response,
--                            payload_layout: result.actor_value_layout(request)?,
--                            reply_layout: result.actor_value_layout(response)?,
--                        });
--                    }
--                    if allowed
--                        .iter()
--                        .any(|ty| !protocols.iter().any(|protocol| protocol.reply == *ty))
--                    {
--                        return Err(error("unused actor sends contract"));
--                    }
-+                    let protocols = result.actor_protocols(message, reply)?;
-                     if actor.unary && protocols.iter().any(|p| p.reply != reply) {
-@@ -6786,2 +6767,4 @@
-     reply_protocol: Option<usize>,
-+    /// The messages of the arms that are lowered next.
-+    message_arms: Vec<usize>,
-     state_taken: HashSet<usize>,
-@@ -6928,2 +6911,3 @@
-             reply_protocol: None,
-+            message_arms: Vec::new(),
-             state_taken: HashSet::new(),
-@@ -10091,2 +10075,5 @@
-         if let Some(value) = self.mail_output(scope, callee, args)? {
-+            return Ok(value);
-+        }
-+        if let Some(value) = self.mail_reply(scope, callee, args)? {
-             return Ok(value);
-@@ -12708,3 +12695,3 @@
+@@ -6414,2 +6421,3 @@
+                     unary: actor.unary,
++                    converses: actor.converses,
+                     function: index,
+@@ -12797,3 +12805,3 @@
  
 -pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
 +pub fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
      checked(source, imports, true, None)?.ok_or_else(|| error("main is missing"))
-@@ -12715,3 +12702,3 @@
+@@ -12804,3 +12812,3 @@
  /// an actual declared entry, nor silently accept an invalid main.
 -pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
 +pub fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
      checked(source, imports, false, None).map(|_| ())
-@@ -12730,3 +12717,3 @@
+@@ -12819,3 +12827,3 @@
  /// publishes guest code. Pre-ownership failures do not invent an MIR.
 -pub(crate) fn borrow_report(
 +pub fn borrow_report(
      source: &str,
+@@ -13292,2 +13300,30 @@
+     #[test]
++    fn an_actor_says_whether_it_implements_a_protocol() {
++        let program = parse(
++            r#"
++            define protocol Counting as
++              initial Idle
++              state Idle as on Start -> Done replies bool end
++              terminal state Done
++            end
++            define class Start implements UnaryRequest<bool> as pub val int base; end
++            define actor Quick implements Counting as
++              receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
++            end
++            define actor Slow implements Counting as
++              susp receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
++            end
++            define serial actor Open receives Start sends bool as
++              receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
++            end
++            pub fnc main(): int { return 0; }
++            "#,
++            &[],
++        )
++        .unwrap();
++        let said: Vec<_> = program.actors.iter().map(|a| (a.name.as_str(), a.converses)).collect();
++        assert_eq!(said, [("Quick", true), ("Slow", true), ("Open", false)]);
++    }
++
++    #[test]
+     fn suspending_functions_have_layouts_for_their_locals() {

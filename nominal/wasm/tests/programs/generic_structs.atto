@@ -1,0 +1,30 @@
+// A struct with type parameters, in an inverted array too. Adapted from a test of atto-source.llvm.
+define interface Show as show(): int; end
+define inverted struct Entry<K, V> implements Show as
+  pub let K key;
+  pub let V value;
+  pub int count;
+end
+impl Entry<K, V> as pub mtd show(): int { return self.count; } end
+define struct Two<T> as { pub let T a; pub let T b; }
+pub mtd (self: Two<T>) ready(): bool { return true; }
+fnc made<T>(T key): Entry<T, int> { return Entry<T, int> { key: take! key, value: 4, count: 5 }; }
+fnc rows<K>(InvertedArray<Entry<K, double>> es): int { return es.size; }
+fnc fill<T>(mut InvertedArray<Two<T>> ts, T value, int n): void {
+  for (let int i = 0; i < n; i++) { ts.push(copy! value, copy! value); }
+  return;
+}
+pub fnc main(): int {
+  const mut es = new InvertedArray<Entry<String, double>>();
+  es.push("b", 1.5, 1);
+  es.push(Entry<String, double> { count: 2, value: 0.5, key: "a" });
+  for (borrow! mut e of es) { e.value = e.value * 2.0; }
+  let int answer = 0;
+  if (es[0].key == "b" && es[1].value == 1.0) { set answer <- es[1].show(); }
+  const two = Two<bool> { a: true, b: false };
+  if (two.a && two.ready()) { set answer <- answer + 10 * rows(es); }
+  const mut ts = new InvertedArray<Two<int>>();
+  fill(borrow! mut ts, 3, 4);
+  const entry = made("k");
+  return answer + 100 * (entry.value + entry.count) + 1000 * ts.size + 10000 * ts[3].b;
+}

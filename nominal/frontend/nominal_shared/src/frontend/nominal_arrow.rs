@@ -280,7 +280,7 @@ impl Checker<'_> {
         // value, and setting an array frees it.
         let (reads, fields, writes) = &self.enclosing_loans;
         if reads.contains(&index)
-            || writes.contains(&index)
+            || writes.iter().any(|(root, _)| *root == index)
             || fields.iter().any(|(root, _)| *root == index)
         {
             return Err(error(format!(

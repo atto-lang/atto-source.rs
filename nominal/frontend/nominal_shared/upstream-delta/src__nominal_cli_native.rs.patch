@@ -9,13 +9,3 @@
 -            pub(super) fn references(&self, module: &mut ObjectModule, ctx: &mut cranelift_codegen::Context) -> CliImports<FuncRef> {
 +            pub(super) fn references(&self, module: &mut IrModule, ctx: &mut cranelift_codegen::Context) -> CliImports<FuncRef> {
                  CliImports { $($field: module.declare_func_in_func(self.$field, &mut ctx.func),)+ get_text:module.declare_func_in_func(self.get_text,&mut ctx.func), set_scalar:module.declare_func_in_func(self.set_scalar,&mut ctx.func) }
-@@ -565,2 +565,4 @@
-                 | CliOp::MailSend(..)
-+                | CliOp::MailRequest(..)
-+                | CliOp::MailReply(..)
-                 | CliOp::MailReserve(_)
-@@ -700,2 +702,4 @@
-             | CliOp::MailSend(..)
-+            | CliOp::MailRequest(..)
-+            | CliOp::MailReply(..)
-             | CliOp::MailReserve(_)

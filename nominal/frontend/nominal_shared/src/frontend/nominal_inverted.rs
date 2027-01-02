@@ -93,11 +93,7 @@ impl Parser {
     /// `define struct Name as fields end`. Methods come from `mtd` and `impl`.
     pub(super) fn structure(&mut self, public: Visibility) -> Result<RawClass, String> {
         let name = self.name()?;
-        if self.peek() == "<" {
-            return Err(error(
-                "E_GENERIC: a struct has no type parameters yet; use a class",
-            ));
-        }
+        let type_parameters = self.type_parameters()?;
         let mut implements = Vec::new();
         if self.eat("implements") {
             loop {
@@ -145,7 +141,7 @@ impl Parser {
         Ok(RawClass {
             extends: None,
             name,
-            type_parameters: Vec::new(),
+            type_parameters,
             copy: false,
             public,
             value_type: true,
@@ -1034,8 +1030,14 @@ impl Checker<'_> {
         let Expr::Variant(callee, _) = expr else {
             return Ok(None);
         };
-        let path = match callee.as_ref() {
-            Expr::Name(name) => vec![name.clone()],
+        let named = |name| TypeSyntax {
+            name,
+            args: Vec::new(),
+            lifetime: None,
+        };
+        let syntax = match callee.as_ref() {
+            Expr::Type(ty) => ty.clone(),
+            Expr::Name(name) => named(vec![name.clone()]),
             Expr::Member(module, name) => match module.as_ref() {
                 Expr::Name(module)
                     if self.declarations.units[self.signature.unit]
@@ -1047,16 +1049,11 @@ impl Checker<'_> {
                                 .contains_key(&(*unit, name.clone()))
                         }) =>
                 {
-                    vec![module.clone(), name.clone()]
+                    named(vec![module.clone(), name.clone()])
                 }
                 _ => return Ok(None),
             },
             _ => return Ok(None),
-        };
-        let syntax = TypeSyntax {
-            name: path,
-            args: Vec::new(),
-            lifetime: None,
         };
         let ty = self
             .declarations

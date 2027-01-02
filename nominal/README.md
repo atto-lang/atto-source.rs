@@ -27,7 +27,7 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `1d39d06f8b31e989c764170906b8ba5d18dea35b`. Fix the checker there, not here.
+come from atto-source.llvm at `c9fcced8335fcd8cb204154f725b849a41d0b39b`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
@@ -36,8 +36,7 @@ cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/p
 ```
 
 `diff` must report these only: `build.rs` reads the vendored standard library from `../../..`, because this copy is one
-folder deeper, `src/event_sourced_reader/` is only here (`src/lib.rs` names it), and `Cargo.toml` and `Cargo.lock` lack one dependency. Also `converses` is a field of
-`ActorSignature` in `nominal.rs`, so that actors without a waiting `receive` have it too; a new copy keeps this until LLVM has it. In LLVM the checker uses the
+folder deeper, `src/event_sourced_reader/` is only here (`src/lib.rs` names it), and `Cargo.toml` and `Cargo.lock` lack one dependency. In LLVM the checker uses the
 `event_sourced` module of `frontend/`, which is a whole compiler. This folder has that module and the two it needs. `SOURCE` names
 their commit, and this must print nothing:
 

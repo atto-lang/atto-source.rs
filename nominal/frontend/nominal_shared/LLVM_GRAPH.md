@@ -67,22 +67,22 @@ code dependency.
 
 The graph planner and descriptor emission were adapted from the same exact
 source revision as the typed frontend, atto-source.cranelift
-`644a685b8e97c49c0c4f77b5a6744f54ad21116b` (tree
-`14e61782a53ab8c5ffc96a7f9742ff32de0175a6`), updated from the initial 435a83d extraction. Their original blobs are:
+`bf839e2922fc7dbe80203517abdcb1dcbd5b3631` (tree
+`85e62ff3692b6d9346a13826723b8f025203c913`), updated from the initial 435a83d extraction. Their original blobs are:
 
 | Upstream file | Git blob |
 | --- | --- |
-| `src/nominal_native.rs` | `cb64350a74ade6c038cbebb37f08e70e76ccd52f` |
+| `src/nominal_native.rs` | `1b72f3faaff37edeed2e36797c4c56b996a18e58` |
 | `src/nominal_http_native.rs` | `f3a77ce0dd90df18664c377f93f574bf01e5cc63` |
 | `src/nominal_http_program.rs` | `505ec58cf17951d6110a63b571709fa46e87461f` |
-| `src/nominal_cli_native.rs` | `c06ff06df5173638d7c291381620db59f0dab177` |
+| `src/nominal_cli_native.rs` | `9d5e833bd6ac26a01a035b71580a0adb491f3d33` |
 | `src/nominal_actor_native.rs` | `32a4e1398288f6b1b37cf7d9208d3f05a6f09a6c` |
-| `src/nominal_actor_v2_native.rs` | `fe4c667be4abc3e225b1f041eded2acf7f63b379` |
-| `src/nominal_mail_native.rs` | `b26e8b939c85695caf6f72fb3451dcafe9e9e336` |
+| `src/nominal_actor_v2_native.rs` | `1b9e46b23e2b5039dee78e5265780992077c095c` |
+| `src/nominal_mail_native.rs` | `ea2f26c52ea19f417041749eb61e2e9d4a9cb4ca` |
 | `src/nominal_nio_native.rs` | `fcbd26cdeb4b56f0589ae91af72a0cd9f2166dc5` |
 | `src/nominal_control_native.rs` | `b0a066811c30573b6a79f21dcab1eedd8ef35805` |
 | `src/nominal_mail_schema_native.rs` | `6724a47d67f52b335072ad6b580546d606d1d0c6` |
-| `src/nominal_array_lifetime.rs` | `cd7abcdc5b708ba8b2502b754d03875e09ae6c3d` |
+| `src/nominal_array_lifetime.rs` | `676089862bab01173a9afbe8fcd4b10454c12dcc` |
 | `src/nominal_array_programs.rs` | `12d9bf238b9139d3114d1d053f6622de4dc803fb` |
 | `src/nominal_thread_native.rs` | `936259f7affc3bf0e57662b3f636ef114dd76207` |
 | `src/http_actor_native.rs` (descriptor subsection) | `c87319c161b43c5ae2945bf0675d3ae52e004169` |

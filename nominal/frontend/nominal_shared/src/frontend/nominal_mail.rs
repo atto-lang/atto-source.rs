@@ -30,6 +30,7 @@ pub struct MailActorSignature {
     pub(super) message_layouts: Vec<ActorValueLayout>,
     pub(super) init_layouts: Vec<ActorValueLayout>,
     mail_name: String,
+    converses: bool,
     /// Initial state in declaration order, then a second start hook when the
     /// actor declares both init(...) and on_start().
     defaults: Vec<Option<Expr>>,
@@ -830,6 +831,7 @@ impl Declarations {
                 defaults,
                 on_start,
                 init_once,
+                converses: actor.converses,
                 durable: actor.durable,
                 outputs: actor.outputs,
                 methods,
@@ -1470,7 +1472,7 @@ impl Checker<'_> {
         let write = self.state_guard.as_ref().is_some_and(|(_, write)| *write);
         let local = self.state_local(index, ty, mutable && write)?;
         let root = MAX_LOCALS + index;
-        if self.temporary_exclusive.contains(&root)
+        if self.lent_for_writing(root, None)
             || scope
                 .values()
                 .any(|other| other.borrows(root) && other.access == Access::Write)
@@ -1815,9 +1817,7 @@ impl Checker<'_> {
                 (message, Some(limit))
             }
             _ => {
-                return Err(error(
-                    "expected message and optional timeout_ms on ask",
-                ));
+                return Err(error("expected message and optional timeout_ms on ask"));
             }
         };
         let message = self.expression(scope, message)?;
