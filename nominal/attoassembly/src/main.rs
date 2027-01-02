@@ -1,5 +1,9 @@
 //! `atto-nominal-attoassembly PROGRAM.atto -o FOLDER` writes one module for each actor and the list `actors.tsv`.
+//! A line of it has the file, the name of the actor, the types of its message and reply, and what their words are: `n` for a
+//! number and `r` for a reference to an actor. It ends with the words that the actor is
+//! started with, or `-` if it has no start step.
 //! With `--text` it prints the modules instead.
+use atto_nominal_attoassembly::Word;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -25,11 +29,15 @@ fn run(arguments: &[String]) -> Result<(), String> {
     for (kind, actor) in actors.iter().enumerate() {
         let file = format!("{kind}.atab");
         std::fs::write(folder.join(&file), &actor.module).map_err(failed)?;
+        let words = |words: &[Word]| -> String { words.iter().map(|word| if *word == Word::Actor { 'r' } else { 'n' }).collect() };
         list += &format!(
-            "{file}\t{}\t{}\t{}\n",
+            "{file}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             actor.name,
             actor.message,
-            actor.reply.as_deref().unwrap_or("-")
+            actor.reply.as_deref().unwrap_or("-"),
+            words(&actor.message_words),
+            "n".repeat(actor.reply_words),
+            actor.start_words.as_deref().map_or_else(|| "-".into(), words)
         );
     }
     std::fs::write(folder.join("actors.tsv"), list).map_err(failed)

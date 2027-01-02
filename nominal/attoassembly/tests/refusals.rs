@@ -20,6 +20,7 @@ fn unsupported_parts_are_refused_by_name() {
         )
     };
     let quiet = "let int n = 0;";
+    let sink = "define actor Sink as\n  receive(ActorMail<int> mail): void { }\nend\n";
     let deeper = "fnc deeper(int n): int { return deeper(n + 1) + 1; }\n";
     let cases = [
         (
@@ -34,15 +35,61 @@ fn unsupported_parts_are_refused_by_name() {
             "recursion",
         ),
         ("text_state", actor("let String s = \"\";", "int", "", ""), "a state field"),
+        ("text_message", actor(quiet, "String", "", ""), "a message that holds String"),
         (
-            "text_message",
-            actor(quiet, "String", "", ""),
-            "a message that is not one int or bool",
+            "text_in_a_message",
+            "define class Named as\n  pub val int n;\n  pub val String name;\nend\n".to_string() + &actor(quiet, "Named", "", ""),
+            "a message that holds String",
         ),
         (
-            "enum_with_fields",
-            "define enum Shape { Dot, Circle { radius: int } }\n".to_string() + &actor(quiet, "Shape", "", ""),
-            "a message that is not one int or bool",
+            "a_reference_or_a_number",
+            format!("{sink}define class Either as\n  pub val Result<ActorRef<Sink>, int> e;\nend\n") + &actor(quiet, "Either", "", ""),
+            "a reference to an actor in the place of something else",
+        ),
+        (
+            "a_list",
+            "define class Node as\n  pub val int n;\n  pub val Option<Node> next;\nend\n".to_string()
+                + &actor(
+                    quiet,
+                    "int",
+                    "val Node a = new Node(1, None); if a.n > mail.value do return; fi",
+                    "",
+                ),
+            "a class that holds itself",
+        ),
+        (
+            "a_reference_that_changes",
+            format!("{sink}{main}").replace(main, "")
+                + &actor(
+                    quiet,
+                    "int",
+                    "let ActorRef<Sink> to = spawn Sink(); for (let int i = 0; i < 3; i++) { if i == mail.value { set to <- spawn Sink(); } } to.send(1);",
+                    "",
+                ),
+            "a variable reference to an actor",
+        ),
+        (
+            "a_reference_that_goes_round",
+            format!(
+                "{sink}fnc again(int n, ActorRef<Sink> to): int {{ if n == 0 do return 0; fi val next = spawn Sink(); to.send(n); return again(n - 1, next); }}\n"
+            ) + &actor(
+                quiet,
+                "int",
+                "val int x = again(mail.value, spawn Sink()); if x > 0 do return; fi",
+                "",
+            ),
+            "a variable reference to an actor",
+        ),
+        (
+            "a_reference_from_a_function",
+            format!("{sink}define class Box as\n  pub val ActorRef<Sink> to;\nend\nfnc made(): Box {{ return new Box(spawn Sink()); }}\n")
+                + &actor(quiet, "int", "val Box b = made(); b.to.send(mail.value);", ""),
+            "a function that returns a reference to an actor",
+        ),
+        (
+            "a_reference_in_the_state",
+            format!("{sink}define enum To {{ Nobody, One {{ to: ActorRef<Sink> }} }}\n") + &actor("let To to = To.Nobody;", "int", "", ""),
+            "a state field that holds a reference to an actor",
         ),
         (
             "enum_with_an_option",
@@ -53,7 +100,7 @@ fn unsupported_parts_are_refused_by_name() {
                     "val Shape s = Shape.Circle { radius: Some(mail.value) }; do match s over on Dot -> { return; } on _ -> { } end",
                     "",
                 ),
-            "another kind than int, bool and reference",
+            "an enum that holds an object or array",
         ),
         ("union", actor(quiet, "int | bool", "", ""), "more than one message type"),
         (
@@ -110,16 +157,6 @@ fn unsupported_parts_are_refused_by_name() {
             "a field of an error",
         ),
         ("end", actor(quiet, "int", "", "  tear_down(): void { }\n"), "tear_down"),
-        (
-            "start",
-            actor(
-                quiet,
-                "int",
-                "",
-                "  on_start(): void using state.write { self.handle_state(critical-write |s| -> { s.n += 1; }); }\n",
-            ),
-            "init or on_start",
-        ),
         ("none", main.to_string(), "declares no actor"),
     ];
     for (name, source, expected) in cases {
@@ -141,12 +178,33 @@ fn programs_that_are_too_large_are_refused() {
     };
     let store = |value: &str| format!("    self.handle_state(critical-write |s| -> {{ set s.n <- {value}; }});\n");
     // Each variable is used after all of them have a value.
-    let declared: String = (0..20)
+    let declared: String = (0..70)
         .map(|at| format!("    val int v{at} = mail.value * {at} + {at};\n"))
         .collect();
-    let sum = (0..20).map(|at| format!("v{at}")).collect::<Vec<_>>().join(" + ");
-    let error = refusal("values", &actor("", &(declared + &store(&sum))));
+    let names: Vec<String> = (0..70).map(|at| format!("v{at}")).collect();
+    let sums: String = names.chunks(10).map(|names| store(&names.join(" + "))).collect();
+    let error = refusal("values", &actor("", &(declared + &sums)));
     assert!(error.contains("keeps at the same time"), "{error}");
+    // Sixteen words is the most, and a message that takes more is refused also where it is sent.
+    let fields: String = (0..9).map(|at| format!("  pub val int f{at};\n")).collect();
+    let values = ["1"; 9].join(", ");
+    let wide = format!(
+        "define class Half as\n{fields}end\ndefine class Wide as\n  pub val Half one;\n  pub val Half two;\nend\ndefine actor B as\n  receive(ActorMail<Wide> mail): void {{ }}\nend\n"
+    );
+    let error = refusal(
+        "words",
+        &actor(
+            &wide,
+            &format!("    val b = spawn B();\n    b.send(new Wide(new Half({values}), new Half({values})));\n"),
+        ),
+    );
+    assert!(error.contains("values in a message: 18, and AttoAssembly allows 16"), "{error}");
+    let spawns: String = (0..16)
+        .map(|at| format!("    val b{at} = spawn B();\n    b{at}.send(1);\n"))
+        .collect();
+    let taker = "define actor B as\n  receive(ActorMail<int> mail): void { }\nend\n";
+    let error = refusal("slots", &actor(taker, &spawns));
+    assert!(error.contains("places that start or receive an actor: 16"), "{error}");
     // Every function calls the one before it four times.
     let mut helpers = "fnc f0(int n): int { return n + 1; }\n".to_string();
     for at in 1..8 {

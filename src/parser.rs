@@ -6100,16 +6100,20 @@ impl Parser {
         Ok(ExprKind::StateRead(field))
     }
 
-    /// Only direct, one-to-one initialization of every public deferred-final
-    /// scalar field is admitted. This does not invent field access or bypass
-    /// the ordinary constructor, ownership checker or allocator.
+    /// The fields `new {...}` must be given, in constructor argument order: every
+    /// public scalar field that the constructor initializes from a parameter of
+    /// its own. A field with a declaration initializer is not one of them
+    /// (atto-spec chapter 28, constructor field lifecycle). This does not invent
+    /// field access or bypass the ordinary constructor, ownership checker or
+    /// allocator.
     fn contextual_new_schema(decl: &ClassDecl) -> Option<Vec<(String, Type)>> {
         let ctor = decl.ctor.as_ref()?;
-        if decl.state_container || decl.fields.is_empty() || decl.fields.len() > 32
-            || decl.fields.len() != ctor.params.len() || ctor.body.len() != ctor.params.len()
-            || decl.fields.iter().any(|f| f.visibility != FieldVisibility::Public
-                || f.binding != FieldBinding::Final || f.init.is_some()
-                || !matches!(f.ty, Type::Int | Type::Bool))
+        let required: Vec<_> = decl.fields.iter().filter(|f| f.init.is_none()).collect();
+        if decl.state_container || required.is_empty() || decl.fields.len() > 32
+            || required.len() != ctor.params.len() || ctor.body.len() != ctor.params.len()
+            || decl.fields.iter().any(|f| f.visibility != FieldVisibility::Public)
+            || required.iter().any(|f| !matches!(f.ty, Type::Int | Type::Bool)
+                || !matches!(f.binding, FieldBinding::Let | FieldBinding::Val | FieldBinding::Final))
             || ctor.params.iter().any(|p| p.mutable) {
             return None;
         }
@@ -6120,7 +6124,7 @@ impl Parser {
             if !matches!(&target.kind, ExprKind::SelfRef) { return None; }
             let ExprKind::Var(param) = &value.kind else { return None };
             let index = ctor.params.iter().position(|p| &p.name == param)?;
-            let destination = decl.fields.iter().find(|f| &f.name == field)?;
+            let destination = required.iter().find(|f| &f.name == field)?;
             if destination.ty != ctor.params[index].ty || !initialized.insert(field.as_str())
                 || ordered[index].replace((field.clone(), destination.ty)).is_some() { return None; }
         }
@@ -6146,7 +6150,8 @@ impl Parser {
             if i != 0 { self.expect(Tok::Comma, "',' between contextual fields")?; }
             let (written, field_pos) = self.ident("a contextual constructor field")?;
             let slot = fields.iter().position(|(field, _)| field == &written)
-                .ok_or_else(|| Diagnostic::new(field_pos, "E_CONTEXTUAL_NEW", "unknown contextual field"))?;
+                .ok_or_else(|| Diagnostic::new(field_pos, "E_CONTEXTUAL_NEW",
+                    format!("'{written}' is not a field that the constructor of '{owner}' takes a value for")))?;
             if !seen.insert(slot) {
                 return Err(Diagnostic::new(field_pos, "E_CONTEXTUAL_NEW", "duplicate contextual field"));
             }
