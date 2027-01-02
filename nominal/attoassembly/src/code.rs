@@ -41,6 +41,8 @@ pub const LT64: u8 = 0x6e;
 pub const LE64: u8 = 0x6f;
 pub const GT64: u8 = 0x70;
 pub const GE64: u8 = 0x71;
+pub const EXTEND: u8 = 0x72;
+pub const NARROW: u8 = 0x73;
 pub const GET: u8 = 0x20;
 pub const INPUT: u8 = 0x43;
 pub const LOAD: u8 = 0x30;
@@ -221,6 +223,8 @@ pub fn listing(module: &[u8]) -> String {
                 0x28 => "break_if".into(),
                 LOAD => "i32.load".into(),
                 STORE => "i32.store".into(),
+                EXTEND => "i64.extend_i32".into(),
+                NARROW => "i32.narrow_i64".into(),
                 LOAD64 => "i64.load".into(),
                 STORE64 => "i64.store".into(),
                 INPUT => "message".into(),

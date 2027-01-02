@@ -209,6 +209,26 @@ function compile(source, name) {
   return {result, to};
 }
 
+// A loop may move an enum or a field from outside it only if it ends after that.
+const SLOT = `define class Item as
+  pub let int size;
+  pub constructor(int size) { self.size = size; }
+end
+define enum Slot { Empty, Full { item: Item } }
+`;
+RUNS.push(
+  [SLOT + `pub fnc main(): int { let Slot s = Slot.Full { item: new Item(5) }; while true { match take! s over on Slot.Empty -> { return 1; } on Slot.Full { item } -> { return item.size; } end } return 0; }`, 5],
+  [SLOT + `pub fnc main(): int { let int n = 0; let Slot s = Slot.Full { item: new Item(5) }; for let int i = 0; i < 3; i++ { if i == 1 { let Slot t = take! s; match t over on Slot.Empty -> { set n <- 1; } on Slot.Full { item } -> { set n <- item.size; } end break; } } return n; }`, 5],
+  [SLOT + `pub fnc main(): int { let int n = 0; let Slot s = Slot.Full { item: new Item(5) }; match take! s over on Slot.Empty -> { return 1; } on Slot.Full { item } -> { for let int i = 0; i < 3; i++ { let Item k = take! item; set n <- n + k.size; break; } } end return n; }`, 5],
+  [SLOT + `pub fnc main(): int { let Item k = new Item(6); while true { let Slot s = Slot.Full { item: take! k }; match s over on Slot.Empty -> { return 1; } on Slot.Full { item } -> { return item.size; } end } return 0; }`, 6],
+);
+REFUSED.push(
+  [SLOT + `pub fnc main(): int { let Slot s = Slot.Full { item: new Item(5) }; for let int i = 0; i < 3; i++ { let Slot t = take! s; break; } match s over on Slot.Empty -> { return 1; } on Slot.Full { item } -> { return item.size; } end return 0; }`, 'E_MOVED'],
+  [SLOT + `pub fnc main(): int { let int n = 0; let Slot s = Slot.Full { item: new Item(5) }; for let int i = 0; i < 3; i++ { match take! s over on Slot.Empty -> { set n <- 1; } on Slot.Full { item } -> { set n <- n + item.size; } end } return n; }`, 'E_MOVED'],
+  [SLOT + `pub fnc main(): int { let int n = 0; let Slot s = Slot.Full { item: new Item(5) }; match take! s over on Slot.Empty -> { return 1; } on Slot.Full { item } -> { for let int i = 0; i < 3; i++ { let Item k = take! item; set n <- n + k.size; } } end return n; }`, 'E_MOVED'],
+  [SLOT + `pub fnc main(): int { let Item k = new Item(6); let int n = 0; for let int i = 0; i < 3; i++ { let Slot s = Slot.Full { item: take! k }; set n <- n + 1; } return n; }`, 'E_MOVED'],
+);
+
 const failures = [];
 function check(name, source, test) {
   try { test(); } catch (error) { failures.push(`${name}: ${error.message}\n${source}`); }
