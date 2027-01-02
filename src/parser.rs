@@ -6396,8 +6396,8 @@ impl Parser {
         }
         // `let` and `let mut` differ only in object writes. Keep the qualifier
         // for every initializer; provenance is checked separately.
-        let kind = if cfg!(feature = "local-owner-permissions") && explicit_mut && kind == BindKind::Let {
-            BindKind::LetMutOwner
+        let kind = if explicit_mut && kind == BindKind::Let {
+            BindKind::LetMut
         } else { kind };
         Stmt::Bind { kind, name, ty, init, pos }
     }

@@ -266,7 +266,7 @@ impl Lower {
         if scope.values.contains(name) || self.calls_out(init, scope) {
             return false;
         }
-        if top && *kind != BindKind::Let && *kind != BindKind::LetMutOwner {
+        if top && *kind != BindKind::Let && *kind != BindKind::LetMut {
             return *kind == BindKind::Const || ty.is_none() || scope.called.contains(name);
         }
         false

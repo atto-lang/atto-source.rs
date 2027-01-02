@@ -511,20 +511,20 @@ pub struct Param {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindKind {
-    /// `let mut`, kept apart from `let` only when owner permissions are checked.
-    LetMutOwner,
-    /// `val`
+    /// `let mut`: the name can be assigned again, and its object may change.
+    LetMut,
+    /// `val`, which is `const mut`: a fixed name whose object may change.
     Val,
     /// `const`: initializer must be a compile-time constant
     Const,
-    /// `let`
+    /// `let`: the name can be assigned again, but its object is read-only.
     Let,
 }
 
 impl BindKind {
     /// Whether the name can be assigned again. Independent of object writes.
     pub const fn can_rebind(self) -> bool {
-        matches!(self, Self::Let | Self::LetMutOwner)
+        matches!(self, Self::Let | Self::LetMut)
     }
 }
 

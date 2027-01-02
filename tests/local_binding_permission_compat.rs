@@ -1,5 +1,5 @@
-//! The default build: `val` is `const mut`, so its object may change. Plain
-//! `let` still may change its object too, unlike in the opt-in profile.
+//! `val` is `const mut`, so its object may change. The object of a plain `let`
+//! is read-only; see local_owner_permissions.rs for the whole table.
 use atto_compiler::compile;
 
 const DECL: &str = r#"
@@ -11,22 +11,20 @@ end
 fn check(body: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
     compile(&format!("{DECL}\npub fnc main(): int {{ {body} }}"))
 }
-// The opt-in profile makes plain `let` owners read-only; see local_owner_permissions.rs.
-#[cfg(not(feature = "local-owner-permissions"))]
 #[test]
-fn default_bindings_write_through_let_and_val_but_not_const() {
-    assert!(check("let c = new Cell(); c.value = 42; return c.value;").is_ok());
+fn bindings_write_through_val_but_not_const_or_plain_let() {
+    assert_eq!(check("let c = new Cell(); c.value = 42; return c.value;").unwrap_err().code, "E_IMMUTABLE");
     assert!(check("let c = new Cell(); c = new Cell(); return c.value;").is_ok());
     assert_eq!(check("val c = new Cell(); c = new Cell(); return c.value;").unwrap_err().code, "E_IMMUTABLE");
     for fixed in ["val", "val mut", "const mut"] {
         assert!(check(&format!("{fixed} c = new Cell(); c.value = 42; return c.value;")).is_ok(), "{fixed}");
     }
-    assert_eq!(check("const c = new Cell(); c.value = 42; return c.value;").unwrap_err().code, "E_OWNERSHIP");
+    assert_eq!(check("const c = new Cell(); c.value = 42; return c.value;").unwrap_err().code, "E_IMMUTABLE");
     assert_eq!(check("const c = new Cell(); val w = borrow! mut c; w.value = 42; return 0;").unwrap_err().code, "E_IMMUTABLE");
 }
 #[test]
 fn permissions_do_not_replace_owner_and_field_checks() {
-    assert_eq!(check("let c = new Cell(); c.fixed = 42; return c.value;").unwrap_err().code, "E_IMMUTABLE");
+    assert_eq!(check("val c = new Cell(); c.fixed = 42; return c.value;").unwrap_err().code, "E_IMMUTABLE");
     assert_eq!(check("let c = new Cell(); val r = borrow! c; c.value = 42; return r.value;").unwrap_err().code, "E_BORROW");
     assert_eq!(check("let c = new Cell(); val d = take! c; c.value = 42; return d.value;").unwrap_err().code, "E_MOVED");
 }

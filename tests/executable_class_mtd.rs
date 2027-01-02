@@ -50,11 +50,9 @@ fn mutable_class_receivers_require_an_exclusive_caller() {
         }
     "#;
     let mutable = format!("{shape} pub fnc main(): int {{ let c = new C(); return c.increment(); }}");
-    let writable = if cfg!(feature = "local-owner-permissions") {
-        assert_eq!(compile(&mutable).unwrap_err().code, "E_OWNERSHIP");
-        compile(&mutable.replace("let c", "val mut c")).unwrap();
-        mutable.replace("let c", "let mut c")
-    } else { mutable.clone() };
+    assert_eq!(compile(&mutable).unwrap_err().code, "E_IMMUTABLE");
+    compile(&mutable.replace("let c", "val mut c")).unwrap();
+    let writable = mutable.replace("let c", "let mut c");
     compile(&writable).unwrap();
     let borrowed = writable.replace("return c.increment();",
         "val loan = borrow! c; val x = c.increment(); return x + loan.count;");
@@ -64,7 +62,7 @@ fn mutable_class_receivers_require_an_exclusive_caller() {
     compile(&mutable.replace("let c", "val c")).unwrap();
     let readonly = mutable.replace("let c", "const c");
     let diagnostic = compile(&readonly).unwrap_err();
-    assert_eq!(diagnostic.code, "E_OWNERSHIP", "{diagnostic}");
+    assert_eq!(diagnostic.code, "E_IMMUTABLE", "{diagnostic}");
 }
 
 #[test]

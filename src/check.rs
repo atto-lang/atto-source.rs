@@ -20,11 +20,8 @@ use crate::checked_const_i64::{self, Scalar as ConstScalar};
 
 mod generator_lower;
 mod binding_permissions;
+pub(crate) use binding_permissions::read_only_object;
 use binding_permissions::BindingPermissions;
-
-pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
-    BindingPermissions::local(kind, true).can_write_referent()
-}
 mod loan_liveness;
 mod loop_loans;
 mod paths;
@@ -1234,7 +1231,7 @@ fn generator_count_loop(f: &Func, stmt: &Stmt) -> Option<i64> {
     if f.params.len() != 1 || f.params[0].ty != Type::Int { return None; }
     let Stmt::For { init: Some(init), cond: Some(cond),
                     update: Some(update), body, .. } = stmt else { return None; };
-    let Stmt::Bind { kind: BindKind::Let | BindKind::LetMutOwner, name, ty, init: initial, .. } =
+    let Stmt::Bind { kind: BindKind::Let | BindKind::LetMut, name, ty, init: initial, .. } =
         init.as_ref() else { return None; };
     if ty.is_some_and(|t| t != Type::Int) { return None; }
     let ExprKind::Int(Some(start)) = &initial.kind else { return None; };
@@ -6950,10 +6947,7 @@ impl<'a> FnCx<'a> {
                 if self.read_only_params.contains(&slot) {
                     return Err(receives::read_only_param(pos));
                 }
-                if cfg!(feature = "local-owner-permissions") && !writable_referent {
-                    return Err(Diagnostic::new(pos, "E_IMMUTABLE",
-                        "direct class field writes require a 'val', 'const mut' or 'let mut' binding"));
-                }
+                if let Some(error) = self.read_only_local(slot, pos) { return Err(error); }
                 if !writable_referent || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         "direct class writes require a mutable binding of a proven-unique direct-new class owner"));
@@ -7422,6 +7416,7 @@ impl<'a> FnCx<'a> {
         if mutable && self.read_only_params.contains(&owner) {
             return Err(receives::read_only_param(pos));
         }
+        if let Some(error) = self.read_only_local(owner, pos).filter(|_| mutable) { return Err(error); }
         if mutable && owner >= self.nparams
             && matches!(owner_ty, Type::Class(_)) && !writable
         {
@@ -8778,7 +8773,8 @@ impl<'a> FnCx<'a> {
                             self.tn(want), self.tn(got))));
                     }
                 }
-                let slot = self.declare(name, got, kind.can_rebind(), *pos)?;
+                let permissions = BindingPermissions::local(*kind, matches!(got, Type::Class(_)));
+                let slot = self.declare_local(name, got, permissions, *pos, false)?;
                 Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Assign { name, value, pos } if is_suspension(value) => {
@@ -9649,6 +9645,12 @@ impl<'a> FnCx<'a> {
         Ok(TE { e: TExpr::Call(idx, targs), ty: ret })
     }
 
+    /// The error for changing the object of a local whose declaration makes it read-only.
+    fn read_only_local(&self, slot: u32, pos: Pos) -> Option<Diagnostic> {
+        let local = self.scopes.iter().flatten().find(|local| local.slot == slot)?;
+        local.permissions.read_only_object(&local.name, pos)
+    }
+
     fn instance_call(&mut self, recv: TE, c: u32, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         let class = &self.g.classes[c as usize];
         let m = match class.methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
@@ -9713,6 +9715,8 @@ impl<'a> FnCx<'a> {
                     "cannot change this array while it is lent, for example to a loop over it"
                 } else { "mutable class method conflicts with an active receiver loan" }));
             }
+            if let Some(error) = live_receiver.filter(|_| !lent_to_write)
+                .and_then(|slot| self.read_only_local(slot, pos)) { return Err(error); }
             // Inside a method that changes the object, `self` is already the
             // exclusive owner its caller proved.
             let own = live_receiver == Some(0)
@@ -9724,7 +9728,7 @@ impl<'a> FnCx<'a> {
             });
             if !exclusive && !lent_to_write {
                 return Err(Diagnostic::new(pos, "E_OWNERSHIP", if is_array {
-                    "cannot change this array through this name; declare the array with let or val"
+                    "cannot change this array through this name"
                 } else { "mutable class method requires a fresh mutable owner without an active loan" }));
             }
         }

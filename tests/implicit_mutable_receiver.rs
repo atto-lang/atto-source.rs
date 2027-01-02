@@ -17,12 +17,12 @@ define class Counter as
   pub read(): int { return self.count; }
 end
 "#;
-const OWNER: &str = if cfg!(feature = "local-owner-permissions") { "val mut" } else { "let" };
-/// The binding that may not change its object. The feature refuses a plain `let` too.
-const READONLY: &str = if cfg!(feature = "local-owner-permissions") { "let" } else { "const" };
+const OWNER: &str = "val";
+/// The bindings that may not change their object.
+const READ_ONLY: [&str; 2] = ["const", "let"];
 
 fn main(body: &str) -> String {
-    format!("pub fnc main(): int {{ {} }}", body.replace("let c", &format!("{OWNER} c")))
+    format!("pub fnc main(): int {{ {body} }}")
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn every_receiver_form_compiles_to_the_same_guest() {
             class.replace("{ self.count = self.count + n; return self.count; }",
                 &format!("{{ {name}.count = {name}.count + n; return {name}.count; }}"))
         };
-        compile(&(class + &main("let c = new Counter(); c.add(3); return c.twice(4);")))
+        compile(&(class + &main("val c = new Counter(); c.add(3); return c.twice(4);")))
             .unwrap_or_else(|error| panic!("{header}: {error}"))
     };
     let implicit = program("(int n)", "self");
@@ -45,10 +45,12 @@ fn every_receiver_form_compiles_to_the_same_guest() {
 #[test]
 fn a_changing_method_needs_a_writable_owner() {
     let class = COUNTER.replace("HEADER", "(int n)");
-    let readonly = |call: &str| format!("pub fnc main(): int {{ {READONLY} c = new Counter(); return {call}; }}");
-    assert_eq!(code(&(class.clone() + &readonly("c.twice(1)"))), "E_OWNERSHIP");
-    assert_eq!(code(&(class.clone() + &readonly("c.read()"))), "ok");
-    let loan = main("let c = new Counter(); val loan = borrow! c; val x = c.twice(1); return x + loan.read();");
+    for binding in READ_ONLY {
+        let readonly = |call: &str| format!("pub fnc main(): int {{ {binding} c = new Counter(); return {call}; }}");
+        assert_eq!(code(&(class.clone() + &readonly("c.twice(1)"))), "E_IMMUTABLE", "{binding}");
+        assert_eq!(code(&(class.clone() + &readonly("c.read()"))), "ok", "{binding}");
+    }
+    let loan = main("val c = new Counter(); val loan = borrow! c; val x = c.twice(1); return x + loan.read();");
     assert_eq!(code(&(class + &loan)), "E_BORROW");
 }
 
@@ -91,7 +93,7 @@ define class Job as
   pub start(string by): string { self.phase = Phase.Busy; return self.name + " by " + by; }
   pub busy(): bool { return self.phase eq Phase.Busy; }
 end
-"#.to_owned() + &main("let c = new Job(\"scan\"); stdio.println(c.start(\"Ana\")); if c.busy() do return 1; fi return 0;");
+"#.to_owned() + &main("val c = new Job(\"scan\"); stdio.println(c.start(\"Ana\")); if c.busy() do return 1; fi return 0;");
     assert_eq!(code(&source), "ok");
 }
 
@@ -102,7 +104,7 @@ define class Box as
   pub let int n = 1;
   pub absorb(Box other): void { self.n = self.n + other.n; return; }
 end
-"#.to_owned() + &main("let c = new Box(); return c.n;");
+"#.to_owned() + &main("val c = new Box(); return c.n;");
     assert_eq!(code(&source), "E_UNSUPPORTED_TYPE");
 }
 
@@ -172,7 +174,7 @@ pub fnc main(): int {{ {binding} c = new Counter(); return c.hit(); }}"#);
         ("set self.count--;", "self.count = self.count - 1;")] {
         assert_eq!(compile(&program(set, "()", OWNER)).unwrap_or_else(|e| panic!("{set}: {e}")),
             compile(&program(plain, "()", OWNER)).unwrap(), "{set}");
-        assert_eq!(code(&program(set, "()", READONLY)), "E_OWNERSHIP", "{set}");
+        for binding in READ_ONLY { assert_eq!(code(&program(set, "()", binding)), "E_IMMUTABLE", "{binding}: {set}"); }
         assert_eq!(code(&program(set, "(self)()", OWNER)), "E_OWNERSHIP", "{set}");
     }
     assert_eq!(code(&program("set self <- 4;", "()", OWNER)), "E_RESERVED");
@@ -188,6 +190,6 @@ define class Cell as
   pub put(mut self)(int a): void { self.f = a; }
   pub get(): int { return self.f; }
 end
-"#.to_owned() + &main("let c = new Cell(); c.put(7); return c.get();");
+"#.to_owned() + &main("val c = new Cell(); c.put(7); return c.get();");
     assert_eq!(code(&source), "ok");
 }

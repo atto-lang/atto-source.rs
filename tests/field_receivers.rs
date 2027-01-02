@@ -42,22 +42,21 @@ fn a_receiver_written_without_mut_is_a_checked_promise() {
 }
 
 #[test]
-fn only_a_const_object_refuses_a_writing_method() {
-    let writable: &[&str] = if cfg!(feature = "local-owner-permissions") {
-        &["val", "val mut", "const mut", "let mut"]
-    } else { &["val", "val mut", "const mut", "let mut", "let"] };
+fn const_and_plain_let_objects_refuse_a_writing_method() {
     for receiver in ["mut self: Counter", "mut Counter self", "Counter"] {
-        for binding in writable {
+        for binding in ["val", "val mut", "const mut", "let mut"] {
             let source = program(receiver, ADD, &format!("{binding} c = new Counter(); return c.add(40);"));
             assert_eq!(code(&source), "ok", "{binding} with ({receiver})");
         }
-        assert_eq!(code(&program(receiver, ADD, "const c = new Counter(); return c.add(40);")),
-            "E_OWNERSHIP", "const with ({receiver})");
+        for binding in ["const", "let"] {
+            assert_eq!(code(&program(receiver, ADD, &format!("{binding} c = new Counter(); return c.add(40);"))),
+                "E_IMMUTABLE", "{binding} with ({receiver})");
+        }
     }
 }
 
 #[test]
-fn a_const_object_cannot_be_lent_for_writing() {
+fn const_and_plain_let_objects_cannot_be_lent_for_writing() {
     let source = |binding: &str, lend: &str| format!("define class Counter as
           pub let int count = 2;
           pub {ADD}
@@ -65,8 +64,8 @@ fn a_const_object_cannot_be_lent_for_writing() {
         fnc bump(mut Counter c): int {{ return c.add(40); }}
         pub fnc main(): int {{ {binding} c = new Counter(); {lend} }}");
     for lend in ["return bump(borrow! c);", "val w = borrow! mut c; return w.add(40);"] {
-        assert_eq!(code(&source("val", lend)), "ok", "{lend}");
-        assert_eq!(code(&source("const", lend)), "E_IMMUTABLE", "{lend}");
+        for binding in ["val", "let mut"] { assert_eq!(code(&source(binding, lend)), "ok", "{binding}: {lend}"); }
+        for binding in ["const", "let"] { assert_eq!(code(&source(binding, lend)), "E_IMMUTABLE", "{binding}: {lend}"); }
     }
 }
 

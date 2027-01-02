@@ -1,6 +1,6 @@
 //! Direct local class owners under the local bindings v2 table in
-//! atto-spec/spec/27-implicit-const-and-const-mut.md: `val` is `const mut`.
-#![cfg(feature = "local-owner-permissions")]
+//! atto-spec/spec/27-implicit-const-and-const-mut.md: `val` is `const mut`,
+//! and the object of a plain `let` is read-only.
 use atto_compiler::compile;
 
 fn check(body: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
@@ -115,5 +115,55 @@ fn only_val_mut_reports_a_redundant_qualifier() {
         let mut parser = Parser::new(lex(&src).unwrap());
         parser.parse_program().unwrap();
         assert_eq!(parser.warnings().len(), warnings, "{binding}");
+    }
+}
+
+/// Every way to change an object, for each kind of read-only declaration.
+#[test]
+fn the_error_names_the_variable_and_what_to_write() {
+    let program = |binding: &str, write: &str| format!(
+        "define class Cell as
+           pub let int value = 1;
+           pub put(mut self)(int n): void {{ self.value = n; return; }}
+           pub clear(): void {{ self.value = 0; return; }}
+         end
+         fnc fill(mut Cell c): void {{ c.put(3); return; }}
+         pub extension mtd (mut self: Cell) double(): void {{ self.value = self.value + self.value; return; }}
+         pub fnc main(): int {{ {binding} cell = new Cell(); {write} return cell.value; }}");
+    let writes = ["cell.value = 2;", "set cell.value <- 2;", "set cell.value += 2;", "cell.put(2);", "cell.clear();",
+        "fill(borrow! cell);", "block { val w = borrow! mut cell; w.value = 2; }", "cell.double();"];
+    for write in writes {
+        for binding in ["val", "const mut", "val mut", "let mut"] {
+            compile(&program(binding, write)).unwrap_or_else(|e| panic!("{binding} {write}: {e}"));
+        }
+        for (binding, fix) in [("let", "write 'let mut cell', or 'val cell'"), ("const", "write 'val cell'")] {
+            let error = compile(&program(binding, write)).unwrap_err();
+            assert!(error.code == "E_IMMUTABLE" && error.message.contains("'cell'") && error.message.contains(fix),
+                "{binding} {write}: {error}");
+        }
+    }
+}
+
+#[test]
+fn array_elements_follow_the_same_rule() {
+    for write in ["xs[0] = 42;", "set xs[0] <- 42;", "xs.add(42);", "xs.set(0, 42);"] {
+        let program = |binding: &str| format!("pub fnc main(): int {{ {binding} xs = [3, 1]; {write} return xs[0]; }}");
+        for binding in ["val", "const mut", "let mut"] {
+            compile(&program(binding)).unwrap_or_else(|e| panic!("{binding} {write}: {e}"));
+        }
+        for binding in ["let", "const"] {
+            let error = compile(&program(binding)).unwrap_err();
+            assert!(error.code == "E_IMMUTABLE" && error.message.contains("'val xs"), "{binding} {write}: {error}");
+        }
+    }
+}
+
+/// Giving the name another object or value is not a change of the object.
+#[test]
+fn plain_let_can_still_be_set() {
+    check("let c = new Cell(); set c <- new Cell(); return c.value;").unwrap();
+    for body in ["let n = 1; set n <- 2; return n;", "let n = 1; set n += 2; return n;", "let n = 1; set n++; return n;",
+        "let xs = [1]; set xs <- [1, 2]; return xs.size;"] {
+        compile(&format!("pub fnc main(): int {{ {body} }}")).unwrap_or_else(|e| panic!("{body}: {e}"));
     }
 }

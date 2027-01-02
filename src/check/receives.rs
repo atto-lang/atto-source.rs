@@ -289,6 +289,7 @@ impl FnCx<'_> {
             let writable = self.scopes.iter().flatten().any(|local|
                 local.slot == *slot && local.permissions.can_write_referent());
             if !lent && self.read_only_params.contains(slot) { return Err(read_only_param(base.pos)); }
+            if let Some(error) = self.read_only_local(*slot, base.pos).filter(|_| !lent) { return Err(error); }
             if !lent && !writable {
                 return Err(Diagnostic::new(base.pos, "E_IMMUTABLE",
                     format!("extension method '{name}' changes its receiver, which needs a writable owner")));
@@ -337,6 +338,8 @@ impl FnCx<'_> {
             if self.read_only_params.contains(&slot) {
                 return Err(read_only_param(pos));
             }
+            if let Some(error) = self.read_only_local(slot, pos)
+                .filter(|_| !self.borrowed_slots.contains(&slot)) { return Err(error); }
             let writable = self.scopes.iter().flatten().any(|local|
                 local.slot == slot && local.permissions.can_write_referent());
             let receiver = slot == 0 && matches!(self.owner, Owner::Class { is_static: false, .. });
