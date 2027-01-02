@@ -10,7 +10,7 @@ mod random_strings;
 #[path = "support/strings.rs"]
 mod strings;
 
-use atto_assembly_validator::structured::{Program, plan_tenant};
+use atto_assembly_validator::structured::{Program, plan_tenant, plan_tenant_module};
 use atto_nominal_attoassembly::{Actor, Limits, compile_within};
 use machine::Effect;
 use std::path::Path;
@@ -23,6 +23,12 @@ fn actors(name: &str, limits: &Limits) -> Vec<(Actor, Program)> {
         .with_extension("atto");
     let program = atto_nominal_source::parse_file(&path).expect("a checked program");
     let actors = compile_within(&program, limits).expect("compiles");
+    // What a host checks. The compiler has to count as the validator does, or it would promise too much.
+    let modules: Vec<&[u8]> = actors.iter().map(|actor| &actor.module[..]).collect();
+    let plans = plan_tenant_module(&modules).unwrap_or_else(|error| panic!("{name}: {error}"));
+    for (actor, plan) in actors.iter().zip(&plans) {
+        assert_eq!(actor.steps, plan.bodies().map(<[_]>::len).sum::<usize>(), "{}", actor.name);
+    }
     (actors.into_iter())
         .map(|actor| {
             let plan = plan_tenant(&actor.module).unwrap_or_else(|error| panic!("{}: {error}", actor.name));

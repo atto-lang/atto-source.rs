@@ -532,7 +532,7 @@ impl Routine {
     }
 
     /// Writes it. `inner` is the number and the steps of the one that it calls.
-    pub fn write(self, inner: Option<(usize, usize)>) -> Compiled {
+    pub fn write(self, inner: Option<(usize, Steps)>) -> Compiled {
         let (parameters, locals, result, body) = self.text();
         let names: Vec<&str> = parameters.split_whitespace().chain(locals.split_whitespace()).collect();
         let types: Vec<Type> = (names.iter())
@@ -567,7 +567,7 @@ impl Routine {
     }
 }
 
-fn instruction(code: &mut Code, word: &str, inner: Option<(usize, usize)>) {
+fn instruction(code: &mut Code, word: &str, inner: Option<(usize, Steps)>) {
     let op = match word {
         "off" => {
             code.constant(Type::I64, LOW);

@@ -119,8 +119,9 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   fields that change, `tear_down`, `await`, `durable` actors, `self.send`, and recursion, unless a function returns the call
   of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 64 values at a time in one function, 16 functions, 15 places in an actor that start one or get one in a
-  message, and 4,096 steps with all calls expanded. With strings or arrays it is 64 functions and 16,384 steps. A program that
-  needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
+  message, and 4,096 steps with all calls expanded. With strings or arrays it is 64 functions and 16,384 steps. At
+  most 1,024 of them may send to actors, start or stop them. A tenant may have 64 actors, with 262,144 steps in all their
+  turns and start steps together. A program that needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
 
 ## Waiting
 

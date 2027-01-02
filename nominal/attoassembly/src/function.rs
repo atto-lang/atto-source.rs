@@ -1303,7 +1303,7 @@ impl<'a, 'p> Writer<'a, 'p> {
         let quiet = simple(value);
         let value = self.operand(value, None, kept)?;
         // What the host said is in a local already.
-        let read = value.code.steps == 1 && value.code.bytes[0] == GET;
+        let read = value.code.steps.all == 1 && value.code.bytes[0] == GET;
         if !quiet && !read && value.constant.is_none() {
             let local = self.local(value.ty)?;
             self.store(local, &value);
@@ -1620,7 +1620,7 @@ impl<'a, 'p> Writer<'a, 'p> {
 
     /// A value that can be written more than once and is still found once.
     fn repeatable(&mut self, value: Value, kept: &mut Vec<usize>) -> Step<Value> {
-        let read = value.code.steps == 1 && value.code.bytes[0] == GET;
+        let read = value.code.steps.all == 1 && value.code.bytes[0] == GET;
         if value.stable || read { Ok(value) } else { self.keep(&value, kept) }
     }
 
