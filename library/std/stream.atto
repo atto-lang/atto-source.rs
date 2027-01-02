@@ -236,7 +236,7 @@ define module stream as
       } catch (e) {
         // One of them was closed: the source ended, or the reader stopped waiting.
       }
-      val kept = try writech held, take! got;
+      put<Option<T>>(held, take! got);
       // Never waits: a ring that nobody has read yet wakes the reader as well.
       val rung = try writech bell, 1;
       return 0;
@@ -298,23 +298,34 @@ define module stream as
     });
   }
 
+  // Writes without waiting. For a channel that has room, which a cancelled
+  // task can still write to.
+  // A value that is not accepted is dropped.
+  pub fnc put<T>(Channel<T> ch, rebind T value): void {
+    match (try writech ch, take! value) over
+      on Accepted -> { return; }
+      on Full(refused_value) -> { return; }
+      on Closed(refused_value) -> { return; }
+    end
+  }
+
   // One item that map_limit is working on.
   define class Job<U> as
     // The result and then the end, or the end at once if the worker failed.
     pub let Stream<U> result;
     // One Future, in a list because it cannot be taken out of a plain field.
-    let mut Array<Future<int>> work;
-    constructor(rebind Stream<U> result, rebind Future<int> work) {
+    let mut Array<TaskFuture<int>> work;
+    constructor(rebind Stream<U> result, rebind TaskFuture<int> work) {
       self.result = take! result;
-      self.work = new Array<Future<int>>();
+      self.work = new Array<TaskFuture<int>>();
       self.work.add(take! work);
     }
-    pub fnc take_work(mut self)(): Future<int> { return self.work.pop().unwrap(); }
+    pub fnc take_work(mut self)(): TaskFuture<int> { return self.work.pop().unwrap(); }
   end
 
   fnc cancel_job<U: Sendable>(rebind Job<U> job): void {
     let mut Job<U> unwanted = take! job;
-    val Future<int> work = unwanted.take_work();
+    val TaskFuture<int> work = unwanted.take_work();
     work.cancel();
     return;
   }
@@ -325,12 +336,12 @@ define module stream as
   }
 
   fnc work_on<T: Sendable, U: Sendable>(
-      rebind T item, Sendable<fnc(T) -> U> worker, Channel<U> results): Future<int> {
+      rebind T item, Sendable<fnc(T) -> U> worker, Channel<U> results): TaskFuture<int> {
     val T given = take! item;
     return task {
       defer results.close();
       val U result = worker(given);
-      val kept = try writech results, take! result;
+      put<U>(results, take! result);
       return 0;
     };
   }
