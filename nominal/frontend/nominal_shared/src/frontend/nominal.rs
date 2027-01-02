@@ -11711,6 +11711,32 @@ mod library_checks {
     }
 
     #[test]
+    fn actor_ask_keeps_reply_ownership_and_type_checks() {
+        let source = r#"
+            define class Add implements UnaryRequest<int> as pub val int n; end
+            define serial actor Calc receives Add sends int as
+                receive(ActorMail<Add> mail): void { mail.reply(mail.value.n + 1).unwrap(); }
+            end
+            pub susp fnc main(): int {
+                val target = await spawn Calc();
+                val answer = await target.ask(new Add(41));
+                stop! target;
+                await target.get_done();
+                return answer.unwrap();
+            }
+        "#;
+        assert_eq!(check(source, &[]), Ok(()));
+        for invalid in [
+            source.replace("mail.value.n + 1", "false"),
+            source.replace("new Add(41)", "41"),
+            source.replace("mail.reply", "mail.respond_with(1).unwrap(); mail.reply"),
+            source.replace("val answer = await target.ask", "target.ask").replace("return answer.unwrap()", "return 0"),
+        ] {
+            assert!(check(&invalid, &[]).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn actor_requests_cannot_be_abandoned() {
         let source = |body: &str| {
             format!(
