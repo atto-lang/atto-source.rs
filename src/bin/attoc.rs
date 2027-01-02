@@ -166,7 +166,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --index-scopes MANIFEST OUT\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc --check-statements <input.atto>\n       attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --index-scopes MANIFEST OUT\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
     eprintln!("       attoc --emit-header=atto|--emit-header=c|--emit-abi|--emit-interface [--unit LAYER/NAME] <input.atto>");
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
@@ -398,6 +398,21 @@ fn index_scopes(manifest: &str, output: &str) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().is_some_and(|arg| arg == "--check-statements") {
+        let [_, input] = raw.as_slice() else { return usage(); };
+        let source = match read_diagnostic_source(input) {
+            Ok(source) => source,
+            Err(error) => { eprintln!("{input}: {error}"); return ExitCode::from(2); }
+        };
+        let result = atto_compiler::library::expand(&source)
+            .and_then(|expanded| atto_compiler::lexer::lex(&expanded))
+            .and_then(atto_compiler::module_lower::lower)
+            .and_then(|tokens| atto_compiler::parser::Parser::new(tokens).parse_canonical_statements());
+        return match result {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => { eprintln!("{input}: {error}"); ExitCode::from(1) }
+        };
+    }
     if matches!(raw.as_slice(), [f] if f == "--instrument-capabilities") {
         print!("{}", instrument_capabilities());
         return ExitCode::SUCCESS;

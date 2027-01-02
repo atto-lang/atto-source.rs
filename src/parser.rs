@@ -469,6 +469,7 @@ pub(crate) fn without_inline_actor_names(mut error: Diagnostic) -> Diagnostic {
 
 #[derive(Clone)]
 pub struct Parser {
+    canonical_statements: bool,
     language_version: LanguageVersion,
     toks: Vec<Token>,
     i: usize,
@@ -877,6 +878,7 @@ impl Parser {
     pub fn with_version(toks: Vec<Token>, language_version: LanguageVersion) -> Self {
         let own_pair = crate::pair_value::shadowed(&toks);
         Parser {
+            canonical_statements: false,
             language_version,
             own_pair,
             pairs: 0,
@@ -1460,6 +1462,13 @@ impl Parser {
         self.struct_target = false;
         let bindings = self.struct_value_bindings.take().unwrap_or_default();
         Ok((result?, bindings))
+    }
+
+    /// Parse a single unit without the migration spellings for scalar
+    /// rebinding and imperative if. Value expressions retain their own grammar.
+    pub fn parse_canonical_statements(mut self) -> R<Program> {
+        self.canonical_statements = true;
+        self.parse_program()
     }
 
     pub fn parse_program(&mut self) -> R<Program> {
@@ -5055,6 +5064,11 @@ impl Parser {
 
     fn parse_stmt(&mut self, previous: &[Stmt]) -> R<Stmt> {
         let pos = self.pos();
+        if self.canonical_statements && self.is_word("set")
+            && matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Assign
+        {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "rebind a local with 'set name <- value'"));
+        }
         // Lifecycle syntax is recognized, never executed (#2284).
         if self.lifecycle_start() {
             self.lifecycle_statement()?;
@@ -5647,6 +5661,8 @@ impl Parser {
                         Ok(value)
                     };
                     return match e.kind {
+                        ExprKind::Var(_) if self.canonical_statements => Err(Diagnostic::new(
+                            at, "E_SYNTAX", "rebind a local with 'set name <- value'")),
                         ExprKind::Var(name) => {
                             let value = value_of(self)?;
                             Ok(Stmt::Assign { name, value, pos })
@@ -6605,6 +6621,10 @@ impl Parser {
                 // Bare 'then' only migrates old 'if' statements; 'unless' and 'ifnot' never had it.
                 return Err(self.expected("'do' or '{' after the condition"));
             } else {
+                if self.canonical_statements && self.is_word("then") {
+                    return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                        "use 'if condition do ... fi' for an imperative branch"));
+                }
                 self.expect_word("then")?; // migration statement form
                 false
             };
