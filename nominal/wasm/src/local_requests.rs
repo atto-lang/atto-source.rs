@@ -35,8 +35,8 @@ impl Lower<'_, '_> {
                 put!(self, "i64.const 0 i64.const 0");
                 put!(self, "i64.const 0 i64.const 0");
                 put!(self, "i64.const 0 i64.const 0 i64.const 0 i64.const 1");
-                put!(self, "i64.const 0");
-                self.object(-1 - *index as i64, 13);
+                put!(self, "i64.const 0 i64.const 0");
+                self.object(-1 - *index as i64, 14);
             }
             CliOp::MailDirectory(mode, schema) if args.len() == 2 => {
                 self.output.found.timers = true;
@@ -63,14 +63,15 @@ impl Lower<'_, '_> {
                         i64.extend_i32_u local.get p i64.load offset=64 i64.and");
                 }
             }
-            CliOp::MailSupervise if args.len() == 4 => {
+            CliOp::MailSupervise if args.len() == 5 => {
                 // A supervisor observes failures even with no source catch or defer.
                 self.output.found.errors = true;
                 self.output.found.cleanups = true;
                 self.output.found.timers = true;
                 self.all(args)?;
-                self.take(4);
+                self.take(5);
                 put!(self, "local.get t0 i32.wrap_i64 local.tee p local.get t1 i64.store offset=72
+                    local.get p local.get t4 i64.store offset=112
                     local.get p local.get t3 i64.store offset=104
                     local.get p local.get t2 i64.const 1000000 i64.mul i64.store offset=80
                     local.get p global.get supervisor_children i32.store offset=88
@@ -131,13 +132,13 @@ impl Lower<'_, '_> {
                     global.get timer_owner local.get p global.set timer_owner {}
                     local.get t1 local.get t2 i64.const 0 call {} drop global.set timer_owner
                     local.get p local.get p i64.load offset=32 i64.const 1 i64.sub i64.store offset=32
-                    global.get failed if failed_turn {}
-                    i32.const 0 global.set failed i32.const 0 global.set error end
+                    {}
                     i64.const {schema} i64.const 1 local.get t2 call sum end
                     else i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA} i64.const 3 i64.const {closed} call sum call sum end",
                     if self.output.needs.timers { "local.get p call activity" } else { "" }, function_name(receive),
-                    if self.output.needs.timers { "local.get p call supervise_failure" }
-                    else { "local.get p i64.const 2 i64.store offset=8" });
+                    if self.output.needs.timers { "local.get p call finish_turn" }
+                    else { "global.get failed if failed_turn local.get p i64.const 2 i64.store offset=8
+                        i32.const 0 global.set failed i32.const 0 global.set error end" });
             }
             CliOp::ActorSpawn(index, SupervisorSelection::InheritedLegacy)
             | CliOp::ActorSpawnV2(index, SupervisorSelection::InheritedLegacy)
@@ -150,7 +151,15 @@ impl Lower<'_, '_> {
             CliOp::ActorAwaitSpawn if args.len() == 1 => self.all(args)?,
             CliOp::ActorStop if args.len() == 1 => {
                 self.all(args)?;
-                put!(self, "i32.wrap_i64 i64.const 1 i64.store offset=8 i64.const 0");
+                if self.output.needs.timers {
+                    put!(self, "i32.wrap_i64 local.tee p i64.load offset=8 i64.eqz if live
+                        local.get p i64.const 1 i64.store offset=8
+                        local.get p i64.load i64.const 0 i64.lt_s if mail
+                            local.get p call finish_turn
+                        end end i64.const 0");
+                } else {
+                    put!(self, "i32.wrap_i64 i64.const 1 i64.store offset=8 i64.const 0");
+                }
             }
             CliOp::ActorAwaitDone if args.len() == 1 => {
                 self.all(args)?;
@@ -169,7 +178,7 @@ impl Lower<'_, '_> {
                             local.get t0 local.get t1 i64.const 0 call {} drop br dispatched end",
                             -1 - index as i64, function_name(receive));
                     }
-                    put!(self, "unreachable end global.set timer_owner global.get failed if aborted unreachable end
+                    put!(self, "unreachable end global.set timer_owner local.get p call finish_turn
                         br wait end end i64.const 0");
                 } else {
                     put!(self, "i32.wrap_i64 i64.load offset=8 i64.eqz if live unreachable end i64.const 0");
