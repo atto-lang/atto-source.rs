@@ -44,8 +44,22 @@ for (const c of graphs) {
   for (const [folder, p] of Object.entries(c.packages)) files[`${folder}/.atto.pkg.toml`] = manifest(folder === 'app' ? { ...p, sources: c.sources } : p);
   if (c.zpkgLock !== undefined) files['app/.zpkg.lock'] = c.zpkgLock;
   if (c.lock) files['app/.atto.lock'] = lockText(c.lock, files);
-  add(`graph: ${c.id}`, c.error ?? 1, files);
+  add(`graph: ${c.id}`, c.error ?? 1, files, { cycles: c.cycles });
 }
+
+// Packages that need each other. Their files may not import each other in a circle.
+const circle = (back) => ({
+  'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path: '../baz' } } }),
+  'app/src/main.atto': "import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.answer(); }\n",
+  'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto', base: 'src/base.atto' }, dependencies: { '@acme.net.http': { path: '../net' } } }),
+  'baz/src/lib.atto': "import default as web from pkg '@acme.net.http';\npub fnc answer(): int { return web.more(); }\npub fnc one(): int { return 1; }\n",
+  'baz/src/base.atto': 'use namespace base;\npub fnc one(): int { return 1; }\n',
+  'net/.atto.pkg.toml': manifest({ name: '@acme.net.http', namespaces: { default: 'src/lib.atto' }, dependencies: { '@acme.bar.baz': { path: '../baz' } } }),
+  'net/src/lib.atto': `import ${back} as baz from pkg '@acme.bar.baz';\npub fnc more(): int { return baz.one() + 41; }\n`,
+});
+const way = [['@acme.bar.baz', '@acme.net.http', '@acme.bar.baz']];
+add('packages in a circle', 42, circle('base'), { cycles: way });
+add('packages in a circle, and their files too', 'E_IMPORT_CYCLE', circle('default'), { cycles: way });
 
 // 2. The spec's selectors. Each published file returns its own number.
 const { namespaces, exports } = spec.importTable;
@@ -330,6 +344,9 @@ const run = (c, index) => new Promise((done) => {
     mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
   if (c.link) symlinkSync(join(root, c.link[0]), join(root, c.link[1]));
   execFile(attoc, ['--package', 'app/src/main.atto', '-o', wasm], { cwd: root, env: { ...process.env, ATTO_HOME: c.home ?? join(root, 'home') } }, (error, out, text) => {
+    const warned = text.split('\n').filter((line) => line.includes('W_PACKAGE_CYCLE'));
+    const expected = (c.cycles ?? []).map((way) => `warning: W_PACKAGE_CYCLE: ${way.join(' -> ')}; packages that depend on each other cannot be published`);
+    if (JSON.stringify(warned) !== JSON.stringify(expected)) return done(`${c.id}: wanted the warnings ${JSON.stringify(expected)}, got ${text.trim()}`);
     if (typeof c.want === 'string') {
       const found = c.starts ? text.startsWith(c.want) : c.contains ? text.includes(c.want) : text.includes(`: ${c.want}`);
       return done(error && found ? null : `${c.id}: wanted ${c.want}, got ${error ? text.trim() : 'a guest'}`);
@@ -349,6 +366,6 @@ if (treeDigest(Object.fromEntries(Object.entries(spec.treeDigest.files).map(([p,
 const queue = cases.entries();
 await Promise.all(Array.from({ length: 4 }, async () => { for (const [i, c] of queue) { const bad = await run(c, i); if (bad) wrong.push(bad); } }));
 rmSync(top, { recursive: true });
-if (graphs.length !== 78 || imports.length !== 27) wrong.push(`the shared cases changed: ${graphs.length} graphs, ${imports.length} imports`);
+if (graphs.length !== 82 || imports.length !== 27) wrong.push(`the shared cases changed: ${graphs.length} graphs, ${imports.length} imports`);
 console.log(`${cases.length} cases, ${wrong.length} wrong`);
 if (wrong.length) { console.error(wrong.join('\n')); process.exit(1); }

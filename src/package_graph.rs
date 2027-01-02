@@ -191,6 +191,10 @@ pub struct Package {
 pub struct PackageGraph {
     pub root: String,
     pub packages: BTreeMap<String, Package>,
+    /// Ways from a package back to itself: one for each dependency that leads
+    /// back to a package above it in the walk. Every cycle of the graph shares
+    /// a dependency with one of them.
+    pub cycles: Vec<Vec<String>>,
 }
 
 /// Where a dependency is.
@@ -224,13 +228,19 @@ impl PackageGraph {
         if let Some(lock) = lock.filter(|lock| lock.root != manifest.identity()) {
             return Err(lock_error(format_args!("is for '{}', but this is '{}'", lock.root, manifest.identity())));
         }
-        let graph = Self { root, packages: BTreeMap::new() };
+        let graph = Self { root, packages: BTreeMap::new(), cycles: Vec::new() };
         let mut resolver = Resolver { graph, root_folder: folder, lock, used: BTreeSet::new(), open: Vec::new(), load };
         resolver.visit(Package { folder: folder.to_owned(), manifest, source: None, locked: false })?;
         if let Some(extra) = lock.and_then(|lock| lock.packages.iter().find(|p| !resolver.used.contains(p.name.as_str()))) {
             return Err(lock_error(format_args!("is out of date: nothing uses '{}'", extra.name)));
         }
         Ok(resolver.graph)
+    }
+
+    /// One line for each of `cycles`: they compile, but the registry refuses such packages.
+    pub fn warnings(&self) -> impl Iterator<Item = String> + '_ {
+        self.cycles.iter().map(|way| format!(
+            "warning: W_PACKAGE_CYCLE: {}; packages that depend on each other cannot be published", way.join(" -> ")))
     }
 
     /// The package that owns a linked file, and the file's path inside it.
@@ -300,8 +310,11 @@ impl<'a> Resolver<'a, '_> {
             if let Some(version) = entry.version.as_deref().filter(|v| *v != known.manifest.version) {
                 return conflict(format!("is version {} in this build, not {version}", known.manifest.version));
             }
+            if name == wants { return Err(error("E_PACKAGE_CYCLE", format!("'{name}' depends on itself"))); }
             if let Some(from) = self.open.iter().position(|n| n == wants) {
-                return Err(error("E_PACKAGE_CYCLE", format!("packages depend on each other: {} -> {wants}", self.open[from..].join(" -> "))));
+                let mut way = self.open[from..].to_vec();
+                way.push(wants.to_owned());
+                self.graph.cycles.push(way);
             }
             return Ok(());
         }
