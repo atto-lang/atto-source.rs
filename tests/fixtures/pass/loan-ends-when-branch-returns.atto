@@ -8,7 +8,7 @@ fnc early(int n): int {
   val v = borrow! c;
   if n > 1 then c.x = 5; return c.x; fi
   if n == 1 then
-    if v.x == 1 then c = new C(); c.x = 7; return c.x; else c.x = 9; return c.x; fi
+    if v.x == 1 then set c <- new C(); c.x = 7; return c.x; else c.x = 9; return c.x; fi
   fi
   return v.x;
 }

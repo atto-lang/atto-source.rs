@@ -62,5 +62,5 @@ fn guard_rejects_non_boolean_malformed_and_else_forms() {
     assert_eq!(error_code(r#"pub fnc main(): int { guard 7 { return 1; } return 0; }"#), "E_TYPE");
     assert_eq!(error_code(r#"pub fnc main(): int { guard false return 1; }"#), "E_GUARD");
     assert!(compile(r#"pub fnc main(): int { guard true { return 1; } else { return 2; } return 3; }"#).is_err());
-    assert!(compile(r#"pub fnc main(): int { guard = 1 { return 1; } return 2; }"#).is_err());
+    assert!(compile(r#"pub fnc main(): int { set guard <- 1 { return 1; } return 2; }"#).is_err());
 }

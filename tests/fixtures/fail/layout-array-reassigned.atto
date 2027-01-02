@@ -5,6 +5,6 @@ define struct Cell {
 }
 pub fnc main(): int {
   let a: Array<Cell, layout=soa> = [Cell{n: 1, m: 2}];
-  a = 3;
+  set a <- 3;
   return 0;
 }

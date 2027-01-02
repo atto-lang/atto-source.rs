@@ -8,7 +8,7 @@ end
 pub fnc main(): int {
   let person = new Person();
   let name_ref = borrow! mut person.name;
-  name_ref = "Bob";
+  set name_ref <- "Bob";
   stdio.println(name_ref);
   return person.age;
 }

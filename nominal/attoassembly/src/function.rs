@@ -230,7 +230,7 @@ fn instruction_uses(instruction: &Instruction, out: &mut BTreeMap<usize, Uses>) 
         }
         Instruction::Loop(body, _) => uses(body, out),
         Instruction::Try(body, _, catch) => [body, catch].into_iter().for_each(|code| uses(code, out)),
-        Instruction::Protect(body, _, _, cleanup) => [body, cleanup].into_iter().for_each(|code| uses(code, out)),
+        Instruction::Protect(body, _, _, cleanup, _) => [body, cleanup].into_iter().for_each(|code| uses(code, out)),
         Instruction::Return(Some(value)) | Instruction::Eval(value) => value_uses(value, out),
         _ => {}
     }
@@ -293,7 +293,7 @@ fn leaves(instruction: &Instruction) -> bool {
         Instruction::Return(_) | Instruction::Throw(_) | Instruction::Raise(_) | Instruction::Panic(_) => true,
         Instruction::Break | Instruction::Continue => true,
         Instruction::If(_, yes, no) => yes.iter().any(leaves) && no.iter().any(leaves),
-        Instruction::Protect(body, _, _, cleanup) => body.iter().chain(cleanup).any(leaves),
+        Instruction::Protect(body, _, _, cleanup, _) => body.iter().chain(cleanup).any(leaves),
         Instruction::Try(body, _, catch) => body.iter().any(leaves) && catch.iter().any(leaves),
         _ => false,
     }
@@ -304,7 +304,7 @@ fn continues(code: &[Instruction]) -> bool {
     code.iter().any(|instruction| match instruction {
         Instruction::Continue => true,
         Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => continues(yes) || continues(no),
-        Instruction::Protect(body, _, _, cleanup) => continues(body) || continues(cleanup),
+        Instruction::Protect(body, _, _, cleanup, _) => continues(body) || continues(cleanup),
         _ => false,
     })
 }
@@ -316,7 +316,7 @@ fn jumps(code: &[Instruction], inside: bool) -> bool {
         Instruction::Break | Instruction::Continue => !inside,
         Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => jumps(yes, inside) || jumps(no, inside),
         Instruction::For(_, _, _, body, _) | Instruction::Loop(body, _) => jumps(body, true),
-        Instruction::Protect(body, _, _, cleanup) => jumps(body, inside) || jumps(cleanup, inside),
+        Instruction::Protect(body, _, _, cleanup, _) => jumps(body, inside) || jumps(cleanup, inside),
         _ => false,
     })
 }
@@ -350,8 +350,11 @@ struct Protected {
 enum Handler {
     /// A `catch`, behind this loop of the module.
     Catch(usize),
-    /// It leaves a cleanup, and nothing catches that.
+    /// It leaves a `defer`, and nothing catches that.
     Cleanup,
+    /// It leaves a `finally`, and goes on to the handler around it. But if this local of the
+    /// module says that another error is going there already, nothing catches it.
+    Finally(usize),
 }
 
 struct Writer<'a, 'p> {
@@ -738,7 +741,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             // Nothing can see the error: the turn is undone and the actor restarts.
             Instruction::Raise(_) | Instruction::Panic(_) => self.code.op(FAIL),
             Instruction::Try(body, _, catch) => self.catch(body, catch)?,
-            Instruction::Protect(body, _, _, cleanup) => self.protect(body, cleanup)?,
+            Instruction::Protect(body, _, _, cleanup, finally) => self.protect(body, cleanup, *finally)?,
             Instruction::For(..) | Instruction::ForEach(..) => return refuse("a loop over an array or host input"),
             Instruction::SetField(..) => return refuse("a change of a field of an object"),
             Instruction::DropArray(_) => return refuse("an array"),
@@ -768,16 +771,33 @@ impl<'a, 'p> Writer<'a, 'p> {
 
     /// Whether something catches an error thrown here.
     fn catches(&self) -> bool {
-        match self.handlers.last() {
+        match self.handlers.iter().rfind(|handler| !matches!(handler, Handler::Finally(_))) {
             Some(handler) => *handler != Handler::Cleanup,
             None => matches!(self.callee, Callee::Caught(_)),
         }
+    }
+
+    /// The loop that an error leaves on its way to what catches it.
+    fn caught_behind(&self) -> usize {
+        (self.handlers.iter().rev())
+            .find_map(|handler| match handler {
+                Handler::Catch(around) => Some(*around),
+                _ => None,
+            })
+            .unwrap_or(1)
     }
 
     /// Throws, and runs the cleanups on the way.
     fn throw(&mut self) -> Step<()> {
         match self.handlers.last() {
             Some(Handler::Catch(around)) => self.leave(*around),
+            Some(Handler::Finally(pending)) if self.catches() => {
+                let (pending, own) = (*pending, self.handlers.pop().expect("the last handler"));
+                self.fail_if_another(pending)?;
+                let thrown = self.throw();
+                self.handlers.push(own);
+                thrown
+            }
             None if matches!(self.callee, Callee::Caught(_)) => {
                 if !self.wrapped {
                     return Err(Stop::Wrap);
@@ -798,6 +818,32 @@ impl<'a, 'p> Writer<'a, 'p> {
         }
     }
 
+    /// Fails if an error was on its way when the cleanup began.
+    fn fail_if_another(&mut self, pending: usize) -> Step<()> {
+        let target = self.caught_behind();
+        // A `return` leaves the same loop as an error that leaves the function.
+        let threw = match (target, self.threw) {
+            (1, None) => return Ok(()),
+            (1, threw) => threw,
+            _ => None,
+        };
+        self.height = self.height.max(2);
+        self.code.get(pending);
+        self.code.constant(Type::I32, target as i64);
+        self.code.op(EQ);
+        if let Some(threw) = threw {
+            self.code.get(threw);
+            self.code.op(AND);
+        }
+        self.enter()?;
+        self.code.begin_if();
+        self.code.op(FAIL);
+        self.code.begin_else();
+        self.code.end();
+        self.blocks -= 1;
+        Ok(())
+    }
+
     fn throw_if(&mut self, condition: &Value) -> Step<()> {
         self.emit(condition);
         self.enter()?;
@@ -809,8 +855,8 @@ impl<'a, 'p> Writer<'a, 'p> {
         Ok(())
     }
 
-    fn cleanup(&mut self, cleanup: &[Instruction]) -> Step<()> {
-        self.handlers.push(Handler::Cleanup);
+    fn cleanup(&mut self, cleanup: &[Instruction], errors: Handler) -> Step<()> {
+        self.handlers.push(errors);
         self.block(cleanup)?;
         self.handlers.pop();
         Ok(())
@@ -818,10 +864,10 @@ impl<'a, 'p> Writer<'a, 'p> {
 
     /// Statements and then a cleanup. If nothing catches an error of the statements, the turn is undone, and nobody could
     /// see what the cleanup did. So it runs on the other ways out, and there is one copy of it.
-    fn protect(&mut self, body: &[Instruction], cleanup: &[Instruction]) -> Step<()> {
+    fn protect(&mut self, body: &[Instruction], cleanup: &[Instruction], finally: bool) -> Step<()> {
         if !jumps(body, false) && !self.catches() {
             self.block(body)?;
-            return self.cleanup(cleanup);
+            return self.cleanup(cleanup, Handler::Cleanup);
         }
         let pending = self.local(Type::I32)?;
         self.store(pending, &Value::constant(Type::I32, 0));
@@ -838,7 +884,8 @@ impl<'a, 'p> Writer<'a, 'p> {
             self.break_if();
         }
         self.end_loop();
-        self.cleanup(cleanup)?;
+        let errors = if finally { Handler::Finally(pending) } else { Handler::Cleanup };
+        self.cleanup(cleanup, errors)?;
         for target in targets {
             self.height = self.height.max(2);
             self.code.get(pending);

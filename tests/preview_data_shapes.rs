@@ -269,7 +269,7 @@ fn same_shape_anonymous_values_remain_distinct_nominal_types() {
         pub fnc main(): int {
             let first = infer struct { x: 1 };
             val second = infer struct { x: 2 };
-            first = second;
+            set first <- second;
             return 0;
         }
     "#);

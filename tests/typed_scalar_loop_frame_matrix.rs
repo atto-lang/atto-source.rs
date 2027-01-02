@@ -57,7 +57,7 @@ fn cyclic(g:&FrameGraph)->bool{
 #[test]
 fn forged_first_iteration_read_rejected(){
  use atto_compiler::{check,lexer,parser};
- let src="pub fnc main(): int { let flag=true; while flag { val inner=42; flag=false; } return 7; }";
+ let src="pub fnc main(): int { let flag=true; while flag { val inner=42; set flag <- false; } return 7; }";
  let ast=parser::Parser::new(lexer::lex(src).unwrap()).parse_program().unwrap();
  let mut p=check::check(&ast).unwrap();
  let g=check::scalar_frame_events::derive_loop_cfg(&p).unwrap();
@@ -76,7 +76,7 @@ fn generated_loop_matrix(){
   for first in [false,true]{for second in [false,true]{for shape in 0..4{
    let (body,want)=match shape{
     0=>("while flag { val y=b; x=y; flag=false; } return x;",if first{b}else{a}),
-    1=>("while flag { let inner=second; while inner { x=b; inner=false; } flag=false; } return x;",if first&&second{b}else{a}),
+    1=>("while flag { let inner=second; while inner { set x <- b; set inner <- false; } set flag <- false; } return x;",if first&&second{b}else{a}),
     2=>("for (let again=first; again; again=false) do if second then x=b; continue; fi x=c; done return x;",if first{if second{b}else{c}}else{a}),
     _=>("loop { if flag then x=b; flag=false; continue; fi if second then x=c; fi break; } return x;",if second{c}else if first{b}else{a})
    };

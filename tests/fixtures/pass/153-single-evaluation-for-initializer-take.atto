@@ -4,7 +4,7 @@ pub fnc main(): int {
   val source = 2;
   let score = 40;
   for (let i = take! source; i > 0; i--) {
-    score = score + 1;
+    set score <- score + 1;
   }
   return score;
 }
