@@ -208,8 +208,8 @@ fn shapes_outside_the_profile_fail_closed_with_a_reason() {
     for (body, reason) in [
         ("pub fnc main(): int { val int x = 1; match x over on 1 -> { return 1; } on _ -> { return 2; } end }", "match"),
         ("pub fnc main(): int { val c = new C(); return c.get(); }", "method call"),
-        ("pub fnc main(): int { let c = new C(); c = new C(); return c.x; }", "owns its value"),
-        ("pub fnc main(): int { let int x = 1; drop! x; x = 2; return x; }", "moved or dropped"),
+        ("pub fnc main(): int { let c = new C(); set c <- new C(); return c.x; }", "owns its value"),
+        ("pub fnc main(): int { let int x = 1; drop! x; set x <- 2; return x; }", "moved or dropped"),
     ] {
         let r = main_record(body);
         match &r.mir {
@@ -221,7 +221,7 @@ fn shapes_outside_the_profile_fail_closed_with_a_reason() {
 
 #[test]
 fn a_scalar_assignment_reads_its_operands_and_then_writes() {
-    let r = main_record("pub fnc main(): int { let int x = 1; val int y = 2; x = x + y; return x; }");
+    let r = main_record("pub fnc main(): int { let int x = 1; val int y = 2; set x <- x + y; return x; }");
     assert_eq!(code(&r), None);
     assert_eq!(ops(&r), [
         "Init(1,copy)", "Init(2,copy)", "Read(1)", "Read(2)", "Write(1)", "Read(1)", "Return",
@@ -230,7 +230,7 @@ fn a_scalar_assignment_reads_its_operands_and_then_writes() {
 
 #[test]
 fn a_counting_loop_writes_its_counter_in_the_body_and_the_update() {
-    let r = main_record("pub fnc main(): int { let int s = 0; for (let int i = 0; i < 3; i = i + 1) { s = s + i; } return s; }");
+    let r = main_record("pub fnc main(): int { let int s = 0; for (let int i = 0; i < 3; set i <- i + 1) { set s <- s + i; } return s; }");
     assert_eq!(code(&r), None);
     let writes = |owner: u32| ops(&r).iter().filter(|op| **op == format!("Write({owner})")).count();
     assert_eq!((writes(1), writes(2)), (1, 1), "{:?}", ops(&r));
@@ -240,7 +240,7 @@ fn a_counting_loop_writes_its_counter_in_the_body_and_the_update() {
 fn an_assignment_keeps_the_failing_ownership_operation_visible() {
     // The operand read fails, so the write after it is never reached.
     let r = main_record(
-        "pub fnc main(): int { let c = new C(); let int k = 0; val d = take! c; k = c.x; return k + d.x; }",
+        "pub fnc main(): int { let c = new C(); let int k = 0; val d = take! c; set k <- c.x; return k + d.x; }",
     );
     assert_eq!(code(&r), Some("E_MOVED"));
     assert!(r.prefix_at_error);
@@ -537,8 +537,8 @@ fn a_loan_that_nothing_uses_after_the_if_ends_on_every_path_through_it() {
 #[test]
 fn an_arm_that_moves_and_breaks_does_not_reach_the_code_after_it() {
     let r = main_record(
-        "pub fnc main(): int { let k = 0; while k < 5 { val c = new C(); k = k + 1; \
-         if k > 2 then val d = take! c; break; fi k = k + c.x; } return k; }",
+        "pub fnc main(): int { let k = 0; while k < 5 { val c = new C(); set k <- k + 1; \
+         if k > 2 then val d = take! c; break; fi set k <- k + c.x; } return k; }",
     );
     assert_eq!(code(&r), None);
     assert!(r.mir.is_ok());
@@ -625,7 +625,7 @@ fn rejection_in_a_loop_header_exports_the_repetition() {
     // condition. The prefix keeps the repetition: the header re-runs or
     // exits, so canonical sees the second-iteration use after move.
     let r = main_record(
-        "pub fnc main(): int { val amount = new C(); let count = 0; while take! amount > 0 { count = count + 1; } return count; }",
+        "pub fnc main(): int { val amount = new C(); let count = 0; while take! amount > 0 { set count <- count + 1; } return count; }",
     );
     assert_eq!(code(&r), Some("E_MOVED"));
     let blocks = cfg(&r);
@@ -736,8 +736,8 @@ fn lending_a_loan_on_is_exported_only_for_reading() {
 #[test]
 fn an_error_in_else_leaves_no_block_without_an_exit() {
     for body in [
-        "let int k = 0; val c = new C(); val v = borrow! c; if k > 1 { k = v.x; } else { val d = take! c; } return v.x;",
-        "let int k = 0; val c = new C(); val d = take! c; if k > 1 { k = 1; } else { if k > 2 { k = 2; } else { k = c.x; } } return k;",
+        "let int k = 0; val c = new C(); val v = borrow! c; if k > 1 { set k <- v.x; } else { val d = take! c; } return v.x;",
+        "let int k = 0; val c = new C(); val d = take! c; if k > 1 { set k <- 1; } else { if k > 2 { set k <- 2; } else { set k <- c.x; } } return k;",
     ] {
         let r = main_record(&format!("pub fnc main(): int {{ {body} }}"));
         assert!(matches!(code(&r), Some("E_BORROW" | "E_MOVED")));

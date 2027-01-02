@@ -9,14 +9,14 @@ pub fnc main(): int {
   let int k = 0;
   try {
     if k > 1 then
-      k = eat(take! c);
+      set k <- eat(take! c);
       return k;
     fi
   } catch (Error e) {
     return 3;
   } finally {
-    c = new C();
-    k = eat(take! c);
+    set c <- new C();
+    set k <- eat(take! c);
   }
   return c.x;
 }

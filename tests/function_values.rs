@@ -66,7 +66,7 @@ fn functions_and_lambdas_are_values() {
         ("val f = |int x| : int -> inc(x) * 2; return f(20);", "42"),
         ("let fnc(int) => int f = inc; val a = f(40); f = dec; val b = f(44); f = |x| -> x * 0; return a + b + f(9);", "84"),
         ("val bool up = 3 > 2; val (int) => int f = up ? inc : dec; return f(41);", "42"),
-        ("let int v = 0; for (let int i = 0; i < 42; i++) { val f = inc; v = f(v); } return v;", "42"),
+        ("let int v = 0; for (let int i = 0; i < 42; i++) { val f = inc; set v <- f(v); } return v;", "42"),
         ("if true do val f = |int x| -> x + 1; return on_41(f); fi return 0;", "42"),
         ("val f = inc; return on_41(borrow! f) + on_41(copy! f) + on_41(take! f);", "126"),
     ] {
@@ -140,7 +140,7 @@ fn wrong_programs_are_refused() {
         ("val f = inc; f = dec; return 0;", "E_IMMUTABLE", "f"),
         ("val k = 1; return on_41(|x| -> x + k);", "E_CAPTURE", "'k'"),
         ("val f = inc; return on_41(|x| -> f(x));", "E_CAPTURE", "'f'"),
-        ("let int k = 1; return on_41(|x| -> { k = x; return x; });", "E_CAPTURE", "'k'"),
+        ("let int k = 1; return on_41(|x| -> { set k <- x; return x; });", "E_CAPTURE", "'k'"),
         ("val f = |x| -> x + 1; return on_41(f);", "E_UNSUPPORTED", "parameter types"),
         ("val f = inc; val a = on_41(take! f); return f(1);", "E_MOVED", "f"),
         ("val f = inc; return f.name;", "E_", ""),

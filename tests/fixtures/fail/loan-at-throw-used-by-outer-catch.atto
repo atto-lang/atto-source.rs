@@ -16,7 +16,7 @@ pub fnc main(): int {
       throw new Error("again");
     }
   } catch (Error e) {
-    k = v.x;
+    set k <- v.x;
   }
   return k;
 }

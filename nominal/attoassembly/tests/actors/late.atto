@@ -1,0 +1,27 @@
+// An error that leaves a `finally`: caught when it is the only one, else the turn fails.
+define class N implements UnaryRequest<Seen> as
+  pub val int n;
+end
+define class Seen as
+  pub val int seen;
+end
+fnc late(int n): int {
+  try {
+    if n == 1 { throw! new Error("first"); }
+    if n == 2 { return 20; }
+  } finally {
+    if n < 3 { throw! new Error("late"); }
+  }
+  return n;
+}
+define actor Late receives N sends Seen as
+  state { let int turns = 0; }
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.turns += 1; });
+    let int answer = 0;
+    try { answer = late(mail.value.n); } catch (e) { answer = 0 - 1; }
+    mail.respond_with(new Seen(answer * 100 + self.handle_state(critical-read |s| -> s.turns)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }

@@ -7,6 +7,6 @@ pub fnc main(): int {
   let person = new Person();
   let first = borrow! mut person.age;
   let second = borrow! mut person.age;
-  first = 42;
+  set first <- 42;
   return 0;
 }
