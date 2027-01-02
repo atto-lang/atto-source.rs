@@ -1,0 +1,3 @@
+// expect: 42
+import class Hall from "./support/rooms/hall.atto";
+pub fnc main(): int { val h = new Hall(); return h.width() * h.length(); }

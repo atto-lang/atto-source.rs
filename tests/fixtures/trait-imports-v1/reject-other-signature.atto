@@ -1,0 +1,6 @@
+// expect: E_SIGNATURE
+import interface Area from "./support/shapes.atto";
+define class Tile implements Area as
+  pub fnc area(int n): int { return n; }
+end
+pub fnc main(): int { return 0; }
