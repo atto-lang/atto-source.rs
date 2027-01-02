@@ -21,14 +21,21 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
 | `stdlib/` | The five library files the checker embeds, also unchanged copies |
 
-The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
-is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `daa364c893997e7d77a26b0a58df242d4b1bffba`. Fix the checker there, not here.
-To verify the copies:
+The base is atto-source.llvm commit `daa364c893997e7d77a26b0a58df242d4b1bffba`.
+The only checker update on top of that base is the broadcast report diagnostic
+and test from [LLVM #2974](https://github.com/atto-lang/atto-source.llvm/pull/2974).
+Keep changes upstream. To reproduce this snapshot from a sibling LLVM checkout
+containing both commits, run the following from the Wasm repository root.
 
 ```sh
-diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shared
-cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
+llvm=../atto-source.llvm
+base=daa364c893997e7d77a26b0a58df242d4b1bffba
+report=78806afc2016b9ec77df51cc9ca31ce82f89bae3
+snapshot=$(mktemp -d)
+git -C "$llvm" archive "$base" frontend/nominal_shared frontend/src/primitive_spelling.rs | tar -x -C "$snapshot"
+git -C "$llvm" diff "$report^" "$report" -- frontend/nominal_shared/src frontend/nominal_shared/tests | git -C "$snapshot" apply
+diff -qr -x target nominal/frontend/nominal_shared "$snapshot/frontend/nominal_shared"
+cmp nominal/frontend/src/primitive_spelling.rs "$snapshot/frontend/src/primitive_spelling.rs"
 ```
 
 `diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
@@ -130,7 +137,7 @@ verify the exact authorized list and schema for this sender, and enforce the
 `actor:ordinal,` encoding. Treat those bytes as untrusted input. Never
 derive authority from the numbers. Write one ASCII digit per target in
 order, from 0 through 4 for Admitted, Full, Closed, Terminated and Denied.
-Return the exact length or a negative error. The guest checks capacity,
+Return the exact length or a negative error. The host must limit writes to 256 bytes. After the call the guest validates the returned length,
 status codes and report indices. The host must stage mail until commit and
 release reservations on any failed turn. Pointers expire on return.
 
