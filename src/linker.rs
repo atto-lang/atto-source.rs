@@ -1444,8 +1444,8 @@ fn names_own(t: &[Token], i: usize) -> bool {
     let Some(Tok::Ident(name)) = t.get(i).map(|t| &t.tok) else { return false };
     let named = |at: usize| word(t, at, name);
     let before = |at: usize| at.checked_sub(1).map(|at| &t[at].tok);
-    let declares = |at: usize| named(at) && ["class", "struct", "record", "enum", "trait", "interface", "actor"].iter().any(|kind| at > 0 && word(t, at - 1, kind))
-        && (at > 1 && ["define", "pub", "serial"].iter().any(|before| word(t, at - 2, before)));
+    let declares = |at: usize| named(at) && (at > 0 && word(t, at - 1, "class") || ["struct", "record", "enum", "trait", "interface", "actor"].iter().any(|kind| at > 0 && word(t, at - 1, kind))
+        && (at > 1 && ["define", "pub", "serial"].iter().any(|before| word(t, at - 2, before))));
     if before(i) == Some(&Tok::Dot) || (0..t.len()).any(declares) { return true; }
     if crate::enum_scope::all_own_names(t).contains(&i) { return true; }
     // `int Extra`, where a comma, parenthesis, semicolon or value follows.
@@ -1465,6 +1465,45 @@ fn calls_own(t: &[Token], name: &str) -> bool {
     let uses = || (0..t.len()).filter(|&at| word(t, at, name) && (at == 0 || t[at - 1].tok != Tok::Dot));
     uses().any(|at| at > 0 && word(t, at - 1, "fnc"))
         && uses().all(|at| t.get(at + 1).map(|t| &t.tok) == Some(&Tok::LParen))
+}
+
+/// Whether the name at `i` can only be a function that is used as a value: it
+/// stands where a value does, and nothing in the file gives it to a variable, a
+/// parameter, a field or an enum case.
+fn function_value(t: &[Token], i: usize) -> bool {
+    let Some(Tok::Ident(name)) = t.get(i).map(|t| &t.tok) else { return false };
+    let before = |at: usize| at.checked_sub(1).map(|at| &t[at].tok);
+    let after = |at: usize| t.get(at + 1).map(|t| &t.tok);
+    let ends = |at: usize| matches!(after(at), Some(Tok::Comma | Tok::RParen | Tok::Semi | Tok::RBracket | Tok::RBrace));
+    // A word before the name is its type or `let`, except for these.
+    let operand = |at: usize| match before(at) {
+        Some(Tok::Ident(word)) => ["return", "and", "or", "not", "do", "then", "else", "in", "is", "if", "over"].contains(&word.as_str()),
+        // `Array<int> name`, `int[] name`, `int? name`, `x.name`
+        Some(Tok::Gt | Tok::RBracket | Tok::Question | Tok::Dot) | None => false,
+        _ => true,
+    };
+    // The names in `(a, b) -> …`, `Some(a) when …` and `let [a, b] = …`, also nested.
+    let in_pattern = |at: usize| {
+        let mut depth = 0i32;
+        for end in at + 1..t.len() {
+            match t[end].tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace if depth > 0 => depth -= 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => match after(end) {
+                    Some(Tok::Arrow | Tok::FatArrow | Tok::Assign | Tok::LeftArrow | Tok::Colon | Tok::Pipe) => return true,
+                    Some(Tok::Ident(word)) => return ["when", "if", "in", "of"].contains(&word.as_str()),
+                    Some(Tok::Comma | Tok::RParen | Tok::RBracket | Tok::RBrace) => {}
+                    _ => return false,
+                },
+                Tok::Semi | Tok::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    };
+    let uses = |at: usize| operand(at) && ends(at) && !in_pattern(at);
+    let harmless = |at: usize| before(at) == Some(&Tok::Dot) || after(at) == Some(&Tok::LParen) || uses(at);
+    uses(i) && !crate::enum_scope::all_own_names(t).contains(&i) && (0..t.len()).filter(|&at| word(t, at, name)).all(harmless)
 }
 
 /// Validate file-local import authority before flattening source scopes.
@@ -1526,10 +1565,11 @@ fn preflight_file_authority(
         // imported module just because the final guest has one symbol table.
         if !is_entry
             && root_funcs.contains_key(name)
-            && tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen)
-            && (i == 0 || tokens[i - 1].tok != Tok::Dot)
-            && (i == 0 || !word(&tokens, i - 1, "fnc"))
-            && !calls_own(&tokens, name)
+            && (tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen)
+                && (i == 0 || tokens[i - 1].tok != Tok::Dot)
+                && (i == 0 || !word(&tokens, i - 1, "fnc"))
+                && !calls_own(&tokens, name)
+                || function_value(&tokens, i))
         {
             return Err(err(
                 token.pos,
@@ -1755,7 +1795,8 @@ fn compile_linked_impl(
         .collect();
     // These need no lowering, but they belong to their file in the same way.
     let entry_types: BTreeSet<String> = entry_records.iter().cloned().chain(pre.windows(3).filter_map(|tokens| match &tokens[2].tok {
-        Tok::Ident(name) if ["enum", "trait", "interface", "actor"].iter().any(|kind| word(tokens, 1, kind))
+        // `class` is no name, and more words than these can stand before it.
+        Tok::Ident(name) if word(tokens, 1, "class") || ["enum", "trait", "interface", "actor"].iter().any(|kind| word(tokens, 1, kind))
             && ["define", "pub", "serial"].iter().any(|before| word(tokens, 0, before)) => Some(name.clone()),
         _ => None,
     })).collect();

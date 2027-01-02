@@ -389,6 +389,34 @@ add('a link above the last folder', 'E_PACKAGE_LOCK', { ...installed('deps:acme/
 add('a relative ATTO_HOME', 'E_PACKAGE_LOCK', installed('deps:acme/bar/baz/1.0.0'), { link, home: 'home' });
 add('an installed package that the manifest does not list', 'E_PACKAGE_UNDECLARED', { ...installed('deps:acme/bar/baz/1.0.0'), 'app/.atto.lock': undefined, 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }) }, { link });
 
+// A package never gets what the program declares for itself, also when both use one name.
+const mine = (declared, lib, own) => app(`import fnc answer from pkg '@acme.bar.baz';\n${declared}pub fnc main(): int { return answer(); }\n`,
+  { 'baz/src/lib.atto': `use default namespace;\n${lib}`, ...(own && { 'baz/src/own.atto': `use default namespace;\n${own}` }) });
+const pc = (n, head = 'define class') => `${head} Pc as\n  pub mtd get(): int { return ${n}; }\nend\n`;
+const pick = (n) => `fnc pick(): int { return ${n}; }\n`;
+const newPc = 'pub fnc answer(): int { val p = new Pc(); return p.get(); }\n';
+for (const head of ['define class', 'define pub class', 'pub define class']) {
+  add(`own names: ${head} of the program`, 'E_VISIBILITY', mine(pc(70, head), newPc));
+  add(`own names: ${head} of both, in a second file`, 9, mine(pc(70, head), newPc, pc(9)));
+}
+for (const [id, want, declared, lib] of [
+  ['a class as a type', 'E_VISIBILITY', pc(70), 'fnc g(Pc p): int { return p.get(); }\npub fnc answer(): int { return 9; }\n'],
+  ['a class as a parent', 'E_VISIBILITY', pc(70), 'define class Sub extends Pc as\nend\npub fnc answer(): int { return new Sub().get(); }\n'],
+  ['a class of both, in one file', 9, pc(70), newPc + pc(9)],
+  ['an enum case like a class', 9, pc(70), 'define enum Way as Pc Qc end\npub fnc answer(): int { val w = Way.Pc; return match w over on Way.Pc -> 9, on Way.Qc -> 0 end; }\n'],
+  ['a function as a value', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { val f = pick; return f(); }\n'],
+  ['a function as a value, in parentheses', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { let f = (pick); return f() + 1; }\n'],
+  ['a function as a value, set later', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { let f = -> 1; set f <- pick; return f(); }\n'],
+  ['a function of both as a value', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { val f = pick; return f(); }\n' + pick(9)],
+  ['a variable like a function', 9, pick(70), 'pub fnc answer(): int { let pick = 9; return pick; }\n'],
+  ['a parameter like a function', 9, pick(70), 'fnc g(pick: int): int { return pick; }\npub fnc answer(): int { return g(9); }\n'],
+  ['an array parameter like a function', 9, pick(70), 'fnc g(Array<int> pick): int { return pick[0]; }\npub fnc answer(): int { return g([9]); }\n'],
+  ['a loop variable like a function', 9, pick(70), 'pub fnc answer(): int { let n = 0; for pick in [4, 5] do n = n + (pick); done return n; }\n'],
+  ['a captured variable like a function', 9, pick(70), 'pub fnc answer(): int { val int pick = 4; val g = -> pick + 5; return g(); }\n'],
+  ['a pattern like a function', 9, pick(70), 'define enum L0 { None, Some { pick: int } }\npub fnc answer(): int { val L0 v = L0.Some{pick: 9}; return match v over on L0.None -> 0, on L0.Some { pick } -> pick end; }\n'],
+  ['a field like a function', 9, pick(70), 'define class Box as\n  int pick;\n  constructor(int pick) { self.pick = pick; }\n  pub mtd get(): int { return self.pick; }\nend\npub fnc answer(): int { return new Box(9).get(); }\n'],
+]) add(`own names: ${id}`, want, mine(declared, lib));
+
 // 7. An error names the file, line and column that it is in, as the author wrote them.
 const place = (id, where, files) => add(`place: ${id}`, `${where}: E_`, files, { starts: true });
 place('in the entry', 'app/src/main.atto: 4:34', app("import default as baz from pkg '@acme.bar.baz';\nimport http\n  from pkg '@acme.bar.baz';\npub fnc main(): int { return 1 + oops; }\n"));
