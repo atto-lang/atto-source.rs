@@ -31,8 +31,8 @@ diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shar
 cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
 ```
 
-`diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
-copy is one folder deeper. That library is smaller here than in atto-source.llvm, so importing one of the
+`diff` must report two lines. `build.rs` reads the vendored standard library from `../../..`, because this
+copy is one folder deeper, and `lib.rs` also exports `Widths`, which the generators here use. That library is smaller here than in atto-source.llvm, so importing one of the
 files it lacks is refused here.
 
 ## Actors for a tenant VM
