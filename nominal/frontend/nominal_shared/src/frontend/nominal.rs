@@ -1959,7 +1959,9 @@ impl Parser {
                     "E_ASSIGN_NEEDS_ARROW: write `set {name} <- value` to give a variable a new value"
                 )));
             }
-            self.need(if arrow { "<-" } else { "=" })?;
+            if !(arrow && self.eat("<-")) {
+                self.need("=")?;
+            }
             self.expr(0, 0)?
         };
         self.names_set(head, (start, end), &target, step);
