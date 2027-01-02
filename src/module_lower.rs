@@ -5,7 +5,7 @@
 //! unforgeable names before the ordinary typed frontend and Wasm emitter.
 //! Private members are inaccessible from other scopes, and any unsupported
 //! declaration / first-class module expression fails without a guest artifact.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
@@ -31,6 +31,9 @@ fn split_member(symbol: &str) -> Option<(&str, &str, &str)> {
     let (name, rest) = part(rest.strip_prefix('_')?)?;
     Some((owner, name, rest))
 }
+
+/// The name that the author gave to a declaration, also if it was generated.
+pub(crate) fn own_name(symbol: &str) -> &str { split_member(symbol).map_or(symbol, |(_, name, _)| name) }
 
 pub(crate) fn member_owner(symbol: &str) -> Option<&str> { split_member(symbol).map(|(owner, _, _)| owner) }
 
@@ -194,11 +197,11 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                         ));
                     }
                     // Variants are names of the enum, not uses of a sibling of
-                    // that name. When variants get fields, the types of those
-                    // are uses and belong to the scope of the module.
-                    let is_enum = word(&toks, name_at - 1, "enum");
-                    let (mut close, mut depth) = (name_at + 1, 0usize);
-                    loop {
+                    // that name. The types of their fields are uses.
+                    let whole = word(&toks, name_at - 1, "enum").then(|| crate::enum_scope::own_names(&toks, name_at)).flatten();
+                    let (known_end, own) = whole.map_or((None, BTreeSet::new()), |(end, own)| (Some(end), own));
+                    let (mut close, mut depth) = (known_end.unwrap_or(name_at + 1), 0usize);
+                    while known_end.is_none() {
                         match toks.get(close).map(|t| &t.tok) {
                             Some(Tok::LBrace) => depth += 1,
                             Some(Tok::RBrace) => depth = depth.saturating_sub(1),
@@ -227,7 +230,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                         if index == 0 {
                             token.tok = Tok::Ident(generated.clone());
                         }
-                        let scope = if is_enum { String::new() } else { owner.clone() };
+                        let scope = if own.contains(&(name_at + index)) { String::new() } else { owner.clone() };
                         expanded.push((token, Some(scope)));
                     }
                     module.members.insert(class_name, Member { generated, public: class_public, class: true });

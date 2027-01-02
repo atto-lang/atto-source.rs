@@ -248,7 +248,7 @@ impl<'a> EnumTable<'a> {
                 let ty = resolve_with(*ty, &params, scope)?;
                 // A pair and a tuple are values behind a private class.
                 let object = matches!(ty, Type::Class(c) if scope.classes.get(c as usize).is_none_or(|class|
-                    crate::scalar_array::element(class).is_some() || !class.starts_with("__atto") && crate::pair_value::value(class).is_none()));
+                    crate::scalar_array::element(class).is_some() || !crate::module_lower::own_name(class).starts_with("__atto") && crate::pair_value::value(class).is_none()));
                 if !is_value(ty) && !object {
                     return Err(Diagnostic::new(*at, "E_UNSUPPORTED_TYPE", format!(
                         "field '{field}' of {name}.{variant} has type {}; in the browser compiler a variant can hold int, bool, float, string, an object, an array of them or another enum",

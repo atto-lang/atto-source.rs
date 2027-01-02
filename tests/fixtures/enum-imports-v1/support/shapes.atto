@@ -1,0 +1,40 @@
+use namespace support.shapes;
+define pub class Crate as
+  pub let int size;
+  pub constructor(int size) { self.size = size; }
+end
+define pub class Dot as
+  pub let int size = 9;
+end
+define pub enum Shape {
+  Dot,
+  One { crate: Crate },
+  Two { Crate left, right: Crate },
+  Many { all: Shape, extra: int }
+}
+define pub enum Poll<T, E = int> {
+  Pending,
+  Ready { item: T },
+  Failed { error: E }
+}
+define pub enum Tree<T> as
+  Leaf
+  Node { left: Tree<T>, T value, right: Tree<T> }
+end
+define pub enum Level as Low High { by: int } end
+pub fnc area(Shape s): int {
+  match s over
+    on Shape.Dot -> { return 0; }
+    on Shape.One { crate } -> { return crate.size; }
+    on Shape.Two { left, right } -> { return left.size + right.size; }
+    on Shape.Many { all, extra } -> { return area(all) + extra; }
+  end
+}
+pub fnc sum(Tree<int> t): int {
+  match t over
+    on Tree.Leaf -> { return 0; }
+    on Tree.Node { left, value, right } -> { return sum(left) + value + sum(right); }
+  end
+}
+pub fnc leaf(int value): Tree<int> { return Tree.Node { left: Tree.Leaf, value: value, right: Tree.Leaf }; }
+pub fnc after(): int { return 1; }

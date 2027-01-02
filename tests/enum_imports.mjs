@@ -42,7 +42,7 @@ try {
     rmSync(join(root, 'src', name));
   }
   assert.deepEqual(failures, []);
-  assert.deepEqual(counts, { accept: 8, reject: 15 });
+  assert.deepEqual(counts, { accept: 13, reject: 18 });
   console.log(`enum imports: ${counts.accept} ran, ${counts.reject} rejected`);
 } finally {
   rmSync(root, { recursive: true, force: true });

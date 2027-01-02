@@ -2961,7 +2961,7 @@ impl Parser {
     fn variant_value_ahead(&self, owner: &Expr, variant: &str) -> bool {
         let upper = |name: &str| name.chars().next().is_some_and(|c| c.is_uppercase());
         *self.peek() == Tok::LBrace && upper(variant)
-            && matches!(&owner.kind, ExprKind::Var(name) if upper(name))
+            && matches!(&owner.kind, ExprKind::Var(name) if upper(crate::module_lower::own_name(name)))
             && matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Colon
             && !matches!(self.peek_at(3), Tok::Ident(word) if matches!(word.as_str(), "for" | "while" | "loop" | "do"))
     }

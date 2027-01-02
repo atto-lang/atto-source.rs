@@ -1,0 +1,7 @@
+// expect-error: E_MOVED
+import enum Shape, class Crate, fnc area from "./support/shapes.atto";
+pub fnc main(): int {
+  let Crate one = new Crate(4);
+  let Shape s = Shape.One { crate: take! one };
+  return area(s) + one.size;
+}
