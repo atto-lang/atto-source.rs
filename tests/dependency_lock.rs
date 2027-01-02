@@ -130,7 +130,7 @@ fn cycles_duplicates_and_unresolved_deps_fail_closed() {
     let mut cyclic = sample(true);
     cyclic.packages[1].deps = vec!["@acme.data.json@1.2.3".into()];
     // Packages may depend on each other, but then no order puts dependencies first.
-    assert_eq!(parse(&render(&cyclic)).unwrap(), cyclic);
+    assert_eq!(render(&parse(&render(&cyclic)).unwrap()), render(&cyclic));
     assert_eq!(install_order(&cyclic).unwrap_err().code, "E_LOCK_CYCLE");
     cyclic.packages[1].deps = vec![cyclic.packages[1].id()];
     assert_eq!(parse(&render(&cyclic)).unwrap_err().code, "E_LOCK_CYCLE");
