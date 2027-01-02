@@ -1671,8 +1671,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     if let Some(program) = layout_program {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if coverage_export::enabled() { return Err(coverage_unsupported()); }
-        if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
+        if javascript { return js_scalar::emit(&program).map(String::into_bytes); }
         let bytes = wasm::emit(&program);
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
