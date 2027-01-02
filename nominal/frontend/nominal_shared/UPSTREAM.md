@@ -1,8 +1,8 @@
 # Source frontend provenance
 
 Source repository: `atto-lang/atto-source.cranelift` (authorized local Git checkout).
-Pinned source commit: `12bdcec2881901fe485de2768dbf55dc4006f022`.
-Pinned source tree: `0a324134f730cae83953828ddd7ec6fd0f3e8c68`.
+Pinned source commit: `0c9251a900f300c24287ad8d91c4f6804bd85802`.
+Pinned source tree: `240f565e41cb3382cb1958c95fcbf2a0906fe7fb`.
 
 This source-only crate carries the checked nominal AST, type and ownership graph,
 HTTP capability declarations, and validated source package graph resolver.
@@ -19,7 +19,7 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 
 | Upstream path | Git blob |
 | --- | --- |
-| `src/frontend/nominal.rs` | `b8807fda1ff86227ddd6273a829185614ba491c2` |
+| `src/frontend/nominal.rs` | `31b1c5d6872fecfc67e361d7ec7862a9ec544bb3` |
 | `src/frontend/nominal_borrow_audit.rs` | `c2d780f5410ace00c6b1115aa2f992719af4fb7f` |
 | `src/frontend/nominal_borrow_cells.rs` | `a9f9f3645029ad6d14fba0f0951a863364c1926f` |
 | `src/frontend/nominal_borrow_cleanup.rs` | `6e675f8efb83996cb866371db7083065ecfa3411` |
@@ -28,7 +28,7 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 | `src/frontend/nominal_cli.rs` | `4318be142fa083235b92e011c41f1c8fd3cdddeb` |
 | `src/frontend/nominal_actor.rs` | `fc574364e3dab00e010d6e08af74ba8b672480e5` |
 | `src/frontend/nominal_generics.rs` | `6e4cd9e2605d8637bd419dac61ec380224417db6` |
-| `src/frontend/nominal_mail.rs` | `436f82d8df3cc39cca6ba396fa434ecf8851b9ec` |
+| `src/frontend/nominal_mail.rs` | `a4ae963850b16d371c752d640e177529a966e945` |
 | `src/frontend/nominal_migration.rs` | `9bba17af22e277cb9720350b587911e5e1242c90` |
 | `src/frontend/nominal_migration_test.rs` | `b0778b4628d2819face9fd9a72fc5c22eeab2c38` |
 | `src/frontend/nominal_enum.rs` | `b3bb71caf72abe2fefb6372582aae29adff136e9` |
@@ -37,7 +37,7 @@ standard library tracked in `vendor/atto-stdlib/lock.json`.
 | `src/frontend/nominal_stream.rs` | `4068b0c95f6eeb7bbfab2e04b2466e48782b6dee` |
 | `src/frontend/nominal_coverage.rs` | `9965a7ba69f7a6a2cb2bad7993b6425cd040c2d4` |
 | `src/frontend/nominal_inverted.rs` | `509393f5dd89641006aa25421c006c02ddf122b8` |
-| `src/frontend/nominal_columns.rs` | `7e02035b2031be400416560771e92d092982a198` |
+| `src/frontend/nominal_columns.rs` | `e7e08f83657b849938ac77f4ba032bf56dcb07a4` |
 | `src/frontend/nominal_function.rs` | `96e4646ae443ca8e8f9ac8609338d465305ba9e3` |
 | `src/frontend/nominal_held.rs` | `58944822e929198300a4520bf51df5816d64b493` |
 | `src/frontend/nominal_alias.rs` | `f5b00e36dab1219e554f85df10891ec6646e5fd4` |
@@ -89,6 +89,6 @@ The JSON text object source matches atto-common-source `3b237f16d97e8b1c50db8bc9
 
 After synchronizing the root shared-library lock, reproducibly refresh using an authorized local source checkout:
 
-    python3 tools/sync_from_cranelift.py /path/to/atto-source.cranelift 12bdcec2881901fe485de2768dbf55dc4006f022 . --alloc-string-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f --json-text-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f
+    python3 tools/sync_from_cranelift.py /path/to/atto-source.cranelift 0c9251a900f300c24287ad8d91c4f6804bd85802 . --alloc-string-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f --json-text-source 3b237f16d97e8b1c50db8bc9112689a3b8f62c6f
 
 Use the standalone Cargo manifest for graph and linker tests. This check does not assert that a backend emitted or executed native code.

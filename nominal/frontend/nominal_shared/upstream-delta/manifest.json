@@ -1,11 +1,11 @@
 {
   "repository": "atto-lang/atto-source.cranelift",
-  "commit": "12bdcec2881901fe485de2768dbf55dc4006f022",
-  "tree": "0a324134f730cae83953828ddd7ec6fd0f3e8c68",
+  "commit": "0c9251a900f300c24287ad8d91c4f6804bd85802",
+  "tree": "240f565e41cb3382cb1958c95fcbf2a0906fe7fb",
   "files": {
     "frontend/nominal_shared/src/frontend/nominal.rs": {
       "upstream": "src/frontend/nominal.rs",
-      "blob": "b8807fda1ff86227ddd6273a829185614ba491c2"
+      "blob": "31b1c5d6872fecfc67e361d7ec7862a9ec544bb3"
     },
     "frontend/nominal_shared/src/frontend/nominal_http.rs": {
       "upstream": "src/frontend/nominal_http.rs",
@@ -37,7 +37,7 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_mail.rs": {
       "upstream": "src/frontend/nominal_mail.rs",
-      "blob": "436f82d8df3cc39cca6ba396fa434ecf8851b9ec"
+      "blob": "a4ae963850b16d371c752d640e177529a966e945"
     },
     "frontend/nominal_shared/src/frontend/nominal_migration.rs": {
       "upstream": "src/frontend/nominal_migration.rs",
@@ -69,7 +69,7 @@
     },
     "frontend/nominal_shared/src/frontend/nominal_columns.rs": {
       "upstream": "src/frontend/nominal_columns.rs",
-      "blob": "7e02035b2031be400416560771e92d092982a198"
+      "blob": "e7e08f83657b849938ac77f4ba032bf56dcb07a4"
     },
     "frontend/nominal_shared/src/frontend/nominal_function.rs": {
       "upstream": "src/frontend/nominal_function.rs",
@@ -189,7 +189,7 @@
     },
     "src/nominal_native.rs": {
       "upstream": "src/nominal_native.rs",
-      "blob": "9c6f4187ab393bf9dea46b8e71a6611baa584bcb"
+      "blob": "7338a4951539890707048d509f9ab63e810d8ba4"
     },
     "src/nominal_http_native.rs": {
       "upstream": "src/nominal_http_native.rs",
@@ -233,7 +233,7 @@
     },
     "src/nominal_array_lifetime.rs": {
       "upstream": "src/nominal_array_lifetime.rs",
-      "blob": "6b79ece349d15506dedd73d84efea22a7d71531d"
+      "blob": "6c9a558a2ae4a7103aab0fb8ea7d78c495bc3e74"
     },
     "src/nominal_array_programs.rs": {
       "upstream": "src/nominal_array_programs.rs",
