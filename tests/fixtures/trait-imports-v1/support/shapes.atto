@@ -1,0 +1,16 @@
+use namespace shapes;
+define const int scale = 3;
+fnc less(int n): int { return n - 1; }
+define pub interface Area as
+  area(): int;
+end
+define pub trait Scaled as
+  pub fnc scaled(int n): int { return less(n) * scale; }
+end
+define trait Hidden as
+  pub fnc hidden(): int { return 1; }
+end
+define pub class Square implements Area, Hidden as
+  pub fnc area(): int { return 16; }
+end
+pub fnc twice(int n): int { return n * 2; }
