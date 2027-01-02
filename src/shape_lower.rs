@@ -7,7 +7,7 @@
 //! distinct internal nominal products with ordered scalar fields.
 //! `crate::pair_value` declares Pair.
 //!
-//! Scope: direct immutable scalar product construction. It is NOT arbitrary
+//! Scope: direct immutable product construction from scalars and enums. It is NOT arbitrary
 //! structural subtyping, collections, generic runtime reflection, actor
 //! transport or value-copy ABI parity. Dynamic/unknown product shapes reject.
 use std::collections::BTreeMap;
@@ -55,11 +55,35 @@ fn scalar(word: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-fn default(ty: &str) -> &'static str {
-    match ty {
+/// The first value of a field, if its type has one. An enum has none, so the
+/// constructor gives the field its only value.
+fn default(ty: &str) -> Option<&'static str> {
+    Some(match ty {
         "int" => "0", "bool" => "false", "string" => r#""""#, "float" => "0.0",
-        _ => unreachable!("scalar() checked the field"),
+        _ => return None,
+    })
+}
+/// The type of a field at `t[at]` and the index after it: a scalar, or a name
+/// with type arguments. The checker admits only enums of plain values for a name.
+fn field_type(t: &[Token], at: usize) -> R<(String, usize)> {
+    let refuse = || error(t[at].pos, "E_UNSUPPORTED_TYPE",
+        "product field must be int, string, bool, float or an enum");
+    let Tok::Ident(name) = &t[at].tok else { return Err(refuse()) };
+    if let Some(ty) = scalar(name) { return Ok((ty.to_owned(), at+1)); }
+    if crate::parser::is_reserved(name) { return Err(refuse()); }
+    let (mut text, mut depth, mut i) = (name.clone(), 0usize, at+1);
+    while t.get(i).is_some_and(|x| depth > 0 || x.tok == Tok::Lt) {
+        match &t[i].tok {
+            Tok::Lt => { depth += 1; text.push('<'); }
+            Tok::Gt => { depth -= 1; text.push('>'); }
+            Tok::Comma => text.push(','),
+            Tok::Ident(word) => text.push_str(word),
+            _ => return Err(refuse()),
+        }
+        i += 1;
+        if depth == 0 { break; }
     }
+    Ok((text, i))
 }
 fn fragment(src: &str, pos: Pos) -> R<Vec<Token>> {
     let mut out = lexer::lex(src)?;
@@ -74,7 +98,8 @@ fn synthesized(klass: &str, fields: &[Field]) -> String {
         // constructor, not by user code. Make that constructor-write authority
         // explicit: bare class fields now default to immutable `val`.
         // This preserves the existing product ABI and initialization order.
-        src.push_str(&format!("pub let {} {} = {};\n", f.ty, f.name, default(&f.ty)));
+        let first = default(&f.ty).map_or_else(String::new, |value| format!(" = {value}"));
+        src.push_str(&format!("pub let {} {}{first};\n", f.ty, f.name));
     }
     src.push_str("constructor(");
     for (i, f) in fields.iter().enumerate() {
@@ -105,21 +130,17 @@ fn parse_decl(t: &[Token], i: usize, kind: Kind) -> R<(Decl, usize)> {
         if fields.len() >= MAX_FIELDS {
             return Err(error(current.pos, "E_SOURCE_LIMIT", "product shape has too many fields"));
         }
-        let ty = match &current.tok {
-            Tok::Ident(w) => scalar(w),
-            _ => None,
-        }.ok_or_else(|| error(current.pos, "E_UNSUPPORTED_TYPE",
-            "product field must be a scalar int/string/bool/float"))?;
-        let field = id(t,j+1,"product field")?;
-        if t.get(j+2).is_none_or(|x| x.tok != Tok::Semi) {
+        let (ty, at) = field_type(t, j)?;
+        let field = id(t,at,"product field")?;
+        if t.get(at+1).is_none_or(|x| x.tok != Tok::Semi) {
             return Err(error(current.pos,"E_UNSUPPORTED",
-                "product declarations admit only semicolon-terminated scalar fields"));
+                "product declarations admit only semicolon-terminated fields"));
         }
         if fields.iter().any(|f: &Field| f.name == field) {
             return Err(error(current.pos,"E_DUPLICATE",format!("duplicate field '{field}'")));
         }
-        fields.push(Field { name: field,ty:ty.to_owned() });
-        j+=3;
+        fields.push(Field { name: field,ty });
+        j=at+2;
     }
     // A zero-field named struct has a real (zero-arity) constructor.
     // The record product profile remains explicitly nonempty.
@@ -232,7 +253,9 @@ fn constructor_tokens(decl: &Decl, values: Values, order: &[String], pos: Pos) -
     let computed=values.values().any(|v| !match v.as_slice() {
         [one] => simple_literal(&one.tok) || matches!(one.tok, Tok::Ident(_)),
         [sign, one] => sign.tok==Tok::Minus && matches!(one.tok, Tok::Int(_) | Tok::Float(_)),
-        _ => false,
+        // `Level.Low`, or the field of an object. Reading it changes nothing.
+        path => path.iter().enumerate().all(|(i, token)|
+            if i%2==0 {matches!(token.tok, Tok::Ident(_))} else {token.tok==Tok::Dot}),
     });
     if computed && decl.fields.iter().zip(order).any(|(f,written)| &f.name!=written) {
         return Err(error(pos,"E_UNSUPPORTED",
@@ -572,7 +595,9 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
         }
         if let Tok::Ident(name)=&first[i].tok {
             if let Some(decl)=declared.get(name) {
-                if i+1<first.len() && first[i+1].tok==Tok::LBrace && !is_body(&first,i+1) {
+                // After a dot stands the variant of an enum, as in `Step.Go { by: 1 }`.
+                let variant=i>0 && first[i-1].tok==Tok::Dot;
+                if !variant && i+1<first.len() && first[i+1].tok==Tok::LBrace && !is_body(&first,i+1) {
                     let (values,order,next)=keyed(&first,i+1,KeyedMode::Named)?;
                     // Read the result again: a value may hold another literal.
                     let made=constructor_tokens(decl,values,&order,first[i].pos)?;

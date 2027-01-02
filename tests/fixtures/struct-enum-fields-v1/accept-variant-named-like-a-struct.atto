@@ -1,0 +1,7 @@
+// expect: 3
+define enum Step { Wait, Point { by: int } }
+define struct Point as int x; Step step; end
+pub fnc main(): int {
+  val p = Point{x: 1, step: Step.Point { by: 2 }};
+  return match p.step over on Step.Wait -> 0, on Step.Point { by } -> by + p.x end;
+}

@@ -1,0 +1,10 @@
+// expect: 31
+define enum Level as Low Mid High end
+define struct Gauge as Level level; int count; end
+fnc next(Level l): Level { return l == Level.Low ? Level.Mid : Level.High; }
+fnc raise(Gauge g): Gauge { return Gauge{level: next(g.level), count: g.count + 1}; }
+pub fnc main(): int {
+  val g = raise(raise(Gauge{level: Level.Low, count: 29}));
+  if g.level == Level.High then return g.count; fi
+  return 0;
+}
