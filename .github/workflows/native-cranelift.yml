@@ -24,7 +24,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable snapshot 2026-10-25
-      - run: cargo fmt --all -- --check
+      # Without --all: that also formats the root compiler, a path dependency.
+      - run: cargo fmt -- --check
       - run: cargo test --locked --all-targets
       - name: Link separately compiled libraries and check the emitted objects
         shell: bash
