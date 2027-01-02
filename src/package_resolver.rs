@@ -744,9 +744,10 @@ fn compile_with_namespaces(
 ) -> R<Vec<u8>> {
     let mut loaded = Loaded::default();
     load_package_graph(graph, vec![entry.to_owned()], &mut loaded, &mut load)?;
-    namespace_units::check_names(&loaded.files, graph)?;
-    namespace_units::check_extension_owners(&loaded.files, graph)?;
-    let first = match accept(&loaded.files).and_then(|()| compile_package_graph(graph, entry, &loaded.files, &loaded.digests, None)) {
+    let files = namespace_units::open_package_marks(&loaded.files, entry, graph)?;
+    namespace_units::check_names(&files, graph)?;
+    namespace_units::check_extension_owners(&files, graph)?;
+    let first = match accept(&loaded.files).and_then(|()| compile_package_graph(graph, entry, &files, &loaded.digests, None)) {
         Ok(guest) => return Ok(guest),
         Err(first) => first,
     };
@@ -755,9 +756,10 @@ fn compile_with_namespaces(
         if !siblings.is_empty() { d.message = format!("{} (also read for the namespace: {})", d.message, siblings.join(", ")); }
         d
     };
-    namespace_units::check_names(&loaded.files, graph).map_err(also)?;
-    namespace_units::check_extension_owners(&loaded.files, graph).map_err(also)?;
-    let Some(joined) = namespace_units::join(&loaded.files, entry, graph).map_err(also)? else { return Err(first) };
+    let files = namespace_units::open_package_marks(&loaded.files, entry, graph).map_err(also)?;
+    namespace_units::check_names(&files, graph).map_err(also)?;
+    namespace_units::check_extension_owners(&files, graph).map_err(also)?;
+    let Some(joined) = namespace_units::join(&files, entry, graph).map_err(also)? else { return Err(first) };
     if crate::borrow_export::enabled() {
         return Err(error("E_UNSUPPORTED", "borrow facts are not recorded yet for a program that uses names of its namespace without an import"));
     }
