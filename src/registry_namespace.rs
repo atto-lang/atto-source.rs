@@ -913,7 +913,9 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
         let mut locals:BTreeMap<String,Key>=BTreeMap::new();
         let mut mutable_owners=BTreeSet::new();
         let mut loans:BTreeMap<String,(String,bool)>=BTreeMap::new();
-        while word(root.get(j),"val") || word(root.get(j),"const") {
+        // Preserve binding permissions when lowering an imported nominal type.
+        // Rebinding the name alone never grants an exclusive loan on the object.
+        while word(root.get(j),"val") || word(root.get(j),"const") || word(root.get(j),"let") {
             if locals.len()>=16{return Err(err("E_SOURCE_LIMIT","external class local budget exceeded"));}
             let explicit_mut=word(root.get(j+1),"mut");
             let local_at=j+1+usize::from(explicit_mut);

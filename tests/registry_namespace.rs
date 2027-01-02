@@ -780,13 +780,16 @@ fn external_class_exclusive_lexical_loan_checks_receiver_effects_and_conflicts()
     for (i,body) in [
         "val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.adjust(22);",
         "val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(1)+b.answer(1);",
-        "val a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(22);",
     ].iter().enumerate(){
         let source=format!("{prefix}pub fnc main(): int {{ {body} }}");
         let wasm=compile_registry_guest(&source,&[&p]).unwrap_or_else(|d|panic!("{source}: {d}"));
         if let Ok(dir)=std::env::var("ATTO_REGISTRY_GUEST_DIR"){
             std::fs::write(std::path::Path::new(&dir).join(format!("registry-class-exclusive-{i}.wasm")),wasm).unwrap();
         }
+    }
+    for binding in ["val", "let mut", "const mut"] {
+        let source = format!("{prefix}pub fnc main(): int {{ {binding} a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(22); }}");
+        compile_registry_guest(&source, &[&p]).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     for body in [
         "val mut a: Data = new Data(); val b: Data = borrow! mut a; return a.answer(22);",
