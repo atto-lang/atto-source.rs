@@ -322,18 +322,17 @@ fn native_guest_executes_canonical_define_fnc_entry() {
 #[test]
 fn native_guest_executes_explicit_mutable_scalar_rebindings() {
     for (body, expected) in [
-        ("let int x = 7; x = x * 6; return x;", 42),
+        ("let int x = 7; set x <- x * 6; return x;", 42),
         ("mut int x = 7; x += 35; return x;", 42),
         ("let int x = 42; return x;", 42),
         ("mut int x = 40; set x += 2; return x;", 42),
-        ("let x = 7; set x = x * 6; return x;", 42),
         ("let x = 7; set x <- x * 6; return x;", 42),
         ("let x = 1; const old = x; set x <- -41; return old - x;", 42),
         ("let x: int = 43; x -= 1; return x;", 42),
-        ("let x = 2; x = x * 2; x = x * 10; x += 2; return x;", 42),
-        ("let x = 7; let y = x; x = 35; return x + y;", 42),
+        ("let x = 2; set x <- x * 2; set x <- x * 10; x += 2; return x;", 42),
+        ("let x = 7; let y = x; set x <- 35; return x + y;", 42),
         ("let x = 7; const y = x; x += 35; return y + x - 7;", 42),
-        ("let x = 1; const __atto_scalar_rebind_0 = 3; x = 39; return x + __atto_scalar_rebind_0;", 42),
+        ("let x = 1; const __atto_scalar_rebind_0 = 3; set x <- 39; return x + __atto_scalar_rebind_0;", 42),
         ("mut x = 45; x -= 3; return x;", 42),
     ] {
         let source = format!("pub fnc main(): int {{ {body} }}");
@@ -409,10 +408,10 @@ fn native_abi_preserves_full_signed_i64_after_mutable_rebind() {
 fn mutable_locals_preserve_immutable_and_version_boundaries() {
     for body in [
         "let x = 1; const y = x; y += 1; return y;",
-        "let x = 1; val y = x; y = 2; return y;",
+        "let x = 1; val y = x; set y <- 2; return y;",
         "let x = 1; let x = 2; return x;",
         "let x = x; return x;",
-        "let x = 1; y = 2; return x;",
+        "let x = 1; set y <- 2; return x;",
         "let int x: int = 1; return x;",
         "let x = 1; x += 2; return __atto_scalar_rebind_0;",
     ] {

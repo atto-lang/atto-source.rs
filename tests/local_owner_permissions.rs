@@ -54,8 +54,8 @@ fn explicit_mut_preserves_owner_guards() {
 #[test]
 fn fresh_replacement_and_owner_moves_preserve_uniqueness() {
     check("let mut x = new Cell(); x.value = 3; set x <- new Cell(); x.value = 7; return x.value;").unwrap();
-    // Plain assignment moves a unique object. It leaves no alias to y.
-    let moved = "let mut x = new Cell(); val y = new Cell(); x = y;";
+    // `take!` moves a unique object. It leaves no alias to y.
+    let moved = "let mut x = new Cell(); val y = new Cell(); set x <- take! y;";
     check(&format!("{moved} x.value = 2; set x <- new Cell(); x.value = 4; return x.value;")).unwrap();
     assert_eq!(check(&format!("{moved} return y.value;")).unwrap_err().code, "E_MOVED");
 }

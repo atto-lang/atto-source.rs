@@ -59,7 +59,10 @@ fn used() -> Value {
 impl Writer<'_, '_> {
     /// Whether nothing of the actor runs before or after this in a turn.
     pub(super) fn is_turn(&self) -> bool {
-        matches!(self.callee, Callee::Hook(_) | Callee::Start(_) | Callee::Receive(_))
+        matches!(
+            self.callee,
+            Callee::Hook(_) | Callee::Start(_) | Callee::Begin(_) | Callee::Receive(_)
+        )
     }
 
     /// The bytes as constants, eight at once. All new memory is zero, so the last ones may be too many.
@@ -115,7 +118,7 @@ impl Writer<'_, '_> {
             writer.code.op(FAIL);
             Ok(())
         };
-        self.when(wrong, fail, |_| Ok(()))?;
+        self.when(&wrong, fail, |_| Ok(()))?;
         for word in 0..inputs.words.len() {
             let ty = inputs.words[word];
             // The function of a general actor sees the words as locals.
@@ -123,7 +126,7 @@ impl Writer<'_, '_> {
             if !matches!(ty, Ty::Array(_)) || unused {
                 continue;
             }
-            let (mut code, held) = (Code::default(), elements(self.module.program, ty));
+            let (mut code, held) = (Code::default(), elements(self.module.widths, ty));
             code.op(TAIL);
             let mask = |wanted| (held.iter().enumerate()).fold(0, |mask, (at, held)| mask | i64::from(*held == wanted) << at);
             let operands = [
@@ -194,8 +197,13 @@ impl Writer<'_, '_> {
         cells.filter(|(_, cell)| cell.text || cell.array).map(|(at, _)| at).collect()
     }
 
-    fn when(&mut self, condition: Value, yes: impl FnOnce(&mut Self) -> Step<()>, no: impl FnOnce(&mut Self) -> Step<()>) -> Step<()> {
-        self.emit(&condition);
+    pub(super) fn when(
+        &mut self,
+        condition: &Value,
+        yes: impl FnOnce(&mut Self) -> Step<()>,
+        no: impl FnOnce(&mut Self) -> Step<()>,
+    ) -> Step<()> {
+        self.emit(condition);
         self.enter()?;
         self.code.begin_if();
         yes(self)?;
@@ -271,7 +279,7 @@ impl Writer<'_, '_> {
             }
             Ok(())
         };
-        self.when(never, give, |_| Ok(()))
+        self.when(&never, give, |_| Ok(()))
     }
 
     fn end_state(&mut self) -> Step<()> {
@@ -306,7 +314,7 @@ impl Writer<'_, '_> {
             }
             Ok(())
         };
-        self.when(changed, store, restore)
+        self.when(&changed, store, restore)
     }
 
     // What leaves the turn.
@@ -361,7 +369,7 @@ impl Writer<'_, '_> {
             texts.push(match (ty, self.strings(ty)) {
                 (Ty::Text, _) => (value, None),
                 (_, 0) => (self.routine(Routine::Whole, &[value])?, None),
-                (_, mask) => (value, Some([elements(self.module.program, ty).len() as i64, mask])),
+                (_, mask) => (value, Some([elements(self.module.widths, ty).len() as i64, mask])),
             });
         }
         let copies = !matches!(texts.as_slice(), [(_, None)]);
@@ -522,12 +530,12 @@ impl Writer<'_, '_> {
 
     /// Which words of an element of such an array are strings.
     fn strings(&self, array: Ty) -> i64 {
-        let words = elements(self.module.program, array).iter().enumerate();
+        let words = elements(self.module.widths, array).iter().enumerate();
         words.filter(|(_, word)| **word == Ty::Text).fold(0, |mask, (at, _)| mask | 1 << at)
     }
 
     fn array_place(&self, ty: Ty, home: usize) -> Place {
-        Place::Array(home, elements(self.module.program, ty).len().max(1), self.strings(ty))
+        Place::Array(home, elements(self.module.widths, ty).len().max(1), self.strings(ty))
     }
 
     /// The strings and arrays of the state and of the reply.
@@ -642,7 +650,7 @@ impl Writer<'_, '_> {
             writer.free.append(&mut kept);
             Ok(())
         };
-        self.when(condition, collect, |_| Ok(()))
+        self.when(&condition, collect, |_| Ok(()))
     }
 }
 

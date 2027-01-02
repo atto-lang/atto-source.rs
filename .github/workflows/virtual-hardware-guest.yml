@@ -34,8 +34,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "ATTO_COMPILER_HEAD=$(git rev-parse HEAD)"
           echo "ATTO_COMPILER_TREE=$(git rev-parse HEAD^{tree})"
-          test "$(git hash-object tests/virtual-hardware/nic.atto)" = "5ce8048b29548b7d0a4d0ea083d9f29160c97d4c"
-          test "$(git hash-object tests/virtual-hardware/router.atto)" = "95dc45fddbe9271b85a0699a3c8d033359b46d22"
+          test "$(git hash-object tests/virtual-hardware/nic.atto)" = "51544968a56bc8deb8f0789a31a20e8d37f2c77f"
+          test "$(git hash-object tests/virtual-hardware/router.atto)" = "a92d8d03f8fc5c13625bfe73844642d762510ada"
           test "$(git hash-object tests/virtual-hardware/switch.atto)" = "0598b965e33fcbcba65bbb9a4e941665037c93ef"
           test "$(git hash-object tests/virtual-hardware/modem.atto)" = "57f929c9a6967862bfbfa7fc5134ac83f625062f"
       - name: Verify exact actor source Git blobs as well

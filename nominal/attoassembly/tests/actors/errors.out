@@ -1,0 +1,60 @@
+0 0 Ann|1|integer overflow;1|integer overflow;1|integer overflow;1|division by zero;1|shift count out of range;1|called Option::unwrap() on a None value;1|called Result::unwrap() on an Err value;0|constant;8;0|mine 9;
+1 0 Ann|missing Ann,3,no Ann
+1 1 Ann|far the Ann,1,true,over there,Ann is far
+1 2 Ann|empty []
+1 3 Ann|count 3000,too many,0
+1 4 Ann|error 0,Ann
+1 5 Ann|error 1,division by zero
+1 6 Ann|0
+2 0 Ann|fine [mine 0](mine 1)
+2 1 Ann|[mine 1](mine 2)first Ann
+2 2 Ann|[mine 2](mine 3)first Ann
+2 3 Ann|[mine 3](mine 4)first Ann
+2 4 Ann|[mine 4](mine 5)first Ann
+2 5 Ann|[mine 5](mine 6)first Ann
+2 6 Ann|[mine 6](mine 7)first Ann
+3 0 Ann|no Ann!Ann
+3 1 Ann|Ann is far!the Ann
+3 2 Ann|
+3 3 Ann|too many
+3 4 Ann|Ann
+3 5 Ann|division by zero
+3 6 Ann|0
+4 0 Ann|0;0|no Ann;1|division by zero;0;0;1|called Result::unwrap() on an Err value;0|zero;0|no Ann;ok
+4 1 Ann|0|1 is odd;<Ann>;0;0|value is None;0|1 is odd;<Ann>;0|value is None;0|Ann is far;1 is odd/Ann
+4 2 Ann|1;<Ann>;1;0|value is None;1;<Ann>;0|value is None;0|;ok
+4 3 Ann|0|3 is odd;<Ann>;2;0|value is None;0|3 is odd;<Ann>;0|value is None;0|too many;3 is odd/Ann
+4 4 Ann|2;<Ann>;1;0|value is None;2;<Ann>;0|value is None;0|Ann;ok
+4 5 Ann|0|5 is odd;<Ann>;0;0|value is None;0|5 is odd;<Ann>;0|value is None;1|division by zero;5 is odd/Ann
+4 6 Ann|3;<Ann>;5;0|value is None;3;<Ann>;0|value is None;0;ok
+5 0 Ann|,0
+5 1 Ann|Ann0:Ann0Ann1Ann2Ann3Ann4,0
+5 2 Ann|Ann0:Ann0Ann1Ann2Ann3Ann4,36
+5 3 Ann|Ann0:Ann0Ann1Ann2Ann3Ann4,56
+5 4 Ann|Ann3:Ann0Ann1Ann2Ann3Ann4,59
+5 5 Ann|Ann3:Ann0Ann1Ann2Ann3Ann4,95
+5 6 Ann|Ann3:Ann0Ann1Ann2Ann3Ann4,115
+6 0 Ann|<Hi€>
+6 1 Ann|<Hi₭>
+6 2 Ann|<Hi₮>
+6 3 Ann|<Hi₯>
+6 4 Ann|<Hi₰>
+6 5 Ann|<Hi₱>
+6 6 Ann|<Hi₲>
+7 0 Ann|0
+7 1 Ann|16
+7 2 Ann|32
+7 3 Ann|48
+7 4 Ann|64
+7 5 Ann|80
+7 6 Ann|96
+8 0 Ann|0:about Ann small 0
+8 1 Ann|1:about Ann;Ann0=0 small 1
+8 2 Ann|2:;Ann0=0;Ann1=0|1 is odd small 2
+8 3 Ann|3:about Ann;Ann0=0;Ann1=0|1 is odd;Ann2=1 not small 3
+8 4 Ann|4:about Ann;Ann0=0;Ann1=0|1 is odd;Ann2=1;Ann3=0|3 is odd not small 4
+8 5 Ann|5:about Ann;Ann0=0;Ann1=0|1 is odd;Ann2=1;Ann3=0|3 is odd;Ann4=2 not small 5
+8 6 Ann|6:about Ann;Ann0=0;Ann1=0|1 is odd;Ann2=1;Ann3=0|3 is odd;Ann4=2;Ann5=0|5 is odd not small 6
+5 3000 äb|äb2997:äb0äb1äb2äb3äb4,1544500
+6 46932 |1|invalid Unicode scalar
+7 9000 |144000

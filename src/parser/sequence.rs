@@ -88,8 +88,19 @@ impl Parser {
                             "sequence requires a final value expression after bindings",
                         ));
                     }
+                } else if self.is_word("set")
+                    && matches!(self.peek_at(1), Tok::Ident(_))
+                    && matches!(self.peek_at(2), Tok::LeftArrow | Tok::Assign)
+                {
+                    let at = self.pos();
+                    self.advance();
+                    steps.push(self.parse_set_arrow(at)?);
+                    self.expect(Tok::Comma, "',' after sequence assignment")?;
                 } else {
                     let expression = self.parse_expr()?;
+                    if let (Tok::Assign, ExprKind::Var(name)) = (self.peek(), &expression.kind) {
+                        return Err(assign_needs_arrow(expression.pos, name));
+                    }
                     // Assignment is a statement, not a value: it can occur in
                     // a sequence prefix, but never as the terminal value.
                     // Reuse the checked Stmt::Assign path (including for +=).

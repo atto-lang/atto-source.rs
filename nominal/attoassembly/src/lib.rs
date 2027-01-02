@@ -15,6 +15,9 @@
 //! An actor that has to do with strings is a version 9 module, which has memory for each turn, and any other a version 8 one.
 //! A string is a word that says where its bytes are in that memory. They travel behind the words of a message, a reply or the
 //! state, and the words then count from the first of those bytes. The elements of arrays travel the same way.
+//!
+//! An error is nothing but the way to its `catch`, unless the actor looks into one. Then it has words for its code and its
+//! message, and the actor needs memory for strings.
 mod code;
 mod copies;
 mod function;
@@ -23,7 +26,7 @@ mod sums;
 
 pub use code::{Type, listing};
 
-use atto_nominal_source::{ActorInterface, ActorKind, CliOp, Instruction, Program, Ty, Value as Source};
+use atto_nominal_source::{ActorInterface, ActorKind, CliOp, Instruction, Program, Ty, Value as Source, Widths};
 use code::{Code, END};
 use std::cell::Cell as Flag;
 use std::collections::BTreeMap;
@@ -127,16 +130,33 @@ pub fn compile_within(program: &Program, limits: &Limits) -> Result<Vec<Actor>, 
     }
     (interfaces.iter())
         .map(|interface| {
-            let met_text = Flag::new(false);
-            let without = actor(program, interface, None, &met_text);
-            let compiled = if met_text.get() {
-                actor(program, interface, Some(*limits), &met_text)
-            } else {
-                without
+            let met = Met::default();
+            let compiled = loop {
+                let before = met.clone();
+                let compiled = actor(program, interface, before.text.get().then_some(*limits), before.errors.get(), &met);
+                if met == before {
+                    break compiled;
+                }
             };
             compiled.map_err(|error| format!("{error} (in actor {})", interface.name))
         })
         .collect()
+}
+
+/// What an actor turned out to need while it was compiled. Without it that attempt is an error.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Met {
+    /// Memory for strings.
+    text: Flag<bool>,
+    /// The code and the message of errors.
+    errors: Flag<bool>,
+}
+
+impl Met {
+    pub fn errors<T>(&self) -> Result<T, String> {
+        self.errors.set(true);
+        unsupported("a look into an error")
+    }
 }
 
 fn primitive(kind: u32) -> Option<Type> {
@@ -164,18 +184,18 @@ pub(crate) struct Mail {
 
 impl Mail {
     /// The same for values of these types, one behind the other.
-    pub fn of(program: &Program, types: &[Ty], what: &str) -> Result<Mail, String> {
+    pub fn of(widths: &Widths, met: &Met, types: &[Ty], what: &str) -> Result<Mail, String> {
         let mut mail = Mail::default();
         for ty in types {
             let first = mail.words.len();
-            for (word, when) in program.widths.references(*ty) {
+            for (word, when) in widths.references(*ty) {
                 let when = when.iter().map(|(word, case)| (first + word, *case)).collect();
                 match mail.mixed.iter_mut().find(|(known, _)| *known == first + word) {
                     Some((_, all)) => all.push(when),
                     None => mail.mixed.push((first + word, vec![when])),
                 }
             }
-            mail.words.extend(program.widths.words(*ty));
+            mail.words.extend(widths.words(*ty));
             mail.values.push(mail.words.len() - first);
         }
         mail.mixed.sort();
@@ -183,11 +203,14 @@ impl Mail {
             mail.words[*word] = Ty::Int;
         }
         for word in mail.words.iter().filter(|word| matches!(word, Ty::Array(_))) {
-            if let Some(held) = elements(program, *word).iter().find(|held| !sums::kept(**held)) {
+            if let Some(held) = elements(widths, *word).iter().find(|held| !sums::kept(**held)) {
                 return unsupported(&format!("{what} with an array of values that hold {}", function::type_name(*held)));
             }
         }
         let known = |word: &Ty| sums::kept(*word) || matches!(word, Ty::ActorRef(_) | Ty::Array(_));
+        if mail.words.iter().any(|word| sums::is_error(*word)) {
+            return met.errors();
+        }
         if let Some(word) = mail.words.iter().find(|word| !known(word)) {
             return unsupported(&format!("{what} that holds {}", function::type_name(*word)));
         }
@@ -204,10 +227,10 @@ impl Mail {
     }
 
     /// What to tell the host about each word.
-    fn described(&self, program: &Program) -> Vec<Word> {
+    fn described(&self, widths: &Widths) -> Vec<Word> {
         let plain = |word: &Ty| if *word == Ty::Text { Word::Text } else { Word::Number };
         let word = |(at, reference)| match self.words.get(at) {
-            Some(Ty::Array(_)) => Word::Array(elements(program, self.words[at]).iter().map(plain).collect()),
+            Some(Ty::Array(_)) => Word::Array(elements(widths, self.words[at]).iter().map(plain).collect()),
             _ if reference => Word::Actor,
             word => word.map_or(Word::Number, plain),
         };
@@ -227,8 +250,8 @@ pub(crate) fn in_tail(word: Ty) -> bool {
 }
 
 /// The words of an element of such an array.
-pub(crate) fn elements(program: &Program, array: Ty) -> &[Ty] {
-    program.widths.element(array).unwrap_or(&[])
+pub(crate) fn elements(widths: &Widths, array: Ty) -> &[Ty] {
+    widths.element(array).unwrap_or(&[])
 }
 
 /// A state field and the value it starts with.
@@ -262,7 +285,10 @@ pub(crate) struct Module<'a> {
     pub program: &'a Program,
     /// Only a module for version 9 has them. Without them the first string ends the attempt, and is noted here.
     pub limits: Option<Limits>,
-    pub met_text: &'a Flag<bool>,
+    /// What to read types with, and whether the code looks into errors.
+    pub widths: &'a Widths,
+    pub errors: bool,
+    pub met: &'a Met,
     /// Number of each kind of general actor.
     pub kinds: Vec<usize>,
     pub message: Mail,
@@ -276,13 +302,16 @@ pub(crate) struct Module<'a> {
     pub slots: usize,
     /// The step that starts the actor, and the words that it takes.
     pub start: Option<(Compiled, Mail)>,
+    /// Whether all of that step runs again after a restart. That of a general actor asks for itself.
+    pub starts_again: bool,
     pub functions: Vec<Compiled>,
     pub known: BTreeMap<function::Callee, usize>,
     /// Functions being written, to notice recursion.
     pub open: Vec<usize>,
 }
 
-fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, met_text: &Flag<bool>) -> Result<Actor, String> {
+fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, errors: bool, met: &Met) -> Result<Actor, String> {
+    let widths = if errors { &program.widths_with_errors } else { &program.widths };
     // The host has nowhere to keep such a state, and an actor that only looks saved would lose it without a word.
     if let ActorKind::Mail(mail) = interface.kind {
         let mail = &program.mail_actors[mail];
@@ -302,19 +331,16 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
     };
     for field in &signature.fields {
         let kept = |word: &Ty| match word {
-            Ty::Array(_) => matches!(elements(program, *word), [Ty::Int | Ty::Bool | Ty::Enum(_)]),
+            Ty::Array(_) => matches!(elements(widths, *word), [Ty::Int | Ty::Bool | Ty::Enum(_)]),
             word => sums::kept(*word),
         };
-        if let Some(word) = program.widths.words(field.ty).iter().find(|word| !kept(word)) {
+        if let Some(word) = widths.words(field.ty).iter().find(|word| !kept(word)) {
             return unsupported(&format!("a state field that holds {} ({})", function::type_name(*word), field.name));
         }
     }
     let mut first_texts = Vec::new();
     let (state, message, reply, entry, start) = match interface.kind {
         ActorKind::Request => {
-            if signature.init.is_some() {
-                return unsupported("init or on_start of an actor that replies");
-            }
             let fields = signature
                 .fields
                 .iter()
@@ -332,6 +358,13 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                         text: false,
                         array: false,
                     }),
+                    // Without a first value it stays empty until the start step.
+                    (Ty::Array(_), _) => Ok(Cell {
+                        ty: Type::I64,
+                        first: 0,
+                        text: false,
+                        array: true,
+                    }),
                     (Ty::Text, Source::Text(first)) => {
                         if !first.is_empty() {
                             first_texts.push((at, first.clone()));
@@ -347,7 +380,7 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                 });
             let protocol = signature.generic.as_ref().and_then(|generic| generic.protocols.first());
             let protocol = protocol.ok_or("E_NOMINAL_ATTOASSEMBLY_ACTORS: an actor without messages")?;
-            let reply = Mail::of(program, &[protocol.reply], "a reply")?;
+            let reply = Mail::of(widths, met, &[protocol.reply], "a reply")?;
             if reply.sent().any(|reference| reference) {
                 return unsupported("a reply that holds a reference to an actor");
             }
@@ -356,7 +389,11 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                 Ty::Class(protocol.message),
                 reply,
                 function::Callee::Receive(signature.function),
-                None,
+                signature.init.map(|init| {
+                    let function = &program.functions[init];
+                    let types = function.local_types[..function.parameters].to_vec();
+                    (function::Callee::Begin(init), types)
+                }),
             )
         }
         ActorKind::Mail(mail) => {
@@ -367,7 +404,7 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                 None => first_state(program, mail)?,
             };
             let message = program.tasks[hooks.receive].captures[0].1;
-            let start = start.map(|types| (hooks.start, types));
+            let start = start.map(|types| (function::Callee::Start(hooks.start), types));
             (state, message, Mail::default(), function::Callee::Hook(hooks.receive), start)
         }
     };
@@ -376,15 +413,18 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
     let mut module = Module {
         program,
         limits,
-        met_text,
+        widths,
+        errors,
+        met,
         kinds: kinds.collect(),
-        message: Mail::of(program, &[message], "a message")?,
+        message: Mail::of(widths, met, &[message], "a message")?,
         reply,
         state,
         first_texts,
         arrays: false,
         slots: 0,
         start: None,
+        starts_again: signature.starts_again,
         functions: Vec::new(),
         known: BTreeMap::new(),
         open: Vec::new(),
@@ -392,12 +432,12 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
     if module.message.has_tail() || module.reply.has_tail() || module.has_text_state() {
         module.text()?;
     }
-    if let Some((task, types)) = start {
-        let arguments = Mail::of(program, &types, "an argument of init")?;
+    if let Some((callee, types)) = start {
+        let arguments = Mail::of(widths, met, &types, "an argument of init")?;
         if arguments.has_tail() {
             module.text()?;
         }
-        module.start = Some((module.start_step(task, &arguments)?, arguments));
+        module.start = Some((module.start_step(callee, &arguments)?, arguments));
     }
     module.function(entry)?;
     // Turns overlap only where nothing is shared: the actor slots and the state are. And one has to be first.
@@ -406,9 +446,9 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         name: interface.name.clone(),
         message: message_type.name.clone(),
         reply: interface.replies.first().map(|reply| reply.name.clone()),
-        message_words: module.message.described(program),
-        start_words: module.start.as_ref().map(|(_, arguments)| arguments.described(program)),
-        reply_words: module.reply.described(program),
+        message_words: module.message.described(widths),
+        start_words: module.start.as_ref().map(|(_, arguments)| arguments.described(widths)),
+        reply_words: module.reply.described(widths),
         module: module.assemble(serial)?,
     })
 }
@@ -525,7 +565,7 @@ fn first_values(default: &Source, state: &mut [Cell]) -> Result<(), String> {
 impl Module<'_> {
     /// Says that there are strings. Without memory for them that is an error.
     pub(crate) fn text(&self) -> Result<(), String> {
-        self.met_text.set(true);
+        self.met.text.set(true);
         if self.limits.is_some() {
             Ok(())
         } else {
@@ -555,13 +595,20 @@ impl Module<'_> {
         if hooks.messages.len() != 1 {
             return unsupported("an actor with more than one message type");
         }
-        Mail::of(self.program, &[self.program.tasks[hooks.receive].captures[0].1], "a message")
+        Mail::of(
+            self.widths,
+            self.met,
+            &[self.program.tasks[hooks.receive].captures[0].1],
+            "a message",
+        )
     }
 
     /// What a general actor is started with, if it has a start step.
     pub(crate) fn mail_start(&self, actor: usize) -> Result<Option<Mail>, String> {
         let types = start_types(self.program, actor);
-        types.map(|types| Mail::of(self.program, &types, "an argument of init")).transpose()
+        types
+            .map(|types| Mail::of(self.widths, self.met, &types, "an argument of init"))
+            .transpose()
     }
 
     /// A slot that nothing else uses.
@@ -584,11 +631,12 @@ impl Module<'_> {
             // A reference is the number of the slot that holds it.
             Ty::Bool | Ty::ActorRef(_) => Some(Type::I32),
             // An object with one value is that value.
-            Ty::Class(_) => match self.program.widths.words(ty).as_slice() {
+            Ty::Class(_) => match self.widths.words(ty).as_slice() {
                 [Ty::Class(_)] => None,
                 [word] => self.ty(*word),
                 _ => Some(Type::I64),
             },
+            Ty::Error | Ty::ErrorClass(_) => self.met.errors().unwrap_or(None),
             _ => None,
         }
     }

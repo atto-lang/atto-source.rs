@@ -9,7 +9,7 @@
 use crate::code::*;
 use crate::copies;
 use crate::routines::Routine;
-use crate::sums::{self, Access, Part};
+use crate::sums::{self, Access, Fault, Part};
 use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, Mail, Module, elements, in_tail, limit, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Unary, Value as Source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +27,8 @@ pub enum Callee {
     Hook(usize),
     /// The task that starts a general actor.
     Start(usize),
+    /// The function that starts an actor that replies.
+    Begin(usize),
     Plain(usize),
     /// The same function, for a caller that catches what it throws: it returns and says so.
     Caught(usize),
@@ -84,7 +86,7 @@ impl Module<'_> {
                 let inner = routine.calls().map(|inner| self.function(Callee::Text(inner))).transpose()?;
                 routine.write(inner.map(|inner| (inner, self.functions[inner].steps())))
             }
-            Callee::Receive(index) => self.write(&program.functions[index], callee, &message)?,
+            Callee::Receive(index) | Callee::Begin(index) => self.write(&program.functions[index], callee, &message)?,
             Callee::Hook(task) | Callee::Start(task) => self.write(&program.tasks[task].function, callee, &message)?,
             Callee::Plain(index) | Callee::Caught(index) => {
                 let function = &program.functions[index];
@@ -110,15 +112,25 @@ impl Module<'_> {
     }
 
     /// Writes the step that starts an actor. Nothing calls it, so it is not one of the functions yet.
-    pub(crate) fn start_step(&mut self, task: usize, arguments: &Mail) -> Result<Compiled, String> {
+    pub(crate) fn start_step(&mut self, callee: Callee, arguments: &Mail) -> Result<Compiled, String> {
         let program = self.program;
-        self.write(&program.tasks[task].function, Callee::Start(task), arguments)
+        let function = match callee {
+            Callee::Start(task) => &program.tasks[task].function,
+            Callee::Begin(index) => &program.functions[index],
+            _ => return Err("E_NOMINAL_ATTOASSEMBLY_START".into()),
+        };
+        self.write(function, callee, arguments)
     }
 
     /// `inputs` are the words that the function finds in the message.
     fn write(&mut self, function: &Function, callee: Callee, inputs: &Mail) -> Result<Compiled, String> {
         let mut function = sums::apart(self, function, callee)?;
         copies::share(&mut function);
+        // `on_start` runs at every start, and `init(...)` only at the first.
+        if matches!(callee, Callee::Begin(_)) && !self.starts_again {
+            let restarted = Source::Cli(CliOp::MailRestarted, vec![]);
+            function.body = vec![Instruction::If(restarted, vec![], function.body)];
+        }
         for wrapped in [false, true] {
             let slots = self.slots;
             match Writer::new(self, &function, callee, inputs, wrapped).and_then(Writer::finish) {
@@ -224,7 +236,7 @@ fn values(code: &[Instruction], look: &mut dyn FnMut(&Source)) {
     for instruction in code {
         let (own, inside): (Option<&Source>, Vec<&[Instruction]>) = match instruction {
             Instruction::Let(_, value) | Instruction::Set(_, value) => (Some(value), vec![]),
-            Instruction::Return(Some(value)) | Instruction::Eval(value) => (Some(value), vec![]),
+            Instruction::Return(Some(value)) | Instruction::Eval(value) | Instruction::Throw(value) => (Some(value), vec![]),
             Instruction::If(condition, yes, no) => (Some(condition), vec![yes, no]),
             Instruction::For(init, condition, step, body, _) => (Some(condition), vec![init, step, body]),
             Instruction::ForEach(_, _, _, array, body) => (Some(array), vec![body]),
@@ -290,7 +302,7 @@ fn instruction_uses(instruction: &Instruction, out: &mut BTreeMap<usize, Uses>) 
         }
         Instruction::Try(body, _, catch) => [body, catch].into_iter().for_each(|code| uses(code, out)),
         Instruction::Protect(body, _, _, cleanup, _) => [body, cleanup].into_iter().for_each(|code| uses(code, out)),
-        Instruction::Return(Some(value)) | Instruction::Eval(value) => value_uses(value, out),
+        Instruction::Return(Some(value)) | Instruction::Eval(value) | Instruction::Throw(value) => value_uses(value, out),
         _ => {}
     }
 }
@@ -341,7 +353,7 @@ fn simple(value: &Source) -> bool {
         }
         Source::Cli(op, _) => matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
         _ => match Part::of(value) {
-            Some(Part::Return(..)) | None => false,
+            Some(Part::Return(..) | Part::Throw(..)) | None => false,
             Some(Part::Array(access, ..)) => matches!(access, Access::Count | Access::Load),
             Some(_) => true,
         },
@@ -378,6 +390,23 @@ fn continues(code: &[Instruction]) -> bool {
         Instruction::Protect(body, _, _, cleanup, _) => continues(body) || continues(cleanup),
         _ => false,
     })
+}
+
+/// Whether the code catches anything, in a value too.
+fn tries(code: &[Instruction]) -> bool {
+    let mut found = false;
+    values(code, &mut |value| {
+        if let Source::Block(code, _) | Source::StateGuard(code, _) | Source::ActorInline(code, _) = value {
+            found |= tries(code);
+        }
+    });
+    found
+        || code.iter().any(|instruction| match instruction {
+            Instruction::Try(..) => true,
+            Instruction::If(_, one, other) | Instruction::Protect(one, _, _, other, _) => tries(one) || tries(other),
+            Instruction::For(_, _, _, body, _) | Instruction::Loop(body, _) => tries(body),
+            _ => false,
+        })
 }
 
 /// Whether the code can go on somewhere else than after its end. `inside` says that it is in a loop of its own.
@@ -457,6 +486,8 @@ struct Writer<'a, 'p> {
     handlers: Vec<Handler>,
     /// Says that the function throws, if it can.
     threw: Option<usize>,
+    /// Hold the words of the error that is on its way to a `catch`, if the actor looks into errors.
+    thrown: Vec<usize>,
     /// All words but the last of the enum, `Option` or `Result` that the function returns.
     words: BTreeMap<usize, usize>,
     blocks: usize,
@@ -500,6 +531,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             protected: Vec::new(),
             handlers: Vec::new(),
             threw: None,
+            thrown: Vec::new(),
             words: BTreeMap::new(),
             blocks: 0,
             exit: None,
@@ -528,7 +560,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                     return refuse("mail.sequence");
                 }
             }
-            Callee::Start(_) | Callee::Receive(_) | Callee::Modulo | Callee::LargeProduct | Callee::Text(_) => {}
+            Callee::Start(_) | Callee::Begin(_) | Callee::Receive(_) | Callee::Modulo | Callee::LargeProduct | Callee::Text(_) => {}
         }
         Ok(writer)
     }
@@ -574,6 +606,9 @@ impl<'a, 'p> Writer<'a, 'p> {
             results = self.end_turn(results)?;
         }
         self.end_rounds();
+        if self.threw.is_some() {
+            results.extend(self.thrown.iter().map(|word| self.read(*word)));
+        }
         results.extend(self.threw.map(|threw| self.read(threw)));
         for (below, value) in results.iter().enumerate() {
             self.height = self.height.max(below + value.height);
@@ -602,7 +637,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             Callee::Receive(index) | Callee::Plain(index) | Callee::Caught(index) => self.module.program.functions[index].result,
             _ => Ty::Void,
         };
-        self.module.program.widths.of(result)
+        self.module.widths.of(result)
     }
 
     /// What `return` gives, or for one of several words the last.
@@ -647,7 +682,7 @@ impl<'a, 'p> Writer<'a, 'p> {
         self.check_texts()?;
         match self.callee {
             // It sees them as its first locals.
-            Callee::Hook(_) | Callee::Start(_) => {
+            Callee::Hook(_) | Callee::Start(_) | Callee::Begin(_) => {
                 for word in 0..self.inputs.words.len() {
                     let Some(uses) = self.uses.get(&word).copied() else { continue };
                     let ty = self.local_type(word)?;
@@ -923,12 +958,15 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.leave(target)?;
             }
             Instruction::Return(value) => self.finish_with(value.as_ref(), tail, kept)?,
-            Instruction::Throw(error) => {
-                if self.catches() && !plain_error(error) {
-                    return refuse("an error that is not made of constants, where something may catch it");
+            Instruction::Throw(Source::Int(fault)) => self.throw(*fault)?,
+            Instruction::Throw(error) if self.catches() => {
+                if !self.module.errors {
+                    return Ok(self.module.met.errors()?);
                 }
-                self.throw()?;
+                self.discard(error, kept)?;
+                self.go()?;
             }
+            Instruction::Throw(_) => self.go()?,
             // Nothing can see the error: the turn is undone and the actor restarts.
             Instruction::Raise(_) | Instruction::Panic(_) => self.code.op(FAIL),
             Instruction::Try(body, _, catch) => self.catch(body, catch)?,
@@ -978,16 +1016,35 @@ impl<'a, 'p> Writer<'a, 'p> {
             .unwrap_or(1)
     }
 
-    /// Throws, and runs the cleanups on the way.
-    fn throw(&mut self) -> Step<()> {
+    /// The locals for the words of an error on its way.
+    fn thrown(&mut self) -> Step<Vec<usize>> {
+        while self.module.errors && self.thrown.len() < self.module.widths.of(Ty::Error) {
+            let word = self.fresh(Type::I64)?;
+            self.thrown.push(word);
+        }
+        Ok(self.thrown.clone())
+    }
+
+    /// Throws the error of a `Fault`.
+    fn throw(&mut self, fault: i64) -> Step<()> {
+        if self.catches()
+            && let Some(code) = self.thrown()?.first()
+        {
+            self.store(*code, &Value::constant(Type::I64, fault));
+        }
+        self.go()
+    }
+
+    /// Goes to the handler, and runs the cleanups on the way.
+    fn go(&mut self) -> Step<()> {
         match self.handlers.last() {
             Some(Handler::Catch(around)) => self.leave(*around),
             Some(Handler::Finally(pending)) if self.catches() => {
                 let (pending, own) = (*pending, self.handlers.pop().expect("the last handler"));
                 self.fail_if_another(pending)?;
-                let thrown = self.throw();
+                let gone = self.go();
                 self.handlers.push(own);
-                thrown
+                gone
             }
             None if matches!(self.callee, Callee::Caught(_)) => {
                 if !self.wrapped {
@@ -1035,15 +1092,8 @@ impl<'a, 'p> Writer<'a, 'p> {
         Ok(())
     }
 
-    fn throw_if(&mut self, condition: &Value) -> Step<()> {
-        self.emit(condition);
-        self.enter()?;
-        self.code.begin_if();
-        self.throw()?;
-        self.code.begin_else();
-        self.code.end();
-        self.blocks -= 1;
-        Ok(())
+    fn throw_if(&mut self, condition: &Value, fault: Fault) -> Step<()> {
+        self.when(condition, |writer| writer.throw(fault as i64), |_| Ok(()))
     }
 
     fn cleanup(&mut self, cleanup: &[Instruction], errors: Handler) -> Step<()> {
@@ -1070,13 +1120,24 @@ impl<'a, 'p> Writer<'a, 'p> {
         });
         self.block(body)?;
         let targets = self.protected.pop().expect("the cleanup's own scope").targets;
+        // What the cleanup itself catches takes the same place.
+        let saves = targets.contains(&self.caught_behind()) && tries(cleanup);
+        let thrown = if saves { self.thrown()? } else { Vec::new() };
         if !body.iter().any(leaves) {
             self.code.constant(Type::I32, 1);
             self.break_if();
         }
         self.end_loop();
         let errors = if finally { Handler::Finally(pending) } else { Handler::Cleanup };
+        let mut saved = Vec::new();
+        for word in &thrown {
+            self.keep(&self.read(*word), &mut saved)?;
+        }
         self.cleanup(cleanup, errors)?;
+        for (word, saved) in thrown.iter().zip(&saved) {
+            self.store(*word, &self.read(*saved));
+        }
+        self.free.append(&mut saved);
         for target in targets {
             self.height = self.height.max(2);
             self.code.get(pending);
@@ -1250,9 +1311,9 @@ impl<'a, 'p> Writer<'a, 'p> {
     fn type_of(&self, value: &Source) -> Option<Type> {
         use Binary::*;
         match Part::of(value) {
-            Some(Part::Content(_) | Part::Returned(_) | Part::Message(_) | Part::Array(..)) => return Some(Type::I64),
+            Some(Part::Content(_) | Part::Returned(_) | Part::Message(_) | Part::Thrown(_) | Part::Array(..)) => return Some(Type::I64),
             Some(Part::ContentOf(_)) => return None,
-            Some(Part::Return(..)) => return Some(Type::I32),
+            Some(Part::Return(..) | Part::Throw(..)) => return Some(Type::I32),
             None => {}
         }
         match value {
@@ -1292,7 +1353,7 @@ impl<'a, 'p> Writer<'a, 'p> {
     fn needs_statements(&self, value: &Source) -> bool {
         use Binary::*;
         let itself = match value {
-            _ if matches!(Part::of(value), Some(Part::Return(..))) => true,
+            _ if matches!(Part::of(value), Some(Part::Return(..) | Part::Throw(..))) => true,
             Source::Choose(..) | Source::ArraySet(..) => true,
             Source::Binary(And | Or, _, right) => !simple(right),
             // Where an error is caught, a fault has to be found before it happens.
@@ -1303,7 +1364,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             // Nothing or several words: that is no value for the next instruction.
             Source::Call(function, _) | Source::CallOrdered(function, _, _) => {
                 let result = self.module.program.functions[*function].result;
-                self.catches() || result == Ty::Void || self.module.program.widths.of(result) > 1
+                self.catches() || result == Ty::Void || self.module.widths.of(result) > 1
             }
             Source::Block(code, _) | Source::StateGuard(code, _) | Source::ActorInline(code, _) => !code.is_empty(),
             Source::Cli(op, _) => !matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
@@ -1373,7 +1434,10 @@ impl<'a, 'p> Writer<'a, 'p> {
                 if self.catches() && operand.constant.is_none() {
                     operand = self.repeatable(operand, kept)?;
                     let least = Value::constant(Type::I64, i64::MIN);
-                    self.throw_if(&Value::apply(&[operand.clone(), least], Type::I32, |code| code.op(EQ64)))?;
+                    self.throw_if(
+                        &Value::apply(&[operand.clone(), least], Type::I32, |code| code.op(EQ64)),
+                        Fault::Overflow,
+                    )?;
                 }
                 Value::apply(&[Value::constant(Type::I64, 0), operand], Type::I64, |code| code.op(SUB64))
             }
@@ -1395,12 +1459,6 @@ impl<'a, 'p> Writer<'a, 'p> {
             },
             Source::Field(_, 1, mail) if self.is_mail(mail) => self.input(0, true),
             Source::Field(_, 2, mail) if self.is_mail(mail) => Value::constant(Type::I64, 0),
-            Source::Field(_, _, object)
-                if matches!(object.as_ref(), Source::Local(at)
-                    if matches!(self.function.local_types[*at], Ty::Error | Ty::ErrorClass(_))) =>
-            {
-                return refuse("a field of an error");
-            }
             Source::Field(class, _, object) => match self.module.ty(Ty::Class(*class)) {
                 Some(ty) => self.operand(object, Some(ty), kept)?,
                 None => return refuse("a field of this object"),
@@ -1465,6 +1523,21 @@ impl<'a, 'p> Writer<'a, 'p> {
                 value
             }
             Part::Message(word) => self.input(word, false),
+            Part::Throw(word, value) => {
+                let value = self.operand(value, Some(Type::I64), kept)?;
+                let local = self.thrown()?[word];
+                self.store(local, &value);
+                Value::constant(Type::I32, 0)
+            }
+            Part::Thrown(word) => {
+                let thrown = self.thrown()?;
+                let (code, own) = (self.read(thrown[0]), self.read(thrown[word]));
+                match word {
+                    0 => fault_code(code),
+                    1 => self.routine(Routine::FaultText, &[code, own])?,
+                    _ => own,
+                }
+            }
             Part::Array(access, number, operand) => self.access(access, number, operand, kept)?,
             Part::Return(word, value) => {
                 let value = self.operand(value, Some(Type::I64), kept)?;
@@ -1588,15 +1661,19 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.called(function, &operands)
             }
             (Div, _) => {
-                let zero = test(EQ64, y.clone(), number(0));
+                self.throw_if(&test(EQ64, y.clone(), number(0)), Fault::ZeroDivisor)?;
                 let large = [test(EQ64, x, number(i64::MIN)), test(EQ64, y, number(-1))];
-                let large = Value::apply(&large, Type::I32, |code| code.op(AND));
-                Value::apply(&[zero, large], Type::I32, |code| code.op(OR))
+                Value::apply(&large, Type::I32, |code| code.op(AND))
             }
             (Rem | Mod, _) => test(EQ64, y, number(0)),
             _ => test(NE64, wide(SHR64_UNSIGNED, y, number(6)), number(0)),
         };
-        self.throw_if(&fault)?;
+        let error = match op {
+            Add | Sub | Mul | Div => Fault::Overflow,
+            Rem | Mod => Fault::ZeroDivisor,
+            _ => Fault::ShiftCount,
+        };
+        self.throw_if(&fault, error)?;
         Ok(operands)
     }
 
@@ -1664,11 +1741,19 @@ impl<'a, 'p> Writer<'a, 'p> {
         }
         found.reverse();
         let threw = throws.then(|| found.pop().expect("whether it threw"));
+        let thrown = if throws { self.thrown()? } else { Vec::new() };
+        let error = found.split_off(found.len() - thrown.len());
         let last = found.pop();
         self.returned = found;
-        kept.extend(threw.into_iter().chain(last));
+        kept.extend(threw.into_iter().chain(error.iter().copied()).chain(last));
         if let Some(threw) = threw {
-            self.throw_if(&self.read(threw))?;
+            let throw = |writer: &mut Self| {
+                for (to, from) in thrown.iter().zip(&error) {
+                    writer.store(*to, &writer.read(*from));
+                }
+                writer.go()
+            };
+            self.when(&self.read(threw), throw, |_| Ok(()))?;
         }
         Ok(last.map_or_else(|| Value::constant(Type::I32, 0), |last| self.read(last)))
     }
@@ -1829,6 +1914,14 @@ impl<'a, 'p> Writer<'a, 'p> {
         let load = if cell.ty == Type::I64 { LOAD64 } else { LOAD };
         mixed(Value::apply(&[place(index)], cell.ty, |code| code.op(load)), cell.first)
     }
+}
+
+/// 1 for the number of a `Fault`, and any other code word as it is.
+fn fault_code(code: Value) -> Value {
+    let wide = |op, one: Value, other: Value| Value::apply(&[one, other], Type::I64, |code| code.op(op));
+    let number = |value| Value::constant(Type::I64, value);
+    let fault = wide(SHR64, code.clone(), number(63));
+    wide(SUB64, code.clone(), wide(AND64, fault, wide(SUB64, code, number(1))))
 }
 
 /// An i32 as an i64.
