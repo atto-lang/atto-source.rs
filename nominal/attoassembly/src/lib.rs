@@ -10,6 +10,7 @@
 //! State fields lie in the kept part of the memory, eight bytes each. The memory of a new actor is zero, so each field
 //! is stored combined with its first value by exclusive or. Then no turn has to find out whether it is the first.
 mod code;
+mod copies;
 mod function;
 mod sums;
 
@@ -120,8 +121,8 @@ pub(crate) struct Compiled {
     pub host: bool,
     /// It tells its caller when it threw.
     pub throws: bool,
-    /// It returns an `Option` or a `Result`, whose case it leaves in memory.
-    pub tells_case: bool,
+    /// How many words of what it returns it leaves in memory.
+    pub tells: usize,
 }
 
 /// The module being written: one actor and the functions it reaches.
@@ -257,13 +258,13 @@ impl Module<'_> {
         code::Value::constant(Type::I32, 8 * self.state.len() as i64)
     }
 
-    /// Where a function that returns an `Option` or a `Result` says which case it is. The caller reads it at once.
-    pub(crate) fn case(&self) -> code::Value {
-        code::Value::constant(Type::I32, 8 * self.state.len() as i64 + 8)
+    /// Where a function leaves this word of an enum, `Option` or `Result`. The caller reads it at once.
+    pub(crate) fn returned(&self, word: usize) -> code::Value {
+        code::Value::constant(Type::I32, 8 * (self.state.len() + 1 + word) as i64)
     }
 
     fn answers_in_memory(&self) -> bool {
-        self.functions.iter().any(|function| function.throws || function.tells_case)
+        self.functions.iter().any(|function| function.throws || function.tells > 0)
     }
 
     pub(crate) fn ty(&self, ty: Ty) -> Option<Type> {
@@ -271,7 +272,7 @@ impl Module<'_> {
             // An enum without fields is the number of its case.
             Ty::Int | Ty::Enum(_) => Some(Type::I64),
             // What a function returns of one. No local holds one.
-            Ty::Option(_) | Ty::Result(_) => Some(Type::I64),
+            Ty::Option(_) | Ty::Result(_) | Ty::Data(_) => Some(Type::I64),
             // A reference is the number of the slot that holds it.
             Ty::Bool | Ty::ActorRef(_) => Some(Type::I32),
             Ty::Class(class) => self.records.get(&class).copied(),
@@ -287,7 +288,8 @@ impl Module<'_> {
         if self.functions.len() > MAX_FUNCTIONS {
             return limit("functions that the actor uses", self.functions.len(), MAX_FUNCTIONS);
         }
-        let memory = (kept + 16).next_power_of_two().max(256).ilog2() as u8;
+        let words = self.functions.iter().map(|function| function.tells).max().unwrap_or(0);
+        let memory = (kept + 8 + 8 * words.max(1)).next_power_of_two().max(256).ilog2() as u8;
         let mut out = b"ATAB".to_vec();
         out.extend([VERSION, memory, u8::from(serial), self.message.tag()]);
         out.extend((kept as u16).to_le_bytes());
