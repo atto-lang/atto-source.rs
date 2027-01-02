@@ -34,17 +34,17 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "ATTO_COMPILER_HEAD=$(git rev-parse HEAD)"
           echo "ATTO_COMPILER_TREE=$(git rev-parse HEAD^{tree})"
-          test "$(git hash-object tests/virtual-hardware/nic.atto)" = "703d7a0ebe06901b97b9c5802bd115854b317c21"
-          test "$(git hash-object tests/virtual-hardware/router.atto)" = "8cb7bfb98d99aa199e5625b77da82bc933cf578c"
-          test "$(git hash-object tests/virtual-hardware/switch.atto)" = "4fff3d0beac96ba0057e065930d0686198536bc6"
+          test "$(git hash-object tests/virtual-hardware/nic.atto)" = "5ce8048b29548b7d0a4d0ea083d9f29160c97d4c"
+          test "$(git hash-object tests/virtual-hardware/router.atto)" = "95dc45fddbe9271b85a0699a3c8d033359b46d22"
+          test "$(git hash-object tests/virtual-hardware/switch.atto)" = "0598b965e33fcbcba65bbb9a4e941665037c93ef"
           test "$(git hash-object tests/virtual-hardware/modem.atto)" = "57f929c9a6967862bfbfa7fc5134ac83f625062f"
       - name: Verify exact actor source Git blobs as well
         run: |
           set -euo pipefail
           test "$(git hash-object tests/virtual-hardware/nic_actor.atto)" = "697db7a912ed84af068386dd93f49c20304f6679"
-          test "$(git hash-object tests/virtual-hardware/router_actor.atto)" = "4a29825dddfc5bfa5e1601b885cc27fda2b202c4"
-          test "$(git hash-object tests/virtual-hardware/switch_actor.atto)" = "c5e95cf58d43661b67370d97445733d39fe15143"
-          test "$(git hash-object tests/virtual-hardware/modem_actor.atto)" = "b395bdaff21a845e01ce4794368161e4c891f350"
+          test "$(git hash-object tests/virtual-hardware/router_actor.atto)" = "e7225e170a1e22b697fad7432ff5051f2af21bf0"
+          test "$(git hash-object tests/virtual-hardware/switch_actor.atto)" = "a93609a071f3d7e096a23e0896c299173225c3b5"
+          test "$(git hash-object tests/virtual-hardware/modem_actor.atto)" = "7fce69a4ed00aa3177628019482235b09cfa5cfe"
       - name: Verify Atto lifecycle runtime source blob
         run: test "$(git hash-object tests/virtual-hardware/device_runtime.atto)" = "61eeea1fd9f8600f43fc8777c25a6403f07c5dce"
       - name: Install pinned compiler toolchain

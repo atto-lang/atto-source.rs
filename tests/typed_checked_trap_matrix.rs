@@ -56,7 +56,7 @@ fn checked_trap_matrix(){
  let mut graphs=Vec::new();let mut guests=Vec::new();let mut traps=0;
  let edge=[i64::MIN,-3037000500,-1,0,3037000500,i64::MAX];
  for a in edge{for b in edge{for (op,want) in [("+",a.checked_add(b)),("-",a.checked_sub(b)),("*",a.checked_mul(b))]{for replace in [false,true]{
-  let src=if replace{format!("pub fnc main(): int {{ let a={a}; val b={b}; a=a{op}b; return a; }}")}
+  let src=if replace{format!("pub fnc main(): int {{ let a={a}; val b={b}; set a <- a{op}b; return a; }}")}
       else{format!("pub fnc main(): int {{ val a={a}; val b={b}; val c=a{op}b; return c; }}")};
   let (bytes,r)=compile_with_checked_trap_frame(&src).unwrap_or_else(|e|panic!("{src}: {e}"));
   assert_eq!(bytes,compile(&src).unwrap());assert_eq!(r,compile_with_checked_trap_frame(&src).unwrap().1);

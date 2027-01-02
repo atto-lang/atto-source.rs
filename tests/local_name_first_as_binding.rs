@@ -39,7 +39,7 @@ fn const_mut_and_val_emit_identical_fixed_scalar_bindings() {
     }
     // #2248: `val mut` is a redundant_mut parser warning, not an error.
     assert_eq!(compile(&source("val mut int x = 42;")).unwrap(), compile(&source("val int x = 42;")).unwrap());
-    assert!(compile("define fnc int • main() { const mut int x = 42; x = 7; return x; }").is_err());
+    assert!(compile("define fnc int • main() { const mut int x = 42; set x <- 7; return x; }").is_err());
 }
 
 #[test]

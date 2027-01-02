@@ -1160,12 +1160,18 @@ impl Run<'_> {
                 }
             }
             Statement::Store(field, value) => self.state[*field] = self.value(value, variables)?,
-            Statement::Guard(_, body, cleanup) => {
+            Statement::Guard(defer, body, cleanup) => {
                 let flow = self.block(body, variables);
-                if !matches!(flow, Err(Fatal)) {
-                    self.block(cleanup, variables).map_err(|_| Fatal)?;
+                if matches!(flow, Err(Fatal)) {
+                    return flow;
                 }
-                return flow;
+                // An error of a `finally` goes on, if it is the only one.
+                let fatal = *defer || matches!(flow, Err(Thrown));
+                match self.block(cleanup, variables) {
+                    Err(Thrown) if !fatal => return Err(Thrown),
+                    Err(_) => return Err(Fatal),
+                    Ok(_) => return flow,
+                }
             }
             Statement::Try(body, catch) => {
                 let flow = self.block(body, variables);

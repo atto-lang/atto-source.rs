@@ -151,7 +151,7 @@ const cases = [
     'return Reader.first(Some(42));'), null, WASM_ONLY],
   ['only-unwrap-in-constructor', only_unwrap('  constructor(Option<int> n) { self.base = n.unwrap(); }',
     'let r = new Reader(Some(42)); return r.base;'), null, WASM_ONLY],
-  ['only-unwrap-in-loop-condition', 'pub fnc main(): int {\n  val Option<int> n = Some(42);\n  let int t = 0;\n  while t < n.unwrap() do t = t + 1; done\n  return t;\n}\n', null, WASM_ONLY],
+  ['only-unwrap-in-loop-condition', 'pub fnc main(): int {\n  val Option<int> n = Some(42);\n  let int t = 0;\n  while t < n.unwrap() do set t <- t + 1; done\n  return t;\n}\n', null, WASM_ONLY],
   ['throw-leaves-gap', program(one, '    if x < 0 then throw! new Error("negative"); fi', 'p.a'), /E_INIT:/],
   ['raise', program(one, '    self.a = x;\n    raise! new Error("escalate");', 'p.a'), /E_UNSUPPORTED/],
 ];

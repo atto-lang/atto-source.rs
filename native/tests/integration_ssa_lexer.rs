@@ -6,7 +6,7 @@ use oreslang_source_rs::{compile, frontend, mir};
 fn cr_line_comment_shields_fake_block_starts_before_mutable_guest() {
     for source in [
         "// fake /* CR\rpub fnc main(): int { let x = 40; x += 2; return x; }",
-        "// fake /* LF\npub fnc main(): int { mut int x = 41; x = x + 1; return x; }",
+        "// fake /* LF\npub fnc main(): int { mut int x = 41; set x <- x + 1; return x; }",
         "// fake */ /* CRLF\r\npub fnc main(): int { let x = 43; x -= 1; return x; }",
     ] {
         assert!(!compile(source).unwrap().is_empty(), "{source:?}");

@@ -16,7 +16,7 @@ const pre="define dimension Time; define unit Second: Time; type Bounded = int w
 const good=pre+"pub fnc main() -> int { return 42; }";
 const unsafe=pre+"fnc f(int x) -> int { return x + 1; } pub fnc main() -> int { return f(41); }";
 const lazy=pre+"fnc good(int x) -> int { val y=x; return y; } fnc f(int x) -> int { if x != 0 && good(Integer.div_trunc(42, x))>0 { return 1; } return 42; } pub fnc main() -> int { return f(0); }";
-const loop=pre+"pub fnc main() -> int { let Bounded x = 1; while x < 42 { x = x + 1; } return x; }";
+const loop=pre+"pub fnc main() -> int { let Bounded x = 1; while x < 42 { set x <- x + 1; } return x; }";
 const encode=new TextEncoder(), decode=new TextDecoder("utf-8",{fatal:true});
 const memory=()=>new Uint8Array(e.memory.buffer);
 function call(source,strict=true,length){

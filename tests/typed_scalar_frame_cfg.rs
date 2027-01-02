@@ -37,9 +37,9 @@ fn actual_branches_and_joins_have_complete_lifetime_events(){
 #[test]
 fn actual_loop_redefinition_and_traps_refuse(){
  for src in [
-  "pub fnc main(): int { let x=1; x=2; return x; }",
+  "pub fnc main(): int { let x=1; set x <- 2; return x; }",
   "pub fnc main(): int { val x=1; val y=x+2; return y; }",
-  "pub fnc main(): int { let x=1; while x eq 1 { x=2; } return x; }",
+  "pub fnc main(): int { let x=1; while x eq 1 { set x <- 2; } return x; }",
   "pub susp fnc main(): int { val x=3; return await x; }",
  ]{
   assert!(compile(src).is_ok(),"{src}");

@@ -3,7 +3,7 @@
 // A repeated loop position must not transfer a pre-existing local.
 pub fnc main(): int {
   val next = 1;
-  for (let i = 0; i < 3; i = take! next) {
+  for (let i = 0; i < 3; set i <- take! next) {
     stdio.println(i);
   }
   return 0;
