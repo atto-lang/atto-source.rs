@@ -154,6 +154,7 @@ pub(crate) fn parse_export_directive(t: &[Token], start: usize) -> R<(Export, us
 }
 
 pub fn lower(t: Vec<Token>) -> R<Lowered> {
+    let t = crate::namespace_units::without_package_marks(t);
     if !t.iter().any(|x| matches!(&x.tok, Tok::Ident(s)
         if matches!(s.as_str(), "export" | "external" | "internal" | "protected"))) {
         return Ok(Lowered { tokens: t, exports: vec![] });
