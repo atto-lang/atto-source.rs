@@ -1,0 +1,4 @@
+// expect: E_UNBOUND
+
+define const int limit = other + 1;
+pub fnc main(): int { return limit; }

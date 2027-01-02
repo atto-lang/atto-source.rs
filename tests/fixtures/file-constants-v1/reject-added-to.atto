@@ -1,0 +1,4 @@
+// expect: E_ASSIGN_CONST
+
+define const int limit = 4;
+pub fnc main(): int { limit += 5; return limit; }

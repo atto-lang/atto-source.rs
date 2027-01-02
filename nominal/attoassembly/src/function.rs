@@ -7,6 +7,7 @@
 //! There is no instruction that returns. A return in the last place just leaves the value. For any other the whole body
 //! becomes a loop that runs once, and a return leaves it. A function that calls itself last goes round again.
 use crate::code::*;
+use crate::sums::{self, Part};
 use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, MAX_SLOTS, Module, limit, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Unary, Value as Source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,6 +95,7 @@ impl Module<'_> {
     }
 
     fn write(&mut self, function: &Function, callee: Callee, reply: Option<Type>) -> Result<Compiled, String> {
+        let function = &sums::apart(self, function, callee.plain())?;
         for wrapped in [false, true] {
             let slots = self.slots;
             match Writer::new(self, function, callee, reply, wrapped).and_then(Writer::finish) {
@@ -139,6 +141,7 @@ fn modulo() -> Compiled {
         height: 2,
         host: false,
         throws: false,
+        tells_case: false,
     }
 }
 
@@ -185,6 +188,7 @@ fn large_product() -> Compiled {
         height: 4,
         host: false,
         throws: false,
+        tells_case: false,
     }
 }
 
@@ -244,6 +248,9 @@ fn value_uses(value: &Source, out: &mut BTreeMap<usize, Uses>) {
 
 /// The values directly inside a value. Empty for everything that is refused anyway.
 fn parts(value: &Source) -> Vec<&Source> {
+    if let Some(part) = Part::of(value) {
+        return part.inside().into_iter().collect();
+    }
     match value {
         Source::Unary(_, operand) | Source::Field(_, _, operand) => vec![operand],
         Source::Binary(_, left, right) => vec![left, right],
@@ -266,13 +273,13 @@ fn simple(value: &Source) -> bool {
             matches!(op, Eq | Ne | Lt | Le | Gt | Ge | And | Or | BitAnd | BitOr | BitXor)
         }
         Source::Cli(op, _) => matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
-        _ => false,
+        _ => Part::of(value).is_some_and(|part| !matches!(part, Part::ReturnCase(_))),
     };
     itself && parts(value).into_iter().all(simple)
 }
 
 /// Whether all of an error is known in advance, so that making it can neither fail nor take long.
-fn plain_error(value: &Source) -> bool {
+pub(crate) fn plain_error(value: &Source) -> bool {
     match value {
         Source::Text(_) | Source::Int(_) | Source::Local(_) => true,
         Source::Product(_, parts) => parts.iter().all(plain_error),
@@ -368,6 +375,8 @@ struct Writer<'a, 'p> {
     handlers: Vec<Handler>,
     /// Says that the function throws, if it can.
     threw: Option<usize>,
+    /// The case of the `Option` or `Result` that the function returns.
+    case: Option<usize>,
     blocks: usize,
     /// Says which loop to leave next, when that is not the innermost one.
     exit: Option<usize>,
@@ -398,6 +407,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             protected: Vec::new(),
             handlers: Vec::new(),
             threw: None,
+            case: None,
             blocks: 0,
             exit: None,
             result: None,
@@ -456,6 +466,11 @@ impl<'a, 'p> Writer<'a, 'p> {
             let both = [self.module.thrown(), self.read(threw)];
             self.emit(&Value::apply(&both, Type::I32, |code| code.op(STORE)));
         }
+        // A cleanup may have called such a function too, so this comes last.
+        if let Some(case) = self.case {
+            let both = [self.module.case(), self.read(case)];
+            self.emit(&Value::apply(&both, Type::I64, |code| code.op(STORE64)));
+        }
         self.emit(&last);
         let mut locals = self.locals;
         let own = locals.split_off(parameters);
@@ -467,6 +482,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             height: self.height,
             host: self.host,
             throws: self.threw.is_some(),
+            tells_case: self.case.is_some(),
         })
     }
 
@@ -990,6 +1006,12 @@ impl<'a, 'p> Writer<'a, 'p> {
     /// The type of a value, if it does not depend on where it stands.
     fn type_of(&self, value: &Source) -> Option<Type> {
         use Binary::*;
+        match Part::of(value) {
+            Some(Part::Content(_) | Part::ReturnedCase) => return Some(Type::I64),
+            Some(Part::ContentOf(_)) => return None,
+            Some(Part::ReturnCase(_)) => return Some(Type::I32),
+            None => {}
+        }
         match value {
             Source::Int(_) => None,
             Source::Local(index) => match self.known.get(index) {
@@ -1024,6 +1046,9 @@ impl<'a, 'p> Writer<'a, 'p> {
     /// Whether statements have to come before the instructions that push the value.
     fn needs_statements(&self, value: &Source) -> bool {
         use Binary::*;
+        if matches!(Part::of(value), Some(Part::ReturnCase(_))) {
+            return true;
+        }
         let itself = match value {
             Source::Choose(..) => true,
             Source::Binary(And | Or, _, right) => !simple(right),
@@ -1079,6 +1104,9 @@ impl<'a, 'p> Writer<'a, 'p> {
     }
 
     fn write_value(&mut self, source: &Source, wanted: Option<Type>, kept: &mut Vec<usize>) -> Step<Value> {
+        if let Some(part) = Part::of(source) {
+            return self.part(part, wanted, kept);
+        }
         Ok(match source {
             Source::Int(value) => Value::constant(wanted.unwrap_or(Type::I64), *value),
             Source::Local(index) => match (self.known.get(index), self.homes.get(index)) {
@@ -1158,6 +1186,38 @@ impl<'a, 'p> Writer<'a, 'p> {
                 return refuse("a task or channel");
             }
             _ => return refuse("an array, stream or select"),
+        })
+    }
+
+    fn part(&mut self, part: Part, wanted: Option<Type>, kept: &mut Vec<usize>) -> Step<Value> {
+        Ok(match part {
+            Part::Content(value) => {
+                let ty = self.type_of(value).unwrap_or(Type::I64);
+                let value = self.operand(value, Some(ty), kept)?;
+                match (ty, value.constant) {
+                    (Type::I64, _) => value,
+                    (_, Some(known)) => Value::constant(Type::I64, known),
+                    _ => Value::apply(&[value], Type::I64, |code| code.op(EXTEND)),
+                }
+            }
+            Part::ContentOf(value) => {
+                let value = self.operand(value, Some(Type::I64), kept)?;
+                match wanted {
+                    Some(Type::I32) => Value::apply(&[value], Type::I32, |code| code.op(NARROW)),
+                    _ => value,
+                }
+            }
+            Part::ReturnedCase => Value::apply(&[self.module.case()], Type::I64, |code| code.op(LOAD64)),
+            Part::ReturnCase(value) => {
+                let value = self.operand(value, Some(Type::I64), kept)?;
+                let case = match self.case {
+                    Some(case) => case,
+                    None => self.local(Type::I64)?,
+                };
+                self.case = Some(case);
+                self.store(case, &value);
+                Value::constant(Type::I32, 0)
+            }
         })
     }
 
@@ -1368,11 +1428,12 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.store(result, &given);
                 nothing
             }
-            CliOp::MailSend(_, _, _, _) => {
+            CliOp::MailSend(actor, _, _, _) => {
                 let [target, message] = arguments else {
                     return Err(Stop::Refused("E_NOMINAL_ATTOASSEMBLY_SEND".into()));
                 };
-                let both = self.operands(&[(target, Some(Type::I32)), (message, self.type_of(message))], kept)?;
+                let wanted = self.module.mail_message(*actor)?;
+                let both = self.operands(&[(target, Some(Type::I32)), (message, Some(wanted))], kept)?;
                 self.host(both, |code| code.op(SEND), kept)?
             }
             CliOp::ActorStop => {

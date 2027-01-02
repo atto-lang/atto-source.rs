@@ -1,0 +1,10 @@
+use namespace limits;
+define const int base = 20;
+define pub const int max as base * 2;
+define pub const int min = -base;
+define pub const string unit = "ms";
+define pub const bool strict = max > base;
+define pub const float ratio = 1 / 4;
+pub fnc span(): int { return max - min; }
+pub fnc hidden(int base): int { return base; }
+fnc secret(): int { return base; }

@@ -1,0 +1,5 @@
+// expect: 47
+
+import const max from "./support/limits.atto";
+fnc f(int max): int { return max; }
+pub fnc main(): int { return f(7) + max; }

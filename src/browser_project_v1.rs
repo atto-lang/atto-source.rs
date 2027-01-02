@@ -172,6 +172,22 @@ pub fn compile_request_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnosti
 }
 
 
+/// Whether a file that the program reaches declares or imports a type, module
+/// or constant. What else is in the project does not matter.
+fn uses_types(entry: &str, files: &FileMap<'_>) -> bool {
+    let (mut open, mut seen) = (vec![entry.to_owned()], std::collections::BTreeSet::new());
+    while let Some(path) = open.pop() {
+        let Some((source, _)) = files.get(path.as_str()) else { continue };
+        if crate::namespace_units::names_types(source) { return true; }
+        // A file whose imports cannot be read hides what else it reaches.
+        let Ok(imports) = crate::linker::import_paths(source, &path) else {
+            return files.values().any(|(source, _)| crate::namespace_units::names_types(source));
+        };
+        if seen.insert(path) { open.extend(imports.into_iter().filter(|path| !seen.contains(path))); }
+    }
+    false
+}
+
 /// Several files that also declare or import types or modules. The linker of packages
 /// knows those; the one for functions above refuses every such project.
 fn compile_types(entry: &str, files: &FileMap<'_>) -> Result<Vec<u8>, ProjectDiagnostic> {
@@ -187,7 +203,7 @@ fn compile_types(entry: &str, files: &FileMap<'_>) -> Result<Vec<u8>, ProjectDia
 pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
     let (entry, files) = decode_request(input)?;
     let linked = match crate::import_link::link_project_graph(entry,&files) {
-        Err(_) if files.len() > 1 && files.values().any(|(source, _)| crate::namespace_units::names_types(source)) =>
+        Err(_) if files.len() > 1 && uses_types(entry, &files) =>
             return compile_types(entry, &files),
         linked => linked?,
     };
