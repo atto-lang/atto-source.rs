@@ -6999,7 +6999,9 @@ impl<'a> FnCx<'a> {
                 if self.read_only_params.contains(&slot) {
                     return Err(receives::read_only_param(pos));
                 }
-                if cfg!(feature = "local-owner-permissions") && !writable_referent {
+                // Parameter modes have separate ownership diagnostics. A parameter
+                // that is both retained and written must still fail the check below.
+                if slot >= self.nparams && cfg!(feature = "local-owner-permissions") && !writable_referent {
                     return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                         "direct class field writes require a 'val', 'const mut' or 'let mut' binding"));
                 }
@@ -7471,6 +7473,18 @@ impl<'a> FnCx<'a> {
         if mutable && self.read_only_params.contains(&owner) {
             return Err(receives::read_only_param(pos));
         }
+        // Tuple roots are value-aggregate anchors. Their non-Copy storage
+        // is a private implementation detail, not a writable user class.
+        // Mutable loans could bypass as-val/as-const guarantees and mutate
+        // projected fields behind independently copied element binders.
+        if mutable {
+            if let Type::Class(c) = owner_ty {
+                if self.g.classes[c as usize].name.starts_with("__atto_tuple_private_") {
+                    return Err(Diagnostic::new(pos, "E_BORROW",
+                        "mutable borrowing of a tuple root is not supported; use explicit element binding modes"));
+                }
+            }
+        }
         if mutable && owner >= self.nparams
             && matches!(owner_ty, Type::Class(_)) && !writable
         {
@@ -7548,18 +7562,6 @@ impl<'a> FnCx<'a> {
             self.loans.insert(slot, ScopedLoan { owner, field: Some(field), mutable: false });
             if let Some(r)=self.loan_census.as_mut(){r.issue(slot,owner,Some(field),crate::loan_binding_census::Kind::FieldSnapshot);}
             return Ok(TStmt::Set(slot, value));
-        }
-        // Tuple roots are value-aggregate anchors. Their non-Copy storage
-        // is a private implementation detail, not a writable user class.
-        // Mutable loans could bypass as-val/as-const guarantees and mutate
-        // projected fields behind independently copied element binders.
-        if mutable {
-            if let Type::Class(c) = owner_ty {
-                if self.g.classes[c as usize].name.starts_with("__atto_tuple_private_") {
-                    return Err(Diagnostic::new(pos, "E_BORROW",
-                        "mutable borrowing of a tuple root is not supported; use explicit element binding modes"));
-                }
-            }
         }
         if !matches!(owner_ty, Type::Class(_)) {
             if mutable {
