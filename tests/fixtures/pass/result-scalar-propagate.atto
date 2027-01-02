@@ -1,0 +1,21 @@
+// expect-exit: 42
+// `?` returns the whole Result, so both types must match the function's own.
+fnc digit(string text): Result<bool,string> {
+  if text == "1" then return Ok(true); fi
+  if text == "0" then return Ok(false); fi
+  return Err("not a digit: " + text);
+}
+fnc both(string a, string b): Result<bool,string> {
+  val bool left = digit(a)?;
+  val bool right = digit(b)?;
+  return Ok(left && right);
+}
+pub fnc main(): int {
+  if !both("1", "1").unwrap() then return 1; fi
+  if both("1", "0").unwrap_or(true) then return 2; fi
+  match both("1", "x") over
+    on Ok(yes) -> { return 3; }
+    on Err(why) -> { if why == "not a digit: x" then return 42; fi }
+  end
+  return 4;
+}

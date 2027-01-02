@@ -112,7 +112,7 @@ fn signed_extrema_are_exact_and_public_abi_is_gated() {
 
 #[test]
 fn unsupported_generic_result_with_no_nominal_still_rejected_before_codegen() {
-    let p = parse("fnc f(): Result<int,bool> { return Ok(0); }\npub fnc main(): int { return 0; }")
+    let p = parse("fnc f(): Result<int,void> { return Ok(0); }\npub fnc main(): int { return 0; }")
         .unwrap();
     assert!(matches!(p.funcs[0].ret, Type::GenericResult(0)));
     assert_eq!(check::check(&p).unwrap_err().code, "E_UNSUPPORTED_TYPE");

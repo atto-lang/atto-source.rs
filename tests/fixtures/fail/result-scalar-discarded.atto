@@ -1,0 +1,4 @@
+// expect-error: E_RESULT_DISPOSITION
+// java: target-only
+fnc value(): Result<bool,string> { return Ok(true); }
+pub fnc main(): int { value(); return 0; }
