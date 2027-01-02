@@ -1,17 +1,32 @@
 //! `atto-nominal-wasm PROGRAM.atto -o OUTPUT.wasm`, or `--text` for a listing. With `--tenant-vm` the output holds the
 //! program's actors for a tenant VM instead of a program to run.
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: atto-nominal-wasm PROGRAM.atto -o OUTPUT.wasm
        atto-nominal-wasm PROGRAM.atto --text
-       atto-nominal-wasm --tenant-vm [--state-bytes N] PROGRAM.atto -o OUTPUT.wasm";
+       atto-nominal-wasm --tenant-vm [--state-bytes N] PROGRAM.atto -o OUTPUT.wasm
+       atto-nominal-wasm --emit-borrow-report PROGRAM.atto --out REPORT.jsonl --compiler-git-sha SHA";
 /// What an actor can keep between turns, unless the build says otherwise.
 const STATE_BYTES: u32 = 16 << 10;
 /// The host keeps two copies outside the actor's memory, and allows 1 MiB for them.
 const MAX_STATE_BYTES: u32 = 500 << 10;
 
 fn run(arguments: &[String]) -> Result<(), String> {
+    if let [mode, rest @ ..] = arguments
+        && mode == "--emit-borrow-report"
+    {
+        return match rest {
+            [source, out, output, sha, commit] if out == "--out" && sha == "--compiler-git-sha" => {
+                let report = atto_nominal_wasm::borrow_report(Path::new(source), commit)?;
+                std::fs::File::create_new(output)
+                    .and_then(|mut file| file.write_all(report.as_bytes()))
+                    .map_err(|error| format!("{output}: {error}"))
+            }
+            _ => Err(USAGE.into()),
+        };
+    }
     let (tenant, rest) = match arguments {
         [first, rest @ ..] if first == "--tenant-vm" => (true, rest),
         _ => (false, arguments),

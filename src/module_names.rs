@@ -51,6 +51,62 @@ fn path(tokens: &[Token], at: usize, count: usize) -> String {
     (0..count).filter_map(|i| word(tokens, at + 2 * i)).collect::<Vec<_>>().join(".")
 }
 
+/// Where the contract of an actor (`receives T sends T`) ends. `at` is the
+/// token after its name.
+pub(crate) fn actor_contract_end(tokens: &[Token], mut at: usize) -> usize {
+    for clause in ["receives", "sends"] {
+        if word(tokens, at) != Some(clause) { continue; }
+        at += 1 + (2 * components(tokens, at + 1)).saturating_sub(1);
+        let mut depth = 0usize;
+        while let Some(token) = tokens.get(at) {
+            match token.tok {
+                Tok::Lt => depth += 1,
+                Tok::Gt => depth = depth.saturating_sub(1),
+                Tok::Question => {}
+                _ if depth > 0 && token.tok != Tok::Eof => {}
+                _ => break,
+            }
+            at += 1;
+        }
+    }
+    at
+}
+
+/// `pub actor Echo … end` and `pub actor Echo { … }` are `pub define actor Echo
+/// as … end`. The linker reads that one spelling.
+pub(crate) fn define_actors(tokens: &mut Vec<Token>) {
+    let (mut at, mut depth) = (0usize, 0usize);
+    while at < tokens.len() {
+        match tokens[at].tok { Tok::LBrace => depth += 1, Tok::RBrace => depth = depth.saturating_sub(1), _ => {} }
+        let head = at.saturating_sub(usize::from(at > 0 && word(tokens, at - 1) == Some("serial")));
+        let before = head.checked_sub(1).and_then(|before| word(tokens, before));
+        let short = depth == 0 && word(tokens, at) == Some("actor") && word(tokens, at + 1).is_some()
+            && !matches!(before, Some("define" | "declare" | "import" | "spawn" | "shared" | "isolated" | "untrusted" | "persistent" | "durable"))
+            && (before != Some("pub") || head < 2 || word(tokens, head - 2) != Some("define"));
+        if !short { at += 1; continue; }
+        let body = actor_contract_end(tokens, at + 2);
+        let insert = |tokens: &mut Vec<Token>, at: usize, text: &str| {
+            let pos = tokens[at.min(tokens.len() - 1)].pos;
+            tokens.insert(at, Token { tok: Tok::Ident(text.into()), pos });
+        };
+        if tokens.get(body).map(|t| &t.tok) == Some(&Tok::LBrace) {
+            let mut nested = 0usize;
+            let close = (body..tokens.len()).find(|&i| {
+                match tokens[i].tok { Tok::LBrace => nested += 1, Tok::RBrace => nested -= 1, _ => {} }
+                nested == 0
+            });
+            // The parser reports a body that does not end.
+            let Some(close) = close else { return };
+            tokens[body].tok = Tok::Ident("as".into());
+            tokens[close].tok = Tok::Ident("end".into());
+        } else if word(tokens, body) != Some("as") {
+            insert(tokens, body, "as");
+        }
+        insert(tokens, head, "define");
+        at = body + 1;
+    }
+}
+
 /// Reads a whole module name and returns it with the index after it.
 pub(crate) fn header_name(tokens: &[Token], at: usize) -> R<(String, usize)> {
     let count = components(tokens, at);
@@ -161,6 +217,8 @@ impl<'a> Scopes<'a> {
         match &tokens[at].tok {
             Tok::Ident(name) => match name.as_str() {
                 "define" => self.finish_class()?,
+                // `spawn actor receives …`: still the callable around it.
+                "actor" if spawned(tokens, at) => {}
                 "class" | "actor" | "struct" if named => {
                     self.finish_class()?;
                     self.class_header = true;
@@ -220,6 +278,12 @@ impl<'a> Scopes<'a> {
         self.class_header = false;
         self.class.take().map_or(Ok(()), |class| reject_ambiguous(&class.used, &class.fields))
     }
+}
+
+/// Is the `actor` at `at` written inside a spawn expression?
+pub(crate) fn spawned(tokens: &[Token], at: usize) -> bool {
+    let before = |n: usize| at.checked_sub(n).and_then(|i| word(tokens, i));
+    before(1) == Some("spawn") || before(1) == Some("serial") && before(2) == Some("spawn")
 }
 
 fn reject_ambiguous(used: &[(&str, Pos)], names: &BTreeSet<&str>) -> R<()> {

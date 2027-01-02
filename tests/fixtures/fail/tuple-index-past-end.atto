@@ -1,0 +1,6 @@
+// expect-error: E_TUPLE_INDEX
+// expect-line: 5
+pub fnc main(): int {
+  val t = (1, 2);
+  return t[2];
+}

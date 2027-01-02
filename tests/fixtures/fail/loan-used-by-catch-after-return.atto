@@ -10,6 +10,6 @@ pub fnc main(): int {
   val v = borrow! c;
   try {
     if k > 1 then c.x = 5; return check(k); fi
-  } catch (Error e) { k = v.x; }
+  } catch (Error e) { set k <- v.x; }
   return k;
 }

@@ -1,0 +1,11 @@
+// expect: 5
+// Reading a variant or a variable changes nothing, so the order is free.
+define enum Level as Low Mid High end
+define struct Gauge as Level level; int count; Level before; end
+pub fnc main(): int {
+  val now = Level.High;
+  val a = Gauge{count: 5, before: Level.Low, level: now};
+  val b = Gauge{before: a.level, count: a.count, level: a.before};
+  if b.level == Level.Low && b.before == Level.High then return b.count; fi
+  return 0;
+}

@@ -9,6 +9,7 @@ use super::*;
 pub const STATE_ARRAY: u64 = 4;
 
 pub struct MailActorSignature {
+    mailbox_capacity: Option<u32>,
     pub messages: Vec<Ty>,
     pub init_types: Vec<Ty>,
     init_names: Vec<String>,
@@ -680,6 +681,7 @@ impl Declarations {
             generic: None,
             pipe: None,
             mail: Some(MailActorSignature {
+                mailbox_capacity: actor.mailbox_capacity,
                 messages,
                 init_types,
                 init_names,
@@ -1058,12 +1060,15 @@ impl Checker<'_> {
         let mut chain = vec![Instruction::Panic(Value::Text("invalid match tag".into()))];
         let mut all_return = true;
         let mut continuing: Option<Scope> = None;
+        let reply_before = self.claimed_http;
+        let mut continuing_reply = false;
         let mut ends = Vec::new();
         let (mut left, mut audit_ends) = (arms.len(), Vec::new());
         if let Some(audit) = &mut self.audit {
             audit.statement_end();
         }
         for (condition, bindings, body) in arms.into_iter().rev() {
+            self.claimed_http = reply_before;
             left -= 1;
             // One of the arms runs, so the last one needs no branch of its own.
             let other = self.audit.as_mut().filter(|_| left > 0).map(|audit| {
@@ -1120,6 +1125,7 @@ impl Checker<'_> {
             all_return &= returned;
             if !returned {
                 self.require_consumed_try_writes(&arm_scope, payload)?;
+                continuing_reply |= self.claimed_http;
                 if let Some(previous) = &continuing {
                     self.check_request_join(scope, previous, &arm_scope)?;
                 }
@@ -1128,6 +1134,7 @@ impl Checker<'_> {
             }
             chain = vec![Instruction::If(condition, selected, chain)];
         }
+        self.claimed_http = continuing_reply;
         if let Some(audit) = &mut self.audit {
             audit.join_all(&audit_ends);
         }
@@ -1306,7 +1313,7 @@ impl Checker<'_> {
         let ordinal = self.declarations.mail_index(id);
         Ok(self.cli_value(
             Ty::ActorRef(id),
-            CliOp::MailSpawn(ordinal, selection, self.site),
+            CliOp::MailSpawn(ordinal, selection, self.site, self.declarations.mail(id).unwrap().mailbox_capacity),
             operands,
         ))
     }
@@ -1347,7 +1354,7 @@ impl Checker<'_> {
             ));
         }
         match (name, args) {
-            ("send", [message]) => {
+            ("send" | "try_send" | "try_send_result", [message]) => {
                 if self.in_init {
                     return Err(error("E_STATE: init cannot send"));
                 }
@@ -1387,7 +1394,7 @@ impl Checker<'_> {
             }
             ("get_done", []) => Ok(TypedValue::owned(Ty::DoneFuture, receiver)),
             ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
-            ("send" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
+            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
             _ => Err(error(
                 "E_PRIVATE: ActorRef exposes send, get_ready and get_done only",
             )),

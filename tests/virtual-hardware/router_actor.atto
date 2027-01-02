@@ -6,9 +6,7 @@
 // The caller remains responsible for parsing/authenticating real packets,
 // ingress interfaces, route provenance and updating IPv4 checksums.
 define serial actor VirtualRouter as
-    let int routed = 0;
-    let int dropped = 0;
-    let int last_port = -1;
+    state { let int routed = 0; let int dropped = 0; let int last_port = -1; }
 
     receive(ActorMail<int> mail): void {
         if mail.value == -1 then
@@ -24,9 +22,9 @@ define serial actor VirtualRouter as
         else
             let int egress = -1;
             if mail.value >= 167837696 && mail.value < 167903232 then
-                egress = 3;
+                set egress <- 3;
             elif mail.value >= 167772160 && mail.value < 184549376 then
-                egress = 2;
+                set egress <- 2;
             fi
             if egress >= 0 then
                 self.handle_state(critical-write |s| -> { s.routed = s.routed + 1; });

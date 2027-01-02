@@ -1,7 +1,7 @@
 // Real compiler Wasm -> real guest Wasm, not a JavaScript source evaluator.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile, readdir} from 'node:fs/promises';
 const path = process.env.ATTO_RUST_WASM_COMPILER;
 assert.ok(path, 'provide exact candidate compiler Wasm');
 const {instance} = await WebAssembly.instantiate(await readFile(path), {});
@@ -47,6 +47,17 @@ test('editable package manifest selects the source provider and retires invalid 
   assert.equal(runPackage('missing.atto'), null);
   assert.equal(api.result_length(), 0);
   assert.equal(api.project_error_file_v1(), 0);
+  // An error names the record it is in: 1 is the first one.
+  const wrong = pack([
+    ['main.atto', "import namespace math from pkg 'demo'; pub fnc main(): int { return math.answer(); }"],
+    ['math.atto', 'use namespace math; pub fnc answer(): int { return oops; }'],
+  ]);
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n[namespaces]\nmath = "math.atto"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  assert.equal(compile(Buffer.concat([header, manifest, wrong]), invoke), null);
+  assert.equal(api.project_error_file_v1(), 2);
 });
 
 test('entry-owned records link in packages, and `internal` keeps them to the entry', async () => {
@@ -267,7 +278,7 @@ test('opt-in transitive compiler emits and executes real diamond guest',async()=
 });
 
 
-test('single explicit fnc selector executes; class selector remains unsupported',async()=>{
+test('single explicit fnc selector executes; a missing class stays an error',async()=>{
   const dep='fnc hidden(int x): int { return x; } pub fnc double(int x): int { return x+x; }';
   const plain="import double as calc from './math.atto'; pub fnc main(): int { return calc(21); }";
   const typed="import fnc double as calc from './math.atto'; pub fnc main(): int { return calc(21); }";
@@ -293,7 +304,7 @@ test('single explicit fnc selector executes; class selector remains unsupported'
     for(const [root,code] of [
       ["import fnc hidden from './math.atto'; pub fnc main(): int { return hidden(42); }",'E_PRIVATE'],
       ["import fnc missing from './math.atto'; pub fnc main(): int { return 42; }",'E_UNBOUND'],
-      ["import class ReplayWindow from './math.atto'; pub fnc main(): int { return 42; }",'E_UNSUPPORTED'],
+      ["import class ReplayWindow from './math.atto'; pub fnc main(): int { return 42; }",fn===api.compile_project_v1?'E_UNSUPPORTED':'E_UNBOUND'],
       ["import fnc double from '../math.atto'; pub fnc main(): int { return double(21); }",'E_IMPORT_PATH']
     ])for(const reverse of [false,true]){
       const records=[['main.atto',root],['math.atto',dep]];if(reverse)records.reverse();
@@ -307,9 +318,113 @@ test('single explicit fnc selector executes; class selector remains unsupported'
     }
   }
   assert.deepEqual([executions,denials],[28,16]);
-  console.log('SINGLE_TYPED_IMPORT_PASS executions='+executions+' denials='+denials+' class_linking=NOT_IMPLEMENTED');
+  console.log('SINGLE_TYPED_IMPORT_PASS executions='+executions+' denials='+denials+'');
 });
 
+
+const lastError = () => new TextDecoder().decode(new Uint8Array(api.memory.buffer, api.error_ptr(), 512)).split('\0', 1)[0];
+const transitive = (records, entry = 0) => compile(pack(records, entry), api.compile_project_transitive_v1);
+async function runProject(records, value, entry = 0) {
+  const bytes = transitive(records, entry);
+  assert.ok(bytes, lastError());
+  assert.equal(api.project_error_file_v1(), 0);
+  const {instance, module} = await WebAssembly.instantiate(bytes, {});
+  assert.deepEqual(WebAssembly.Module.imports(module), []);
+  assert.equal(instance.exports.main(), value);
+  return bytes;
+}
+
+// The same programs that tests/enum_imports.mjs builds as packages.
+test('a project imports enums from other files', async () => {
+  const folder = new URL('fixtures/enum-imports-v1/', import.meta.url);
+  const read = async (path) => [path, await readFile(new URL(path, folder), 'utf8')];
+  const atto = async (path) => (await readdir(new URL(path, folder))).filter((name) => name.endsWith('.atto')).sort();
+  const support = await Promise.all((await atto('support/')).map((name) => read(`support/${name}`)));
+  const counts = {accept: 0, reject: 0};
+  for (const name of await atto('./')) {
+    const program = await read(name);
+    const wanted = program[1].split('\n')[0].split(': ')[1];
+    if (name.startsWith('accept-')) {
+      const bytes = await runProject([program, ...support], BigInt(wanted));
+      assert.deepEqual(transitive([...support, program], support.length), bytes, `${name}: the order of the files matters`);
+      counts.accept += 1;
+    } else {
+      assert.equal(transitive([program, ...support]), null, name);
+      assert.ok(lastError().includes(wanted), `${name}: ${lastError()}`);
+      counts.reject += 1;
+    }
+  }
+  assert.deepEqual(counts, {accept: 14, reject: 18});
+});
+
+test('a project shares constants between its files', async () => {
+  const limits = ['limits.atto', `use namespace limits;
+define const int base = 20;
+define pub const int max as base * 2;
+define pub const string unit = "m" + "s";`];
+  const main = ['main.atto', `import const max, unit as of_time from "./limits.atto";
+define const int extra = max / 20 > 1 ? 2 : 0;
+fnc hidden(int max): int { return max; }
+pub fnc main(): int { return (of_time eq "ms" ? max + extra : 0) + hidden(7) - 7; }`];
+  await runProject([main, limits], 42n);
+  const edit = ([path, source], from, to) => { assert.ok(source.includes(from), from); return [path, source.replace(from, to)]; };
+  for (const [records, code, file] of [
+    [[edit(main, 'const max', 'const base'), limits], 'E_PRIVATE', 1],
+    [[main, edit(limits, 'base * 2', 'base * 9223372036854775807')], 'E_CONST_OVERFLOW', 2],
+    [[main, edit(limits, 'int base = 20', 'int base = max')], 'E_CONST_CYCLE', 2],
+  ]) {
+    assert.equal(transitive(records), null);
+    assert.ok(lastError().includes(code), lastError());
+    assert.equal(api.project_error_file_v1(), file, lastError());
+  }
+});
+
+test('a project imports classes, structs and modules, and an error names its file', async () => {
+  const shapes = ['shapes.atto', `use namespace shapes;
+define pub class Counter as
+  let int count;
+  pub constructor(int count) { self.count = count; }
+  pub add(mut self, int by): int { self.count = self.count + by; return self.count; }
+end
+define pub struct Point as
+  int x;
+  int y;
+end
+define class Hidden as end
+pub fnc corner(): Point { return Point{x: 3, y: 4}; }`];
+  const area = ['tools/area.atto', 'define pub module area as pub fnc size(int a, int b): int { return a * b; } end'];
+  const main = ['main.atto', `import class Counter, type Point, fnc corner from "./shapes.atto";
+import module area from "./tools/area.atto";
+define enum Mode as Up Down end
+pub fnc main(): int {
+  let counter = new Counter(20);
+  val Point p = corner();
+  val own = Point{x: 2, y: 1};
+  val mode = Mode.Up;
+  return counter.add(area.size(p.x, p.y)) + (mode eq Mode.Up ? 10 : 0) + own.x - own.y - 1;
+}`];
+  const bytes = await runProject([main, shapes, area], 42n);
+  assert.deepEqual(transitive([area, shapes, main], 2), bytes);
+  // An entry with a type of its own may import plain functions.
+  await runProject([['main.atto', 'import fnc half from "./half.atto";\ndefine class Box2 as pub let int n = 84; end\npub fnc main(): int { val b = new Box2(); return half(b.n); }'],
+    ['half.atto', 'pub fnc half(int x): int { return 42 + (x - 84); }']], 42n);
+  const edit = ([path, source], from, to) => { assert.ok(source.includes(from), from); return [path, source.replace(from, to)]; };
+  for (const [records, code, file] of [
+    [[edit(main, 'class Counter', 'class Hidden'), shapes, area], 'E_PRIVATE', 1],
+    [[edit(main, 'class Counter', 'class Missing'), shapes, area], 'E_UNBOUND', 1],
+    [[main, edit(shapes, 'self.count + by', 'self.count + oops'), area], 'E_UNBOUND', 2],
+    [[main, shapes, edit(area, 'a * b', 'a * true')], 'E_TYPE', 3],
+  ]) {
+    assert.equal(transitive(records), null);
+    assert.ok(lastError().includes(code), lastError());
+    assert.equal(api.project_error_file_v1(), file, lastError());
+  }
+  assert.equal(transitive([main, shapes]), null);
+  assert.ok(lastError().includes('E_IMPORT'), lastError());
+  // A project of functions keeps its own linker and messages.
+  assert.equal(transitive([['main.atto', 'import fnc half from "./half.atto"; pub fnc main(): int { return half(2); }']]), null);
+  assert.ok(lastError().includes('project file not supplied'), lastError());
+});
 
 test('explicit local namespace imports execute identically to star aliases and retire rejected artifacts',async()=>{
   const dep='use namespace helpers; fnc hidden(int x): int { return x; } pub fnc double(int x): int { return x+x; }';
@@ -759,8 +874,10 @@ test('mutable scalar class methods require an exclusive caller and change the sa
     return first + second + counter.value - 83;
   }`;
   await expectResult(root);
+  // `val` is `const mut`: its object may change. That of a `const` may not.
+  await expectResult(root.replace('let counter', 'val counter'));
   const forbidden = [
-    root.replace('let counter', 'val counter'),
+    root.replace('let counter', 'const counter'),
     root.replace('let int value', 'val int value'),
     root.replace('self.value = self.value + increment;', 'set self <- new Counter();'),
     root.replace('(mut self:', '(self:'),

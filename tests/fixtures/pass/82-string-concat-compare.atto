@@ -35,16 +35,16 @@ pub fnc main(): int {
   let acc: string = "";
   for (let i = 0; i < 10; i++) do
     match i
-      0 -> { acc = acc + "0"; }
-      1 -> { acc = acc + "1"; }
-      2 -> { acc = acc + "2"; }
-      3 -> { acc = acc + "3"; }
-      4 -> { acc = acc + "4"; }
-      5 -> { acc = acc + "5"; }
-      6 -> { acc = acc + "6"; }
-      7 -> { acc = acc + "7"; }
-      8 -> { acc = acc + "8"; }
-      _ -> { acc = acc + "9"; }
+      0 -> { set acc <- acc + "0"; }
+      1 -> { set acc <- acc + "1"; }
+      2 -> { set acc <- acc + "2"; }
+      3 -> { set acc <- acc + "3"; }
+      4 -> { set acc <- acc + "4"; }
+      5 -> { set acc <- acc + "5"; }
+      6 -> { set acc <- acc + "6"; }
+      7 -> { set acc <- acc + "7"; }
+      8 -> { set acc <- acc + "8"; }
+      _ -> { set acc <- acc + "9"; }
     end
   done
   stdio.println(acc);

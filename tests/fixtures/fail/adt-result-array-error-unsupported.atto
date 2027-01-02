@@ -1,0 +1,4 @@
+// expect-error: E_UNSUPPORTED_TYPE
+// The error of a Result may be a scalar or an Error; other payloads are not admitted.
+fnc result(): Result<int,Array<int>> { return Ok(1); }
+pub fnc main(): int { return 0; }

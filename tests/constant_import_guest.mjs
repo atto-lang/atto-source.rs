@@ -73,7 +73,7 @@ try {
   rejected('use garbage; ' + main, provider, 'E_TOPLEVEL');
   rejected('use namespace project.main ' + main, provider, 'E_SYNTAX');
   rejected(main.replace('status_valid;', 'unknown;'), provider, 'E_UNBOUND');
-  rejected('import const status_valid from "./config.atto"; pub fnc main(): int {status_valid = 5; return 0;}',
+  rejected('import const status_valid from "./config.atto"; pub fnc main(): int {set status_valid <- 5; return 0;}',
     provider, 'E_ASSIGN_CONST');
   rejected(main, 'define const int status_valid = 200;', 'E_PRIVATE');
   rejected(main, 'pub fnc status_valid(): int { return 200; }', 'E_IMPORT_KIND');

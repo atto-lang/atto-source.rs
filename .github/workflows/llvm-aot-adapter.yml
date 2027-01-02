@@ -1,23 +1,22 @@
 name: Rust LLVM AOT adapter exact-head native guest
 
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - experimental/llvm-aot/**
+      - tests/llvm_aot_frontend_ownership.rs
+      - .github/workflows/llvm-aot-adapter.yml
   pull_request:
     paths:
-      - 'experimental/llvm-aot/**'
-      - 'tests/llvm_aot_frontend_ownership.rs'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/llvm-aot-adapter.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'experimental/llvm-aot/**'
-      - 'tests/llvm_aot_frontend_ownership.rs'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/llvm-aot-adapter.yml'
+      - experimental/llvm-aot/**
+      - tests/llvm_aot_frontend_ownership.rs
+      - .github/workflows/llvm-aot-adapter.yml
+  schedule:
+    - cron: 5 7 * * *
+  workflow_dispatch:
 
 permissions:
   contents: read

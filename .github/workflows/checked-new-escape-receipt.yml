@@ -1,11 +1,28 @@
 name: Checked-new escape receipt and guest
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths: ['src/**','tests/escape_new_site_seed.rs','tests/escape-new-seed-guest.mjs','tests/allocation_census.rs','tests/allocation-census-capacity.mjs','tests/fixtures/pass/53-class-param-and-return.atto','Cargo.toml','Cargo.lock','.github/workflows/checked-new-escape-receipt.yml']
   push:
-    branches: [main]
-    paths: ['src/**','tests/escape_new_site_seed.rs','tests/escape-new-seed-guest.mjs','tests/allocation_census.rs','tests/allocation-census-capacity.mjs','tests/fixtures/pass/53-class-param-and-return.atto','Cargo.toml','Cargo.lock','.github/workflows/checked-new-escape-receipt.yml']
+    branches:
+      - main
+    paths:
+      - tests/escape_new_site_seed.rs
+      - tests/escape-new-seed-guest.mjs
+      - tests/allocation_census.rs
+      - tests/allocation-census-capacity.mjs
+      - tests/fixtures/pass/53-class-param-and-return.atto
+      - .github/workflows/checked-new-escape-receipt.yml
+  pull_request:
+    paths:
+      - tests/escape_new_site_seed.rs
+      - tests/escape-new-seed-guest.mjs
+      - tests/allocation_census.rs
+      - tests/allocation-census-capacity.mjs
+      - tests/fixtures/pass/53-class-param-and-return.atto
+      - .github/workflows/checked-new-escape-receipt.yml
+  schedule:
+    - cron: 29 5 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

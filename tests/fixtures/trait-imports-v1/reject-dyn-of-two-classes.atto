@@ -1,0 +1,11 @@
+// expect: E_DYN_RUNTIME
+import interface Area from "./support/shapes.atto";
+define class Plate implements Area as
+  pub fnc area(): int { return 16; }
+end
+fnc size(Dyn<Area> item): int { return item.area(); }
+pub fnc main(): int {
+  val Plate plate = new Plate();
+  val Dyn<Area> item = Dyn<Area>(take! plate);
+  return size(item);
+}

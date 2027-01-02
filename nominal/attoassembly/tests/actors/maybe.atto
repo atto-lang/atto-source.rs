@@ -1,0 +1,64 @@
+// Values that may be missing, and results: an Option or a Result of a function, as an argument, from trap! and trap!?.
+define class N implements UnaryRequest<Seen> as
+  pub val int n;
+end
+define class Seen as
+  pub val int seen;
+end
+// Only a message of four bytes is a good turn here.
+define actor Flag as
+  state { let int seen = 0; }
+  receive(ActorMail<bool> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.seen += (if mail.value then 1 else 0 fi); });
+  }
+end
+fnc large(Option<int> n): Option<bool> {
+  return match n over on Some(v) -> Some(v > 10), on None -> None end;
+}
+// The cleanup calls a function that also returns an Option, which must not change this one.
+fnc half(int n): Option<int> {
+  try {
+    if Integer.mod(n, 2) != 0 { return None; }
+    return Some(Integer.div_trunc(n, 2));
+  } finally {
+    if large(None).is_some() { panic! new Error("none is not large"); }
+  }
+}
+fnc next(int n): Result<int, Error> {
+  if n == 9 { return Err(new Error("nine")); }
+  return Ok(n + 1);
+}
+define serial actor Finder receives N sends Seen as
+  state { let int found = 0; }
+  // 1 for a missing half, otherwise the half times ten; 1000 for a large half, 2000 for an error, 10000 for each half so far.
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    val int n = mail.value.n;
+    let int got = 1;
+    do match half(n) over
+      on Some(v) -> {
+        set got <- v * 10;
+        self.handle_state(critical-write |s| -> { s.found += 1; });
+      }
+      on None -> {
+        if n < 0 {
+          mail.respond_with(new Seen(n));
+          return;
+        }
+      }
+    end
+    if large(half(n)).unwrap_or(false) { set got <- got + 1000; }
+    let Result<int, Error> result = trap! next(n);
+    do match result over
+      on Ok(v) -> { set got <- got + v; }
+      on Err(e) -> { set got <- got + 2000; }
+    end
+    if n == 4 {
+      val flag = spawn Flag();
+      flag.send(true);
+      flag.send(large(half(n)).is_none());
+    }
+    mail.respond_with(new Seen(got + self.handle_state(critical-read |s| -> s.found * 10000)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }

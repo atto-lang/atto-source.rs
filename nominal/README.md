@@ -10,6 +10,9 @@ node nominal/run.mjs program.wasm
 
 `run.mjs` prints the value `main` returns. Add `--text` instead of `-o` to read the generated code.
 
+`--emit-borrow-report program.atto --out report.jsonl --compiler-git-sha SHA` writes what the checker decided about
+ownership, without compiling. atto-borrow-checker.rs compares it with the expected answers (`run.sh rs-nominal`).
+
 | Folder | Contents |
 | --- | --- |
 | `wasm/` | The code generator, its runtime for memory, arrays and strings, and the tests |
@@ -74,14 +77,19 @@ lists them. Use `--text` instead of `-o folder` to read the code. An AttoAssembl
 tenant VM. This is experimental: no Atto host accepts AttoAssembly from strangers yet.
 
 - It takes actors with `int`, `bool` and plain enum messages, replies and state, or classes with one such
-  field. They may use functions, loops, conditions, errors and cleanups, and start, message and stop general actors.
+  field. They may use functions, loops, conditions, errors, cleanups, enums with fields, `Option` and `Result`, also in each other,
+  and start, message and stop general actors.
 - `catch` takes what is thrown and every fault of arithmetic, here or in a function that is called. The handler cannot look at
   the error yet, and an error that something may catch has to be made of constants.
+- `trap!` and `trap!?` work, and `match` can take the value, but not look at the error. An enum with fields can be in the state of a
+  general actor, but not in a message yet, and an enum with an `Option` in a field is refused. The checker takes no `Option`
+  in the state.
+- Such a value takes one of the 16 places for its case and one for each int, bool or plain enum in it. Cases share places.
 - A message is eight little-endian bytes for an `int` or an enum and four for a `bool`, without the frame
   the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
-- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, enums with fields, `double`,
-  other objects, `trap!`, `init`, `on_start`, `tear_down`, `await`, references in messages, and recursion, unless a function returns
+- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, `double`,
+  other objects, `init`, `on_start`, `tear_down`, `await`, references in messages, and recursion, unless a function returns
   the call of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 16 values at a time in one function, 16 functions, and 4,096 steps with all calls expanded. A program that
   needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
@@ -109,3 +117,20 @@ and every frame with one changed byte.
 `cargo test --manifest-path nominal/attoassembly/Cargo.toml` compares random actors with an evaluator of the language. With
 `-- --ignored`, a checkout of atto-source.llvm in `ATTO_LLVM_SOURCE` and a C++17 compiler, it also runs `tests/cases.tsv` in the real
 tenant VM, with both AttoAssembly backends.
+
+### Local serial requests
+
+Standalone Wasm also supports stateless serial request actors with one
+nominal UnaryRequest protocol, an explicit ActorMail handler and no
+initialization or retirement hooks. The actor turn runs synchronously in
+the module. An ask returns its own receipt, which can be awaited later.
+A successful staged reply commits when the turn returns. A missing reply
+or an aborted turn yields an error. A stopped actor refuses new requests.
+
+Use `target.ask(message)` or `target.request(message)` and
+`mail.reply(value).unwrap()` or `mail.respond_with(value).unwrap()`.
+The receiver cannot suspend. The standalone implementation supports
+awaiting completion after stop. Waiting on a live target without a runnable
+producer traps. Stateful actors, worker selection, timers and concurrent
+scheduling require additional lowering. This profile is separate from
+the tenant VM ABI.

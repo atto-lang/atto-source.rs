@@ -175,10 +175,27 @@ fn mutable_scalar_violations_fail_closed() {
         assert!(error.starts_with(class), "{body}: {error}");
         assert!(compile(&source).is_err(), "{body}: no native artifact");
     }
-    let arg_write = "pub fnc f(int x): int { x = 2; return x; }";
+    let arg_write = "pub fnc f(int x): int { set x <- 2; return x; }";
     assert!(checked(arg_write)
         .unwrap_err()
         .starts_with("immutable_binding"));
+}
+
+#[test]
+fn a_variable_is_set_with_an_arrow() {
+    for source in [
+        "pub fnc main(): int { let x = 1; set x <- x + 41; return x; }",
+        "pub fnc main(): int { let x = 1; set x<-42; return x; }",
+    ] {
+        checked(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
+    for source in [
+        "pub fnc main(): int { let x = 1; x <- 42; return x; }",
+        "pub fnc main(): int { let x = 1; set x < -42; return x; }",
+        "pub fnc main(): int { let x = 1; set x += <- 42; return x; }",
+    ] {
+        assert!(checked(source).is_err(), "{source}");
+    }
 }
 
 #[test]

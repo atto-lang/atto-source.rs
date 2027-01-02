@@ -1,0 +1,4 @@
+// expect: E_MATCH
+define enum Level as Low High end
+define struct Gauge as Level level; end
+pub fnc main(): int { val g = Gauge{level: Level.Low}; return match g.level over on Level.Low -> 1 end; }

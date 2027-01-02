@@ -87,6 +87,19 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
             }
         }
         TExpr::Ternary(c, a, b) => format!("(({})?({}):({}))", expr(c, recursive)?, expr(a, recursive)?, expr(b, recursive)?),
+        // What the arm of a value `if` does before its value.
+        TExpr::Sequence(steps, value) => {
+            let mut parts = Vec::with_capacity(steps.len() + 1);
+            for step in steps {
+                parts.push(match step {
+                    TStmt::Set(i, v) => format!("l{i}={}", expr(v, recursive)?),
+                    TStmt::Expr(e) => expr(e, recursive)?,
+                    _ => return Err(unsupported()),
+                });
+            }
+            parts.push(expr(value, recursive)?);
+            format!("({})", parts.join(","))
+        }
         TExpr::Call(i, args) => {
             let prefix = if *recursive.get(*i as usize).ok_or_else(unsupported)? { "r" } else { "f" };
             format!("{prefix}{i}({})", args.iter().map(|arg| expr(arg, recursive)).collect::<R<Vec<_>>>()?.join(","))

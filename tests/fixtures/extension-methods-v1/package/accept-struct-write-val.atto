@@ -1,0 +1,9 @@
+// expect-exit: 42
+import type Dot from "./support/figures.atto";
+import extension sum, move_by from "./support/dots.atto";
+
+pub fnc main(): int {
+    val p = Dot{x: 10, y: 1};
+    p.move_by(31);
+    return p.sum();
+}

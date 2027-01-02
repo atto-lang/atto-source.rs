@@ -1,0 +1,13 @@
+use namespace hard;
+define pub class Point as
+  pub let int x = 3;
+end
+define actor Quiet as
+  receive(ActorMail<int> mail): void { return; }
+end
+pub fnc checked(int n): int { if n < 0 then throw! new Error("negative"); fi return n; }
+pub fnc deep(int n): int { return checked(n) + 1; }
+pub fnc tidied(int n): int { try { stdio.println(n); } finally { stdio.println(0); } return n; }
+pub fnc starts(int n): int { val q = spawn Quiet(); q.send(n); return n; }
+pub fnc around(int n): int { if n < 1 then return 0; fi return around(n - 1); }
+pub fnc point(): Point { return new Point(); }

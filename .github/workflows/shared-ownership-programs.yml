@@ -3,12 +3,13 @@ name: Shared ownership programs
 # Compares this compiler's borrow verdicts with the expected ones for the
 # programs in atto-borrow-checker.rs/conformance/ownership-programs-v1.
 # To move to a newer set, change both commits below together.
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - src/**
-      - Cargo.lock
       - .github/workflows/shared-ownership-programs.yml
+  schedule:
+    - cron: 45 8 * * *
   workflow_dispatch:
 
 permissions:

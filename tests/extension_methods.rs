@@ -281,5 +281,5 @@ fn package_fixtures_report_the_intended_codes() {
             }
         }
     }
-    assert_eq!((accepted, rejected), (19, 30));
+    assert_eq!((accepted, rejected), (21, 32));
 }

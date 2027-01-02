@@ -1,0 +1,43 @@
+// An actor without a name has the same body as a named one. Every spawn that
+// runs makes an actor with state of its own.
+// expect-exit: 0
+// expect-stdout: main done
+// expect-stdout: 40
+// expect-stdout: 42
+// expect-stdout: 1
+// expect-stdout: yes
+// expect-stdout: 7
+// expect-stdout: 10
+fnc start(int first): void {
+    val counter = spawn actor receives int as
+        state { let int total = 0; }
+        seen(): int { return self.handle_state(critical-read |s| -> s.total); }
+        receive(ActorMail<int> mail): void {
+            self.handle_state(critical-write |s| -> { s.total += mail.value; });
+            stdio.println(self.seen());
+            return;
+        }
+    end;
+    counter.send(first);
+    if first == 40 { counter.send(2); }
+}
+
+pub fnc main(): int {
+    start(40);
+    start(1);
+    val flag = spawn serial actor receives bool as
+        receive(ActorMail<bool> mail): void {
+            if mail.value { stdio.println("yes"); } else { stdio.println("no"); }
+            return;
+        }
+    end under workers;
+    flag.send(true);
+    for (let int i = 7; i < 11; set i <- i + 3) {
+        val each = spawn actor receives int as
+            receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
+        end with { supervisor = workers; };
+        each.send(i);
+    }
+    stdio.println("main done");
+    return 0;
+}

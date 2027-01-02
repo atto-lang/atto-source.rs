@@ -1,17 +1,23 @@
 name: Scoped Error identity (exact-head compiled guests)
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/preview_defer_recover.rs'
-      - 'tests/defer_recover_guest.mjs'
-      - 'formal/error-lifetime-reference.mjs'
-      - 'formal/error-root-arena-v1.smt2'
-      - 'formal/error-scope-settlement-v1.smt2'
-      - 'formal/error-owned-message-v1.smt2'
-      - '.github/workflows/scoped-error-handle-abi.yml'
+      - tests/preview_defer_recover.rs
+      - tests/defer_recover_guest.mjs
+      - formal/error-lifetime-reference.mjs
+      - formal/error-root-arena-v1.smt2
+      - formal/error-scope-settlement-v1.smt2
+      - formal/error-owned-message-v1.smt2
+      - .github/workflows/scoped-error-handle-abi.yml
+      - tests/bounded-scalar-array-dynamic.mjs
+      - tests/bounded-scalar-array-recovery.mjs
+      - tests/bounded_scalar_array_dynamic.rs
+      - tests/bounded_scalar_array_recovery.rs
+  schedule:
+    - cron: 21 8 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -21,15 +27,15 @@ concurrency:
 
 jobs:
   guests:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Qualify private Error identity and existing unwind suite
         run: |
@@ -37,8 +43,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/preview_defer_recover.rs)" = 4560634c14fecc43c0d1c772202934cc9227490e
-          test "$(git hash-object tests/defer_recover_guest.mjs)" = e4fe2e71e9d4a6359c89c64457304fa23d1e0279
+          test "$(git hash-object tests/preview_defer_recover.rs)" = f95d6bdf2826d7af2eccb85e392bba21ff2c2367
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = d4ad1b6a7acd80eff51d106801a9d98f89bd5d25
           test "$(git hash-object src/check/task_plan.rs)" = b5a9bc6f86fe607e18c8b0f97df5aa6aa3be960b
           test "$(git hash-object src/check/task_plan/cleanup_slots.rs)" = 210c0fcb43c7eb089881b0155d866b1be242a142
           test "$(git hash-object tests/bounded_scalar_array_dynamic.rs)" = ea8db20ee5d6f4ccd265c1d0666624be3c50d612

@@ -900,7 +900,7 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
-        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
+        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(..) |
         ExprKind::Lambda { .. } | ExprKind::Task { .. } | ExprKind::Duration(_) |
         ExprKind::SuspLambda { .. } => {}
     }
@@ -919,11 +919,8 @@ fn special_capture_binders(s: &Stmt) -> Vec<&str> {
             names.extend([err.as_str(), cursor.as_str()]);
             names
         }
-        Stmt::Match { arms, .. } => arms.iter().filter_map(|arm| match &arm.pattern {
-            Pattern::Bind(name) | Pattern::Adt(_, Some(name)) |
-            Pattern::Approval { binding: name, .. } => Some(name.as_str()),
-            _ => None,
-        }).collect(),
+        Stmt::Match { arms, .. } => arms.iter()
+            .flat_map(|arm| arm.pattern.names()).map(String::as_str).collect(),
         _ => Vec::new(),
     }
 }
@@ -1104,7 +1101,7 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
-        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
+        ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(..) |
         ExprKind::Lambda { .. } | ExprKind::Task { .. } | ExprKind::Duration(_) |
         ExprKind::SuspLambda { .. } => {}
     }

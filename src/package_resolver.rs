@@ -55,6 +55,8 @@ pub struct PackageManifest {
     namespaces: BTreeMap<String, String>,
     exports: BTreeMap<String, String>,
     pub dependencies: BTreeMap<String, Dependency>,
+    /// The names in `[sources]`. Only those of the root package count.
+    pub(crate) sources: BTreeSet<String>,
     project_v1: bool,
 }
 
@@ -240,7 +242,7 @@ fn parse_project_v1(manifest: &str) -> R<PackageManifest> {
         return Err(error("E_MANIFEST", "invalid package name, version or identity length"));
     }
     Ok(PackageManifest {
-        name, version, namespaces: BTreeMap::new(), exports: BTreeMap::new(), dependencies: BTreeMap::new(), project_v1: true,
+        name, version, namespaces: BTreeMap::new(), exports: BTreeMap::new(), dependencies: BTreeMap::new(), sources: BTreeSet::new(), project_v1: true,
     })
 }
 
@@ -265,13 +267,14 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
     let mut namespaces = BTreeMap::new();
     let mut exports = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
+    let mut sources = BTreeSet::new();
     for (i, raw) in manifest.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') { continue; }
         if line.starts_with('[') {
             section = match line {
                 "[package]" => "package", "[namespaces]" => "namespaces", "[exports]" => "exports",
-                "[dependencies]" => "dependencies",
+                "[dependencies]" => "dependencies", "[sources]" => "sources",
                 _ => return Err(error("E_MANIFEST", format!("unsupported table at line {}", i + 1))),
             };
             if !tables.insert(section) { return Err(error("E_MANIFEST", "duplicate manifest table")); }
@@ -295,6 +298,12 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
         }
         let value = manifest_string(value)?;
         match section {
+            "sources" => {
+                package_graph::check_source(key, value)?;
+                if sources.len() >= package_graph::MAX_PACKAGES || !sources.insert(key.to_string()) {
+                    return Err(error("E_PACKAGE_MANIFEST", format!("source '{key}' is listed twice, or there are too many")));
+                }
+            },
             "package" => match key {
                 "name" if name.is_none() => name = Some(value.to_string()),
                 "version" if version.is_none() => version = Some(value.to_string()),
@@ -328,7 +337,7 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
     if exports.values().any(|name| !namespaces.contains_key(name)) {
         return Err(error("E_MANIFEST", "public subpath must reference a declared namespace"));
     }
-    Ok(PackageManifest { name, version, namespaces, exports, dependencies, project_v1: false })
+    Ok(PackageManifest { name, version, namespaces, exports, dependencies, sources, project_v1: false })
 }
 
 pub fn parse_package_identity(manifest: &str) -> R<String> {
@@ -682,27 +691,6 @@ pub(crate) fn compile_local_snapshot(
     metadata.refuse_dependencies()?;
     metadata.check_project_entry(entry)?;
     let source = load(entry)?;
-    let tokens = crate::lexer::lex(&source)?;
-    if crate::const_import_link::has_selections(&tokens) {
-        // Reuse the checked one-hop literal and function linker. The editable
-        // manifest still authorizes each canonical source path and provider.
-        metadata.check_provider(entry, &source)?;
-        let mut provider_error = None;
-        let result = crate::compile_with_imports(&source, Path::new(entry), |path| {
-            let source = (|| {
-                let relative = path.to_str().ok_or_else(|| error("E_IMPORT_PATH", "invalid relative file path"))?;
-                metadata.check_project_source(relative)?;
-                let provider = load(relative)?;
-                metadata.check_provider(relative, &provider)?;
-                Ok(provider)
-            })();
-            source.map_err(|diagnostic| {
-                provider_error = Some(diagnostic);
-                std::io::Error::from(std::io::ErrorKind::InvalidData)
-            })
-        });
-        return provider_error.map_or(result, Err);
-    }
     // Resolve the entry's compiler-owned imports against the registry.
     // Provider source must not gain access to the entry's builtin modules
     // after the linker combines the graph.
@@ -744,9 +732,10 @@ fn compile_with_namespaces(
 ) -> R<Vec<u8>> {
     let mut loaded = Loaded::default();
     load_package_graph(graph, vec![entry.to_owned()], &mut loaded, &mut load)?;
-    namespace_units::check_names(&loaded.files, graph)?;
-    namespace_units::check_extension_owners(&loaded.files, graph)?;
-    let first = match accept(&loaded.files).and_then(|()| compile_package_graph(graph, entry, &loaded.files, &loaded.digests, None)) {
+    let files = namespace_units::open_package_marks(&loaded.files, entry, graph)?;
+    namespace_units::check_names(&files, graph)?;
+    namespace_units::check_extension_owners(&files, graph)?;
+    let first = match accept(&loaded.files).and_then(|()| compile_package_graph(graph, entry, &files, &loaded.digests, None)) {
         Ok(guest) => return Ok(guest),
         Err(first) => first,
     };
@@ -755,9 +744,10 @@ fn compile_with_namespaces(
         if !siblings.is_empty() { d.message = format!("{} (also read for the namespace: {})", d.message, siblings.join(", ")); }
         d
     };
-    namespace_units::check_names(&loaded.files, graph).map_err(also)?;
-    namespace_units::check_extension_owners(&loaded.files, graph).map_err(also)?;
-    let Some(joined) = namespace_units::join(&loaded.files, entry, graph).map_err(also)? else { return Err(first) };
+    let files = namespace_units::open_package_marks(&loaded.files, entry, graph).map_err(also)?;
+    namespace_units::check_names(&files, graph).map_err(also)?;
+    namespace_units::check_extension_owners(&files, graph).map_err(also)?;
+    let Some(joined) = namespace_units::join(&files, entry, graph).map_err(also)? else { return Err(first) };
     if crate::borrow_export::enabled() {
         return Err(error("E_UNSUPPORTED", "borrow facts are not recorded yet for a program that uses names of its namespace without an import"));
     }

@@ -1,0 +1,37 @@
+// An actor calls functions of its own file (atto-spec decision 2027-01-01).
+// expect-exit: 0
+// expect-stdout: main done
+// expect-stdout: 5
+// expect-stdout: 9
+// expect-stdout: 8
+fnc half(int n): int { return Integer.div_trunc(n, 2); }
+fnc quarter(int n): int { return half(half(n)); }
+extension mtd (int self) raised(): int { return self + 1; }
+define module Steps as
+    pub fnc double(int n): int { return n * 2; }
+end
+
+define actor Counter as
+    state { let int total = 0; }
+    receive(ActorMail<int> mail): void {
+        val int h = half(mail.value);
+        self.handle_state(critical-write |s| -> { s.total += h; });
+        stdio.println(self.handle_state(critical-read |s| -> s.total));
+        return;
+    }
+end
+
+define serial actor Other as
+    receive(ActorMail<int> mail): void { stdio.println(self.worked(mail.value)); return; }
+    fnc worked(int n): int { return Steps.double(quarter(n)).raised() + 1; }
+end
+
+pub fnc main(): int {
+    val c = spawn Counter();
+    c.send(10);
+    c.send(8);
+    val o = spawn Other();
+    o.send(12);
+    stdio.println("main done");
+    return 0;
+}

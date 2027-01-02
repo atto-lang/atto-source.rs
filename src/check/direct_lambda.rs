@@ -424,6 +424,24 @@ fn rewrite_stmt(s: &mut Stmt, d: &mut Direct) -> R<()> {
     d.statement_depth -= 1;
     result
 }
+// Apart from `rewrite_stmt_inner`, so that a debug build does not reserve stack
+// for their temporaries at every level of nesting.
+#[inline(never)]
+fn reject_calls_in_cleanup(body: &[Stmt], d: &Direct, pos: Pos) -> R<()> {
+    let names = BTreeSet::from([d.source.clone()]);
+    if calls_any_named_statements(body, &names, 0)? {
+        return Err(error(pos, "E_UNSUPPORTED",
+            "direct lambda calls inside deferred or recovery handlers need closure environment lowering"));
+    }
+    Ok(())
+}
+#[inline(never)]
+fn reject_shadowing_arm(arm: &crate::ast::MatchArm, d: &Direct) -> R<()> {
+    if arm.pattern.names().iter().any(|n| **n == d.source) {
+        return Err(error(arm.pos, "E_UNSUPPORTED", "match arm cannot shadow direct lambda"));
+    }
+    Ok(())
+}
 fn rewrite_stmt_inner(s: &mut Stmt, d: &mut Direct) -> R<()> {
     match s {
         Stmt::Bind { name, init, pos, .. } => {
@@ -473,11 +491,7 @@ fn rewrite_stmt_inner(s: &mut Stmt, d: &mut Direct) -> R<()> {
         // after the local lambda declaration has been erased.
         Stmt::Defer { args, body, pos, .. } |
         Stmt::Recover { args, body, pos, .. } => {
-            let names = BTreeSet::from([d.source.clone()]);
-            if calls_any_named_statements(body, &names, 0)? {
-                return Err(error(*pos, "E_UNSUPPORTED",
-                    "direct lambda calls inside deferred or recovery handlers need closure environment lowering"));
-            }
+            reject_calls_in_cleanup(body, d, *pos)?;
             // Registration arguments are evaluated once in the caller and
             // still receive normal direct-call and ownership validation.
             for arg in args { rewrite_expr(arg, d)?; }
@@ -515,14 +529,7 @@ fn rewrite_stmt_inner(s: &mut Stmt, d: &mut Direct) -> R<()> {
         Stmt::Match { subject, arms, .. } => {
             rewrite_expr(subject, d)?;
             for arm in arms {
-                let bound = match &arm.pattern {
-                    Pattern::Bind(n) | Pattern::Adt(_, Some(n)) => Some(n),
-                    _ => None,
-                };
-                if bound.is_some_and(|n| *n == d.source) {
-                    return Err(error(arm.pos, "E_UNSUPPORTED",
-                        "match arm cannot shadow direct lambda"));
-                }
+                reject_shadowing_arm(arm, d)?;
                 if let Some(guard) = &mut arm.guard { rewrite_expr(guard, d)?; }
                 rewrite_statements(&mut arm.body, d)?;
             }
@@ -721,7 +728,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
         // require a compiler review of its lexical binding behaviour.
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) |
         ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::SelfRef |
-        ExprKind::Spawn(_) => Ok(()),
+        ExprKind::Spawn(..) => Ok(()),
     }
 }
 
@@ -784,7 +791,7 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
         // eligible for independent direct-lambda lowering.
         ExprKind::Lambda { .. } => return Ok(true),
         ExprKind::StateRead(_) |
-        ExprKind::SelfRef | ExprKind::Spawn(_) |
+        ExprKind::SelfRef | ExprKind::Spawn(..) |
         ExprKind::Int(_) | ExprKind::Float(_) |
         ExprKind::Bool(_) | ExprKind::Str(_) => {},
         // A local callable used as a value or intrinsic receiver is also
@@ -967,7 +974,7 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
             "explicit ownership inside a direct lambda requires verified capture lifetimes")),
         ExprKind::StateRead(_) => return Err(error(e.pos, "E_UNSUPPORTED",
             "protected state projection inside a direct lambda is not lifetime-verified")),
-        ExprKind::SelfRef | ExprKind::Spawn(_) | ExprKind::Lambda { .. } => {},
+        ExprKind::SelfRef | ExprKind::Spawn(..) | ExprKind::Lambda { .. } => {},
     }
     Ok(())
 }

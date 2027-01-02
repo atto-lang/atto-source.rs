@@ -4,8 +4,8 @@ fnc half(int n): int {
   let h = 0;
   let r = n;
   while r >= 2 do
-    r = r - 2;
-    h = h + 1;
+    set r <- r - 2;
+    set h <- h + 1;
   done
   return h;
 }
@@ -16,11 +16,11 @@ fnc steps(int n): int {
   while x neq 1 do
     val h = half(x);
     if h + h eq x then
-      x = h;
+      set x <- h;
     else
-      x = 3 * x + 1;
+      set x <- 3 * x + 1;
     fi
-    count = count + 1;
+    set count <- count + 1;
   done
   return count;
 }

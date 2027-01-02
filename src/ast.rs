@@ -30,6 +30,12 @@ pub enum Type {
     Class(u32),
     /// Value of `Program::enums[i]`.
     Enum(u32),
+    /// A value of an enum with fields or type parameters, with its type
+    /// arguments (`check::data_enums`): a handle to one immutable tagged
+    /// record, so copying the handle copies the value.
+    Data(u32),
+    /// `Poll<int>` as written: `Program::enum_types[i]`.
+    EnumOf(u32),
     /// `ActorRef<A>` for `Program::actors[i]`: a copyable mailbox capability.
     ActorRef(u32),
     /// First executable ADT profiles; their payloads use the checked module heap.
@@ -112,6 +118,7 @@ impl Type {
             Type::OptionStr => "Option<string>",
             Type::ResultIntStr => "Result<int,string>",
             Type::GenericResult(_) => "Result<T,E>",
+            Type::EnumOf(_) => "enum with type arguments",
             Type::ResultIntInt => "Result<int,int>",
             Type::ResultError(ok) => match ok {
                 ErrorOk::Int => "Result<int,Error>",
@@ -170,9 +177,26 @@ pub struct Program {
     /// Canonically interned parameterized Result types; each argument is a
     /// real AST Type and retains the source position for diagnostics.
     pub generic_results: Vec<GenericResultType>,
+    /// Every written `Poll<...>`, as a type or before a variant.
+    pub enum_types: Vec<EnumType>,
     /// What bases and interfaces that were lowered before parsing require of
     /// a method's receiver. Checked once the bodies show which methods write.
     pub receiver_rules: Vec<ReceiverRule>,
+    /// Methods that a class took from a declaration in another module: where
+    /// the name is written, and that declaration.
+    pub inherited: Vec<(Pos, String)>,
+    /// `define const` declarations of the file and of its modules.
+    pub consts: Vec<ConstDecl>,
+}
+
+/// `define const T name = value;`. Without a type it is a name that the linker
+/// wrote for an `import const`, and the value is the imported constant.
+#[derive(Clone, Debug)]
+pub struct ConstDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub ty: Option<Type>,
+    pub value: Expr,
 }
 
 /// `class.method` stands in for `origin.method`, whose receiver is known.
@@ -208,6 +232,13 @@ pub struct GenericResultType {
     pub pos: Pos,
 }
 
+/// An enum with written type arguments, each by position or by name.
+#[derive(Clone, Debug)]
+pub struct EnumType {
+    pub name: String,
+    pub args: Vec<(Option<String>, Type, Pos)>,
+    pub pos: Pos,
+}
 
 /// Target-only nominal actor interface retained in the production Program AST.
 /// Indices in method ActorRef types refer to forwards, NOT executable actors.
@@ -341,7 +372,32 @@ pub struct ClassDecl {
 pub struct EnumDecl {
     pub name: String,
     pub pos: Pos,
+    /// The type parameters, each with its default.
+    pub params: Vec<(String, Pos, Option<Type>)>,
     pub variants: Vec<(String, Pos)>,
+    /// The named fields of each variant, in the order of `variants`.
+    pub fields: Vec<Vec<(String, Type, Pos)>>,
+}
+
+impl EnumDecl {
+    /// Whether a value needs a record. Without one it is only a number.
+    pub fn is_data(&self) -> bool { !self.params.is_empty() || self.fields.iter().any(|fields| !fields.is_empty()) }
+}
+
+/// `Level.High { by: 2 }` is an `ExprKind::New` whose name holds the variant and
+/// the labels as written. No class can have such a name, and every pass that
+/// walks the arguments of `new` also walks the values of the fields.
+/// Written type arguments follow the owner as `#` and an index into
+/// `Program::enum_types`.
+pub fn variant_name(owner: &str, variant: &str, labels: &[String]) -> String {
+    format!("{owner}.{variant}{{{}", labels.join(","))
+}
+
+/// The owner, the variant and the labels of a name from `variant_name`.
+pub fn variant_parts(name: &str) -> Option<(&str, &str, Vec<&str>)> {
+    let (path, labels) = name.split_once('{')?;
+    let (owner, variant) = path.rsplit_once('.')?;
+    Some((owner, variant, labels.split(',').filter(|label| !label.is_empty()).collect()))
 }
 
 /// One sealed actor ingress. Its single parameter is always ActorMail<T>.
@@ -623,6 +679,20 @@ pub enum Pattern {
     Variant(String, String),
     /// Tagged built-in ADT variant, optionally binding the payload.
     Adt(String, Option<String>),
+    /// `Level.High { by }` or `High { by }`: the named fields, in any order.
+    /// `High` alone has no owner and no fields; the subject tells its enum.
+    Fields { owner: Option<String>, variant: String, names: Vec<(String, Pos)> },
+}
+
+impl Pattern {
+    /// The names that an arm with this pattern declares.
+    pub fn names(&self) -> Vec<&String> {
+        match self {
+            Pattern::Bind(name) | Pattern::Adt(_, Some(name)) | Pattern::Approval { binding: name, .. } => vec![name],
+            Pattern::Fields { names, .. } => names.iter().map(|(name, _)| name).collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -748,8 +818,8 @@ pub enum ExprKind {
     StateRead(String),
     /// `new Class(args)`
     New(String, Vec<Expr>),
-    /// `spawn Actor()`
-    Spawn(String),
+    /// `spawn Actor()`, and whether it names its supervisor (`under workers`).
+    Spawn(String, bool),
     /// `base.name`: field read, `Enum.Variant`, or `mail.value`.
     Member(Box<Expr>, String),
     /// `base.name(args)`: method, `Class.static(args)` or `ref.send(v)`.

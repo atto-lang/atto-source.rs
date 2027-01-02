@@ -2,7 +2,7 @@
 // A tenant uses one Web Worker; each actor has a distinct Wasm instance and private memory.
 // main finishes first; each actor mailbox drains FIFO, with round-robin scheduling.
 define serial actor Counter as
-  let int total = 0;
+  state { let int total = 0; }
 
   receive(ActorMail<int> mail): void {
     self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });

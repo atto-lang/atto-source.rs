@@ -97,6 +97,7 @@ pub mod coverage_export;
 pub mod actor_state_manifest_v1;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
+mod enum_scope;
 mod extension_methods;
 pub use index_scalar_cfg::compare_rewrite_v1 as compare_scalar_rewrite_v1;
 /// Bounded single-root partial AttoIndex interchange.
@@ -109,6 +110,7 @@ pub mod error_census_wire_v1;
 pub mod loan_binding_census;
 /// Checks that loan evidence and Wasm belong to one chosen source.
 pub mod loan_output_check;
+mod file_constants;
 mod implicit_local_loan_profile;
 /// Bounded compiler-host lifetime region solver; not guest admission.
 pub mod lifetime_regions_v1;
@@ -133,6 +135,8 @@ pub mod lexer;
 pub mod architecture_metadata_v1;
 mod js_scalar;
 pub mod library;
+mod unpack;
+mod shared_units;
 pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;
@@ -335,6 +339,32 @@ pub fn compile_with_gradual_bounds(
 }
 
 pub const SOURCE_CAP: usize = 64 * 1024;
+
+/// Host front end for closed struct values. No Wasm or JS artifact is emitted.
+/// The native adapter still has to admit the typed IR to its own MIR subset.
+pub fn check_closed_struct(source: &str) -> Result<check::TProgram, Diagnostic> {
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "struct source exceeds 64 KiB"));
+    }
+    let tokens = lexer::lex(source)?;
+    if !matches!(tokens.first().map(|t| &t.tok), Some(lexer::Tok::Ident(s)) if s == "define") {
+        return Err(Diagnostic::new(Pos::default(), "E_SYNTAX", "expected a struct declaration"));
+    }
+    check_struct_tokens(tokens)
+}
+
+fn check_struct_tokens(tokens: Vec<lexer::Token>) -> Result<check::TProgram, Diagnostic> {
+    let pos = tokens[0].pos;
+    let program = struct_value_guest::lower(tokens)?;
+    let typed = check::check(&program)?;
+    actor_stack_bound::verify(&typed)?;
+    if typed.heap || typed.strings || !typed.actors.is_empty() {
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+            "scalar struct lowering must not allocate a class, heap, string or actor"));
+    }
+    Ok(typed)
+}
+
 pub const ABI_VERSION: u32 = 2;
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -1494,13 +1524,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // top-level declaration headers using lexer tokens, not source text.
     let mut depth = 0usize;
     let emit_struct = || {
-        let program = struct_value_guest::lower(original_tokens.clone())?;
-        let typed = check::check(&program)?;
-        actor_stack_bound::verify(&typed)?;
-        if typed.heap || typed.strings || !typed.actors.is_empty() {
-            return Err(Diagnostic::new(original_tokens[0].pos, "E_UNSUPPORTED",
-                "scalar struct lowering must not allocate a class, heap, string or actor"));
-        }
+        let typed = check_struct_tokens(original_tokens.clone())?;
         if javascript {
             return js_scalar::emit(&typed).map(String::into_bytes);
         }
@@ -1772,8 +1796,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let mut visibility = visibility_lower::lower(source_tokens)?;
     collection_layout::reject_unlowered(&visibility.tokens)?;
     let lowered_modules = module_lower::lower_with_manifest(visibility.tokens)?;
-    let (toks, receiver_rules) = nominal_lower::lower_with_receiver_rules(dyn_lower::lower(lowered_modules.tokens)?)?;
-    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(toks)?)?)?;
+    let nominal = nominal_lower::lower_with_receiver_rules(dyn_lower::lower(lowered_modules.tokens)?)?;
+    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(nominal.tokens)?)?)?;
     // Only the checked, bounded Copy-scalar Tuple profile can reach guest
     // lowering. Non-scalar tuple graphs/borrows fail closed before parser.
     let toks = pointer_local::lower(tuple_binding_lower::lower(toks)?)?;
@@ -1959,7 +1983,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     };
     extension_methods::require_file_scope(&program, &extensions)?;
     program.extension_imports = activations;
-    program.receiver_rules = receiver_rules;
+    program.receiver_rules = nominal.receiver_rules;
+    program.inherited = nominal.inherited;
     let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
@@ -2246,7 +2271,7 @@ mod abi {
             };
             if matches!(mode, 4..=6) {
                 let result = match mode {
-                    6 => super::browser_project_v1::compile_package_request(input).map_err(Into::into),
+                    6 => super::browser_project_v1::compile_package_request_located(input),
                     5 => super::browser_project_v1::compile_request_transitive_located(input),
                     _ => super::browser_project_v1::compile_request_located(input),
                 };
