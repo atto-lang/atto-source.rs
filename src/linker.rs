@@ -1471,14 +1471,18 @@ fn class_use(t: &[Token], i: usize, imported: &BTreeSet<&str>) -> bool {
     let kinds = ["class", "struct", "record", "enum", "trait", "interface", "actor"];
     if before(i) == Some(&Tok::Dot) || imported.contains(name.as_str())
         || (0..t.len()).filter(named).any(|at| follows(at, &kinds)) { return false; }
-    let constructs = |at: usize| follows(at, &["new", "extends"]);
+    // `new Pc`, `extends Pc`, `extends Base, Pc`
+    let constructs = |at: usize| follows(at, &["new"]) || (0..at).rev().map(|at| &t[at].tok)
+        .find(|tok| !matches!(tok, Tok::Comma | Tok::Dot) && !matches!(tok, Tok::Ident(word) if !["extends", "implements", "as"].contains(&word.as_str())))
+        .is_some_and(|tok| matches!(tok, Tok::Ident(word) if word == "extends"));
     // `fnc same<A, B>(…)`
     let type_parameter = |at: usize| (0..at).rev().find(|&open| !matches!(t[open].tok, Tok::Ident(_) | Tok::Comma))
         .is_some_and(|open| t[open].tok == Tok::Lt && open > 1 && (follows(open - 1, &kinds) || follows(open - 1, &["fnc", "mtd", "type"])));
     let only_a_use = |at: usize| constructs(at) || before(at) == Some(&Tok::Dot) || !type_parameter(at)
         && (matches!(before(at), Some(Tok::Colon | Tok::Lt)) || match after(at) {
             Some(Tok::Dot | Tok::Gt) => true,
-            Some(Tok::Ident(_)) => !follows(at, &["for", "on", "fnc", "mtd", "module"]),
+            // `Pc name`, but not `let Pc as int` or `for int Pc in`
+            Some(Tok::Ident(next)) => !["as", "in", "of"].contains(&next.as_str()) && !follows(at, &["for", "on", "fnc", "mtd", "module"]),
             _ => false,
         });
     constructs(i) || !crate::enum_scope::all_own_names(t).iter().any(named) && (0..t.len()).filter(named).all(only_a_use)
@@ -1528,7 +1532,8 @@ fn function_value(t: &[Token], i: usize) -> bool {
         false
     };
     // `|a, b| -> …`: the next `|` stands behind a name or a type, and closes the list.
-    let closure_parameter = |at: usize| (at + 1..t.len()).take_while(|&end| !matches!(t[end].tok, Tok::Semi | Tok::LBrace | Tok::RBrace))
+    let closure_parameter = |at: usize| (0..at).rev().take_while(|&start| !matches!(t[start].tok, Tok::Semi | Tok::LBrace | Tok::RBrace))
+        .any(|start| t[start].tok == Tok::Pipe) && (at + 1..t.len()).take_while(|&end| !matches!(t[end].tok, Tok::Semi | Tok::LBrace | Tok::RBrace))
         .find(|&end| t[end].tok == Tok::Pipe)
         .is_some_and(|end| matches!(before(end), Some(Tok::Ident(_) | Tok::Gt | Tok::RBracket | Tok::Question)));
     let uses = |at: usize| before(at) == Some(&Tok::Question) && after(at) == Some(&Tok::Colon)
@@ -1587,7 +1592,7 @@ fn preflight_file_authority(
             ));
         }
         if taken.is_some_and(|names| names.contains(name)) { continue; }
-        let taken_type = |&class: &bool| if class { class_use(&tokens, i, &imported) } else { !names_own(&tokens, i) };
+        let taken_type = |&class: &bool| if class { !owned.contains(name.as_str()) && class_use(&tokens, i, &imported) } else { !names_own(&tokens, i) };
         if !is_entry && entry_types.get(name).is_some_and(taken_type) {
             return Err(err(
                 token.pos,

@@ -448,7 +448,17 @@ for (const [id, lib] of [
   ['a constant below its use', 'pub fnc answer(): int { return Pc; }\ndefine const int Pc = 9;\n'],
   ['a field', 'define struct T as\n  int Pc;\nend\npub fnc answer(): int { val t = T{Pc: 9}; return t.Pc; }\n'],
   ['a closure parameter with a result type', 'pub fnc answer(): int { val fnc(int, int) => int g = |Pc, b| (: int) -> b + Pc; return g(4, 5); }\n'],
+  ['a variable with as', 'pub fnc answer(): int { let Pc as int = 9; if Pc eq 9 { return 9; } return 0; }\n'],
+  ['a typed loop variable', 'pub fnc answer(): int { let n = 0; for int Pc in [4, 5] do n = n + 1; done return n + 7; }\n'],
 ]) add(`own names: a class of the program, ${id}`, 9, mine(pc(70), lib));
+add('own names: a class of the program, the own namespace', 9, { ...mine(pc(70).replace('Pc', 'http'), ''),
+  'baz/src/lib.atto': 'pub fnc answer(): int { return 0; }\n',
+  'baz/src/net/http.atto': 'use namespace http;\npub fnc f(): int { return 9; }\npub fnc answer(): int { return http.f(); }\n',
+  'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto', http: 'src/net/http.atto' } }),
+  'app/src/main.atto': `import http as web from pkg '@acme.bar.baz';\n${pc(70).replace('Pc', 'http')}pub fnc main(): int { return web.answer(); }\n` });
+for (const list of ['Aa, Pc', 'Aa, Pc, Bb']) add(`own names: a class of the program in a list of parents, ${list}`, 'E_VISIBILITY', mine(pc(70),
+  `define class Aa as\nend\ndefine class Bb as\nend\nfnc z(): int { let Pc = 1; return Pc; }\ndefine class S extends ${list} as\nend\npub fnc answer(): int { return new S().get(); }\n`));
+add('own names: a function as a value before a condition', 'E_VISIBILITY', mine(pick(70), 'fnc ap(fnc() => int f, bool b): int { return f(); }\npub fnc answer(): int { val x = true; return ap(pick, x || false); }\n'));
 add('own names: a closure parameter like a function, with a result type', 9, mine(pick(70), 'pub fnc answer(): int { val fnc(int, int) => int g = |pick, b| (: int) -> b + pick; return g(4, 5); }\n'));
 add('own names: an enum of the program', 'E_VISIBILITY', mine('define enum Pc as Red Green end\n', 'pub fnc answer(): int { val Pc w = Pc.Red; return match w over on Pc.Red -> 70, on Pc.Green -> 0 end; }\n'));
 add('own names: a class as the type of a variable', 'E_VISIBILITY', mine(pc(70) + 'pub fnc make(): int { return 1; }\n', 'pub fnc answer(): int { val Pc p = Pc.make(); return 9; }\n'));
