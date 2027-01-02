@@ -242,7 +242,7 @@ fn suspension_aliases_preserve_persistence_gate_and_lower_susp_main() {
     for spelling in ["suspends", "susp", "⧖", "∂"] {
         let source = format!(r#"
 define persistent actor Cart as
-    state { let int count = 0; }
+    state {{ let int count = 0; }}
     {spelling} fnc load_state(ctx: PersistenceContext):
       Result<Option<ActorStateSnapshot<Cart>>, PersistenceError> {{ return None; }}
     {spelling} fnc save_state(ctx: PersistenceContext, snapshot: ActorStateSnapshot<Cart>):
