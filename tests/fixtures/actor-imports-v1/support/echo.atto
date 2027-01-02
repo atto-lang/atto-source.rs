@@ -3,7 +3,7 @@ pub actor Echo
   receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
 end
 pub serial actor Tally receives int {
-  state { seen: int = 0; }
+  state { let int seen = 0; }
   receive(ActorMail<int> mail): void {
     self.handle_state(critical-write |s| -> { s.seen = s.seen + 1; });
     stdio.println(self.handle_state(critical-read |s| -> s.seen));

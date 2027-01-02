@@ -1,11 +1,11 @@
 use namespace counters;
-define const int start = 10;
-fnc grow(int n): int { return n + 1; }
+define const int start = 1;
+fnc grow(int n): int { return n + start; }
 define class Step as
   pub fnc width(): int { return 100; }
 end
 define pub serial actor Counter as
-  state { total: int = start; }
+  state { let int total = 10; }
   receive(ActorMail<int> mail): void {
     self.handle_state(critical-write |s| -> { s.total = s.total + grow(mail.value); });
     stdio.println(self.handle_state(critical-read |s| -> s.total));

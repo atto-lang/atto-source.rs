@@ -1,3 +1,3 @@
-// expect: E_IMPORT_KIND
+// expect: E_UNSUPPORTED
 import actor Counter from "./support/counters.atto";
 pub fnc main(): int { val x = new Counter(); return 0; }

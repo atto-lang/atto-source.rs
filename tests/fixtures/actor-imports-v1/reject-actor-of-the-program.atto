@@ -1,6 +1,6 @@
 // expect: E_VISIBILITY
-import fnc begin from "./support/uses_entry.atto";
+import fnc launch from "./support/uses_entry.atto";
 define actor Worker as
   receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
 end
-pub fnc main(): int { begin(); return 0; }
+pub fnc main(): int { launch(); return 0; }

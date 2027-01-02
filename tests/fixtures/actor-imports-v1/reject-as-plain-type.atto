@@ -1,4 +1,4 @@
-// expect: E_IMPORT_KIND
+// expect: E_UNSUPPORTED
 import actor Counter from "./support/counters.atto";
 fnc feed(Counter c): void { return; }
 pub fnc main(): int { return 0; }

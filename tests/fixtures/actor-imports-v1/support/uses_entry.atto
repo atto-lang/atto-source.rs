@@ -1,5 +1,5 @@
 use namespace uses_entry;
-pub fnc begin(): void {
+pub fnc launch(): void {
   val w = spawn Worker();
   w.send(1);
   return;

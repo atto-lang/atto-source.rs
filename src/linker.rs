@@ -722,7 +722,7 @@ fn qualify_member_imports(body: &str, bindings: &[MemberBinding]) -> R<String> {
                     _ => ("class", "constructor or type"),
                 };
                 return Err(err(token.pos, "E_UNSUPPORTED",
-                    format!("imported {what} '{name}' is usable only as a {uses}")));
+                    format!("imported {what} '{name}' is usable only as {} {uses}", if matches!(b.kind, Kind::Actor | Kind::Interface) { "an" } else { "a" })));
             }
         } else if next != Some(&Tok::LParen) {
             return Err(err(token.pos, "E_UNSUPPORTED",
@@ -1413,7 +1413,7 @@ fn names_own(t: &[Token], i: usize) -> bool {
     let binds = |at: usize| named(at)
         && matches!(before(at), Some(Tok::Ident(ty)) if matches!(ty.as_str(), "int" | "bool" | "float" | "string"))
         && matches!(t.get(at + 1).map(|t| &t.tok), Some(Tok::Comma | Tok::RParen | Tok::Semi | Tok::Assign));
-    let as_type = word(t, i.wrapping_sub(1), "new")
+    let as_type = word(t, i.wrapping_sub(1), "new") || word(t, i.wrapping_sub(1), "spawn")
         || matches!(before(i), Some(Tok::Colon | Tok::Lt))
         || matches!(t.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_) | Tok::LBrace | Tok::Gt));
     !as_type && (0..t.len()).any(binds)

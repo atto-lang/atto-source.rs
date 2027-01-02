@@ -1,11 +1,11 @@
 // expect: 200 18 actors: Counter
-import fnc begin from "./support/starts.atto";
+import fnc launch from "./support/starts.atto";
 define actor Counter as
   receive(ActorMail<int> mail): void { stdio.println(mail.value * 100); return; }
 end
 pub fnc main(): int {
   val c = spawn Counter();
   c.send(2);
-  begin(7);
+  launch(7);
   return 0;
 }
