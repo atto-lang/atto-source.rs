@@ -6,6 +6,40 @@ use super::runtime::function;
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
+        // Instance-local pairs of (name, actor). Dead actors release their
+        // slots lazily. Compare the actor declaration tag before returning it.
+        function("directory_op", &[("actor", I64), ("key", I64), ("mode", I64)],
+            Some(I64), &[("p", I32), ("end", I32), ("free", I32), ("target", I32)], "
+            local.get key i32.wrap_i64 i64.load i64.const 1 i64.sub i64.const 128 i64.ge_u
+            if bad i64.const 0 return end
+            global.get directory i32.eqz if init
+                i32.const 4096 call alloc global.set directory
+            end
+            global.get directory local.tee p i32.const 4096 i32.add local.set end
+            loop scan
+                local.get p i64.load offset=8 i32.wrap_i64 local.tee target if used
+                    local.get target i64.load offset=8 i64.eqz if live
+                        local.get p i64.load local.get key call text_equal i32.wrap_i64 if same
+                            local.get mode i64.const 2 i64.eq if lookup
+                                local.get target i64.load local.get actor i32.wrap_i64 i64.load i64.eq
+                                if match local.get target i64.extend_i32_u return end
+                            end
+                            local.get mode i64.const 1 i64.eq
+                            local.get target local.get actor i32.wrap_i64 i32.eq i32.and if remove
+                                local.get p i64.const 0 i64.store offset=8 i64.const 1 return
+                            end
+                            i64.const 0 return
+                        end
+                    else local.get p local.set free end
+                else local.get p local.set free end
+                local.get p i32.const 16 i32.add local.tee p local.get end i32.lt_u br_if scan
+            end
+            local.get mode i64.eqz local.get actor i32.wrap_i64 i64.load offset=8 i64.eqz i32.and
+            local.get free i32.eqz i32.eqz i32.and if bind
+                local.get free local.get key i64.store
+                local.get free local.get actor i64.store offset=8 i64.const 1 return
+            end
+            i64.const 0"),
         function("alarm", &[("key", I64), ("delay", I64), ("payload", I64), ("mode", I64)],
             Some(I64), &[("a", I32), ("p", I32), ("end", I32), ("slot", I32), ("id", I64)], "
             global.get timer_owner local.tee a i32.eqz if no_owner unreachable end
