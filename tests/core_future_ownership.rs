@@ -24,7 +24,7 @@ fn valid_owned_actor_future_remains_explicitly_unsupported_until_typed_mir_and_r
 #[test]
 fn nested_result_future_does_not_lose_affine_ownership_at_generic_depth() {
     let source = r#"use namespace std.actors;
-pub susp fnc sample(take! ActorFuture<Result<int,String>> receipt) -> Result<int,String> {
+pub susp fnc sample(rebind ActorFuture<Result<int,String>> receipt) -> Result<int,String> {
     return await receipt;
 }"#;
     assert_eq!(code(source), "E_UNSUPPORTED_TYPE");
@@ -65,7 +65,7 @@ fn source_without_future_family_keeps_normal_wasm_compilation() {
 #[test]
 fn core_future_cannot_be_used_after_successful_await_consumes_receipt() {
     let source=r#"use namespace std.actors;
-pub susp fnc sample(take! ActorFuture<int> receipt) -> int {
+pub susp fnc sample(rebind ActorFuture<int> receipt) -> int {
     val int first = await receipt;
     return receipt;
 }"#;
@@ -74,7 +74,7 @@ pub susp fnc sample(take! ActorFuture<int> receipt) -> int {
 #[test]
 fn core_future_may_not_be_awaited_while_borrow_is_live() {
     let source=r#"use namespace std.actors;
-pub susp fnc sample(take! ActorFuture<int> receipt) -> int {
+pub susp fnc sample(rebind ActorFuture<int> receipt) -> int {
     val loan = borrow! receipt;
     return await receipt;
 }"#;
@@ -83,7 +83,7 @@ pub susp fnc sample(take! ActorFuture<int> receipt) -> int {
 #[test]
 fn core_future_take_then_await_is_use_after_move() {
     let source=r#"use namespace std.actors;
-pub susp fnc sample(take! ActorFuture<int> receipt) -> int {
+pub susp fnc sample(rebind ActorFuture<int> receipt) -> int {
     val taken = take! receipt;
     return await receipt;
 }"#;
@@ -99,5 +99,12 @@ fn committed_core_future_negative_fixtures_produce_stable_diagnostics() {
         (include_str!("../contracts/std-actor-v1/future-forged-constructor.reject.atto"),"E_RESERVED"),
     ] {
         assert_eq!(code(source),code_expected,"real compiler-core diagnostic must match authored fixture");
+    }
+}
+
+#[test]
+fn sealed_future_rejects_legacy_formals() {
+    for op in ["take!", "borrow!", "share!", "copy!"] {
+        assert_eq!(code(&OWNED.replace("rebind ActorFuture", &format!("{op} ActorFuture"))), "E_SIGNATURE");
     }
 }

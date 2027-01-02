@@ -92,14 +92,11 @@ pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
 // qualification. The shared-class wire uses it because it covers those forms.
 pub(crate) fn compatibility_witness(source:&str)->R<SourceWitness>{
  let tokens=crate::lexer::lex(source)?;
- match crate::parser::Parser::new(tokens.clone()).parse_program(){
-  Ok(program)=>witness_from_program(&program),
-  Err(original)=>{
-   let lowered=crate::scalar_generic::closed_loan_witness_tokens(&tokens).ok_or(original)?;
-   let program=crate::parser::Parser::new(lowered).parse_program()?;
-   witness_from_program(&program)
-  }
- }
+ // Plain read parameters now parse directly. Use the same closed
+ // specialization as emission, even when the original syntax parses.
+ let checked=crate::scalar_generic::closed_loan_witness_tokens(&tokens).unwrap_or(tokens);
+ let program=crate::parser::Parser::new(checked).parse_program()?;
+ witness_from_program(&program)
 }
 fn witness_from_program(program:&crate::ast::Program)->R<SourceWitness>{
  use crate::ast::{ExprKind,OwnershipOp,Stmt};

@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 fn exceptional_paths_discharge_each_required_receipt_once() {
     // Deliberately permute formal and lexical order. The two deferred
     // receipts must run in reverse registration order, even after a panic.
-    let source = "pub suspends fnc run(take! Future<int> first, take! Future<int> rescue, take! Future<int> body, take! Future<int> last): int { defer await first; defer await last; recover |err, cursor| -> { return await rescue; }; return await body; }";
+    let source = "pub suspends fnc run(rebind Future<int> first, rebind Future<int> rescue, rebind Future<int> body, rebind Future<int> last): int { defer await first; defer await last; recover |err, cursor| -> { return await rescue; }; return await body; }";
     let wasm = compile_owned_unwind_v1(source).unwrap();
     let mut child = Command::new("node")
         .args([

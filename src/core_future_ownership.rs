@@ -44,7 +44,13 @@ fn receipt(t:&[Token],start:usize,end:usize)->R<Option<Receipt>> {
             Some(Tok::Ident(n)) if generic_end+1<end=>n.clone(),
             _=>return Err(err(t[i].pos,"E_SYNTAX","Future receipt requires a named parameter"))
         };
-        let owned=(start..i).any(|j|word(t,j,"take")&&t.get(j+1).is_some_and(|x|x.tok==Tok::Bang));
+        for j in start..i {
+            if ["take","move","borrow","copy","share"].iter().any(|op| word(t,j,op))
+                && t.get(j+1).is_some_and(|x| x.tok==Tok::Bang) {
+                return Err(err(t[j].pos,"E_SIGNATURE","ownership operators belong at calls"));
+            }
+        }
+        let owned=i==start+1 && word(t,start,"rebind");
         found=Some(Receipt{name,owned});
     }
     Ok(found)
@@ -86,7 +92,7 @@ fn check_body(t:&[Token],start:usize,end:usize,receipts:&[Receipt])->R<()> {
             if word(t,i,"await") && is_receipt(i+1) {
                 if !r.owned {
                     return Err(err(t[i].pos,"E_OWNERSHIP",
-                        "await on a sealed Future requires a take! formal parameter"));
+                        "await on a sealed Future requires a rebind parameter"));
                 }
                 if moved {
                     return Err(err(t[i].pos,"E_MOVED",
