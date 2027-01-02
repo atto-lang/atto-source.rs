@@ -1,0 +1,6 @@
+// expect: E_DUPLICATE
+import actor Counter from "./support/counters.atto";
+define actor Counter as
+  receive(ActorMail<int> mail): void { return; }
+end
+pub fnc main(): int { return 0; }

@@ -396,9 +396,6 @@ impl FnCx<'_> {
         let (owner, variant, labels) = variant_parts(name).expect("checked by the caller");
         let (owner, written) = split(owner);
         let (e, tag) = self.find_variant(owner, variant, pos)?;
-        if let Some(me) = self.actor_name() {
-            return Err(isolation(pos, me, "sibling enum", owner));
-        }
         let g = self.g;
         let decl = &g.enums[e as usize];
         let mut known: Vec<(&str, Option<Type>)> = decl.params.iter().map(|p| (p.0.as_str(), None)).collect();
@@ -451,6 +448,7 @@ impl FnCx<'_> {
             return self.enum_value(owner, variant, pos, pos);
         }
         let ty = self.with_scope(|scope| g.data.complete(e, known.into_iter().map(|(_, ty)| ty).collect(), pos, scope))?;
+        if let Some(me) = self.actor_name() { actor_type_ok(g, me, ty, pos)?; }
         let made = g.data.of(ty).expect("an enum with a record");
         // A field whose type was learned later in the list has to fit as well.
         for (index, value) in &values {

@@ -1,0 +1,4 @@
+// expect: E_INTERFACE
+import interface Area from "./support/shapes.atto";
+define class Tile implements Area as end
+pub fnc main(): int { return 0; }

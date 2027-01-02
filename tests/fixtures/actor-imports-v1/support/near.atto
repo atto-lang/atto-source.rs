@@ -1,0 +1,5 @@
+use namespace near;
+fnc beside(int n): int { return n; }
+define pub actor Near as
+  receive(ActorMail<int> mail): void { stdio.println(beside(mail.value)); return; }
+end

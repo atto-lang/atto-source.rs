@@ -1,0 +1,4 @@
+use namespace borrows;
+define pub class Taken implements Local as
+  pub fnc one(): int { return 1; }
+end

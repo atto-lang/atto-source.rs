@@ -1,0 +1,3 @@
+// expect: 17
+import class Square from "./support/shapes.atto";
+pub fnc main(): int { val s = new Square(); return s.area() + s.hidden(); }
