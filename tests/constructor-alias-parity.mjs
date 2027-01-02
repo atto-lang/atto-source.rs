@@ -36,7 +36,7 @@ try {
   for (let i = 0; i < forms.length; i++) {
     const form = forms[i];
     const cases = [
-      ['positive', program(`let a = ${form}(Capability.Dynamic);
+      ['positive', program(`val a = ${form}(Capability.Dynamic);
         let b = ${form}(Capability.Stripped);
         a.count = a.count + 2;
         if a.capability neq Capability.Dynamic then return 0; fi
@@ -44,13 +44,13 @@ try {
         if b.count neq 40 then return 0; fi
         return a.count;`), null],
       ['scalar', scalar + `pub fnc main(): int {
-        let a = ${form.replace('Controller', 'Counter')}(2);
+        val a = ${form.replace('Controller', 'Counter')}(2);
         a.count = a.count + a.step;
         return a.count;
       }\n`, null],
       ['arity', program(`val a = ${form}(); return 0;`), 'E_ARITY'],
       ['enum', program(`val a = ${form}(OtherCapability.Dynamic); return 0;`), 'E_TYPE'],
-      ['live-loan', program(`let a = ${form}(Capability.Dynamic);
+      ['live-loan', program(`val a = ${form}(Capability.Dynamic);
         val r = borrow! a; a.count = 42; return r.count;`), 'E_BORROW'],
     ];
     for (const [kind, source, code, jsCode = code] of cases) {

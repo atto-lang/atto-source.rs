@@ -1,5 +1,5 @@
 // expect-error: E_UNSUPPORTED_TYPE
 define serial actor Worker as
-    receive(ActorMail<String> msg): void { return; }
+    receive(ActorMail<double> msg): void { return; }
 end
 pub fnc main(): int { return 0; }

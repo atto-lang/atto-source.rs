@@ -15,6 +15,20 @@ pub const MAX_PACKAGES: usize = 256;
 /// Linked files of a dependency live below this folder, which no source may name.
 pub(crate) const PREFIX: &str = "__atto_pkg/";
 
+/// How a file of another package imports a linked file. The root's files have no
+/// prefix of their own, so inside a dependency they would look like its files:
+/// an empty package name marks them.
+pub(crate) fn import_path(linked: &str) -> String {
+    if linked.starts_with(PREFIX) { format!("+{linked}") } else { format!("+{PREFIX}/{linked}") }
+}
+
+/// The linked path that `import_path` wrote; `None` for any other import.
+pub(crate) fn imported_path(import: &str) -> Option<&str> {
+    let linked = import.strip_prefix('+')?;
+    let file = linked.strip_prefix(PREFIX)?;
+    Some(file.strip_prefix('/').unwrap_or(linked))
+}
+
 pub(crate) fn error(code: &'static str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, code, message)
 }
@@ -191,6 +205,10 @@ pub struct Package {
 pub struct PackageGraph {
     pub root: String,
     pub packages: BTreeMap<String, Package>,
+    /// Ways from a package back to itself: one for each dependency that leads
+    /// back to a package above it in the walk. Every cycle of the graph shares
+    /// a dependency with one of them.
+    pub cycles: Vec<Vec<String>>,
 }
 
 /// Where a dependency is.
@@ -224,7 +242,7 @@ impl PackageGraph {
         if let Some(lock) = lock.filter(|lock| lock.root != manifest.identity()) {
             return Err(lock_error(format_args!("is for '{}', but this is '{}'", lock.root, manifest.identity())));
         }
-        let graph = Self { root, packages: BTreeMap::new() };
+        let graph = Self { root, packages: BTreeMap::new(), cycles: Vec::new() };
         let mut resolver = Resolver { graph, root_folder: folder, lock, used: BTreeSet::new(), open: Vec::new(), load };
         resolver.visit(Package { folder: folder.to_owned(), manifest, source: None, locked: false })?;
         if let Some(extra) = lock.and_then(|lock| lock.packages.iter().find(|p| !resolver.used.contains(p.name.as_str()))) {
@@ -233,12 +251,21 @@ impl PackageGraph {
         Ok(resolver.graph)
     }
 
+    /// One line for each of `cycles`: they compile, but the registry refuses such packages.
+    pub fn warnings(&self) -> impl Iterator<Item = String> + '_ {
+        self.cycles.iter().map(|way| format!(
+            "warning: W_PACKAGE_CYCLE: {}; packages that depend on each other cannot be published", way.join(" -> ")))
+    }
+
     /// The package that owns a linked file, and the file's path inside it.
     pub(crate) fn owner<'a>(&self, path: &'a str) -> (&Package, &'a str) {
         let (name, file) = split(path);
         let name = name.map_or_else(|| self.root.clone(), |n| format!("@{}", n.replace('Q', "'")));
         (&self.packages[&name], file)
     }
+
+    /// How a file of another package imports `file` of package `name`.
+    pub(crate) fn import_path(&self, name: &str, file: &str) -> String { import_path(&self.linked_path(name, file)) }
 
     /// The linked path of `file` in package `name`.
     pub(crate) fn linked_path(&self, name: &str, file: &str) -> String {
@@ -300,8 +327,11 @@ impl<'a> Resolver<'a, '_> {
             if let Some(version) = entry.version.as_deref().filter(|v| *v != known.manifest.version) {
                 return conflict(format!("is version {} in this build, not {version}", known.manifest.version));
             }
+            if name == wants { return Err(error("E_PACKAGE_CYCLE", format!("'{name}' depends on itself"))); }
             if let Some(from) = self.open.iter().position(|n| n == wants) {
-                return Err(error("E_PACKAGE_CYCLE", format!("packages depend on each other: {} -> {wants}", self.open[from..].join(" -> "))));
+                let mut way = self.open[from..].to_vec();
+                way.push(wants.to_owned());
+                self.graph.cycles.push(way);
             }
             return Ok(());
         }

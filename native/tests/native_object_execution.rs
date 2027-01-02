@@ -327,6 +327,8 @@ fn native_guest_executes_explicit_mutable_scalar_rebindings() {
         ("let int x = 42; return x;", 42),
         ("mut int x = 40; set x += 2; return x;", 42),
         ("let x = 7; set x = x * 6; return x;", 42),
+        ("let x = 7; set x <- x * 6; return x;", 42),
+        ("let x = 1; const old = x; set x <- -41; return old - x;", 42),
         ("let x: int = 43; x -= 1; return x;", 42),
         ("let x = 2; x = x * 2; x = x * 10; x += 2; return x;", 42),
         ("let x = 7; let y = x; x = 35; return x + y;", 42),
@@ -420,7 +422,7 @@ fn mutable_locals_preserve_immutable_and_version_boundaries() {
         );
     }
     assert!(oreslang_source_rs::compile_explicit_ssa_i64(
-        "pub fnc main(): int { mut int x = 1; set x <- 2; return x; }"
+        "pub fnc main(): int { mut int x = 1; x = 2; return x; }"
     )
     .is_err());
 }

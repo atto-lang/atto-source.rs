@@ -13,9 +13,9 @@
 //   sleep behind, which ends by itself.
 // - debounce asks its source for an item until a due time. A source made with
 //   stream.from_pull ignores that, so its next item or its end has to come first.
-import module time from "atto.std/time";
-import module stream from "atto.std/stream";
-import module backoff from "atto.core/backoff";
+import module time from std.time;
+import module stream from std.stream;
+import module backoff from core.backoff;
 
 define module timer as
   // The clock_id of every Instant made here.

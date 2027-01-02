@@ -44,8 +44,90 @@ for (const c of graphs) {
   for (const [folder, p] of Object.entries(c.packages)) files[`${folder}/.atto.pkg.toml`] = manifest(folder === 'app' ? { ...p, sources: c.sources } : p);
   if (c.zpkgLock !== undefined) files['app/.zpkg.lock'] = c.zpkgLock;
   if (c.lock) files['app/.atto.lock'] = lockText(c.lock, files);
-  add(`graph: ${c.id}`, c.error ?? 1, files);
+  add(`graph: ${c.id}`, c.error ?? 1, files, { cycles: c.cycles });
 }
+
+// Packages that need each other. Their files may not import each other in a circle.
+const circle = (back) => ({
+  'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path: '../baz' } } }),
+  'app/src/main.atto': "import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.answer(); }\n",
+  'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto', base: 'src/base.atto' }, dependencies: { '@acme.net.http': { path: '../net' } } }),
+  'baz/src/lib.atto': "import default as web from pkg '@acme.net.http';\npub fnc answer(): int { return web.more(); }\npub fnc one(): int { return 1; }\n",
+  'baz/src/base.atto': 'use namespace base;\npub fnc one(): int { return 1; }\n',
+  'net/.atto.pkg.toml': manifest({ name: '@acme.net.http', namespaces: { default: 'src/lib.atto' }, dependencies: { '@acme.bar.baz': { path: '../baz' } } }),
+  'net/src/lib.atto': `import ${back} as baz from pkg '@acme.bar.baz';\npub fnc more(): int { return baz.one() + 41; }\n`,
+});
+const way = [['@acme.bar.baz', '@acme.net.http', '@acme.bar.baz']];
+add('packages in a circle', 42, circle('base'), { cycles: way });
+add('packages in a circle, and their files too', 'E_IMPORT_CYCLE', circle('default'), { cycles: way });
+
+// The root is in the circle and baz imports it. Both packages have files with
+// the same paths, so a path that loses its package gives 900 instead of 1.
+const rootCircle = (lib, more = {}) => ({
+  'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', namespaces: { default: 'src/lib.atto', api: 'src/api.atto', 'deep.api': 'src/deep.atto', ones: 'src/ones.atto' }, dependencies: { '@acme.bar.baz': { path: '../baz' } } }),
+  'app/src/main.atto': "import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.answer(); }\n",
+  'app/src/lib.atto': 'pub fnc one(): int { return 1; }\n',
+  'app/src/api.atto': 'use namespace api;\npub fnc one(): int { return 1; }\npub[pkg] fnc ours(): int { return 1; }\nfnc hidden(): int { return 1; }\n',
+  'app/src/ones.atto': 'use namespace ones;\ndefine pub module Ones as\n  pub fnc one(): int { return 1; }\nend\n',
+  'app/src/deep.atto': 'use namespace deep.api;\npub fnc one(): int { return 1; }\n',
+  'app/src/secret.atto': 'use namespace secret;\npub fnc one(): int { return 1; }\n',
+  'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto' }, dependencies: { '@acme.bar.app': { path: '../app' } } }),
+  'baz/src/lib.atto': lib,
+  'baz/src/api.atto': 'use namespace api;\npub fnc one(): int { return 900; }\npub fnc ours(): int { return 900; }\npub fnc hidden(): int { return 900; }\n',
+  'baz/src/ones.atto': 'use namespace ones;\ndefine pub module Ones as\n  pub fnc one(): int { return 900; }\nend\n',
+  'baz/src/deep.atto': 'use namespace deep.api;\npub fnc one(): int { return 900; }\n',
+  'baz/src/secret.atto': 'use namespace secret;\npub fnc one(): int { return 900; }\n',
+  ...more,
+});
+const rootWay = { cycles: [['@acme.bar.app', '@acme.bar.baz', '@acme.bar.app']] };
+// The root's entry uses a file of its namespace without an import, and so does baz.
+// The compiler joins such files. In `shared`, baz imports from the entry's namespace.
+const joinedRoot = (shared, { lib = 'pub fnc one(): int { return 1; }\n', from = 'default as app', call = 'app.one()', more, files = {}, needs = '', body = '', mark = '', also = '' }) => {
+  const own = `use ${shared ? 'default namespace' : 'namespace program'};\n`;
+  return rootCircle(`use default namespace;\nimport ${from} from pkg '@acme.bar.app';\n${also}pub fnc answer(): int { return ${call} * 10 + more(); }\n`, {
+    'app/src/main.atto': `${own}import default as baz from pkg '@acme.bar.baz';\n${needs}pub fnc main(): int { return baz.answer() + extra() * 0${body}; }\n`,
+    'app/src/extra.atto': `${own}${mark}fnc extra(): int { return 1; }\n`,
+    'app/src/lib.atto': `use default namespace;\n${lib}`,
+    'baz/src/more.atto': `use default namespace;\n${more}`,
+    ...files,
+  });
+};
+const limit = 'define pub const int limit = 1;\n';
+const ones = (mark, n) => `define ${mark}module Ones as\n  pub fnc one(): int { return ${n}; }\nend\n`;
+for (const [id, parts] of Object.entries({
+  'a function': { more: 'fnc more(): int { return 9; }\n' },
+  'a function, and baz has its own': { more: 'fnc more(): int { return one(); }\nfnc one(): int { return 9; }\n' },
+  'a function, and baz has an internal one': { more: 'fnc more(): int { return one(); }\ninternal fnc one(): int { return 9; }\n' },
+  'a function by another name': { from: 'fnc one as uno', call: 'uno()', more: 'fnc more(): int { return one(); }\nfnc one(): int { return 9; }\n' },
+  'a constant, and baz has its own': { lib: limit, from: 'const limit as most', call: 'most', more: 'define const int limit = 9;\nfnc more(): int { return limit; }\n' },
+  'a module, and baz has its own': { lib: ones('pub ', 1), from: 'module Ones as Ob', call: 'Ob.one()', more: 'fnc more(): int { return Ones.one(); }\n', files: { 'baz/src/m.atto': `use default namespace;\n${ones('', 9)}` } },
+})) {
+  add(`joined: a dependency imports ${id}`, 19, joinedRoot(false, parts), rootWay);
+  add(`joined with the entry: a dependency imports ${id}`, 'need an import in this program', joinedRoot(true, parts), { ...rootWay, contains: true });
+}
+// What the message advises works, and an ordinary mistake keeps its own error and place.
+const fine = { more: 'pub fnc more(): int { return 9; }\n', mark: 'pub ', needs: "import fnc extra from './extra.atto';\n", also: "import fnc more from './more.atto';\n" };
+add('joined with the entry: imports of the names help', 19, joinedRoot(true, fine), rootWay);
+add('joined with the entry: an unknown name keeps its error', "app/src/main.atto: 4:59: E_UNBOUND: unknown name 'oops'", joinedRoot(true, { ...fine, body: ' + oops' }), { ...rootWay, contains: true });
+add('joined with the entry: an unknown name in the dependency keeps its error', "@acme.bar.baz/src/more.atto: 2:30: E_UNBOUND: unknown name 'oops'", joinedRoot(true, { ...fine, more: 'pub fnc more(): int { return oops; }\n' }), { ...rootWay, contains: true });
+add('joined: a dependency uses a name of the root without an import', 'E_UNBOUND', joinedRoot(false, { more: 'fnc more(): int { return one(); }\n' }), rootWay);
+add('joined: a dependency may not reach a private overload of the root', 'E_', joinedRoot(false, { call: 'app.one(5)', more: 'fnc more(): int { return 0; }\n', lib: 'pub fnc one(): int { return 1; }\nfnc one(int n): int { return n + 70; }\n' }), rootWay);
+const fromRoot = (what, call) => `import ${what} from pkg '@acme.bar.app';\npub fnc answer(): int { return ${call} + 41; }\n`;
+add('a dependency imports a namespace of the root', 42, rootCircle(fromRoot('api', 'api.one()')), rootWay);
+add('a dependency imports the default namespace of the root', 42, rootCircle(fromRoot('default as app', 'app.one()')), rootWay);
+add('a dependency imports a function of the root', 42, rootCircle(fromRoot('fnc api.one as uno', 'uno()')), rootWay);
+add('a dependency imports a module of the root', 42, rootCircle(fromRoot('module ones.Ones as Ones', 'Ones.one()')), rootWay);
+add('a dependency imports a dotted namespace of the root', 42, rootCircle(fromRoot('deep.api', 'deep.api.one()')), rootWay);
+add('a dependency may not use pub[pkg] of the root', 'E_PRIVATE', rootCircle(fromRoot('api', 'api.ours()')), rootWay);
+add('a dependency may not use private names of the root', 'E_PRIVATE', rootCircle(fromRoot('api', 'api.hidden()')), rootWay);
+add('a dependency may not import what the root does not list', 'E_PACKAGE_NAMESPACE', rootCircle(fromRoot('secret', 'secret.one()')), rootWay);
+// Two files of one namespace: the compiler joins them and writes the imports again.
+add('a joined namespace of a dependency imports the root', 42, rootCircle('pub fnc unused(): int { return 0; }\n', {
+  'app/src/main.atto': "import tools from pkg '@acme.bar.baz';\npub fnc main(): int { return tools.answer(); }\n",
+  'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { tools: 'src/tools.atto' }, dependencies: { '@acme.bar.app': { path: '../app' } } }),
+  'baz/src/tools.atto': "use namespace tools;\nimport api from pkg '@acme.bar.app';\npub fnc answer(): int { return api.one() + more(); }\n",
+  'baz/src/more.atto': 'use namespace tools;\nfnc more(): int { return 41; }\n',
+}), rootWay);
 
 // 2. The spec's selectors. Each published file returns its own number.
 const { namespaces, exports } = spec.importTable;
@@ -330,6 +412,9 @@ const run = (c, index) => new Promise((done) => {
     mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
   if (c.link) symlinkSync(join(root, c.link[0]), join(root, c.link[1]));
   execFile(attoc, ['--package', 'app/src/main.atto', '-o', wasm], { cwd: root, env: { ...process.env, ATTO_HOME: c.home ?? join(root, 'home') } }, (error, out, text) => {
+    const warned = text.split('\n').filter((line) => line.includes('W_PACKAGE_CYCLE'));
+    const expected = (c.cycles ?? []).map((way) => `warning: W_PACKAGE_CYCLE: ${way.join(' -> ')}; packages that depend on each other cannot be published`);
+    if (JSON.stringify(warned) !== JSON.stringify(expected)) return done(`${c.id}: wanted the warnings ${JSON.stringify(expected)}, got ${text.trim()}`);
     if (typeof c.want === 'string') {
       const found = c.starts ? text.startsWith(c.want) : c.contains ? text.includes(c.want) : text.includes(`: ${c.want}`);
       return done(error && found ? null : `${c.id}: wanted ${c.want}, got ${error ? text.trim() : 'a guest'}`);
@@ -349,6 +434,6 @@ if (treeDigest(Object.fromEntries(Object.entries(spec.treeDigest.files).map(([p,
 const queue = cases.entries();
 await Promise.all(Array.from({ length: 4 }, async () => { for (const [i, c] of queue) { const bad = await run(c, i); if (bad) wrong.push(bad); } }));
 rmSync(top, { recursive: true });
-if (graphs.length !== 78 || imports.length !== 27) wrong.push(`the shared cases changed: ${graphs.length} graphs, ${imports.length} imports`);
+if (graphs.length !== 82 || imports.length !== 27) wrong.push(`the shared cases changed: ${graphs.length} graphs, ${imports.length} imports`);
 console.log(`${cases.length} cases, ${wrong.length} wrong`);
 if (wrong.length) { console.error(wrong.join('\n')); process.exit(1); }

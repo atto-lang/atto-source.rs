@@ -1,0 +1,50 @@
+// A request and a reply with several fields, objects in objects, and objects that functions take and return.
+define class Point as
+  pub val int x;
+  pub val int y;
+end
+define class Move implements UnaryRequest<Place> as
+  pub val Point by;
+  pub val bool back;
+  pub val Option<int> times;
+end
+define class Place as
+  pub val Point now;
+  pub val int moves;
+  pub val bool far;
+  pub val Option<Point> before;
+end
+define class Empty as
+end
+fnc scaled(Point p, int by): Point { return new Point(p.x * by, p.y * by); }
+fnc turned(Point p): Point { return new Point(p.y, p.x); }
+fnc sum(Point a, Point b): Point { return new Point(a.x + b.x, a.y + b.y); }
+fnc step(Point p, int n): Result<Point, Error> {
+  if n == 0 do return Err(new Error("no step")); fi
+  return Ok(scaled(p, n));
+}
+fnc nothing(Empty e, int n): int { return n; }
+define serial actor Walker receives Move sends Place as
+  state { let int x = 3; let int y = 4; let int moves = 0; }
+  receive(ActorMail<Move> mail): void using state.read, state.write {
+    val int n = nothing(new Empty(), mail.value.times.unwrap_or(1));
+    val before = new Point(self.handle_state(critical-read |s| -> s.x), self.handle_state(critical-read |s| -> s.y));
+    let Point by = new Point(1, 1);
+    do match step(mail.value.by, n) over
+      on Ok(p) -> { set by <- new Point(p.x, p.y); }
+      on Err(e) -> { }
+    end
+    if mail.value.back { set by <- scaled(by, -1); }
+    // Both fields change places at once.
+    for (let int i = 0; i < 3; i++) { set by <- new Point(by.y, by.x); }
+    set by <- turned(by);
+    val now = sum(before, by);
+    self.handle_state(critical-write |s| -> { set s.x <- now.x; set s.y <- now.y; s.moves += 1; });
+    val int moves = self.handle_state(critical-read |s| -> s.moves);
+    val bool far = now.x * now.x + now.y * now.y > 100;
+    val Option<Point> last = n > 0 ? Some(take! before) : None;
+    mail.respond_with(new Place(take! now, moves, far, take! last)).unwrap();
+    return;
+  }
+end
+pub fnc main(): int { return 0; }
