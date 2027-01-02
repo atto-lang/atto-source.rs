@@ -67,12 +67,10 @@ fn the_example_of_the_decision_runs() {
 }
 
 #[test]
-fn functions_may_call_functions_recurse_and_work_with_text_and_arrays() {
+fn functions_may_call_functions_work_with_text_and_handle_their_errors() {
     for (functions, body, expected) in [
         ("fnc one(int n): int { return n + 1; } fnc two(int n): int { return one(one(n)); }",
             "stdio.println(two(n));", "44 9"),
-        ("fnc down(int n): int { if n == 0 then return 0; fi return 1 + down(n - 1); }",
-            "stdio.println(down(n));", "42 7"),
         // The result is allocated in the turn and has to survive it as state.
         ("fnc mark(String s): String { return s + \"!\"; }",
             "val String next = mark(self.handle_state(critical-read |s| -> s.note));
@@ -123,9 +121,14 @@ fn what_an_actor_may_not_do_stays_refused_through_a_function() {
             assert_eq!(error.code, "E_ISOLATION", "{source}");
             let text = error.to_string();
             assert!(text.contains(&format!("cannot call '{call}'")) && text.contains(why), "{text}");
-            assert_eq!(text.contains("'inner', which it reaches"), call == "outer", "{text}");
+            // An error passes through every caller, so it is the called function itself that ends with it.
+            assert_eq!(text.contains("'inner', which it reaches"), call == "outer" && why != "error", "{text}");
         }
     }
+    // A turn has a fixed stack, so no code in an actor may be recursive.
+    let down = "fnc down(int n): int { if n == 0 then return 0; fi return 1 + down(n - 1); }";
+    let error = compile(&program("actor", down, "stdio.println(down(n));", SEND)).unwrap_err();
+    assert_eq!(error.code, "E_ACTOR_STACK_RECURSION", "{error}");
     let error = compile(&program("actor", "", "stdio.println(main());", SEND)).unwrap_err();
     assert!(error.code == "E_ISOLATION" && error.to_string().contains("starts the program"), "{error}");
 }
