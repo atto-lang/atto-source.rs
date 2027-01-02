@@ -3,15 +3,15 @@
 This backend owns `stdlib/actor/future.atto` and declares
 `use namespace std.actors;` (not `define module`).
 
-`await_reply<T>(take! ActorFuture<T>) -> T` and
-`await_reply_result<T,E>(take! ActorFuture<Result<T,E>>)`
+`await_reply<T>(rebind ActorFuture<T>) -> T` and
+`await_reply_result<T,E>(rebind ActorFuture<Result<T,E>>)`
 delegate directly to the compiler's intrinsic `await`. They **do not**
 construct, emulate, store or counterfeit sealed actor-future capabilities.
 An actor request provider must issue the one-use typed result receipt only
 after authenticating actor incarnation, tenant, request and control rights.
 
-These routines need compiler support for generic `take!` formals and
-affine suspension. The caller must also spell `take! reply` when invoking
+These routines need compiler support for generic `rebind` formals and
+affine suspension. The caller must spell `take! reply` when invoking
 them; awaiting a borrowed or already consumed receipt MUST fail before
 code generation. Cancel/stop and physical quiescence are runtime-side
 operations, never implied by successful `await`.

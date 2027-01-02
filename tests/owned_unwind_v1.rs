@@ -13,7 +13,7 @@ fn exact_owned_fixtures_emit_deterministic_wasm_for_all_effect_aliases(){
 }
 #[test]
 fn denied_shapes_produce_no_guest(){
-    for s in [RECOVER.replace("take! ",""),RECOVER.replace("take! Future","take ! Future"),RECOVER.replace("take! Future","take!Future"),RECOVER.replace("await fallback","await input"),RECOVER.replace("err, cursor","input, cursor"),RECOVER.replace("await fallback","await fallback + 1"),RECOVER.replace("Future<int> fallback","Future<bool> fallback"),RECOVER.replace("suspends ",""),RECOVER.replace("return await input","return 42"),format!("{RECOVER} pub fnc main():int{{return 1;}}")]{
+    for s in [RECOVER.replace("rebind ",""),RECOVER.replace("rebind Future","take! Future"),RECOVER.replace("rebind Future","borrow! Future"),RECOVER.replace("await fallback","await input"),RECOVER.replace("err, cursor","input, cursor"),RECOVER.replace("await fallback","await fallback + 1"),RECOVER.replace("Future<int> fallback","Future<bool> fallback"),RECOVER.replace("suspends ",""),RECOVER.replace("return await input","return 42"),format!("{RECOVER} pub fnc main():int{{return 1;}}")]{
         let e=emit(&s).expect_err("unsafe source emitted");assert!(e.pos.line>0&&e.pos.col>0);
     }
 }

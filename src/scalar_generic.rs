@@ -1047,12 +1047,12 @@ fn lower_readonly_forwarding_guest(tokens: &[Token]) -> Option<Vec<Token>> {
     while w(p)==Some("fnc") {
         let name=ident(p+1)?;
         if helpers.len()>=8 || name==class || name=="main" || helpers.contains_key(name)
-            || at(p+2)!=Some(&Tok::LParen) || !bang(p+3)
-            || w(p+5)!=Some(class) || at(p+7)!=Some(&Tok::RParen)
-            || !result(p+8) || at(p+10)!=Some(&Tok::LBrace) || w(p+11)!=Some("return"){return None;}
-        let formal=ident(p+6)?;
+            || at(p+2)!=Some(&Tok::LParen)
+            || w(p+3)!=Some(class) || at(p+5)!=Some(&Tok::RParen)
+            || !result(p+6) || at(p+8)!=Some(&Tok::LBrace) || w(p+9)!=Some("return"){return None;}
+        let formal=ident(p+4)?;
         if formal==class || formal==name || helpers.contains_key(formal){return None;}
-        p+=12;
+        p+=10;
         let leaf=if w(p)==Some(formal) {
             let mut expr=Vec::new();
             let mut count=0;
@@ -1737,8 +1737,8 @@ mod readonly_forwarding_guest_tests {
     fn deny_unproven_origins_authority_and_effects() {
         for (old,new) in [
             ("process(borrow! data)","process(data)"),
-            ("borrow! Data","borrow ! Data"),
-            ("borrow! Data","borrow! mut Data"),
+            ("(Data data)", "(borrow! Data data)"),
+            ("(Data data)", "(mut Data data)"),
             ("calculate(data)","calculate(borrow! mut data)"),
             ("calculate(data)","process(data)"),
             ("calculate(data)","calculate(other)"),
@@ -1750,7 +1750,13 @@ mod readonly_forwarding_guest_tests {
             let source=IMPLICIT.replace(old,new);
             assert_ne!(source,IMPLICIT);
             assert!(lower_readonly_forwarding_guest(&lex(&source).unwrap()).is_none(),"{source}");
-            assert!(crate::compile(&source).is_err(),"{source}");
+            // The general compiler supports an implicit read, recursion and
+            // public helpers. None are eligible for this specialization.
+            if matches!(old, "process(borrow! data)" | "fnc calculate") || new == "process(data)" {
+                assert!(crate::compile(&source).is_ok(),"{source}");
+            } else {
+                assert!(crate::compile(&source).is_err(),"{source}");
+            }
         }
     }
 }

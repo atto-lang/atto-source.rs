@@ -14,7 +14,7 @@ test('standalone explanations do not fail raw-operation source checks',()=>{
  for (const word of ['unsafe','from_raw','transmute','raw_ptr']) {
    assert.match(sourceLines('// explanation\n'+word+'();'),forbiddenRaw);
  }
- assert.doesNotMatch(sourceLines('// push(take! T item)'),/push\(rebind T item\)/);
+ assert.doesNotMatch(sourceLines('// push(rebind T item)'),/push\(rebind T item\)/);
 });
 
 test('Box requires explicit ownership transfer and forbids raw handle forging',()=>{

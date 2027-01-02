@@ -105,11 +105,8 @@ impl Parser {
         self.word("pub")?;self.word("suspends")?;self.word("fnc")?;self.word("run")?;self.need(Tok::LParen)?;
         loop {
             if self.formals.len()>=MAX{return Err(self.err("E_PENDING_UNWIND_PROFILE","formal quota exceeded"))}
-            let p=self.pos();
-            if !self.eat(Tok::Ident("take".into())){return Err(self.err("E_OWNERSHIP","sealed Future requires take! formal"))}
-            let bang=self.pos();
-            if p.line!=bang.line||p.col.checked_add(4)!=Some(bang.col){return Err(self.err("E_OWNERSHIP","take! must be contiguous"))}
-            self.need(Tok::Bang)?;self.word("Future")?;self.need(Tok::Lt)?;self.word("int")?;self.need(Tok::Gt)?;
+            if !self.eat(Tok::Ident("rebind".into())){return Err(self.err("E_OWNERSHIP","sealed Future requires rebind"))}
+            self.word("Future")?;self.need(Tok::Lt)?;self.word("int")?;self.need(Tok::Gt)?;
             let n=self.ident()?;let slot=self.formals.len() as u32+1;
             if self.formals.insert(n,slot).is_some(){return Err(self.err("E_DUPLICATE","duplicate Future formal"))}
             if !self.eat(Tok::Comma){break}
@@ -280,7 +277,7 @@ mod ownership_tests {
 
     #[test]
     fn compiled_cleanup_and_optional_recovery() {
-        let source = "pub suspends fnc run(take! Future<int> body, take! Future<int> clean, take! Future<int> rescue): int { defer await clean; recover |err, cursor| -> { return await rescue; }; return await body; }";
+        let source = "pub suspends fnc run(rebind Future<int> body, rebind Future<int> clean, rebind Future<int> rescue): int { defer await clean; recover |err, cursor| -> { return await rescue; }; return await body; }";
         let wasm = compile(source).expect("valid pending profile");
         assert!(wasm.starts_with(b"\0asm"));
         assert!(compile(&source.replace("await clean", "await rescue")).is_err());
