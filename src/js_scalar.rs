@@ -1,4 +1,4 @@
-//! Bounded checked ESM target. Only checked string and class allocations are admitted; no actors or arbitrary foreign imports,
+//! Bounded checked ESM target. Only checked string, array, Option and class allocations are admitted; no actors or arbitrary foreign imports,
 //! exception handling, or continuation operations may escape this profile.
 use crate::ast::{BinOp, Type};
 use crate::check::{Builtin, Import, StrOp, TExpr, TProgram, TStmt, TE};
@@ -6,10 +6,10 @@ use crate::{Diagnostic, Pos};
 
 pub(crate) fn unsupported() -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, "E_JS_UNSUPPORTED",
-        "ESM target currently admits only checked scalar, bounded string and class IR and standard output")
+        "ESM target currently admits only checked scalar, bounded string, array, Option and class IR and standard output")
 }
 type R<T> = Result<T, Diagnostic>;
-fn scalar(t: Type) -> bool { matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_) | Type::Enum(_) | Type::Void) }
+fn scalar(t: Type) -> bool { matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_) | Type::Enum(_) | Type::Array(_) | Type::OptionInt | Type::OptionStr | Type::Void) }
 // The typed checker resolves the field layout and ownership before emission.
 // Scalar/immutable string fields, checked enum discriminants and nominal class references are admitted.
 // Enum identity is checked before emission; the Wasm ABI represents its discriminant as i32.
@@ -45,7 +45,41 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
             let call = format!("print_value({})", expr(value, recursive)?);
             if *newline { format!("({call},host_print_newline())") } else { call }
         }
-        TExpr::Alloc(n) => format!("alloc({n})"),
+        TExpr::Alloc(n) | TExpr::CollectionAlloc(n) => format!("alloc({n})"),
+        TExpr::CollectionLoad { array, offset } => {
+            let kind = field_kind(e.ty)?;
+            format!("view.get{kind}(({})+{offset},true)", expr(array, recursive)?)
+        }
+        TExpr::ArrayCell { array, index, store } => {
+            // Function arguments evaluate left to right. Validate the i64 index
+            // before addressing or evaluating a store, as in the Wasm emitter.
+            let addr = format!("arrayCell(l{array},l{index})");
+            if let Some(v) = store {
+                let kind = field_kind(v.ty)?;
+                format!("view.set{kind}({addr},{},true)", expr(v, recursive)?)
+            } else {
+                let kind = field_kind(e.ty)?;
+                format!("view.get{kind}({addr},true)")
+            }
+        }
+        TExpr::ArrayStorage { from, cells, grow, .. } =>
+            format!("arrayStorage(l{from},{},{grow})", expr(cells, recursive)?),
+        // Option records use the checked heap, just as get_copy and the
+        // shared arena placement helpers do on the Wasm target.
+        TExpr::AdtNew { tag, payload, tmp } => {
+            let mut parts = vec![format!("l{tmp}=alloc(16)"), format!("view.setInt32(l{tmp},{tag},true)")];
+            if let Some(v) = payload {
+                let kind = field_kind(v.ty)?;
+                parts.push(format!("view.set{kind}(l{tmp}+8,{},true)", expr(v, recursive)?));
+            }
+            format!("({},l{tmp})", parts.join(","))
+        }
+        TExpr::AdtIs { obj, tag } =>
+            format!("Number(view.getInt32({},true)==={tag})", expr(obj, recursive)?),
+        TExpr::AdtPayload(obj) => {
+            let kind = field_kind(e.ty)?;
+            format!("view.get{kind}(({})+8,true)", expr(obj, recursive)?)
+        }
         TExpr::FieldGet { obj, offset } => {
             let kind = field_kind(e.ty)?;
             format!("view.get{kind}(({})+{offset},true)", expr(obj, recursive)?)
@@ -94,6 +128,10 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
                 parts.push(match step {
                     TStmt::Set(i, v) => format!("l{i}={}", expr(v, recursive)?),
                     TStmt::Expr(e) => expr(e, recursive)?,
+                    TStmt::FieldSet { obj, offset, ty, value } => {
+                        let kind = field_kind(*ty)?;
+                        format!("view.set{kind}(({})+{offset},{},true)", expr(obj, recursive)?, expr(value, recursive)?)
+                    }
                     _ => return Err(unsupported()),
                 });
             }
@@ -147,6 +185,10 @@ fn stmts(body: &[TStmt], out: &mut String, void_main: bool, loops: &mut Vec<usiz
     for s in body {
         match s {
             TStmt::Set(i, v) => writeln!(out, "l{i}={};", expr(v, recursive)?).unwrap(),
+            TStmt::CollectionStore { array, offset, value } => {
+                let kind = field_kind(value.ty)?;
+                writeln!(out, "view.set{kind}(({})+{offset},{},true);", expr(array, recursive)?, expr(value, recursive)?).unwrap();
+            }
             TStmt::FieldSet { obj, offset, ty, value } => {
                 let kind = field_kind(*ty)?;
                 writeln!(out, "view.set{kind}(({})+{offset},{},true);", expr(obj, recursive)?, expr(value, recursive)?).unwrap();
@@ -231,6 +273,33 @@ pub(crate) fn emit(p: &TProgram) -> R<String> {
         writeln!(out, "let heap={};", (p.data.len()+7)&!7).unwrap();
         out.push_str("function alloc(size){if(heap>mem.length||size>mem.length-heap){panic_code.value=3;throw new Error('E_PANIC:3')}let p=heap;heap+=size;return p}\n");
     }
+    if p.funcs.iter().any(|f| crate::check::any_in_stmts(&f.body,
+        &|v| matches!(v.e, TExpr::ArrayCell { .. } | TExpr::ArrayStorage { .. }))) {
+        if !p.heap { return Err(unsupported()); }
+        use crate::scalar_array::{SIZE, CAPACITY, DATA};
+        let panic = crate::wasm::PANIC_INDEX;
+        writeln!(out, r#"function arrayCell(a,i){{
+  if(i<0n || i>=view.getBigInt64(a+{SIZE},true)){{
+    panic_code.value={panic};throw new Error('E_PANIC:{panic}');
+  }}
+  return Number(view.getBigInt64(a+{DATA},true)+8n*i);
+}}
+function arrayStorage(a,count,grow){{
+  const size=view.getBigInt64(a+{SIZE},true);
+  const data=view.getBigInt64(a+{DATA},true);
+  const capacity=view.getBigInt64(a+{CAPACITY},true);
+  if(count<size || count>BigInt(mem.length/8) || (grow && count<capacity)){{
+    panic_code.value=3;throw new Error('E_PANIC:3');
+  }}
+  if(grow && data+8n*capacity===BigInt(heap)){{
+    alloc(Number((count-capacity)*8n));
+    return data;
+  }}
+  const next=alloc(Number(count*8n));
+  mem.copyWithin(next,Number(data),Number(data+8n*size));
+  return BigInt(next);
+}}"#).unwrap();
+    }
     if p.strings {
         out.push_str(r#"function pack(p,n){return (BigInt(p)<<32n)|BigInt(n)}
 function ptr(s){return Number(s>>32n)}
@@ -284,7 +353,7 @@ function print_value(a){host_print_str(ptr(a),len(a))}
         }
     }
     for (i, f) in p.funcs.iter().enumerate() {
-        if !scalar(f.ret) || f.params.iter().chain(&f.locals).any(|t| !matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_) | Type::Enum(_))) {
+        if !scalar(f.ret) || f.params.iter().chain(&f.locals).any(|t| !scalar(*t) || *t == Type::Void) {
             return Err(unsupported());
         }
         let void_main = i == p.main as usize && f.ret == Type::Void;

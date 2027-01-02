@@ -54,6 +54,14 @@ jobs:
         env:
           RUST_MIN_STACK: "16777216"
         run: cargo test --locked --verbose
+      - name: Require default and legacy local write behavior with the full browser exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --offline --locked --test local_owner_permissions -- --exact name_and_field_permissions_are_independent | tee strict-owner.log
+          grep -Fx 'test name_and_field_permissions_are_independent ... ok' strict-owner.log
+          cargo test --offline --locked --no-default-features --features browser-strict-export,browser-js-export,browser-index-export --test local_binding_permission_compat -- --exact legacy_bindings_write_through_let_and_val_but_not_const | tee compatibility-owner.log
+          grep -Fx 'test legacy_bindings_write_through_let_and_val_but_not_const ... ok' compatibility-owner.log
       - name: Execute scalar ownership-arrow guest tests (including ignored Node-dependent cases)
         run: |
           cargo test --locked --test ownership_arrow_scalar
