@@ -10,6 +10,13 @@ pub(super) fn functions() -> Vec<Function> {
             Some(I64), &[("a", I32), ("p", I32), ("end", I32), ("slot", I32), ("id", I64)], "
             global.get timer_owner local.tee a i32.eqz if no_owner unreachable end
             local.get mode i64.eqz if stop local.get a i64.const 1 i64.store offset=8 i64.const 0 return end
+            local.get mode i64.const 7 i64.eq if completion
+                local.get key i64.const 86400000 i64.gt_u if failed
+                    i64.const 0 local.set delay
+                else
+                    local.get delay local.set payload local.get key local.set delay
+                end
+            end
             local.get delay i64.const 2147483647 i64.gt_u if bad unreachable end
             local.get mode i64.const 2 i64.eq local.get mode i64.const 6 i64.eq i32.or
             local.get delay i64.eqz i32.and if zero unreachable end
