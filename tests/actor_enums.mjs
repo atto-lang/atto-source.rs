@@ -87,10 +87,10 @@ pub fnc main(): int { val m = spawn Meter(); m.send(1); return 0; }`);
   console.log(`ok ${turns} turns with records`);
 
   const spawned = 'pub fnc main(): int { val m = spawn Meter(); m.send(1); return 0; }';
-  const owning = 'define class Box as\n  pub let int n = 1;\nend\ndefine enum Held { None, One { box: Box } }\n';
+  const owning = 'define class Crate as\n  pub let int n = 1;\nend\ndefine enum Held { None, One { box: Crate } }\n';
   refused('an enum that can hold an object', `${owning}${actor('int', 'val h = Held.None; stdio.println(1);')}${spawned}`, 'E_ISOLATION');
   refused('a parameter of an enum that can hold an object', `${owning}${actor('int', 'stdio.println(1);', 'fnc f(Held h): int { return 1; }')}${spawned}`, 'E_ISOLATION');
-  refused('a class is still refused', `${owning}${actor('int', 'val b = new Box(); stdio.println(b.n);')}${spawned}`, 'E_ISOLATION');
+  refused('a class is still refused', `${owning}${actor('int', 'val b = new Crate(); stdio.println(b.n);')}${spawned}`, 'E_ISOLATION');
   refused('another enum with the same variants as mail', `define enum Other as Low Mid High end\n${actor('Level', 'stdio.println(rank(mail.value));')}
 pub fnc main(): int { val m = spawn Meter(); m.send(Other.Low); return 0; }`, 'E_TYPE');
   refused('an int as mail for an enum', `${actor('Level', 'stdio.println(rank(mail.value));')}${spawned}`, 'E_TYPE');
