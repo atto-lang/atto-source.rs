@@ -110,7 +110,7 @@ impl<'a> Effects<'a> {
                     self.mark("explicit failure");
                     self.value(value);
                 }
-                Instruction::Protect(body, _, _, cleanup) => {
+                Instruction::Protect(body, _, _, cleanup, _) => {
                     self.statements(body);
                     self.statements(cleanup);
                 }

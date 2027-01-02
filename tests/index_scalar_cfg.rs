@@ -28,9 +28,9 @@ fn rejects_unsupported_or_invalid_without_receipt(){
 #[test]
 fn loop_receipt_carries_initialized_slots_and_preserves_guest_bytes(){
     for src in [
-        "fnc main(): int { let int i = 0; while i != 10 { i = i + 1; } return i; }",
-        "fnc main(): int { let int i = 3; let int a = 7; let int b = 9; while i != 0 { const int old = a; a = b; b = old; i = i - 1; } return a; }",
-        "fnc main(): int { let int i = 0; while i != 0 { i = i + 1; } return i; }"
+        "fnc main(): int { let int i = 0; while i != 10 { set i <- i + 1; } return i; }",
+        "fnc main(): int { let int i = 3; let int a = 7; let int b = 9; while i != 0 { const int old = a; set a <- b; set b <- old; set i <- i - 1; } return a; }",
+        "fnc main(): int { let int i = 0; while i != 0 { set i <- i + 1; } return i; }"
     ]{
         let (bytes,receipt)=compile_with_scalar_cfg(src,"src/loop.atto").unwrap();
         assert_eq!(bytes,compile(src).unwrap());

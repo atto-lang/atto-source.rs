@@ -1289,7 +1289,7 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
                     "invalid class member access")),
             };
             match toks.get(i + 3).map(|t| &t.tok) {
-                Some(Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) if receiver.readonly =>
+                Some(Tok::Assign | Tok::LeftArrow | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) if receiver.readonly =>
                     return Err(diagnostic(toks, i, "E_OWNERSHIP",
                         "immutable class mtd cannot mutate instance fields")),
                 Some(Tok::LParen)
@@ -1496,7 +1496,7 @@ fn validate_callback(
             }
             if !write {
                 if matches!(toks.get(i+3).map(|t| &t.tok),
-                    Some(Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus)) {
+                    Some(Tok::Assign | Tok::LeftArrow | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus)) {
                     return Err(diagnostic(toks, i+3, "E_READONLY",
                         "critical-read cannot mutate actor state"));
                 }

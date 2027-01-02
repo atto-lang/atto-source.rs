@@ -76,7 +76,7 @@ fn both_operands_run_once_left_to_right() {
 fn conditions_lambdas_and_generators_accept_both_spellings() {
     for op in ["xor", "^^"] {
         assert_eq!(run(&format!("pub fnc main(): int {{ if true {op} false then return 42; fi return 0; }}")), 42);
-        assert_eq!(run(&format!("pub fnc main(): int {{ let bool go = true; let n = 0; while go {op} false {{ go = false; n += 1; }} return n; }}")), 1);
+        assert_eq!(run(&format!("pub fnc main(): int {{ let bool go = true; let n = 0; while go {op} false {{ set go <- false; n += 1; }} return n; }}")), 1);
         assert_eq!(run(&format!("pub fnc main(): int {{ const f = |bool a, bool b|: bool -> a {op} b; return f(true, false) ? 42 : 0; }}")), 42);
     }
 }

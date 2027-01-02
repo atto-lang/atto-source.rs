@@ -12,7 +12,7 @@ fnc ends_in_finally(): int {
   try {
   } catch (Error e) {
   } finally {
-    k = k + v.x;
+    set k <- k + v.x;
     val w = borrow! mut c;
     w.x = 9;
   }
@@ -41,7 +41,7 @@ fnc moves(int n): int {
     return 3;
   } finally {
     let mut C f = take! d;
-    d = new C();
+    set d <- new C();
     d.x = f.x + 9;
   }
   return c.x + d.x - 1;
