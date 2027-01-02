@@ -591,9 +591,17 @@ fn parse_scalar(
                 });
             }
             // Boolean exclusive disjunction between guard comparisons. The
-            // integer form has no lowering here and stays rejected.
+            // integer form, bitwise XOR, is part of the language (atto-spec
+            // chapters 17 and 22) but has no lowering here.
             Kind::DoubleCaret if guarded => {}
-            Kind::RemovedModulo | Kind::RemovedCaret | Kind::DoubleCaret => {
+            Kind::DoubleCaret => {
+                return Err(ParseError {
+                    offset: range.start,
+                    class: "unsupported_operator",
+                    message: "the native compiler accepts '^^' only between comparisons in an i32 'if'; integer XOR is not supported yet".into(),
+                });
+            }
+            Kind::RemovedModulo | Kind::RemovedCaret => {
                 return Err(ParseError {
                     offset: range.start,
                     class: "removed_operator",

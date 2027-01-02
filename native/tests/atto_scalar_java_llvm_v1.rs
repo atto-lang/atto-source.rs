@@ -82,7 +82,7 @@ fn negatives() -> [(&'static str, &'static str, &'static str); 5] {
         (
             "removed-double-caret",
             include_str!("../../contracts/atto-scalar-v1/negative/removed-double-caret.atto"),
-            "removed_operator",
+            "unsupported_operator",
         ),
     ]
 }
@@ -256,20 +256,20 @@ fn mixed_parameter_spellings_keep_duplicate_and_arity_checks() {
 }
 
 #[test]
-fn removed_operators_have_canonical_diagnostics_and_exact_offsets() {
-    for (symbol, offset) in [("%", 31), ("^", 31), ("^^", 31)] {
+fn removed_and_unsupported_operators_have_their_own_diagnostics_and_exact_offsets() {
+    for (symbol, offset, class) in [
+        ("%", 31, "removed_operator"),
+        ("^", 31, "removed_operator"),
+        // Integer XOR is a language operator that this compiler lacks.
+        ("^^", 31, "unsupported_operator"),
+    ] {
         let prefix = "pub fnc main(): int { return 1 ";
         assert_eq!(prefix.len(), offset);
         let source = format!("{prefix}{symbol} 2; }}");
         let err = frontend::parse(&source).expect_err("removed operator admitted");
-        assert_eq!(err.class, "removed_operator");
+        assert_eq!(err.class, class);
         assert_eq!(err.offset, offset);
-        assert!(
-            compile(&source)
-                .unwrap_err()
-                .starts_with("removed_operator"),
-            "{source}"
-        );
+        assert!(compile(&source).unwrap_err().starts_with(class), "{source}");
     }
 }
 
