@@ -215,10 +215,10 @@ pub fnc main(): int {
 
   // Two messages wait at the same time; the second one starts before the first goes on.
   const waiting = (payload, show, sends, kind) => `${ENUMS}define ${kind} W as
-  state { let int done = 0; }
+  state { let int turns = 0; }
   susp receive(ActorMail<${payload}> mail): void {
     await sleeper(1);
-    self.handle_state(critical-write |s| -> { s.done = s.done + 1; });
+    self.handle_state(critical-write |s| -> { s.turns = s.turns + 1; });
     await sleeper(1);
     stdio.println(${show});
   }
