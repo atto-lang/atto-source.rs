@@ -1,0 +1,4 @@
+// expect: E_UNBOUND
+import namespace shapes from "./support/shapes.atto";
+define class Tile implements shapes.Missing as end
+pub fnc main(): int { return 0; }

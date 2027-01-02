@@ -1,0 +1,3 @@
+// expect: E_UNSUPPORTED_TYPE
+define struct Gauge as Array<int> all; end
+pub fnc main(): int { return 0; }

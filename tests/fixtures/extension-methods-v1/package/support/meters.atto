@@ -1,0 +1,10 @@
+use namespace support.meters;
+import extension raised from "./ints.atto";
+extension mtd (int self) tripled(): int { return self * 3; }
+define pub class Meter as
+  pub let int n = 3;
+  pub fnc read(): int { return self.n.raised().tripled(); }
+end
+define pub trait Lifted as
+  pub fnc up(int n): int { return n.raised() * 10; }
+end

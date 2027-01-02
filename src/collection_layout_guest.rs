@@ -710,7 +710,8 @@ fn finish_float_array(p: &mut Parser<'_>, owner: &str, len: usize,
             return Err(error(p.pos(),"E_SOURCE_LIMIT","float Array exceeds 1024 operations"));
         }
         let mut budget=MAX_FLOAT_EXPR_NODES;
-        if matches!(p.peek(),Tok::Ident(w) if w=="if") {
+        let prefix = p.eat(Tok::Ident("do".into()));
+        if prefix || matches!(p.peek(),Tok::Ident(w) if w=="if") {
             p.word("if")?;
             let left=float_expr(p,owner,len,0,0,&mut budget)?;
             let pos=p.pos();
@@ -722,10 +723,19 @@ fn finish_float_array(p: &mut Parser<'_>, owner: &str, len: usize,
                 _=>return Err(error(pos,"E_LAYOUT_SYNTAX","expected float equality guard")),
             };
             let right=float_expr(p,owner,len,0,0,&mut budget)?;
-            p.word("then")?;p.word("return")?;
+            let braced = !prefix && p.eat(Tok::LBrace);
+            // Preserve bare 'then' in the migration-compatible parser.
+            if prefix || (!braced && !p.eat(Tok::Ident("do".into()))) {
+                p.word("then")?;
+            }
+            p.word("return")?;
             let code=scalar_literal(p)?;
             p.expect(Tok::Semi,"';' after guarded return")?;
-            p.word("fi")?;
+            if braced {
+                p.expect(Tok::RBrace, "'}' after guarded return")?;
+            } else {
+                p.word("fi")?;
+            }
             body.push(TStmt::If(vec![(TE {e:TExpr::Bin(op,Box::new(left),Box::new(right)),ty:Type::Bool},
                 vec![TStmt::Return(Some(i64_const(code)))])],None));
         } else {
