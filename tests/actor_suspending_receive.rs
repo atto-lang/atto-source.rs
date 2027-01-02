@@ -188,10 +188,11 @@ end
 pub susp fnc main(): int { val a = spawn Many(); a.send(5); a.send(6); return 0; }
 "#;
     let text = "message with text that fills the heap six";
-    for kind in ["serial actor", "actor"] {
-        let out = run(&source.replace("KIND", kind), 10_000);
+    // An ordinary actor starts every message at once, and each needs a frame.
+    for (kind, repeat) in [("serial actor", 10_000), ("actor", 20)] {
+        let out = run(&source.replace("KIND", kind), repeat);
         let tail: Vec<_> = out.lines().rev().take(3).collect();
-        assert_eq!((tail[0], tail[2]), ("ok", format!("{text} {text} 110000").as_str()), "{out}");
+        assert_eq!((tail[0], tail[2]), ("ok", format!("{text} {text} {}", 11 * repeat).as_str()), "{out}");
         assert!(tail[1].strip_prefix("held ").unwrap().parse::<u32>().unwrap() < 120, "{out}");
     }
 }

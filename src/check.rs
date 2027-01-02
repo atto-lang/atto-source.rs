@@ -4443,7 +4443,7 @@ fn leaves(body: &[TStmt]) -> bool {
 // Independently re-establish the parser's restricted critical-write profile.
 // Do not trust source rewrites or public AST construction to preserve it.
 // Bound traversal before ordinary recursive expression checking.
-fn state_write_ast(body: &[Stmt]) -> bool {
+fn state_write_ast(body: &[Stmt], is_enum: &dyn Fn(&str) -> bool) -> bool {
     let mut budget = 65536usize;
     for stmt in body {
         let Stmt::FieldAssign { target, value, .. } = stmt else { return false; };
@@ -4458,6 +4458,11 @@ fn state_write_ast(body: &[Stmt]) -> bool {
                 ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::SelfRef) => {},
                 ExprKind::Member(base, field) if field == "value"
                     && matches!(&base.kind, ExprKind::Var(mail) if mail != "s") => {},
+                // Building a variant reads nothing but its fields.
+                ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::Var(name) if is_enum(name)) => {},
+                ExprKind::New(name, args) if crate::ast::variant_parts(name).is_some_and(|(owner, ..)|
+                    is_enum(owner.split('#').next().unwrap_or(owner))) =>
+                    todo.extend(args.iter().rev().map(|arg| (arg, depth + 1))),
                 ExprKind::Unary(_, a) => todo.push((a.as_ref(), depth + 1)),
                 ExprKind::Binary(_, a, b) => {
                     todo.push((b.as_ref(), depth + 1));
@@ -5806,7 +5811,7 @@ impl<'a> FnCx<'a> {
             // A guard holds no lock: the runtime runs one turn of an actor at a
             // time, and the body has no call, suspension, loop or nested guard.
             Stmt::StateWrite { body, pos } if matches!(self.owner, Owner::Actor { .. }) => {
-                if self.state_write_scope || self.state_read_scope || !state_write_ast(body) {
+                if self.state_write_scope || self.state_read_scope || !state_write_ast(body, &|name| self.lookup(name).is_none() && self.g.enum_(name).is_some()) {
                     return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires non-nested pure state assignments"));
                 }
@@ -5822,7 +5827,7 @@ impl<'a> FnCx<'a> {
                     _ => return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires a protected state container method")),
                 };
-                if self.state_write_scope || self.state_read_scope || !state_write_ast(body) {
+                if self.state_write_scope || self.state_read_scope || !state_write_ast(body, &|name| self.lookup(name).is_none() && self.g.enum_(name).is_some()) {
                     return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires non-nested pure state assignments"));
                 }

@@ -6048,8 +6048,10 @@ impl Parser {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
             ExprKind::Var(name) => name != "s",
-            ExprKind::Member(base, field) => matches!(base.kind, ExprKind::SelfRef)
-                || field == "value" && matches!(&base.kind, ExprKind::Var(mail) if mail != "s"),
+            // `Level.Low` and `mail.value`; only the checker knows the enums.
+            ExprKind::Member(base, _) => matches!(base.kind, ExprKind::SelfRef)
+                || matches!(&base.kind, ExprKind::Var(name) if name != "s"),
+            ExprKind::New(name, args) => crate::ast::variant_parts(name).is_some() && args.iter().all(Self::pure_state_value),
             ExprKind::Unary(_, v) => Self::pure_state_value(v),
             ExprKind::Binary(_, a, b) => Self::pure_state_value(a) && Self::pure_state_value(b),
             _ => false,

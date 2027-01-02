@@ -109,6 +109,14 @@ end
 pub fnc main(): int { val a = spawn Meter(); val b = spawn Meter(); a.send(1); a.send(2); b.send(3); a.send(4); return 0; }`,
   ['empty wx!', '1', 'true', '7', 'wx! wxx!', '102', 'true', '7', 'empty wx!', '3', 'true', '7', 'wxx! wxxx!', '204', 'true', '7']);
 
+  ran('a variant written in a critical block', `${actor('int', `
+    val n = mail.value;
+    self.handle_state(critical-write |s| -> { s.level = Level.High; s.step = Step.Go { by: n * 2, to: Level.Mid }; });
+    stdio.println(rank(self.handle_state(critical-read |s| -> s.level)) + steps(self.handle_state(critical-read |s| -> s.step)));
+    self.handle_state(critical-write |s| -> { s.step = Step.Wait; s.level = Level.Low; });
+    stdio.println(steps(self.handle_state(critical-read |s| -> s.step)));`, 'state { let Level level = Level.Low; let Step step = Step.Wait; }')}
+pub fnc main(): int { val m = spawn Meter(); m.send(1); m.send(5); return 0; }`, ['5', '0', '13', '0']);
+
   // The memory of each turn is given back, also that of the records.
   const turns = 20_000;
   const many = run(`${actor('int', `
@@ -130,6 +138,8 @@ pub fnc main(): int { val m = spawn Meter(); m.send(Other.Low); return 0; }`, 'E
   refused('an int as mail for an enum', `${actor('Level', 'stdio.println(rank(mail.value));')}${spawned}`, 'E_TYPE');
   refused('an enum that can hold an object as state', `${owning}${actor('int', 'stdio.println(1);', 'state { let Held held = Held.None; }')}${spawned}`, 'E_UNSUPPORTED_TYPE');
   refused('another enum with fields as the value of state', `define enum Other { Wait, Go { by: int } }\n${actor('int', 'stdio.println(1);', 'state { let Step step = Other.Wait; }')}${spawned}`, 'E_TYPE');
+  refused('a call in a critical block', `${actor('int', 'self.handle_state(critical-write |s| -> { s.step = Step.Go { by: rank(Level.Low), to: Level.Low }; });', 'state { let Step step = Step.Wait; }')}${spawned}`, 'E_STATE_BORROW');
+  refused('a field of a local in a critical block', `${actor('int', 'val xs = [1, 2]; self.handle_state(critical-write |s| -> { s.n = xs.length; });', 'state { let int n = 0; }')}${spawned}`, 'E_STATE_BORROW');
   refused('a change of a field inside state', `${actor('int', 'self.handle_state(critical-write |s| -> { s.step.by = 2; });', 'state { let Step step = Step.Wait; }')}${spawned}`, /^E_/);
   for (const op of ['borrow!', 'take!']) refused(`${op} of an enum in state`, `${actor('int', `val x = self.handle_state(critical-read |s| -> ${op} s.step); stdio.println(steps(x));`, 'state { let Step step = Step.Wait; }')}${spawned}`, /^E_/);
   refused('another enum as the value of state', `define enum Other as Low Mid High end\n${actor('int', 'stdio.println(1);', 'state { let Level level = Other.Low; }')}${spawned}`, 'E_TYPE');
