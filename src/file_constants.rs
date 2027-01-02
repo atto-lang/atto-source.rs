@@ -55,8 +55,9 @@ pub(crate) enum Scope {
     File,
     /// Inside a module, or inside an imported file, which is one here.
     Module(String),
-    /// A lambda that was lifted out of its function.
-    Unknown,
+    /// A lambda that was lifted out of its function: `function_values` has put
+    /// the constants in already, where the names around it were known.
+    Lifted,
 }
 
 impl Scope {
@@ -64,7 +65,7 @@ impl Scope {
     pub(crate) fn of(symbol: &str) -> Self {
         match member_owner(symbol) {
             Some(owner) => Scope::Module(owner.to_owned()),
-            None if symbol.starts_with('$') => Scope::Unknown,
+            None if symbol.starts_with('$') => Scope::Lifted,
             None => Scope::File,
         }
     }
@@ -97,12 +98,8 @@ impl Table {
     /// The literal that `name` stands for at `pos`, if it is a constant there.
     pub(crate) fn literal(&self, scope: &Scope, name: &str, pos: Pos) -> Option<Expr> {
         if self.values.is_empty() { return None; }
-        let found = if *scope == Scope::Unknown && member_owner(name).is_none() {
-            // The only constant of that name, in whichever file.
-            let mut all = self.values.keys().filter(|key| *key == name
-                || member_owner(key).is_some_and(|owner| member_name(owner, name) == **key));
-            all.next().filter(|_| all.next().is_none())?.clone()
-        } else { resolve(|name| self.values.contains_key(name), scope, name)? };
+        if *scope == Scope::Lifted && member_owner(name).is_none() { return None; }
+        let found = resolve(|name| self.values.contains_key(name), scope, name)?;
         Some(self.values[&found].literal(pos))
     }
 

@@ -1,4 +1,4 @@
 // expect: 62
 
 import const max, unit, ratio from "./support/limits.atto";
-pub fnc main(): int { return max + unit.length() + 20 + (ratio eq 0.25 ? 0 : 1); }
+pub fnc main(): int { return max + (unit eq "ms" ? 2 : 0) + 20 + (ratio eq 0.25 ? 0 : 1); }

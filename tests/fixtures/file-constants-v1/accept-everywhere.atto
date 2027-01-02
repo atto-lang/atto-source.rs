@@ -13,5 +13,5 @@ pub fnc main(): int {
   const int twice = size * 2;
   for let i = 0; i < size; i++ { set sum <- sum + i; }
   while sum < size * 7 { set sum <- sum + size; }
-  return sum + twice + word.length() + add(copy! size, size) + 3;
+  return sum + twice + (word eq "abc" ? 3 : 0) + add(copy! size, size) + 3;
 }

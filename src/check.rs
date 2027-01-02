@@ -1853,7 +1853,7 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
     let specialized = static_callback::specialize(p);
     let p = specialized.as_ref().unwrap_or(p);
     let (desugared, starters) = task_desugar::desugar(p)?;
-    let valued = function_values::lower(&desugared, &starters)?;
+    let valued = function_values::lower(&desugared, &starters, crate::file_constants::Table::read(&desugared)?)?;
     let lowered = direct_lambda::lower(&valued)?;
     let checked=check_lowered(&lowered,bodies,origin,queries,&starters)
         .map_err(crate::parser::without_inline_actor_names)?;

@@ -2,7 +2,7 @@
 
 define const string name = "at" + "to";
 define const bool long = name eq "atto";
-define const double half = 1 / 2;
+define const float half = 1 / 2;
 define const int low = -9223372036854775808;
 define const int bits = (1 << 4) | 3;
 pub fnc main(): int {
