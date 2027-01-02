@@ -27,7 +27,10 @@ guest lies in it.
   `value = 983040 << 32 | length`. Empty text has length 0 and the same offset.
   Then it zeroes the bytes.
 - The guest copies the message before that call returns, also if the receive
-  waits. So one inbox is enough for any number of waiting messages.
+  waits. So one inbox is enough for any number of waiting messages. Their copies
+  are in the heap of the actor until no message waits any more. With long
+  messages the heap is full (panic 3) before a host reaches its own limit of
+  waiting messages: 15 messages of 65,536 bytes are more than it can hold.
 - If the call traps, the instance is finished, as after any other trap.
 
 The host does not need to look at the bytes. The guest checks all of them: text
