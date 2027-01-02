@@ -163,6 +163,21 @@ fn ownership_operators_do_not_belong_in_a_signature() {
 }
 
 #[test]
+fn reject_operators_in_type_positions_and_lambda_heads() {
+    for op in ["borrow!", "take!", "move!", "share!", "copy!", "copy!!"] {
+        for declaration in [
+            format!("fnc f(x: {op} int): int {{ return x; }}"),
+            format!("fnc f(x: mut {op} int): int {{ return x; }}"),
+            format!("fnc f(fnc({op} int) => int cb): int {{ return cb(1); }}"),
+            format!("fnc f(): int {{ val g = |{op} int x| -> x; return g(1); }}"),
+            format!("fnc f(): int {{ val g = |x: {op} int| -> x; return g(1); }}"),
+        ] {
+            fails(&declaration, "return 0;", "E_SIGNATURE");
+        }
+    }
+}
+
+#[test]
 fn a_broken_body_reports_its_own_error() {
     fails("fnc f(rebind P p): P { val int x = true; return p; }", "val a = new P(); val b = f(a); return 0;", "E_TYPE");
 }
