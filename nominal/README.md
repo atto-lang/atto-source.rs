@@ -10,22 +10,30 @@ node nominal/run.mjs program.wasm
 
 `run.mjs` prints the value `main` returns. Add `--text` instead of `-o` to read the generated code.
 
+`--emit-borrow-report program.atto --out report.jsonl --compiler-git-sha SHA` writes what the checker decided about
+ownership, without compiling. atto-borrow-checker.rs compares it with the expected answers (`run.sh rs-nominal`).
+
 | Folder | Contents |
 | --- | --- |
 | `wasm/` | The code generator, its runtime for memory, arrays and strings, and the tests |
+| `attoassembly/` | A second code generator, for actors only |
 | `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
 | `stdlib/` | The five library files the checker embeds, also unchanged copies |
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `87288a8c206f0eb67b7db3bf67ed76d3ec749c14`. Fix the checker there, not here.
+come from atto-source.llvm at `daa364c893997e7d77a26b0a58df242d4b1bffba`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
 diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shared
 cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
 ```
+
+`diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
+copy is one folder deeper. That library is smaller here than in atto-source.llvm, so importing one of the
+files it lacks is refused here.
 
 ## Actors for a tenant VM
 
@@ -57,6 +65,30 @@ number that `send` returns is always 0.
 Compiling a program this way does not make it safe to run code from strangers. That also needs the VM, and no
 Atto host accepts untrusted code yet.
 
+## Actors as AttoAssembly
+
+```sh
+cargo run --manifest-path nominal/attoassembly/Cargo.toml -- actors.atto -o folder
+```
+
+`atto-nominal-attoassembly` is a second code generator behind the same checker. It writes one version 7
+[AttoAssembly](https://github.com/atto-lang/atto-assembly) module for each actor of the program, and `actors.tsv`, which
+lists them. Use `--text` instead of `-o folder` to read the code. An AttoAssembly backend compiles the modules to native code for a
+tenant VM. This is experimental: no Atto host accepts AttoAssembly from strangers yet.
+
+- It takes actors with `int`, `bool` and plain enum messages, replies and state, or classes with one such
+  field. They may use functions, loops, conditions, errors and cleanups, and start, message and stop general actors.
+- `catch` takes what is thrown and every fault of arithmetic, here or in a function that is called. The handler cannot look at
+  the error yet, and an error that something may catch has to be made of constants.
+- A message is eight little-endian bytes for an `int` or an enum and four for a `bool`, without the frame
+  the WebAssembly modules use.
+- A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
+- Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, enums with fields, `double`,
+  other objects, `trap!`, `init`, `on_start`, `tear_down`, `await`, references in messages, and recursion, unless a function returns
+  the call of itself outside `try` and `defer`. `main` is not compiled.
+- The format allows 16 values at a time in one function, 16 functions, and 4,096 steps with all calls expanded. A program that
+  needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
+
 ## What it does not do
 
 - Tasks, `await`, HTTP, files and other host input, `process.unique_id` and printing to stderr are refused
@@ -76,3 +108,7 @@ Atto host accepts untrusted code yet.
 `wasm/tests/programs/*.out` was written by the native LLVM compiler for the same source.
 `wasm/tests/tenant.mjs` is a small tenant VM with its own MessagePack code. It sends every shortened frame,
 and every frame with one changed byte.
+
+`cargo test --manifest-path nominal/attoassembly/Cargo.toml` compares random actors with an evaluator of the language. With
+`-- --ignored`, a checkout of atto-source.llvm in `ATTO_LLVM_SOURCE` and a C++17 compiler, it also runs `tests/cases.tsv` in the real
+tenant VM, with both AttoAssembly backends.

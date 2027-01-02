@@ -227,13 +227,28 @@ fn packages_reject_invalid_extension_imports() {
     assert_eq!(package(main, &[("lib.atto", module)]).unwrap_err().code, "E_SCOPE");
 }
 
-/// Class receivers need package mode: plain file imports do not link types.
+/// Compile a package from disk, as `attoc --package-root` does.
+fn package_on_disk(name: &str, main: &str, files: &[(&str, &str)]) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
+    let root = std::env::temp_dir().join(format!("atto-extension-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(root.join("src/support")).unwrap();
+    std::fs::write(root.join(".atto.pkg.toml"), "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n").unwrap();
+    for (path, source) in std::iter::once(&("main.atto", main)).chain(files) {
+        std::fs::write(root.join("src").join(path), source).unwrap();
+    }
+    let result = atto_compiler::package_resolver::compile_package(&root, "src/main.atto");
+    std::fs::remove_dir_all(&root).unwrap();
+    result
+}
+
+/// Class and struct receivers need package mode: plain file imports do not link types.
 #[test]
 fn package_fixtures_report_the_intended_codes() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/extension-methods-v1/package");
     let read = |path: String| std::fs::read_to_string(path).unwrap();
-    let support: Vec<(String, String)> = ["shapes", "points"].iter()
-        .map(|name| (format!("support/{name}.atto"), read(format!("{dir}/support/{name}.atto")))).collect();
+    let mut support: Vec<(String, String)> = std::fs::read_dir(format!("{dir}/support")).unwrap()
+        .map(|entry| format!("support/{}", entry.unwrap().file_name().to_str().unwrap()))
+        .map(|name| (name.clone(), read(format!("{dir}/{name}")))).collect();
+    support.sort();
     let support: Vec<(&str, &str)> = support.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
     let (mut accepted, mut rejected) = (0, 0);
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -241,19 +256,30 @@ fn package_fixtures_report_the_intended_codes() {
         if !name.ends_with(".atto") { continue; }
         let source = read(format!("{dir}/{name}"));
         // The linker rejects files that nothing imports.
-        let support = if source.contains("points.atto") { &support[..] } else { &support[..1] };
+        // The files that the program reaches by its imports.
+        let mut used: Vec<(&str, &str)> = Vec::new();
+        let mut texts = vec![source.as_str()];
+        while let Some(text) = texts.pop() {
+            for &(path, body) in &support {
+                let file = path.trim_start_matches("support/");
+                if text.contains(&format!("/{file}\"")) && !used.iter().any(|(seen, _)| *seen == path) {
+                    used.push((path, body));
+                    texts.push(body);
+                }
+            }
+        }
         match source.lines().next().unwrap().strip_prefix("// expect-error: ") {
             Some(code) => {
-                let d = package(&source, support).expect_err(&name);
+                let d = package_on_disk(&name, &source, &used).expect_err(&name);
                 assert_eq!(d.code, code, "{name}: {d}");
                 assert!(!d.message.contains("__atto") && !d.message.contains("extension self"), "{name}: {d}");
                 rejected += 1;
             }
             None => {
-                package(&source, support).unwrap_or_else(|d| panic!("{name}: {d}"));
+                package_on_disk(&name, &source, &used).unwrap_or_else(|d| panic!("{name}: {d}"));
                 accepted += 1;
             }
         }
     }
-    assert_eq!((accepted, rejected), (9, 17));
+    assert_eq!((accepted, rejected), (20, 30));
 }

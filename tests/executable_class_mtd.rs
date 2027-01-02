@@ -61,7 +61,8 @@ fn mutable_class_receivers_require_an_exclusive_caller() {
     assert_eq!(compile(&borrowed).unwrap_err().code, "E_BORROW");
     let fixed = writable.replace("let int count", "val int count");
     assert_eq!(compile(&fixed).unwrap_err().code, "E_IMMUTABLE");
-    let readonly = mutable.replace("let c", "val c");
+    compile(&mutable.replace("let c", "val c")).unwrap();
+    let readonly = mutable.replace("let c", "const c");
     let diagnostic = compile(&readonly).unwrap_err();
     assert_eq!(diagnostic.code, "E_OWNERSHIP", "{diagnostic}");
 }

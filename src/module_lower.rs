@@ -176,14 +176,14 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 }
                 let member_start = i;
                 // `define [pub] class Name as ... end`: flattened to a mangled
-                // top-level class; references are rewritten below.
+                // top-level class; references are rewritten below. A struct
+                // is the same kind of member.
                 // Both `define pub class` and `pub define class` spellings.
-                let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub")
-                    && word(&toks, i + 2, "class");
-                let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define")
-                    && word(&toks, i + 2, "class");
+                let nominal = |at| word(&toks, at, "class") || word(&toks, at, "struct");
+                let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub") && nominal(i + 2);
+                let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define") && nominal(i + 2);
                 let class_public = define_pub || pub_define;
-                if class_public || (word(&toks, i, "define") && word(&toks, i + 1, "class")) {
+                if class_public || (word(&toks, i, "define") && nominal(i + 1)) {
                     let name_at = if class_public { i + 3 } else { i + 2 };
                     let class_name = ident(&toks, name_at, "module class name")?;
                     if module.members.contains_key(&class_name) {

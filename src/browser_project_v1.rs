@@ -48,28 +48,33 @@ pub fn compile_request(input: &[u8]) -> Result<Vec<u8>, Diagnostic> {
 
 /// ATM1 is a u16 UTF-8 manifest length and manifest bytes after the magic,
 /// followed by an ordinary ATP1 frame. Both parts share SOURCE_CAP.
-pub fn compile_package_request(mut input: &[u8]) -> Result<Vec<u8>, Diagnostic> {
+pub fn compile_package_request(input: &[u8]) -> Result<Vec<u8>, Diagnostic> {
+    compile_package_request_located(input).map_err(|error| error.diagnostic)
+}
+
+/// The same, with the ordinal of the source record that an error is in.
+pub fn compile_package_request_located(mut input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
     use crate::package_resolver::{compile_local_snapshot, parse_package_manifest, MAX_MANIFEST};
 
     if input.len() > SOURCE_CAP {
-        return Err(error("E_SOURCE_LIMIT", "project request exceeds input capacity"));
+        return Err(error("E_SOURCE_LIMIT", "project request exceeds input capacity").into());
     }
     if take(&mut input, 4)? != b"ATM1" {
-        return Err(malformed());
+        return Err(malformed().into());
     }
     let manifest_len = u16le(&mut input)?;
     if manifest_len > MAX_MANIFEST {
-        return Err(error("E_MANIFEST", ".atto.pkg.toml exceeds 8 KiB"));
+        return Err(error("E_MANIFEST", ".atto.pkg.toml exceeds 8 KiB").into());
     }
     let manifest = utf8(take(&mut input, manifest_len)?)?;
-    let (entry, files) = decode_request(input).map_err(|err| err.diagnostic)?;
+    let (entry, files) = decode_request(input)?;
     let metadata = parse_package_manifest(manifest)?;
     compile_local_snapshot(&metadata, entry, |path| {
         files.get(path).map(|(source, _)| (*source).to_owned()).ok_or_else(|| {
             Diagnostic::new(Pos { line: 1, col: 1 }, "E_IMPORT_PATH",
                 format!("package source '{path}' was not supplied"))
         })
-    })
+    }).map_err(|diagnostic| located(&files, diagnostic, None))
 }
 
 /// Conservative pre-link file provenance. Ordinals are zero-based input
@@ -87,6 +92,14 @@ impl From<Diagnostic> for ProjectDiagnostic {
 }
 
 type FileMap<'a> = BTreeMap<&'a str, (&'a str, u16)>;
+
+/// The record an error is in: the one already proven, or the file that the
+/// linker or the checker named.
+fn located(files: &FileMap<'_>, diagnostic: Diagnostic, proven: Option<u16>) -> ProjectDiagnostic {
+    let file_index = proven.or_else(|| diagnostic.file.as_deref()
+        .and_then(|path| files.get(path)).map(|(_, ordinal)| *ordinal));
+    ProjectDiagnostic { diagnostic, file_index }
+}
 
 fn decode_request(mut input: &[u8]) -> Result<(&str, FileMap<'_>), ProjectDiagnostic> {
     if input.len() > SOURCE_CAP {
@@ -154,7 +167,7 @@ pub fn compile_request_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnosti
     }, &mut origin).map_err(|diagnostic| {
         let file_index = origin.as_deref().and_then(Path::to_str)
             .and_then(|p| files.get(p)).map(|(_, i)| *i);
-        ProjectDiagnostic { diagnostic, file_index }
+        located(&files, diagnostic, file_index)
     })
 }
 
@@ -180,6 +193,6 @@ pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, Proje
                 .and_then(|path| files.get(path)).map(|(_,i)| *i),
             _ => None,
         };
-        ProjectDiagnostic { diagnostic,file_index }
+        located(&files, diagnostic, file_index)
     })
 }

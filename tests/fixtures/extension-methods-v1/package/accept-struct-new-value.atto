@@ -1,0 +1,7 @@
+// expect-exit: 25
+import type Dot from "./support/figures.atto";
+import extension sum, moved from "./support/dots.atto";
+
+pub fnc main(): int {
+    return Dot{x: 4, y: 3}.sum() + Dot{x: 1, y: 2}.moved(15).sum();
+}

@@ -1,0 +1,9 @@
+// expect-exit: 24
+import type Dot from "./support/figures.atto";
+import extension sum, move_by from "./support/dots.atto";
+
+pub fnc main(): int {
+    let mut p = Dot{x: 10, y: 1};
+    p.move_by(13);
+    return p.sum();
+}

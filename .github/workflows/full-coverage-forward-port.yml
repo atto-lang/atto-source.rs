@@ -1,15 +1,27 @@
 name: Full coverage forward-port exact head
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'formal/coverage*'
-      - 'formal/tooling-*'
-      - 'tests/tooling_combined_guest.rs'
-      - 'formal/test_coverage_index_identity.mjs'
-      - 'formal/fixtures/index-nested.atto'
-      - 'tests/coverage_function_guest.rs'
-      - '.github/workflows/full-coverage-forward-port.yml'
+      - formal/coverage*
+      - formal/tooling-*
+      - tests/tooling_combined_guest.rs
+      - formal/test_coverage_index_identity.mjs
+      - formal/fixtures/index-nested.atto
+      - tests/coverage_function_guest.rs
+      - .github/workflows/full-coverage-forward-port.yml
+      - formal/coverage-readonly-ordinals.mjs
+      - formal/coverage-reservation.smt2
+      - formal/coverage_index_identity_model.mjs
+      - formal/coverage_index_join_model.mjs
+      - formal/coverage_ordinals.mjs
+      - formal/coverage_rank.smt2
+      - formal/tooling-counter-v1.smt2
+      - formal/tooling-projection-v1.mjs
+  schedule:
+    - cron: 33 6 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -24,11 +36,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Bind source head and tree
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

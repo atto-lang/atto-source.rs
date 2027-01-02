@@ -1,10 +1,15 @@
 name: Task admission current contract
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/task_sync_admission.rs'
-      - '.github/workflows/task-sync-current-contract.yml'
+      - tests/task_sync_admission.rs
+      - .github/workflows/task-sync-current-contract.yml
+      - tests/immediate_await_guest.mjs
+  schedule:
+    - cron: 33 9 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

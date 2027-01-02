@@ -57,6 +57,12 @@ def main():
         first = text.index(start)
         return text[first:text.index(stop, first)].rstrip() + "\n"
 
+    def swap(text, old, new):
+        """Replace text that the pinned source has exactly once."""
+        if text.count(old) != 1:
+            raise SystemExit(f"upstream source changed, expected exactly once: {old!r}")
+        return text.replace(old, new)
+
     nominal = read("src/frontend/nominal.rs")
     # Coverage sites are part of the shared parser, and only Cranelift counts them.
     write("src/frontend/nominal.rs", nominal.replace("pub(crate)", "pub")
@@ -101,9 +107,11 @@ def main():
     if "mod coverage;" in nominal:
         coverage = read("src/frontend/nominal_coverage.rs")
         write("src/frontend/nominal_coverage.rs", coverage.replace("pub(crate)", "pub"))
-    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface"):
+    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface", "liveness", "constant", "pair"):
         if f"mod {module};" in nominal:
-            path = f"src/frontend/nominal_{module}.rs"
+            # `const` is a word of Rust, so that module has a longer name.
+            file = "const" if module == "constant" else module
+            path = f"src/frontend/nominal_{file}.rs"
             write(path, read(path).replace("pub(crate)", "pub"))
     if "mod purity;" in nominal:
         purity = read("src/frontend/nominal_purity.rs")
@@ -145,15 +153,37 @@ def main():
     linkage=linkage[:scalar_start]+ "/// Resolve the named nominal source graph.\n" + linkage[nominal_start:]
     linkage=linkage.replace("typed Option/Result/trap is unsupported by the Cranelift scalar backend",
                              "typed sum constructors are reserved import identifiers")
-    linkage=linkage.replace("let source = load_bounded(&path, self.module_bytes)?;",
-                            "let source = load_bounded(&path, self.module_bytes)?;\n"
-                            "            crate::frontend::reject_source_unicode_controls(&source)?;")
+    controls = "            crate::frontend::reject_source_unicode_controls(&source)?;"
+    if "pub(crate) fn load_for_index(" in linkage:
+        # Only Cranelift's index asks which files were read.
+        for first, stop in (("/// The files that a program was read from besides", "/// A program with the files of its namespaces"),
+                            ("    fn note_read(", "    /// A namespace holds at most one module")):
+            linkage = swap(linkage, excerpt(linkage, first, stop), "").replace("\n\n\n", "\n\n")
+        linkage = linkage.replace("impl SourceGraph<'_> {\n\n", "impl SourceGraph<'_> {\n")
+        for old, new in (("max, false, None)?;", "max, false)?;"),
+                         ("MAX_NOMINAL_MODULE_BYTES, true, None)?;", "MAX_NOMINAL_MODULE_BYTES, true)?;"),
+                         ("    reads: Option<&mut Reads>,\n", ""),
+                         ("    reads: Option<&'a mut Reads>,\n", ""),
+                         ("        reads,\n", ""),
+                         ("                self.note_read(&file.path, Some(&file.source));\n", ""),
+                         ("            let source = load_bounded(&path, self.module_bytes);\n"
+                          "            self.note_read(&path, source.as_deref().ok());\n"
+                          "            let source = source?;",
+                          "            let source = load_bounded(&path, self.module_bytes)?;")):
+            linkage = swap(linkage, old, new)
+    linkage = swap(linkage, "            let source = load_bounded(&path, self.module_bytes)?;",
+                   "            let source = load_bounded(&path, self.module_bytes)?;\n" + controls)
     for name in ("shared_names", "published_names"):
         linkage=linkage.replace("crate::nominal_frontend::" + name, "crate::frontend::nominal::" + name)
     linkage=linkage.replace('include_str!("../stdlib/', 'include_str!("../../../stdlib/')
     write("src/module_link.rs", linkage)
 
     write("src/module_names.rs", read("src/module_names.rs"))
+    if "SHARED_UNITS" in linkage:
+        # Programs can import every file of this repository's own shared lock.
+        write("src/shared_unit_table.rs", read("src/shared_unit_table.rs"))
+        write("build.rs", '#[path = "src/shared_unit_table.rs"]\nmod shared_unit_table;\n\n'
+              'fn main() {\n    shared_unit_table::write(std::path::Path::new("../.."));\n}\n')
     if "mod import_statement;" in linkage:
         write("src/import_statement.rs", read("src/import_statement.rs"))
 

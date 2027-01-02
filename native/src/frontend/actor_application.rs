@@ -1,6 +1,6 @@
 //! Closed chain and serial counter applications. The compiled main supplies mode and
 //! mail to the linked runtime. The receive body is a native i64 function.
-use super::{without_block_comments, Kind, MAX_SOURCE_BYTES, MAX_TOKENS};
+use super::{canonical, without_block_comments, Kind, MAX_SOURCE_BYTES, MAX_TOKENS};
 use cranelift::codegen::settings::Configurable;
 use cranelift::{
     module::{Linkage, Module},
@@ -181,7 +181,7 @@ pub fn parse(source: &str) -> Result<Option<Application>, String> {
         if count > token_limit {
             return Err(invalid(r.start));
         }
-        let spelling = &clean[r.clone()];
+        let spelling = canonical(&clean[r.clone()]);
         // A single bar is legal only where this profile expects a binder.
         let kind = if spelling == "|" {
             Kind::Or

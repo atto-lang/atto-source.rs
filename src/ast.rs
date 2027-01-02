@@ -143,6 +143,8 @@ pub struct Program {
     pub array_types: Vec<ArrayType>,
     /// The `crate::scalar_array` types that the source names, as bits.
     pub scalar_arrays: u8,
+    /// The `crate::pair_value` types that this program may use, as bits.
+    pub pairs: u8,
     pub has_array_literal: bool,
     /// `import extension` bindings resolved by the file linker.
     pub(crate) extension_imports: Vec<crate::extension_methods::Activation>,
@@ -730,8 +732,8 @@ pub enum ExprKind {
     StateRead(String),
     /// `new Class(args)`
     New(String, Vec<Expr>),
-    /// `spawn Actor()`
-    Spawn(String),
+    /// `spawn Actor()`, and whether it names its supervisor (`under workers`).
+    Spawn(String, bool),
     /// `base.name`: field read, `Enum.Variant`, or `mail.value`.
     Member(Box<Expr>, String),
     /// `base.name(args)`: method, `Class.static(args)` or `ref.send(v)`.

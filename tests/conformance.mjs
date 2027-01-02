@@ -358,7 +358,7 @@ for (const id of ['PRL-001', 'PRL-002']) {
 check('pointer-local-exact/full-pair', () =>
   assert.equal(pointerExactGuestCount, 2, 'both exact sources executed as guests'));
 
-// Stored local Pair<int> profile: real browser compiler, executed guest,
+// Pairs: real browser compiler, executed guest,
 // native-host byte differential, and strict no-artifact rejection.
 // Separate from general fixture Java claims: this is Rust/Wasm only.
 check('pair/local-stored-equivalence', () => {
@@ -373,13 +373,12 @@ check('pair/local-stored-equivalence', () => {
     ['let-shadow', 'let x := 5; let x := x.value + 1; return x.value;', 6n],
   ];
   const negatives = [
-    ['scalar-escape', 'const x := 5; return x;', 'E_PAIR_ESCAPE_UNSUPPORTED'],
+    ['scalar-escape', 'const x := 5; return x;', 'E_TYPE'],
     ['unbound-short', 'const x := x; return x.value;', 'E_UNBOUND'],
     ['unbound-expanded', 'const x = x := x; return x.value;', 'E_UNBOUND'],
     ['duplicate', 'const x := 5; const x := 6; return x.value;', 'E_DUPLICATE'],
     ['runtime-const', 'val n = 5; const x := n; return x.value;', 'E_PAIR_CONSTEXPR'],
-    ['key-write', 'let x := 5; x.key = "other"; return x.value;', 'E_PAIR_STORAGE_UNSUPPORTED'],
-    ['forged-slot', 'val __atto_pair_local_0 = 5; return 5;', 'E_RESERVED'],
+    ['key-write', 'let x := 5; x.key = "other"; return x.value;', 'E_IMMUTABLE'],
   ];
   const dir = mkdtempSync(join(tmpdir(), 'atto-pair-local-'));
   const digests = [];

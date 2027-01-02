@@ -1,0 +1,16 @@
+// A field that does not start at zero.
+define class Turn implements UnaryRequest<Last> as
+  pub val int ignored;
+end
+define class Last as
+  pub val int value;
+end
+define serial actor Doubler receives Turn sends Last as
+  state { let int last = 1; }
+  receive(ActorMail<Turn> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { set s.last <- s.last + s.last; });
+    mail.respond_with(new Last(self.handle_state(critical-read |s| -> s.last)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }

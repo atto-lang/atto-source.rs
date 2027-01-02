@@ -770,7 +770,7 @@ fn pattern_name(pattern: &Pattern) -> Option<&String> {
 fn children(kind: &mut ExprKind) -> Vec<&mut Expr> {
     match kind {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::SelfRef
-        | ExprKind::StateRead(_) | ExprKind::Spawn(_) | ExprKind::Duration(_) | ExprKind::Lambda { .. } | ExprKind::Task { .. }
+        | ExprKind::StateRead(_) | ExprKind::Spawn(..) | ExprKind::Duration(_) | ExprKind::Lambda { .. } | ExprKind::Task { .. }
         | ExprKind::SuspLambda { .. } => vec![],
         ExprKind::Unary(_, x) | ExprKind::Trap(x) | ExprKind::Ownership(_, _, x) | ExprKind::Ascribe(x, _, _) | ExprKind::Propagate(x)
         | ExprKind::Member(x, _) | ExprKind::Spread(x) | ExprKind::Await(x) | ExprKind::Sequence(_, x) => vec![x],

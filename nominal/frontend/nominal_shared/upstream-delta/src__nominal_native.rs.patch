@@ -2,7 +2,7 @@
 +++ b/src/nominal_native.rs
 @@ -1,2 +1,2 @@
 -//! Independent native code generation for the synchronous nominal graph.
-+//! Nominal graph SSA planning pinned from atto-source.cranelift 920625165702.
++//! Nominal graph SSA planning pinned from atto-source.cranelift 259894674973.
  //! Checked record/String ABI operations are shared with native runtimes; the
 @@ -4,15 +4,12 @@
  use crate::nominal_frontend::{
@@ -26,7 +26,7 @@
 +use cranelift_module::{DataDescription, FuncId, Linkage};
  use std::collections::{BTreeMap, BTreeSet};
 @@ -45,2 +42,4 @@
- use control::Control;
+ use control::{Control, Reason};
 +#[path = "nominal_actor_sites.rs"]
 +pub(crate) mod actor_sites;
  #[path = "nominal_mail_native.rs"]
@@ -83,22 +83,22 @@
 -            crate::linked_native::count_to(builder, base, counter, CALLS_MAX);
 +            unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter} {CALLS_MAX}");
          }
-@@ -2068,3 +2066,3 @@
-                         let counter = order[*site as usize];
--                        crate::linked_native::count_hit(self.builder, base, counter);
-+                        unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
-                     }
-@@ -2563,3 +2561,3 @@
+@@ -2096,3 +2094,3 @@
+                 let counter = order[site as usize];
+-                crate::linked_native::count_hit(self.builder, base, counter);
++                unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
+             }
+@@ -2598,3 +2596,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2901,3 +2899,3 @@
+@@ -2935,3 +2933,3 @@
  fn emit_wrapper(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2998,82 +2996,11 @@
+@@ -3032,82 +3030,11 @@
  
 -fn object_module() -> Result<ObjectModule, String> {
 -    let mut flags = settings::builder();
@@ -140,8 +140,8 @@
 -    })
 -}
 -
--/// The object of a program from `parse_covered` whose spawns and sends tell the
--/// runtime their statement: row `rows[i]` of the list named `digest` for site `i`.
+-/// The object of a program from `parse_covered` whose spawns, sends and failures
+-/// tell the runtime their statement: row `rows[i]` of the list named `digest` for site `i`.
 -#[allow(dead_code)] // used by the CLI, not the library build
 -pub(crate) fn emit_actor_sites(
 +pub(crate) fn emit_with_address_sanitizer(
@@ -187,7 +187,7 @@
 +) -> Result<String, String> {
 +    emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
  }
-@@ -3082,5 +3009,6 @@
+@@ -3116,5 +3043,6 @@
      program: &Program,
 -    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 -) -> Result<Vec<u8>, String> {
@@ -197,7 +197,7 @@
 +) -> Result<String, String> {
 +    let mut module = IrModule::new();
      if module.target_config().pointer_type() != I64 {
-@@ -3358,4 +3286,3 @@
+@@ -3392,4 +3320,3 @@
      }
 -    module.close()?;
 -    module.finish().emit().map_err(|e| e.to_string())
