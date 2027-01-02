@@ -1,0 +1,6 @@
+// expect: 203
+import namespace shapes from "./support/shapes.atto";
+import namespace other from "./support/other.atto";
+define class One implements shapes.Scaled as end
+define class Two implements other.Scaled as end
+pub fnc main(): int { val a = new One(); val b = new Two(); return a.scaled(2) + b.scaled(2); }

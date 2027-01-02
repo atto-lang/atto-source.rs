@@ -1,0 +1,7 @@
+// expect-exit: 32
+import class Meter from "./support/meters.atto";
+import trait Lifted from "./support/meters.atto";
+define class Crane implements Lifted as
+  pub fnc work(): int { return self.up(1); }
+end
+pub fnc main(): int { return new Meter().read() + new Crane().work(); }

@@ -1,0 +1,13 @@
+// expect: 2 10 actors: Summing
+import fnc twice from "./support/tools.atto";
+define serial actor Summing as
+  state { let int total = 0; }
+  receive(ActorMail<int> mail): void {
+    val int more = self.doubled(mail.value);
+    self.handle_state(critical-write |s| -> { s.total = s.total + more; });
+    stdio.println(self.handle_state(critical-read |s| -> s.total));
+    return;
+  }
+  fnc doubled(int n): int { return twice(n); }
+end
+pub fnc main(): int { val w = spawn Summing(); w.send(1); w.send(4); return 0; }
