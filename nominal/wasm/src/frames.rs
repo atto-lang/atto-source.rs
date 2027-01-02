@@ -78,6 +78,8 @@ pub struct Resumable {
     pub lengths: Vec<usize>,
     /// Whether the statements being written can be skipped one by one. It is not set inside of one that is skipped whole.
     pub skips: bool,
+    /// Whether the next place to wait is in a function that a record named, whose number the local `which` has.
+    chosen: bool,
 }
 
 impl Output<'_> {
@@ -99,6 +101,7 @@ impl Output<'_> {
             kept,
             lengths: vec![],
             skips: true,
+            chosen: false,
         }
     }
 
@@ -185,6 +188,7 @@ impl Lower<'_, '_> {
             kept.push((format!("v{local}"), shape));
         }
         kept.extend(own.lengths.iter().map(|length| (format!("n{length}"), Shape::Int)));
+        kept.extend(own.chosen.then(|| ("which".into(), Shape::Int)));
         put!(
             self,
             "i32.const {} call alloc local.tee p i64.const {} i64.store",
@@ -211,7 +215,45 @@ impl Lower<'_, '_> {
             put!(self, "end");
         }
         let place = self.place()?;
-        for index in 0..arguments.len() {
+        self.call_at(place, function, arguments.len())
+    }
+
+    /// Awaits what a record names: a call that was kept, or the method of an object behind an interface. When this
+    /// function goes on, only which function it was matters. The arguments are in the frame of that one.
+    pub fn wait_for_record(&mut self, record: &Value, held: usize, calls: &[(i64, usize, Vec<Value>)]) -> Result<(), String> {
+        let own = self.resumable.as_ref().ok_or("E_NOMINAL_WASM_PLACE")?.next + self.places_in(record);
+        put!(self, "local.get place i32.const {} i32.ne if starts", own + 1);
+        self.value(record)?;
+        put!(self, "local.tee v{held} i32.wrap_i64 i64.load local.set which end");
+        let place = self.place()?;
+        let done = self.label("called");
+        put!(self, "block {done} =>i64");
+        for (schema, function, arguments) in calls {
+            put!(self, "local.get which i64.const {schema} i64.eq if call");
+            if self.output.waiting().is_some_and(|waiting| waiting.functions.contains(function)) {
+                if !arguments.is_empty() {
+                    put!(self, "local.get place i32.eqz if starts");
+                    self.all(arguments)?;
+                    self.take(arguments.len());
+                    put!(self, "end");
+                }
+                self.resumable.as_mut().ok_or("E_NOMINAL_WASM_PLACE")?.chosen = true;
+                let called = self.call_at(place, *function, arguments.len());
+                self.resumable.as_mut().ok_or("E_NOMINAL_WASM_PLACE")?.chosen = false;
+                called?;
+            } else {
+                self.all(arguments)?;
+                self.call(*function)?;
+            }
+            put!(self, "br {done} end");
+        }
+        put!(self, "unreachable end");
+        Ok(())
+    }
+
+    /// Calls a function that can wait, at `place` of this one. Its arguments are in the first temporaries.
+    fn call_at(&mut self, place: usize, function: usize, arguments: usize) -> Result<(), String> {
+        for index in 0..arguments {
             put!(self, "local.get t{index}");
         }
         self.output.wanted.insert(function);

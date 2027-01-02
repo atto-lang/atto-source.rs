@@ -39,7 +39,8 @@ cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/p
 folder deeper, and a few parts say how the AttoAssembly generator takes values apart: `widths_with_errors` in `nominal.rs`, with
 `ErrorLayout` in `nominal_error.rs` and `Layout` in `nominal_interface.rs`, and `starts_again` in `nominal.rs`. In
 `nominal_mail.rs` a lowered `match` ends with its last arm, so that helpers with one can stand in `a ? b : c`; `nominal_purity.rs`
-has the test (atto-source.cranelift #1515). A new copy has to keep all this, unless LLVM has it by then.
+has the test (atto-source.cranelift #1515). Layouts say what a function value, a kept call or an object behind an interface can
+be: node kind 12 in `nominal_actor.rs`, with `Record` in `nominal.rs`, `nominal_held.rs` and `nominal_function.rs` (#1518 there). A new copy has to keep all this, unless LLVM has it by then.
 
 `src/event_sourced_reader/` is only here, and `Cargo.toml` and `Cargo.lock` lack one dependency (`src/lib.rs` names the folder). In LLVM the checker uses the
 `event_sourced` module of `frontend/`, which is a whole compiler. This folder has that module and the two it needs. `SOURCE` names
@@ -78,7 +79,10 @@ union, a string, an array, a number or a reference to another actor.
   another version. Fields that both versions have, and new ones with a literal, need no block. An array
   is carried whole, and a new one has no elements. An actor that answers requests cannot change its fields yet.
 
-Refused by name: `await` of anything but files, `tear_down`, printing, clocks, the environment, channels, `durable` actors, `self.send`, and streaming or HTTP actors. The sequence
+- A receive can wait for files of `std.fs`, in any function that it calls, also in function values, kept calls and methods behind an
+  interface. What the code needs again is kept with the state. A function value that can keep one of its own type cannot be.
+
+Refused by name: `await` of anything else, `tear_down`, printing, clocks, the environment, channels, `durable` actors, `self.send`, and streaming or HTTP actors. The sequence
 number that `send` returns is always 0.
 
 Compiling a program this way does not make it safe to run code from strangers. That also needs the VM, and no
@@ -138,8 +142,8 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
 
 ## Waiting
 
-A program can `await` its own functions, `process.sleep_async`, and `fs.read_text` and `fs.write_text` of `std.fs`, wherever
-a value is computed. Since tasks and threads are refused, nothing else of the program could run meanwhile. So the host
+A program can `await` its own functions, calls that it kept, function values, methods behind an interface,
+`process.sleep_async`, and `fs.read_text` and `fs.write_text` of `std.fs`, wherever a value is computed. Since tasks and threads are refused, nothing else of the program could run meanwhile. So the host
 finishes the operation before it returns to the module, and a function that waits is compiled like any other. A host with
 other work can suspend the whole instance there instead, for example with JavaScript Promise Integration.
 
