@@ -1,21 +1,31 @@
 // Runs one actor of the linked guest in many tenants of one process at the same time, and prints what each message gave.
 // Arguments: kind, deadline in ms, and the messages as in cases.tsv. The last line is good turns and restarts.
 #include "oreslang/runtime/TenantVm.hpp"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 using namespace oreslang::runtime::vm;
 extern "C" const OresVmGuestModule ores_vm_guest_module;
 
-static std::vector<std::uint8_t> message(const std::string& text) {
+/// A message of words with commas between them, `t` and `f` for 1 and 0, or `-` for no words. `start:` marks what an actor
+/// is started with.
+static std::vector<std::uint8_t> message(std::string text) {
     if (text == "empty") return {};
     if (text.rfind("bytes:", 0) == 0) return std::vector<std::uint8_t>(std::stoul(text.substr(6)));
-    const bool truth = text == "t" || text == "f";
-    const long long value = truth ? text == "t" : std::strtoll(text.c_str(), nullptr, 10); // little endian
-    std::vector<std::uint8_t> bytes(truth ? 4 : 8);
-    std::memcpy(bytes.data(), &value, bytes.size());
+    const bool start = text.rfind("start:", 0) == 0;
+    if (start) text = text.substr(6);
+    std::vector<std::int64_t> words{0}; // the first says what the message is
+    std::stringstream parts(text == "-" ? "" : text);
+    for (std::string part; std::getline(parts, part, ',');)
+        words.push_back(part == "t" ? 1 : part == "f" ? 0 : std::strtoll(part.c_str(), nullptr, 10));
+    words[0] = static_cast<std::int64_t>(words.size() - 1) | std::int64_t{start} << 16;
+    std::vector<std::uint8_t> bytes(8 * words.size()); // little endian
+    std::memcpy(bytes.data(), words.data(), bytes.size());
     return bytes;
 }
 static std::string answer(const TurnResult& r) {
@@ -26,12 +36,22 @@ static std::string answer(const TurnResult& r) {
         case Status::Ok: break;
         default: return "status " + std::to_string(static_cast<int>(r.status));
     }
-    std::int32_t narrow = 0;
-    long long wide = 0;
-    if (r.payload.size() == 8) std::memcpy(&wide, r.payload.data(), 8);
-    else if (r.payload.size() == 4) { std::memcpy(&narrow, r.payload.data(), 4); wide = narrow; }
-    else return "a reply of " + std::to_string(r.payload.size()) + " bytes";
-    return std::to_string(wide);
+    if (r.payload.size() % 8 != 0) return "a reply of " + std::to_string(r.payload.size()) + " bytes";
+    std::vector<std::int64_t> words(r.payload.size() / 8);
+    if (!words.empty()) std::memcpy(words.data(), r.payload.data(), r.payload.size());
+    std::string all;
+    for (std::int64_t word : words) all += (all.empty() ? "" : ",") + std::to_string(word);
+    return words.empty() ? "-" : all;
+}
+
+/// Waits for the turns that the answered ones caused. A tenant that is closing lets no actor send.
+static bool settled(const TenantVmHost& host, const VmHandle& vm) {
+    for (int i = 0; i < 20000; ++i) {
+        const VmSnapshot now = host.snapshot(vm);
+        if (now.status != Status::Ok || now.phase != Phase::Running || (now.inflight == 0 && now.running == 0)) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
 }
 
 int main(int argc, char** argv) {
@@ -55,6 +75,7 @@ int main(int argc, char** argv) {
     for (int t = 0; t < tenants; ++t) {
         std::string all;
         for (auto& turn : turns[t]) all += answer(turn.get()) + " ";
+        if (!settled(host, vms[t])) { std::puts("the tenant does not come to rest"); return 1; }
         host.begin_shutdown(vms[t]);
         const VmTerminal end = host.wait_closed(vms[t]);
         all += "| " + std::to_string(end.good_turns) + " " + std::to_string(end.actor_restarts);

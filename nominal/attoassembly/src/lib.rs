@@ -1,14 +1,16 @@
 //! AttoAssembly for the actors of a checked Atto program.
 //!
 //! `atto-nominal-source` reads and checks the program, with the same rules as the Cranelift and LLVM compilers; this
-//! crate only writes code. Every actor becomes one version 7 module, which an AttoAssembly backend compiles to native
+//! crate only writes code. Every actor becomes one version 8 module, which an AttoAssembly backend compiles to native
 //! code for a tenant VM. What a module cannot express is refused by name.
 //!
-//! An `int` is an i64 and a `bool` an i32. A class with a single field is that field, and this is how messages and
-//! replies travel: eight little-endian bytes for an int, four for a bool.
+//! An `int` is an i64 and a `bool` an i32. A message, a reply and what an actor is started with are words: an i64 for each
+//! int and bool and for the case of an enum or `Option`, and a reference for each `ActorRef`. An object has the words of
+//! its fields, in order. The module says how many there are and which are references.
 //!
 //! State fields lie in the kept part of the memory, eight bytes each. The memory of a new actor is zero, so each field
-//! is stored combined with its first value by exclusive or. Then no turn has to find out whether it is the first.
+//! is stored combined with its first value by exclusive or. Then no turn has to find out whether it is the first. An actor
+//! with `init`, `on_start` or a first value that has to be computed gets a start step instead.
 mod code;
 mod copies;
 mod function;
@@ -16,18 +18,20 @@ mod sums;
 
 pub use code::{Type, listing};
 
-use atto_nominal_source::{ActorInterface, ActorKind, ActorValueLayout, CliOp, Instruction, Program, Ty, Value as Source};
+use atto_nominal_source::{ActorInterface, ActorKind, CliOp, Instruction, Program, Ty, Value as Source};
 use code::{Code, END};
 use std::collections::BTreeMap;
 
-const VERSION: u8 = 7;
+const VERSION: u8 = 8;
 const MAX_FUNCTIONS: usize = 16;
-pub(crate) const MAX_LOCALS: usize = 16;
+pub(crate) const MAX_LOCALS: usize = 64;
 pub(crate) const MAX_BLOCKS: usize = 32;
 const MAX_STEPS: usize = 4096;
 const MAX_HEIGHT: usize = 256;
 const MAX_KEPT: usize = 4096;
-pub(crate) const MAX_SLOTS: usize = 16;
+const MAX_WORDS: usize = 16;
+/// Slot 0 stays empty, for a reference that is not there, so there is one less than the format has.
+const MAX_SLOTS: usize = 15;
 
 /// One actor of the program. Its position in the list is the kind that other actors start it by.
 pub struct Actor {
@@ -36,6 +40,18 @@ pub struct Actor {
     /// Names of the message type and, for an actor that replies, of the reply type.
     pub message: String,
     pub reply: Option<String>,
+    /// The words of a message, of what the actor is started with if it has a start step, and of a reply.
+    pub message_words: Vec<Word>,
+    pub start_words: Option<Vec<Word>>,
+    pub reply_words: usize,
+}
+
+/// What a word of a message is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Word {
+    /// An int, a bool as 0 or 1, or the number of a case.
+    Number,
+    Actor,
 }
 
 pub(crate) fn unsupported<T>(what: &str) -> Result<T, String> {
@@ -58,33 +74,9 @@ pub fn compile(program: &Program) -> Result<Vec<Actor>, String> {
     if interfaces.is_empty() {
         return Err("E_NOMINAL_ATTOASSEMBLY_ACTORS: the program declares no actor".into());
     }
-    let records = records(interfaces);
     (interfaces.iter())
-        .map(|interface| actor(program, &records, interface).map_err(|error| format!("{error} (in actor {})", interface.name)))
+        .map(|interface| actor(program, interface).map_err(|error| format!("{error} (in actor {})", interface.name)))
         .collect()
-}
-
-/// Classes with a single int or bool, by class. They are that int or bool.
-fn records(interfaces: &[ActorInterface]) -> BTreeMap<usize, Type> {
-    let layouts = interfaces.iter().flat_map(|actor| {
-        let named = actor.messages.iter().chain(&actor.replies).chain(actor.state.iter().flatten());
-        named.map(|ty| &ty.layout)
-    });
-    let mut records = BTreeMap::new();
-    for layout in layouts {
-        for node in &layout.nodes {
-            if (node.kind, node.child_count) == (4, 1)
-                && let Some(ty) = field(layout, node.child_begin)
-            {
-                records.insert(node.schema as usize - 1, ty);
-            }
-        }
-    }
-    records
-}
-
-fn field(layout: &ActorValueLayout, edge: u64) -> Option<Type> {
-    primitive(layout.nodes[layout.edges[edge as usize] as usize].kind)
 }
 
 fn primitive(kind: u32) -> Option<Type> {
@@ -95,14 +87,60 @@ fn primitive(kind: u32) -> Option<Type> {
     }
 }
 
-/// The type of a message, reply or state field.
-fn scalar(layout: &ActorValueLayout, what: &str) -> Result<Type, String> {
-    let root = &layout.nodes[layout.root as usize];
-    let ty = match (root.kind, root.child_count) {
-        (4, 1) => field(layout, root.child_begin),
-        (kind, _) => primitive(kind),
-    };
-    ty.map_or_else(|| unsupported(&format!("{what} that is not one int or bool")), Ok)
+/// Each of these words has this value.
+type Condition = Vec<(usize, i64)>;
+
+/// The values that go into a message, or that an actor is started with.
+#[derive(Clone, Default)]
+pub(crate) struct Mail {
+    /// How many words each value has.
+    pub values: Vec<usize>,
+    /// What the program sees.
+    pub words: Vec<Ty>,
+    /// Words of an enum that are a reference in some cases and a number in others. A message has one word for each kind, and
+    /// the references come last, in the order of these. Each entry has all the conditions under which its word is the reference.
+    pub mixed: Vec<(usize, Vec<Condition>)>,
+}
+
+impl Mail {
+    /// The same for values of these types, one behind the other.
+    pub fn of(program: &Program, types: &[Ty], what: &str) -> Result<Mail, String> {
+        let mut mail = Mail::default();
+        for ty in types {
+            let first = mail.words.len();
+            for (word, when) in program.widths.references(*ty) {
+                let when = when.iter().map(|(word, case)| (first + word, *case)).collect();
+                match mail.mixed.iter_mut().find(|(known, _)| *known == first + word) {
+                    Some((_, all)) => all.push(when),
+                    None => mail.mixed.push((first + word, vec![when])),
+                }
+            }
+            mail.words.extend(program.widths.words(*ty));
+            mail.values.push(mail.words.len() - first);
+        }
+        mail.mixed.sort();
+        for (word, _) in &mail.mixed {
+            mail.words[*word] = Ty::Int;
+        }
+        if let Some(word) = mail
+            .words
+            .iter()
+            .find(|word| !matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_) | Ty::ActorRef(_)))
+        {
+            return unsupported(&format!("{what} that holds {}", function::type_name(*word)));
+        }
+        let count = mail.words.len() + mail.mixed.len();
+        if count > MAX_WORDS {
+            return limit(&format!("values in {what}"), count, MAX_WORDS);
+        }
+        Ok(mail)
+    }
+
+    /// The words of the message, and whether each is a reference.
+    pub fn sent(&self) -> impl Iterator<Item = bool> {
+        let words = self.words.iter().map(|word| matches!(word, Ty::ActorRef(_)));
+        words.chain(self.mixed.iter().map(|_| true))
+    }
 }
 
 /// A state field and the value it starts with.
@@ -115,106 +153,146 @@ pub(crate) struct Cell {
 pub(crate) struct Compiled {
     pub parameters: Vec<Type>,
     pub locals: Vec<Type>,
-    pub result: Type,
+    /// The words that it gives, and whether it threw if it `throws`.
+    pub results: Vec<Type>,
     pub code: Code,
     pub height: usize,
     pub host: bool,
-    /// It tells its caller when it threw.
     pub throws: bool,
-    /// How many words of what it returns it leaves in memory.
-    pub tells: usize,
 }
 
 /// The module being written: one actor and the functions it reaches.
 pub(crate) struct Module<'a> {
     pub program: &'a Program,
-    pub records: &'a BTreeMap<usize, Type>,
     /// Number of each kind of general actor.
     pub kinds: Vec<usize>,
-    pub message: Type,
+    pub message: Mail,
+    pub reply: Mail,
     pub state: Vec<Cell>,
+    /// How many actor slots the turns use.
     pub slots: usize,
+    /// The step that starts the actor, and the words that it takes.
+    pub start: Option<(Compiled, Mail)>,
     pub functions: Vec<Compiled>,
     pub known: BTreeMap<function::Callee, usize>,
     /// Functions being written, to notice recursion.
     pub open: Vec<usize>,
 }
 
-fn actor(program: &Program, records: &BTreeMap<usize, Type>, interface: &ActorInterface) -> Result<Actor, String> {
+fn actor(program: &Program, interface: &ActorInterface) -> Result<Actor, String> {
     let signature = &program.actors[interface.actor];
     if signature.retire.is_some() {
         return unsupported("tear_down");
     }
-    if !interface.init.is_empty() {
-        return unsupported("init with arguments");
-    }
-    let [message] = interface.messages.as_slice() else {
+    let [message_type] = interface.messages.as_slice() else {
         return unsupported("an actor with more than one message type");
     };
-    let (state, entry) = match interface.kind {
+    for field in &signature.fields {
+        let kept = |word: &Ty| matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_));
+        if let Some(word) = program.widths.words(field.ty).iter().find(|word| !kept(word)) {
+            return unsupported(&format!("a state field that holds {} ({})", function::type_name(*word), field.name));
+        }
+    }
+    let (state, message, reply, entry, start) = match interface.kind {
         ActorKind::Request => {
             if signature.init.is_some() {
-                return unsupported("init");
+                return unsupported("init or on_start of an actor that replies");
             }
-            let fields = interface.state.iter().zip(&signature.fields).map(|(ty, field)| {
-                let what = format!("state field {}", field.name);
-                let Some(ty) = ty else { return unsupported(&what) };
-                let Source::Int(first) = field.initial else {
-                    return unsupported(&format!("the first value of {what}"));
-                };
-                Ok(Cell {
-                    ty: scalar(&ty.layout, &what)?,
-                    first,
-                })
+            let fields = signature.fields.iter().map(|field| match (field.ty, &field.initial) {
+                (Ty::Int | Ty::Enum(_), Source::Int(first)) => Ok(Cell {
+                    ty: Type::I64,
+                    first: *first,
+                }),
+                (Ty::Bool, Source::Int(first)) => Ok(Cell {
+                    ty: Type::I32,
+                    first: *first,
+                }),
+                _ => unsupported(&format!("this state field of an actor that replies ({})", field.name)),
             });
+            let protocol = signature.generic.as_ref().and_then(|generic| generic.protocols.first());
+            let protocol = protocol.ok_or("E_NOMINAL_ATTOASSEMBLY_ACTORS: an actor without messages")?;
+            let reply = Mail::of(program, &[protocol.reply], "a reply")?;
+            if reply.sent().any(|reference| reference) {
+                return unsupported("a reply that holds a reference to an actor");
+            }
             (
                 fields.collect::<Result<Vec<_>, _>>()?,
+                Ty::Class(protocol.message),
+                reply,
                 function::Callee::Receive(signature.function),
+                None,
             )
         }
         ActorKind::Mail(mail) => {
             let hooks = &program.mail_actors[mail];
-            (first_state(program, mail)?, function::Callee::Hook(hooks.receive))
+            let start = start_types(program, mail);
+            let state = match start {
+                Some(_) => cells(program, mail)?,
+                None => first_state(program, mail)?,
+            };
+            let message = program.tasks[hooks.receive].captures[0].1;
+            let start = start.map(|types| (hooks.start, types));
+            (state, message, Mail::default(), function::Callee::Hook(hooks.receive), start)
         }
     };
     let kinds =
         (program.actor_interfaces.iter().enumerate()).filter_map(|(kind, actor)| matches!(actor.kind, ActorKind::Mail(_)).then_some(kind));
     let mut module = Module {
         program,
-        records,
         kinds: kinds.collect(),
-        message: scalar(&message.layout, "a message")?,
+        message: Mail::of(program, &[message], "a message")?,
+        reply,
         state,
         slots: 0,
+        start: None,
         functions: Vec::new(),
         known: BTreeMap::new(),
         open: Vec::new(),
     };
-    let reply = interface
-        .replies
-        .first()
-        .map(|reply| scalar(&reply.layout, "a reply"))
-        .transpose()?;
-    module.function(entry, reply)?;
-    // Turns overlap only where nothing is shared: the actor slots are, like all of the memory.
-    let serial = signature.serial || !module.state.is_empty() || module.slots > 0 || module.answers_in_memory();
+    if let Some((task, types)) = start {
+        let arguments = Mail::of(program, &types, "an argument of init")?;
+        module.start = Some((module.start_step(task, &arguments)?, arguments));
+    }
+    module.function(entry)?;
+    // Turns overlap only where nothing is shared: the actor slots are, like all of the memory. And one has to be first.
+    let serial = signature.serial || !module.state.is_empty() || module.slots > 0 || module.start.is_some();
+    let of = |mail: &Mail| {
+        let word = |reference| if reference { Word::Actor } else { Word::Number };
+        mail.sent().map(word).collect()
+    };
     Ok(Actor {
         name: interface.name.clone(),
-        module: module.assemble(serial)?,
-        message: message.name.clone(),
+        message: message_type.name.clone(),
         reply: interface.replies.first().map(|reply| reply.name.clone()),
+        message_words: of(&module.message),
+        start_words: module.start.as_ref().map(|(_, arguments)| of(arguments)),
+        reply_words: module.reply.words.len(),
+        module: module.assemble(serial)?,
     })
+}
+
+/// A cell for each state field of a general actor, and for an enum with fields one for each of its words.
+fn cells(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
+    let kinds = program.mail_actors[mail].state_kinds.iter();
+    kinds
+        .map(|kind| match primitive(*kind as u32) {
+            Some(ty) => Ok(Cell { ty, first: 0 }),
+            None => unsupported("a state field that is not an int or bool"),
+        })
+        .collect()
+}
+
+/// The types of the arguments of `init`, if the actor needs a start step.
+fn start_types(program: &Program, mail: usize) -> Option<Vec<Ty>> {
+    let captures = &program.tasks[program.mail_actors[mail].start].captures;
+    let needed = !captures.is_empty() || first_state(program, mail).is_err();
+    needed.then(|| captures.iter().map(|(_, ty)| *ty).collect())
 }
 
 /// A general actor gives its fields their first values in its start hook. Only constants can become part of the code.
 fn first_state(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
     let hooks = &program.mail_actors[mail];
-    let mut state = (hooks.state_kinds.iter())
-        .map(|kind| match primitive(*kind as u32) {
-            Some(ty) => Ok(Cell { ty, first: 0 }),
-            None => unsupported("a state field that is not an int or bool"),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut state = cells(program, mail)?;
     let body = program.tasks[hooks.start].function.body.as_slice();
     let body = match body {
         [first @ .., Instruction::Return(None)] => first,
@@ -238,6 +316,12 @@ fn first_state(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
 fn first_values(default: &Source, state: &mut [Cell]) -> Result<(), String> {
     const WHAT: &str = "a first value of a state field that is not a constant";
     let computed = || unsupported(WHAT);
+    // An `Option` can only start as `None`, and its cells are 0 then, as every cell is that has no first value.
+    if let Source::Block(code, _) = default
+        && let [Instruction::Let(_, Source::Sum(_, 0, None)), Instruction::If(..)] = code.as_slice()
+    {
+        return Ok(());
+    }
     let (cells, writes) = match default {
         Source::Cli(..) => (None, vec![default]),
         Source::Block(code, last) => {
@@ -274,43 +358,43 @@ fn first_values(default: &Source, state: &mut [Cell]) -> Result<(), String> {
 
 impl Module<'_> {
     /// What a general actor of the program takes.
-    pub(crate) fn mail_message(&self, actor: usize) -> Result<Type, String> {
-        let of = |interface: &&ActorInterface| matches!(interface.kind, ActorKind::Mail(mail) if mail == actor);
-        match self
-            .program
-            .actor_interfaces
-            .iter()
-            .find(of)
-            .map(|interface| interface.messages.as_slice())
-        {
-            Some([message]) => scalar(&message.layout, "a message"),
-            _ => unsupported("an actor with more than one message type"),
+    pub(crate) fn mail_message(&self, actor: usize) -> Result<Mail, String> {
+        let hooks = &self.program.mail_actors[actor];
+        if hooks.messages.len() != 1 {
+            return unsupported("an actor with more than one message type");
         }
+        Mail::of(self.program, &[self.program.tasks[hooks.receive].captures[0].1], "a message")
     }
 
-    /// Where a function that throws says so, behind the state. Nothing reads it in another turn.
-    pub(crate) fn thrown(&self) -> code::Value {
-        code::Value::constant(Type::I32, 8 * self.state.len() as i64)
+    /// What a general actor is started with, if it has a start step.
+    pub(crate) fn mail_start(&self, actor: usize) -> Result<Option<Mail>, String> {
+        let types = start_types(self.program, actor);
+        types.map(|types| Mail::of(self.program, &types, "an argument of init")).transpose()
     }
 
-    /// Where a function leaves this word of an enum, `Option` or `Result`. The caller reads it at once.
-    pub(crate) fn returned(&self, word: usize) -> code::Value {
-        code::Value::constant(Type::I32, 8 * (self.state.len() + 1 + word) as i64)
-    }
-
-    fn answers_in_memory(&self) -> bool {
-        self.functions.iter().any(|function| function.throws || function.tells > 0)
+    /// A slot that nothing else uses.
+    pub(crate) fn slot(&mut self) -> Result<usize, String> {
+        self.slots += 1;
+        if self.slots > MAX_SLOTS {
+            return limit("places that start or receive an actor", self.slots, MAX_SLOTS);
+        }
+        Ok(self.slots)
     }
 
     pub(crate) fn ty(&self, ty: Ty) -> Option<Type> {
         match ty {
             // An enum without fields is the number of its case.
             Ty::Int | Ty::Enum(_) => Some(Type::I64),
-            // What a function returns of one. No local holds one.
+            // What a function returns of one comes last. No local holds one.
             Ty::Option(_) | Ty::Result(_) | Ty::Data(_) => Some(Type::I64),
             // A reference is the number of the slot that holds it.
             Ty::Bool | Ty::ActorRef(_) => Some(Type::I32),
-            Ty::Class(class) => self.records.get(&class).copied(),
+            // An object with one value is that value.
+            Ty::Class(_) => match self.program.widths.words(ty).as_slice() {
+                [Ty::Class(_)] => None,
+                [word] => self.ty(*word),
+                _ => Some(Type::I64),
+            },
             _ => None,
         }
     }
@@ -320,16 +404,21 @@ impl Module<'_> {
         if kept > MAX_KEPT {
             return limit("bytes of state", kept, MAX_KEPT);
         }
-        if self.functions.len() > MAX_FUNCTIONS {
-            return limit("functions that the actor uses", self.functions.len(), MAX_FUNCTIONS);
+        let (entry, called) = self.functions.split_last().expect("the entry");
+        let start = self.start.as_ref().map(|(step, _)| step);
+        let functions: Vec<&Compiled> = called.iter().chain(start).chain([entry]).collect();
+        if functions.len() > MAX_FUNCTIONS {
+            return limit("functions that the actor uses", functions.len(), MAX_FUNCTIONS);
         }
-        let words = self.functions.iter().map(|function| function.tells).max().unwrap_or(0);
-        let memory = (kept + 8 + 8 * words.max(1)).next_power_of_two().max(256).ilog2() as u8;
+        let memory = kept.next_power_of_two().max(256).ilog2() as u8;
         let mut out = b"ATAB".to_vec();
-        out.extend([VERSION, memory, u8::from(serial), self.message.tag()]);
+        out.extend([VERSION, memory, u8::from(serial)]);
         out.extend((kept as u16).to_le_bytes());
-        out.push(self.functions.len() as u8);
-        for function in &self.functions {
+        out.extend(function::shape(&self.message));
+        out.push(u8::from(start.is_some()));
+        out.extend(self.start.iter().flat_map(|(_, arguments)| function::shape(arguments)));
+        out.push(functions.len() as u8);
+        for function in functions {
             if function.steps() > MAX_STEPS {
                 return limit("steps of one function with its calls expanded", function.steps(), MAX_STEPS);
             }
@@ -338,7 +427,9 @@ impl Module<'_> {
             }
             out.extend([function.parameters.len() as u8, function.locals.len() as u8]);
             out.extend(function.parameters.iter().chain(&function.locals).map(|ty| ty.tag()));
-            out.extend([function.result.tag(), u8::from(function.host)]);
+            out.push(function.results.len() as u8);
+            out.extend(function.results.iter().map(|ty| ty.tag()));
+            out.push(u8::from(function.host));
             out.extend_from_slice(&function.code.bytes);
             out.push(END);
         }

@@ -609,10 +609,16 @@ fn dependency_folder(folder: &str, named: usize) -> R<Option<PackageFolder>> {
 /// contains it. `[dependencies]` may name other folders; the whole graph is
 /// checked before any source is read.
 pub fn compile_package(root: &Path, entry: &str) -> R<Vec<u8>> {
-    compile_package_impl(root, entry, None).map_err(package_graph::readable)
+    compile_package_with_warnings(root, entry, &mut Vec::new())
 }
 
-fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) -> R<Vec<u8>> {
+/// Like `compile_package`. Each entry that it adds to `warnings` is one line for
+/// the user, also when the program then does not compile.
+pub fn compile_package_with_warnings(root: &Path, entry: &str, warnings: &mut Vec<String>) -> R<Vec<u8>> {
+    compile_package_impl(root, entry, None, warnings).map_err(package_graph::readable)
+}
+
+fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>, warnings: &mut Vec<String>) -> R<Vec<u8>> {
     if !linker::path_ok(entry) {
         return Err(error("E_IMPORT_PATH", "entry path must be canonical and package-relative"));
     }
@@ -648,6 +654,7 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
         folders.insert(manifest.name.clone(), found);
         Ok(Some(manifest))
     }).map_err(|d| d.in_file(".atto.pkg.toml"))?;
+    warnings.extend(graph.warnings());
     let load = |linked: &str| {
         let (owner, relative) = graph.owner(linked);
         let src = folders.get(&owner.manifest.name)
@@ -747,7 +754,7 @@ fn compile_with_namespaces(
     let files = namespace_units::open_package_marks(&loaded.files, entry, graph).map_err(also)?;
     namespace_units::check_names(&files, graph).map_err(also)?;
     namespace_units::check_extension_owners(&files, graph).map_err(also)?;
-    let Some(joined) = namespace_units::join(&files, entry, graph).map_err(also)? else { return Err(first) };
+    let Some(joined) = namespace_units::join(&files, entry, graph, &first).map_err(also)? else { return Err(first) };
     if crate::borrow_export::enabled() {
         return Err(error("E_UNSUPPORTED", "borrow facts are not recorded yet for a program that uses names of its namespace without an import"));
     }
@@ -918,8 +925,13 @@ pub fn discover_package_root(entry: &Path) -> R<(PathBuf, String)> {
 /// Find the nearest manifest and compile through the same checked local
 /// resolver used by explicit --package-root. No implicit dependency registry.
 pub fn compile_discovered(entry: &Path) -> R<Vec<u8>> {
+    compile_discovered_with_warnings(entry, &mut Vec::new())
+}
+
+/// Like `compile_discovered`; see `compile_package_with_warnings`.
+pub fn compile_discovered_with_warnings(entry: &Path, warnings: &mut Vec<String>) -> R<Vec<u8>> {
     let (root, relative) = discover_package_root(entry)?;
-    compile_package(&root, &relative)
+    compile_package_with_warnings(&root, &relative, warnings)
 }
 
 /// A small, non-registry, SHA-256-verified local source lock. Authenticity
@@ -1014,7 +1026,7 @@ pub fn compile_package_locked(root: &Path, entry: &str, expected_lock_sha256: &s
         return Err(error("E_LOCK_HASH", "source lockfile does not match trusted SHA-256"));
     }
     let pins = parse_source_lock(&lock_text)?;
-    compile_package_impl(root, entry, Some(&pins))
+    compile_package_impl(root, entry, Some(&pins), &mut Vec::new())
 }
 
 /// Immutable source input supplied by a caller holding an authenticated lock.

@@ -19,9 +19,9 @@ mod scalar_wrapper_elision;
 pub mod separate;
 mod source_identity;
 pub mod static_facts;
-pub mod tiering;
 #[cfg(feature = "struct-values")]
 mod struct_values;
+pub mod tiering;
 
 /// Checked i64 entry, linked as main. This mode produces no effect certificates.
 #[cfg(feature = "struct-values")]

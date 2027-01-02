@@ -1,11 +1,23 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_migration.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_migration.rs
-@@ -63,3 +63,3 @@
+@@ -58,3 +58,10 @@
+     binder: String,
+-    fields: HashMap<String, (Ty, usize)>,
++    fields: HashMap<String, OldField>,
++}
++#[derive(Clone, Copy)]
++enum OldField {
++    Local(Ty, usize),
++    /// An `Option`, by its first cell. The cells of the old version do not
++    /// change, so each read makes the value again and it has one owner.
++    Cells(Ty, usize),
+ }
+@@ -63,3 +70,3 @@
  #[derive(Clone, Debug, PartialEq)]
 -pub(crate) enum MailDefault {
 +pub enum MailDefault {
      Word(i64),
-@@ -74,13 +74,13 @@
+@@ -74,13 +81,13 @@
  /// One field as another image can compare it: `name:type`.
 -pub(crate) struct MailField {
 -    pub(crate) text: String,
@@ -28,3 +40,69 @@
 -    pub(crate) task: usize,
 +    pub task: usize,
  }
+@@ -316,3 +323,3 @@
+                 Ok(arrays @ 1..) => arrays,
+-                _ => self.enum_cells(slot.ty).map_or(1, <[Ty]>::len),
++                _ => self.state_cells(slot.ty).map_or(1, |cells| cells.len()),
+             },
+@@ -377,3 +384,3 @@
+                         if !std::mem::replace(&mut read[at], true) {
+-                            code.push(self.read_old(&source[at])?);
++                            code.extend(self.read_old(&source[at])?);
+                         }
+@@ -403,3 +410,4 @@
+                 read[from] = true;
+-                let cells = self.declarations.enum_cells(slot.ty).map_or(1, <[Ty]>::len);
++                let cells = self.declarations.state_cells(slot.ty);
++                let cells = cells.map_or(1, |cells| cells.len());
+                 for cell in 0..cells {
+@@ -449,16 +457,31 @@
+ 
+-    fn read_old(&mut self, slot: &StateSlot) -> Result<Instruction, String> {
+-        let local = self.hidden_local(slot.ty)?;
+-        let value = self.read_cells(slot.cell, slot.ty).value;
++    fn read_old(&mut self, slot: &StateSlot) -> Result<Option<Instruction>, String> {
++        let (field, code) = if let Ty::Option(_) = slot.ty {
++            (OldField::Cells(slot.ty, slot.cell), None)
++        } else {
++            let local = self.hidden_local(slot.ty)?;
++            let value = self.read_cells(slot.cell, slot.ty)?.value;
++            let code = Instruction::Let(local, value);
++            (OldField::Local(slot.ty, local), Some(code))
++        };
+         if let Some(old) = &mut self.migration_source {
+-            old.fields.insert(slot.name.clone(), (slot.ty, local));
+-        }
+-        Ok(Instruction::Let(local, value))
++            old.fields.insert(slot.name.clone(), field);
++        }
++        Ok(code)
+     }
+     /// `old.field` inside a block.
+-    pub(super) fn old_state(&self, receiver: &Expr, name: &str) -> Option<TypedValue> {
+-        let old = self.migration_source.as_ref()?;
+-        let (ty, local) = old.fields.get(name)?;
+-        matches!(receiver, Expr::Name(binder) if *binder == old.binder)
+-            .then(|| TypedValue::plain(*ty, Value::Local(*local)))
++    pub(super) fn old_state(
++        &mut self,
++        receiver: &Expr,
++        name: &str,
++    ) -> Result<Option<TypedValue>, String> {
++        let old = self.migration_source.as_ref();
++        let old = old.filter(|old| matches!(receiver, Expr::Name(name) if *name == old.binder));
++        let Some(field) = old.and_then(|old| old.fields.get(name).copied()) else {
++            return Ok(None);
++        };
++        Ok(Some(match field {
++            OldField::Cells(ty, cell) => self.read_cells(cell, ty)?,
++            OldField::Local(ty, local) => TypedValue::plain(ty, Value::Local(local)),
++        }))
+     }
+@@ -494,2 +517,6 @@
+                 Expr::Call(callee, arguments) => {
++                    if matches!(callee.as_ref(), Expr::Name(name) if name == "Some") {
++                        work.extend(arguments);
++                        continue;
++                    }
+                     let Expr::Member(receiver, _) = callee.as_ref() else {
