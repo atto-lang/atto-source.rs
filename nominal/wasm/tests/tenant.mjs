@@ -134,6 +134,24 @@ class Tenant {
     const env = {
       memory,
       oreslang_vm_spawn: kind => BigInt(this.spawn(Number(kind))),
+      // Test VM only. The harness supplies the exact authorized list at init.
+      atto_vm_broadcast_v1: (start, bytes, at, length, output) => {
+        const list = Buffer.from(read(start, bytes)).toString();
+        if (list !== actor.edges) return -1;
+        const frame = read(at, length);
+        const ids = list.split(',').slice(0, -1).map(entry => Number(entry.split(':')[0]));
+        if (ids.length > 256) return -1;
+        const statuses = ids.map(id => {
+          const to = this.actors[id - 1];
+          if (!to) return 52;
+          if (to.full) return 49;
+          this.kinds[to.kind].messages[0].value(frame);
+          actor.staged.push([id, frame]);
+          return 48;
+        });
+        new Uint8Array(memory.buffer).set(statuses, output);
+        return statuses.length;
+      },
       atto_vm_send: (target, at, length) => {
         const to = this.actors[Number(target) - 1];
         if (!to || to.full || to.stopped) return 0;
@@ -156,6 +174,7 @@ class Tenant {
   turn(reference, message, capacity = CAPACITY) {
     const actor = this.actors[reference - 1];
     actor.turns += 1n;
+    actor.staged = [];
     const main = this.kinds[actor.kind].name === 'main';
     const input = 2 * PAGE, output = input + PAGE / 2;
     const one = bytes => {
@@ -174,7 +193,9 @@ class Tenant {
         actor.live = this.instance(actor);
         if (!main) same(one([]), []);
       }
-      return one(message);
+      const answer = one(message);
+      if (Array.isArray(answer)) this.mail.push(...actor.staged);
+      return answer;
     } catch (error) {
       ok(error instanceof WebAssembly.RuntimeError, error);
       actor.live = null;
@@ -251,6 +272,25 @@ function step_of(vm, name, ...values) {
 
 const folder = process.argv[2];
 const checks = {
+  'typed broadcast stages one frame per admitted slot and drops failed turns'() {
+    for (const size of [0, 3, 32, 40, 256]) {
+      const vm = new Tenant(join(folder, 'broadcast.wasm'));
+      const ids = Array.from({ length: size }, () => vm.start('Sink'));
+      const edges = ids.map(id => id + ':0,').join('');
+      const sensor = vm.start('Sensor', [0, edges]);
+      vm.actors[sensor - 1].edges = edges;
+      if (size === 3) vm.actors[ids[1] - 1].full = true;
+      const value = size === 3 ? 7 : 6;
+      same(vm.ask(sensor, 0, value), undefined);
+      const frame = vm.kinds.find(k => k.name === 'Sink').messages[0].frame([0, value]);
+      same(vm.mail, ids.filter(id => !vm.actors[id - 1].full).map(id => [id, frame]));
+      vm.settle();
+      same(vm.ask(sensor, 0, 8), 'failed');
+      same(vm.mail, []);
+      same(vm.ask(sensor, 0, 9), 'failed');
+      same(vm.mail, []);
+    }
+  },
   'the frame of a known shape is the one other compilers write'() {
     // contracts/v1/design/messagepack_collection_vectors.json of atto-source.llvm, demo.TupleBoolString.v1
     const digest = createHash('sha256').update('oreslang.actor.shape.v2/T[B,S]').digest('hex');

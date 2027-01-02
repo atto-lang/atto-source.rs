@@ -112,3 +112,29 @@ and every frame with one changed byte.
 `cargo test --manifest-path nominal/attoassembly/Cargo.toml` compares random actors with an evaluator of the language. With
 `-- --ignored`, a checkout of atto-source.llvm in `ATTO_LLVM_SOURCE` and a C++17 compiler, it also runs `tests/cases.tsv` in the real
 tenant VM, with both AttoAssembly backends.
+
+### Experimental tenant broadcast import
+
+The tenant compiler can broadcast to a fixed list supplied by a trusted host
+at actor initialization. It resolves the payload type against a declared mail
+receiver, encodes one ordinary typed frame and reads the resulting
+`DeliveryReport` in Wasm. Programs without broadcasts keep their old imports.
+This slice does not implement guest list construction, slot reservation,
+the standalone actor CLI or a production VM provider.
+
+The proposed synchronous `env.atto_vm_broadcast_v1` takes five i32 values
+(entries pointer and byte length, frame pointer and byte length, status
+output pointer) and returns an i32 count. The host must check memory ranges,
+verify the exact authorized list and schema for this sender, and enforce the
+256-target limit before admission. Entries use the nominal frontend's
+`actor:ordinal,` encoding. Treat those bytes as untrusted input. Never
+derive authority from the numbers. Write one ASCII digit per target in
+order, from 0 through 4 for Admitted, Full, Closed, Terminated and Denied.
+Return the exact length or a negative error. The guest checks capacity,
+status codes and report indices. The host must stage mail until commit and
+release reservations on any failed turn. Pointers expire on return.
+
+The fixture VM in `wasm/tests/tenant.mjs` exercises prewired lists with
+a single receiver type, partial backpressure and failed turns. It has no
+production authorization or multi-tenant isolation role. Run
+`cargo test --locked --manifest-path nominal/wasm/Cargo.toml --test tenant`.

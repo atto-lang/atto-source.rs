@@ -1,0 +1,32 @@
+define enum AlarmMsg {
+  Raise { level: int },
+  Clear
+}
+
+define actor Sensor receives int as
+  state {
+    val ActorTargets<AlarmMsg> targets;
+    let int admitted = 0;
+  }
+  init(ActorTargets<AlarmMsg> alarms): void using state.write {
+    handle_state(critical-write |s| -> { s.targets = alarms; });
+  }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val report = self.targets.broadcast(AlarmMsg.Raise { level: mail.value });
+    if (mail.value eq 7) {
+      if (report.count eq 3) {} else { panic! Error("count"); }
+      if (report.admitted_count eq 2) {} else { panic! Error("count"); }
+      if (report.status_at(1) eq DeliveryStatus.Full) {} else { panic! Error("status"); }
+    }
+    if (mail.value eq 8) { panic! Error("discard this turn"); }
+    if (mail.value eq 9) {
+      if (report.status_at(report.count) eq DeliveryStatus.Full) { return; }
+    }
+    handle_state(critical-write |s| -> { s.admitted = report.admitted_count; });
+  }
+end
+
+define actor Sink receives AlarmMsg as
+  receive(ActorMail<AlarmMsg> mail): void { return; }
+end
+pub fnc main(): int { return 0; }
