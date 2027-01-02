@@ -35,9 +35,15 @@ impl Lower<'_, '_> {
                 self.all(args)?;
                 put!(self, "i32.wrap_i64 i64.load offset=8 i64.eqz if live unreachable end i64.const 0");
             }
-            CliOp::ActorRequest | CliOp::ActorRequestV2(0) if args.len() == 2 && self.kind.is_none() => {
+            CliOp::ActorRequest | CliOp::ActorRequestV2(0) if matches!(args.len(), 2 | 3) && self.kind.is_none() => {
                 self.all(args)?;
-                self.take(2);
+                let timed = args.len() == 3;
+                if timed {
+                    self.import("monotonic_ns")?;
+                    self.take(4);
+                } else {
+                    self.take(2);
+                }
                 // ActorMail header, reply capability (the current receipt),
                 // payload, ordinal, staged value, status. Status 0 is missing,
                 // 1 committed, 2 stopped. Fresh bump allocations are zeroed.
@@ -45,8 +51,17 @@ impl Lower<'_, '_> {
                     self,
                     "i32.const 48 call alloc local.tee p i64.const {MAIL_SCHEMA} i64.store
                     local.get p local.get p i64.extend_i32_u i64.store offset=8
-                    local.get p local.get t1 i64.store offset=16
-                    local.get t0 i32.wrap_i64 i64.load offset=8 i64.eqz if admitted
+                    local.get p local.get t1 i64.store offset=16"
+                );
+                if timed {
+                    put!(
+                        self,
+                        "local.get t2 i64.const 0 i64.gt_s local.get t2 i64.const 2147483647 i64.le_s i32.and if valid"
+                    );
+                }
+                put!(
+                    self,
+                    "local.get t0 i32.wrap_i64 i64.load offset=8 i64.eqz if admitted
                     block dispatched"
                 );
                 for (index, actor) in actors().enumerate().filter(|(_, actor)| supported(actor)) {
@@ -80,8 +95,20 @@ impl Lower<'_, '_> {
                 put!(
                     self,
                     "unreachable end else local.get p i64.const 2 i64.store offset=40 end
-                    local.get p i64.extend_i32_u"
+                    "
                 );
+                if timed {
+                    // Synchronous guest turns cannot be preempted. Fence commit
+                    // with elapsed monotonic time even if the handler succeeded.
+                    self.import("monotonic_ns")?;
+                    put!(
+                        self,
+                        "local.get t3 i64.sub local.get t2 i64.const 1000000 i64.mul i64.ge_u
+                        if expired local.get p i64.const 3 i64.store offset=40 end
+                        else local.get p i64.const 3 i64.store offset=40 end"
+                    );
+                }
+                put!(self, "local.get p i64.extend_i32_u");
             }
             CliOp::ActorStageReply(schema) | CliOp::ActorStageReplyV2(schema) if args.len() == 2 && self.kind.is_some() => {
                 self.all(args)?;
@@ -98,6 +125,7 @@ impl Lower<'_, '_> {
                 self.all(args)?;
                 let stopped = self.output.text("actor stopped");
                 let missing = self.output.text("reply not committed");
+                let timeout = self.output.text("Request timed out");
                 put!(
                     self,
                     "i32.wrap_i64 local.tee p i64.load offset=40 i64.const 1 i64.eq
@@ -106,7 +134,9 @@ impl Lower<'_, '_> {
                     local.get p i64.load offset=40 i64.const 2 i64.eq
                     if send =>i64 i64.const 1 else i64.const 2 end i64.const 1
                     local.get p i64.load offset=40 i64.const 2 i64.eq
-                    if message =>i64 i64.const {stopped} else i64.const {missing} end"
+                    if message =>i64 i64.const {stopped} else
+                    local.get p i64.load offset=40 i64.const 3 i64.eq
+                    if timed =>i64 i64.const {timeout} else i64.const {missing} end end"
                 );
                 self.object(REQUEST_ERROR_SCHEMA, 3);
                 put!(self, "call sum end");
