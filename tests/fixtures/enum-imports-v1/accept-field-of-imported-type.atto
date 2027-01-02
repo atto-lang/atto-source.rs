@@ -1,0 +1,11 @@
+// expect-exit: 6
+import class Crate from "./support/shapes.atto";
+import enum Color from "./support/paint.atto";
+define enum Own { Crate, Kept { crate: Crate, Color color } }
+fnc size(Own o): int {
+  match o over
+    on Own.Crate -> { return 0; }
+    on Own.Kept { crate, color } -> { if color eq Color.Blue { return crate.size; } return 0; }
+  end
+}
+pub fnc main(): int { return size(Own.Kept { crate: new Crate(6), color: Color.Blue }); }

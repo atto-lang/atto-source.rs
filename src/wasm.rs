@@ -112,9 +112,9 @@ fn vt(t: Type) -> Option<u8> {
         Type::Void => None,
         Type::Float => Some(F64),
         Type::Str => Some(I64),
-        Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr => Some(I32),
+        Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::Data(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr => Some(I32),
         Type::GeneratorInt | Type::FutureInt => Some(I64),
-        Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) | Type::GenericResult(_) => unreachable!("types are resolved or rejected by the checker"),
+        Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) | Type::GenericResult(_) | Type::EnumOf(_) => unreachable!("types are resolved or rejected by the checker"),
     }
 }
 
@@ -1217,6 +1217,24 @@ impl Emit<'_> {
                 }
                 self.op(0x20);
                 uleb(&mut self.code, *tmp as u64);
+            }
+            TExpr::DataNew { tag, size, values, tmp } => {
+                self.i32c(*size as i32);
+                self.call(self.l.helper(H_ALLOC));
+                self.set(*tmp);
+                self.get(*tmp);
+                self.i32c(*tag as i32);
+                field_op(&mut self.code, Type::Bool, 0, true);
+                for (index, value) in values {
+                    self.get(*tmp);
+                    self.expr(value);
+                    field_op(&mut self.code, value.ty, 8 + 8 * index, true);
+                }
+                self.get(*tmp);
+            }
+            TExpr::DataField(obj, index) => {
+                self.expr(obj);
+                field_op(&mut self.code, v.ty, 8 + 8 * index, false);
             }
             TExpr::AdtIs { obj, tag } => {
                 self.expr(obj);

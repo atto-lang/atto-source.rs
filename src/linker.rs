@@ -585,6 +585,10 @@ fn declarations(t: &[Token]) -> R<BTreeMap<String, (Kind, bool)>> {
                 if let Some(Tok::Ident(name)) = t.get(name_at).map(|x| &x.tok) {
                     out.insert(name.clone(), (kind, public));
                 }
+                if let Some((end, _)) = (kind == Kind::Enum).then(|| crate::enum_scope::own_names(t, name_at)).flatten() {
+                    i = end;
+                    continue;
+                }
                 // Skip to the type's own `end` at brace depth zero.
                 let (mut j, mut d) = (name_at + 1, 0usize);
                 while j < t.len() {
@@ -658,14 +662,6 @@ struct MemberBinding {
     kind: Kind,
 }
 
-/// What stands between `as` and `end` of every enum: its variants, which are
-/// names of its own. An enum here has no fields; with fields, their types are
-/// uses of other names.
-fn enum_bodies(t: &[Token]) -> Vec<std::ops::Range<usize>> {
-    (2..t.len()).filter(|&at| word(t, at, "as") && word(t, at - 2, "enum"))
-        .map(|at| at + 1..(at..t.len()).find(|&end| word(t, end, "end")).unwrap_or(t.len())).collect()
-}
-
 /// Whether the name at `i` stands in the `extends` or `implements` list of a
 /// class, as all three do in `class A extends B implements C, D as`.
 fn in_parent_list(t: &[Token], mut i: usize) -> bool {
@@ -684,16 +680,16 @@ fn in_parent_list(t: &[Token], mut i: usize) -> bool {
 fn qualify_member_imports(body: &str, bindings: &[MemberBinding]) -> R<String> {
     let tokens = lexer::lex(body)?;
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    let variants = enum_bodies(&tokens);
+    let enum_names = crate::enum_scope::all_own_names(&tokens);
     for (i, token) in tokens.iter().enumerate() {
         let Tok::Ident(name) = &token.tok else { continue };
-        if variants.iter().any(|body| body.contains(&i)) { continue; }
+        if enum_names.contains(&i) { continue; }
         let Some(b) = bindings.iter().find(|b| &b.local == name) else { continue };
         // Extension names have their own table.
         if i > 0 && tokens[i - 1].tok == Tok::Dot || crate::extension_methods::is_header_name(&tokens, i) { continue; }
         // `let P p = ...` uses P as a type; `let P = ...` / `let P: T` binds it.
         let binder = i > 0 && ["let", "val", "var"].iter().any(|w| word(&tokens, i - 1, w))
-            && !matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)));
+            && !matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_) | Tok::Lt));
         let declared = binder || (i > 0 && ["fnc", "class", "module"].iter()
             .any(|w| word(&tokens, i - 1, w)));
         if declared || i > 0 && ["struct", "enum", "trait", "interface", "actor"].iter().any(|w| word(&tokens, i - 1, w)) {
@@ -711,7 +707,8 @@ fn qualify_member_imports(body: &str, bindings: &[MemberBinding]) -> R<String> {
             let after_colon = i > 0 && matches!(tokens[i - 1].tok, Tok::Colon | Tok::Lt | Tok::Comma)
                 && !matches!(next, Some(Tok::LParen | Tok::Dot));
             let literal = b.kind == Kind::Type && next == Some(&Tok::LBrace);
-            let variant = b.kind == Kind::Enum && next == Some(&Tok::Dot);
+            // `P.Ready`, and `P<int>.Ready` or `P<int> p` of a generic enum.
+            let variant = b.kind == Kind::Enum && matches!(next, Some(Tok::Dot | Tok::Lt));
             if !(constructor || typed_name || after_colon || literal || variant || parent) {
                 let (what, uses) = match b.kind {
                     Kind::Type => ("struct", "constructor or type"),
@@ -1181,13 +1178,34 @@ fn without_dyn(tokens: Vec<Token>) -> Vec<Token> {
     out
 }
 
-/// Write the type of an import at `tokens[i..i + 3]` as `name`. Returns the next token.
+/// The type arguments of `Poll<int>` start at `at`: the token after them. Only
+/// names of types may stand in them, so `limit < n` is not read as one.
+fn type_arguments_end(tokens: &[Token], mut at: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    loop {
+        match &tokens.get(at)?.tok {
+            Tok::Lt => depth += 1,
+            Tok::Gt => depth -= 1,
+            Tok::Ident(name) if matches!(name.as_str(), "int" | "bool" | "float" | "string")
+                || module_lower::own_name(name).starts_with(|c: char| c.is_ascii_uppercase())
+                || tokens.get(at + 1).map(|t| &t.tok) == Some(&Tok::Dot) => {}
+            Tok::Comma | Tok::Dot if depth > 0 => {}
+            _ => return None,
+        }
+        at += 1;
+        if depth <= 0 { return (depth == 0).then_some(at); }
+    }
+}
+
+/// Write the type of an import at `tokens[i..i + 3]` as `name`. Returns the next
+/// token. The file that declares a generic enum knows its type parameters, so
+/// the arguments are checked after linking and left out here.
 fn push_imported_type(out: &mut Vec<Token>, tokens: &[Token], i: usize, name: String) -> usize {
     let pos = tokens[i].pos;
     let mut push = |tok| out.push(Token { tok, pos });
     let Some(end) = struct_literal_end(tokens, i + 3) else {
         push(Tok::Ident(name));
-        return i + 3;
+        return type_arguments_end(tokens, i + 3).unwrap_or(i + 3);
     };
     for tok in [Tok::Ident("new".into()), Tok::Ident(name), Tok::LParen, Tok::RParen] { push(tok); }
     end
@@ -1412,7 +1430,7 @@ fn names_own(t: &[Token], i: usize) -> bool {
     let declares = |at: usize| named(at) && ["class", "struct", "record", "enum", "trait", "interface", "actor"].iter().any(|kind| at > 0 && word(t, at - 1, kind))
         && (at > 1 && ["define", "pub", "serial"].iter().any(|before| word(t, at - 2, before)));
     if before(i) == Some(&Tok::Dot) || (0..t.len()).any(declares) { return true; }
-    if enum_bodies(t).iter().any(|body| body.contains(&i)) { return true; }
+    if crate::enum_scope::all_own_names(t).contains(&i) { return true; }
     // `int Extra`, where a comma, parenthesis, semicolon or value follows.
     let binds = |at: usize| named(at)
         && matches!(before(at), Some(Tok::Ident(ty)) if matches!(ty.as_str(), "int" | "bool" | "float" | "string"))

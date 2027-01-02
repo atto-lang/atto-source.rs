@@ -157,6 +157,14 @@ pub fn turn(program: &Program, message: i64, kept: &mut [u8], fuel: usize) -> Re
                 effects.push(Effect::Stop(pop() as i32));
                 stack.push(1);
             }
+            Step::Narrow => {
+                let value = pop() as i32;
+                stack.push(value.into());
+            }
+            Step::Extend => {
+                let value = pop() as i32;
+                stack.push(value.into());
+            }
             Step::Fail => return Err(Failure::Trap),
             ref other => panic!("the compiler does not use {other:?}"),
         }
