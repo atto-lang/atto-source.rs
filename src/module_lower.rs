@@ -177,9 +177,9 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 let member_start = i;
                 // `define [pub] class Name as ... end`: flattened to a mangled
                 // top-level class; references are rewritten below. A struct
-                // is the same kind of member.
+                // or an enum is the same kind of member.
                 // Both `define pub class` and `pub define class` spellings.
-                let nominal = |at| word(&toks, at, "class") || word(&toks, at, "struct");
+                let nominal = |at| ["class", "struct", "enum"].iter().any(|kind| word(&toks, at, kind));
                 let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub") && nominal(i + 2);
                 let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define") && nominal(i + 2);
                 let class_public = define_pub || pub_define;
@@ -193,6 +193,10 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                             format!("duplicate module member '{owner}.{class_name}'"),
                         ));
                     }
+                    // Variants are names of the enum, not uses of a sibling of
+                    // that name. When variants get fields, the types of those
+                    // are uses and belong to the scope of the module.
+                    let is_enum = word(&toks, name_at - 1, "enum");
                     let (mut close, mut depth) = (name_at + 1, 0usize);
                     loop {
                         match toks.get(close).map(|t| &t.tok) {
@@ -223,7 +227,8 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                         if index == 0 {
                             token.tok = Tok::Ident(generated.clone());
                         }
-                        expanded.push((token, Some(owner.clone())));
+                        let scope = if is_enum { String::new() } else { owner.clone() };
+                        expanded.push((token, Some(scope)));
                     }
                     module.members.insert(class_name, Member { generated, public: class_public, class: true });
                     i = close;

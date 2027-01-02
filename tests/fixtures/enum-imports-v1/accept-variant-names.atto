@@ -1,0 +1,14 @@
+// expect-exit: 8
+import enum Color, enum Mood, fnc is_calm from "./support/paint.atto";
+import namespace own_variant from "./support/own_variant.atto";
+define enum Shade as Color Mood end
+define enum Other as
+  Mood
+end
+pub fnc main(): int {
+  val s = Shade.Color;
+  let n = own_variant.paint();
+  if s eq Shade.Color { set n <- n + 1; }
+  if !is_calm(Mood.Color) { set n <- n + 2; }
+  return n;
+}
