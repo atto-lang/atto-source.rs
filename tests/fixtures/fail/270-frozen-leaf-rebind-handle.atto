@@ -6,6 +6,6 @@ end
 pub fnc main(): int {
   val owned = new Parcel();
   let frozen = share! owned;
-  frozen = new Parcel();
+  set frozen <- new Parcel();
   return frozen.value;
 }

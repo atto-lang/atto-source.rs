@@ -46,19 +46,19 @@ pub fnc main(): int {
   let int failures = 0;
 
   val Result<int, Error> valid = trap! unreserved_id(5);
-  set failures = failures + report(valid);      // 5
+  set failures <- failures + report(valid);      // 5
 
   val Result<int, Error> negative = trap! unreserved_id(-1);
-  set failures = failures + report(negative);   // a returned Err
+  set failures <- failures + report(negative);   // a returned Err
 
   val Result<int, Error> reserved = trap! unreserved_id(13);
-  set failures = failures + report(reserved);   // a thrown Error
+  set failures <- failures + report(reserved);   // a thrown Error
 
   val Result<int, Error> following = trap! next_id(7);
-  set failures = failures + report(following);  // 8
+  set failures <- failures + report(following);  // 8
 
   val Result<int, Error> exhausted = trap! next_id(100);
-  set failures = failures + report(exhausted);  // a thrown Error
+  set failures <- failures + report(exhausted);  // a thrown Error
 
   return failures;
 }

@@ -410,6 +410,18 @@ const checks = {
     same(told(NOTHING, 1), ['finally', 'total 22', 'deferred']);
   },
 
+  'a second error from a finally is a panic'() {
+    const vm = new Tenant(join(folder, 'late.wasm'));
+    const listener = vm.start('Listener'), late = vm.start('Late');
+    const told = (first, answer) => {
+      same(vm.ask(late, 0, [listener, first]), answer);
+      return vm.sent('Listener').map(([text]) => text);
+    };
+    same(told(false), ['caught late', 'finally']);
+    same(told(true, 'failed'), []);
+    same(told(false), ['caught late', 'finally']);
+  },
+
   'an actor starts others and gives them their arguments'() {
     const vm = new Tenant(join(folder, 'office.wasm'));
     const boss = vm.start('Boss');

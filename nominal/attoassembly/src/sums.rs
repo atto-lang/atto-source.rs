@@ -192,11 +192,12 @@ impl Apart<'_> {
             ),
             Instruction::Loop(body, exits) => Instruction::Loop(self.code(body, pair)?, *exits),
             Instruction::Try(body, error, catch) => Instruction::Try(self.code(body, pair)?, self.places[*error], self.code(catch, pair)?),
-            Instruction::Protect(body, kind, value, cleanup) => Instruction::Protect(
+            Instruction::Protect(body, kind, value, cleanup, finally) => Instruction::Protect(
                 self.code(body, pair)?,
                 self.places[*kind],
                 self.places[*value],
                 self.code(cleanup, pair)?,
+                *finally,
             ),
             other => other.clone(),
         };

@@ -55,7 +55,7 @@ define actor Clerk as
         });
         val sum = self.handle_state(critical-read |s| -> {
           let int all = mail.sequence * 100000 + s.starts * 1000;
-          for (let int i = 0; i < s.lengths.size; i++) { all = all + s.lengths[i]; }
+          for (let int i = 0; i < s.lengths.size; i++) { set all <- all + s.lengths[i]; }
           return all;
         });
         for (let int i = 0; i < times; i++) {

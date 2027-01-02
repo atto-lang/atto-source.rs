@@ -1177,6 +1177,8 @@ fn generator_forin_scalar_expr(e: &Expr) -> bool {
         ExprKind::Unary(_, a) => generator_forin_scalar_expr(a),
         ExprKind::Binary(_, a, b) => generator_forin_scalar_expr(a)
             && generator_forin_scalar_expr(b),
+        // `set x <- value` has no effect of its own.
+        ExprKind::Ownership(OwnershipOp::BindingTransfer, false, a) => generator_forin_scalar_expr(a),
         ExprKind::Ternary(a, b, c) => generator_forin_scalar_expr(a)
             && generator_forin_scalar_expr(b) && generator_forin_scalar_expr(c),
         _ => false,
