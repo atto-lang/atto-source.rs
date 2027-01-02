@@ -243,21 +243,22 @@ pub fn library_with_inputs(
 
 /// Import signatures into MIR without adding synthetic function bodies.
 pub fn consumer(provider: &str, package: &str, header: &str, src: &str) -> Result<Vec<u8>, String> {
+    compile_client(src, flat_imports(provider, package, header)?)
+}
+
+fn flat_imports(provider: &str, package: &str, header: &str) -> Result<Imports, String> {
     let h = decode(header)?;
     if h.abi == V3 || h.provider != provider || h.package != package {
         return Err("mismatched scalar interface".into());
     }
     let base = prefix(&h, header);
-    compile_client(
-        src,
-        h.exports
-            .into_iter()
-            .map(|(name, arity)| {
-                let link = symbol(&base, &name, arity);
-                (name, arity, link)
-            })
-            .collect(),
-    )
+    Ok(h.exports
+        .into_iter()
+        .map(|(name, arity)| {
+            let link = symbol(&base, &name, arity);
+            (name, arity, link)
+        })
+        .collect())
 }
 
 /// Require a canonical native module for the explicitly mapped Zed identity.
@@ -281,7 +282,12 @@ fn decode(header: &str) -> Result<Header, String> {
 }
 
 fn compile_client(src: &str, imports: Vec<(String, usize, String)>) -> Result<Vec<u8>, String> {
-    let ast = parse_importing(src, &imports)?;
+    let module = checked_client(src, &imports)?;
+    codegen::emit_separate(&module, &Boundary::Consumer(imports))
+}
+
+fn checked_client(src: &str, imports: &Imports) -> Result<mir::Module, String> {
+    let ast = parse_importing(src, imports)?;
     if !ast
         .functions
         .iter()
@@ -297,7 +303,7 @@ fn compile_client(src: &str, imports: Vec<(String, usize, String)>) -> Result<Ve
     let module =
         mir::lower_importing(ast, Default::default(), &signatures).map_err(|e| e.to_string())?;
     effects::export_effect_ir_checked(&module)?;
-    codegen::emit_separate(&module, &Boundary::Consumer(imports))
+    Ok(module)
 }
 
 /// A driver-supplied snapshot. Pins must come from a trusted source outside
@@ -617,4 +623,81 @@ pub fn compare_headers(old: &str, new: &str) -> Result<String, String> {
         "schema":"atto-scalar-diff-v1","added":added,"removed":removed,
         "semantic_changes":changed,"linkage_changes":linkage,"requires_changed":a.requires!=b.requires
     })).map_err(|e|e.to_string())
+}
+
+/// Direct dependency records for the supplied --use-header clients. The build
+/// driver owns the unit inventory and must pass the exact compilation sources.
+pub fn scalar_callers(
+    provider: &str,
+    package: &str,
+    header: &str,
+    units: &[(&str, String)],
+) -> Result<String, String> {
+    use frontend::Expr;
+    use std::collections::{BTreeMap, BTreeSet};
+    let imports = flat_imports(provider, package, header)?;
+    let names: BTreeSet<_> = imports.iter().map(|i| i.0.as_str()).collect();
+    if !(1..=4096).contains(&units.len()) {
+        return Err("invalid caller count".into());
+    }
+    let mut callers = BTreeMap::new();
+    let mut edges = 0;
+    for (id, src) in units {
+        let id = *id;
+        if id.is_empty()
+            || id.len() > 512
+            || id.chars().any(char::is_control)
+            || callers.contains_key(id)
+        {
+            return Err("invalid or duplicate caller ID".into());
+        }
+        let module = checked_client(src, &imports).map_err(|e| format!("{id}: {e}"))?;
+        let mut used = BTreeSet::new();
+        for f in &module.functions {
+            let mut stack = vec![&f.return_value];
+            stack.extend(f.locals.iter().map(|(_, expr)| expr));
+            while let Some(expr) = stack.pop() {
+                match expr {
+                    Expr::Integer(_) | Expr::Bool(_) | Expr::Name(_) => {}
+                    Expr::Negate(v) => stack.push(v),
+                    Expr::Add(a, b)
+                    | Expr::Subtract(a, b)
+                    | Expr::Multiply(a, b)
+                    | Expr::Equals(a, b) => {
+                        stack.push(a);
+                        stack.push(b);
+                    }
+                    Expr::Conditional {
+                        condition,
+                        when_true,
+                        when_false,
+                    } => {
+                        stack.push(condition);
+                        stack.push(when_true);
+                        stack.push(when_false);
+                    }
+                    Expr::Call { name, args } => {
+                        if let Some(import) = names.get(name.as_str()) {
+                            used.insert(*import);
+                        }
+                        stack.extend(args);
+                    }
+                }
+            }
+        }
+        if used.is_empty() {
+            return Err(format!("{id}: no scalar dependency"));
+        }
+        edges += used.len();
+        if edges > 16384 {
+            return Err("caller edge budget exceeded".into());
+        }
+        callers.insert(id, used);
+    }
+    let digest = sha256_hex(format!("{}\n", describe_header(header)?).as_bytes());
+    let report=serde_json::json!({"schema":"atto-scalar-callers-v1","before_sha256":digest,"callers":callers}).to_string();
+    if report.len() >= 1024 * 1024 {
+        return Err("caller report too large".into());
+    }
+    Ok(report)
 }

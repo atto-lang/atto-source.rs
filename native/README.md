@@ -302,3 +302,26 @@ Results are sorted by export name.
 An empty diff can still mean a changed implementation. Verify the new
 artifact pin and relink when object bytes change. The reports provide
 inputs for an incremental driver and do not skip compilation by themselves.
+
+### Record direct calls for AttoIndex
+
+For flat SC-01 clients, pass the same header and client sources used by
+`--use-header`. Each source needs a unique build unit ID.
+
+```sh
+oresc --describe-header before/library.atto.h >before.json
+oresc --scalar-callers pkg:zed @acme.demo.math before/library.atto.h \
+  first first.atto second second.atto >callers.json
+```
+
+This checks each client through MIR and effect validation without emitting
+code. The atto-scalar-callers-v1 report binds sorted, deduplicated export
+uses to the exact declaration report bytes, including the final LF. All
+functions count, including helpers. The batch fails for duplicate IDs,
+invalid calls or units without an imported call. Limits are 4096 units,
+4 MiB total source, 16384 edges and 1 MiB output.
+
+The driver must supply every dependent unit from the same build. This
+command cannot detect omitted files, validate object provenance or track
+changes to the clients themselves. Declared v3 modules need separate
+package resolution and are rejected here.

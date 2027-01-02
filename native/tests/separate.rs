@@ -46,3 +46,23 @@ fn source_deleted_static_link() {
         .unwrap()
         .success());
 }
+
+#[test]
+fn caller_records_cover_helpers_nested_calls_and_reject_incomplete_batches() {
+    use oreslang_source_rs::separate::scalar_callers;
+    let pkg = "@org.project.math";
+    let (h,_)=library("zed",pkg,"pub fnc a(int x): int { return x; } pub fnc b(): int { return 1; } pub fnc unused(): int { return 2; }").unwrap();
+    let run = |units: &[(&str, String)]| scalar_callers("zed", pkg, &h, units);
+    let src = "fnc helper(): int { return a(a(b())); } pub fnc main(): int { return helper(); }";
+    let report: serde_json::Value =
+        serde_json::from_str(&run(&[("app", src.into())]).unwrap()).unwrap();
+    assert_eq!(report["callers"], serde_json::json!({"app":["a","b"]}));
+    assert!(run(&[("app", src.into()), ("app", src.into())]).is_err());
+    for bad in ["a()", "unused_arg()", "1"] {
+        assert!(run(&[
+            ("app", src.into()),
+            ("bad", format!("pub fnc main(): int {{ return {bad}; }}"))
+        ])
+        .is_err());
+    }
+}

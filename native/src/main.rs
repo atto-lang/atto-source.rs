@@ -261,6 +261,26 @@ fn separate(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        ("--scalar-callers", [header, pairs @ ..]) => {
+            if pairs.is_empty() || pairs.len() > 8192 || pairs.len() % 2 != 0 {
+                return Err("expected 1..4096 unit/source pairs".into());
+            }
+            let mut remaining = 4 * 1024 * 1024;
+            let mut units = Vec::new();
+            for pair in pairs.chunks_exact(2) {
+                let bytes = bounded_bytes(&pair[1], remaining.min(MAX_SOURCE_BYTES))?;
+                remaining -= bytes.len();
+                units.push((
+                    pair[0].as_str(),
+                    String::from_utf8(bytes).map_err(|e| e.to_string())?,
+                ));
+            }
+            println!(
+                "{}",
+                separate::scalar_callers(provider, package, &bounded_read(header)?, &units)?
+            );
+            Ok(())
+        }
         ("--use-header", [header, source, out]) => {
             let bytes = separate::consumer(
                 provider,
@@ -333,7 +353,7 @@ fn main() -> ExitCode {
         }
         if matches!(
             raw_args.get(1).map(String::as_str),
-            Some("--emit-library" | "--use-header" | "--use-pinned")
+            Some("--emit-library" | "--use-header" | "--use-pinned" | "--scalar-callers")
         ) {
             return separate(&raw_args[1..]);
         }
