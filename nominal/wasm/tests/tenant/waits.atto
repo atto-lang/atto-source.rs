@@ -12,7 +12,7 @@ end
 define class Tally as
   pub let int count;
   let String last;
-  pub fnc add(String text): void { self.count = self.count + 1; self.last = text; }
+  pub fnc add(String text): void { set self.count <- self.count + 1; set self.last <- text; }
   pub fnc text(): String { return to_string(self.count) + self.last; }
 end
 define class Ask as
@@ -32,14 +32,14 @@ susp fnc described(Tally tally, String path): String {
   return to_string(before) + text + tally.text();
 }
 susp fnc guarded(String path, ActorRef<Log> log): String {
-  let int step = 1;
+  let int set step <- 1;
   try {
-    step = step + 1;
+    set step <- step + 1;
     val first = await fs.read_text(path);
-    step = step + 1;
+    set step <- step + 1;
     if first eq "stop" do return "stopped" + to_string(step); fi
     val second = await fs.read_text(first);
-    step = step + 1;
+    set step <- step + 1;
     return second + to_string(step);
   } catch (fs.FsError e) {
     val other = await fs.read_text("other");
@@ -48,27 +48,34 @@ susp fnc guarded(String path, ActorRef<Log> log): String {
     log.send(new Line("finally" + to_string(step)));
   }
 }
+// Its `finally` always fails. That is the error, unless the block had failed already: then the actor panics.
+susp fnc late(String path): void {
+  try {
+    val text = await fs.read_text(path);
+    if text eq "stop" do throw! new Error("first"); fi
+  } finally { throw! new Error("late"); }
+}
 // Errors are kept too, whatever their class has.
 susp fnc failures(String path): String {
-  let String all = "";
+  let String set all <- "";
   val none = trap! await fs.read_text(path);
   val some = trap! await size("other");
   try { throw! new Error("plain"); }
-  catch (e) { val text = await fs.read_text("other"); all = e.message + text; }
+  catch (e) { val text = await fs.read_text("other"); set all <- e.message + text; }
   try { await fs.write_text("", ""); val text = await fs.read_text(path); }
-  catch (fs.FsError e) { val text = await fs.read_text("other"); all = all + "," + e.operation + e.path + text + to_string(e.kind == fs.FsErrorKind.not_found); }
+  catch (fs.FsError e) { val text = await fs.read_text("other"); set all <- all + "," + e.operation + e.path + text + to_string(e.kind == fs.FsErrorKind.not_found); }
   do match none over
-    on Ok(text) -> { all = all + "?"; }
-    on Err(e) -> { all = all + "," + e.message; }
+    on Ok(text) -> { set all <- all + "?"; }
+    on Err(e) -> { set all <- all + "," + e.message; }
   end
   do match some over
-    on Ok(length) -> { all = all + "," + to_string(length); }
-    on Err(e) -> { all = all + "?"; }
+    on Ok(length) -> { set all <- all + "," + to_string(length); }
+    on Err(e) -> { set all <- all + "?"; }
   end
   return all;
 }
 susp fnc loops(String path, int limit): String {
-  let String all = "";
+  let String set all <- "";
   let mut Array<int> sizes = new Array<int>();
   for (let int i = 0; i < limit; set i <- i + 1) {
     if i == 1 do continue; fi
@@ -76,17 +83,17 @@ susp fnc loops(String path, int limit): String {
     val before = all;
     val text = await fs.read_text(path + to_string(i));
     sizes.add(text.length);
-    all = before + to_string(i) + text;
+    set all <- before + to_string(i) + text;
   }
-  let int sum = 0;
+  let int set sum <- 0;
   for (val each of sizes) {
     val more = await size(path + to_string(each));
-    sum = sum + each * 100 + more;
+    set sum <- sum + each * 100 + more;
   }
   while true do
     val last = await fs.read_text(path);
     if last.length > 2 do break; fi
-    sum = sum + 1;
+    set sum <- sum + 1;
   done
   return all + ":" + to_string(sum) + ":" + to_string(sizes.size);
 }
@@ -105,7 +112,7 @@ define actor Reader as
     if what eq "write" do
       val written = trap! await fs.write_text(path, "n" + to_string(given));
       do match written over
-        on Ok(finished) -> { set said <- "written"; }
+        on Ok(_) -> { set said <- "written"; }
         on Err(error) -> { set said <- error.message; }
       end
     fi
@@ -119,6 +126,9 @@ define actor Reader as
     if what eq "guarded" do set said <- await guarded(path, log); fi
     if what eq "failures" do set said <- await failures(path); fi
     if what eq "loops" do set said <- await loops(path, given); fi
+    if what eq "late" do
+      try { await late(path); } catch (e) { set said <- e.message; }
+    fi
     if what eq "nested" do
       set said <- to_string(given + await size(await fs.read_text(path)));
     fi

@@ -15,7 +15,7 @@ fnc tagged(bool b): bool {
 pub fnc main(): int {
   let i = 0;
   while i < 2, tagged(true) do
-    i = i + 1;
+    set i <- i + 1;
   done
   return i;
 }

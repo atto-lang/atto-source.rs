@@ -39,7 +39,7 @@ fn value_conditionals_stay_pure_around_and_inside_short_circuit_operands() {
 
 #[test]
 fn a_pure_fnc_may_update_its_locals_but_not_inside_a_value_conditional() {
-    compile("pure fnc p(int n): int { let int z = n; z = z + 1; return z; } pub fnc main(): int { return p(41); }").unwrap();
+    compile("pure fnc p(int n): int { let int z = n; set z <- z + 1; return z; } pub fnc main(): int { return p(41); }").unwrap();
     for (source, code) in [
         ("pure fnc p(int n): int { let int z = n; return true ? seq! (z += 1, z) : 0; } pub fnc main(): int { return p(1); }", "E_PURE"),
         ("pub fnc main(): int { let int z = 1; return true ? seq! (z += 1, z) : 0; }", "E_IF_EFFECT"),

@@ -122,7 +122,7 @@ pub fn instruction_places(instruction: &Instruction, waiting: &BTreeSet<usize>) 
         Instruction::For(init, condition, step, body, _) => code(init) + value(condition) + code(step) + code(body),
         Instruction::ForEach(_, _, _, source, body) => value(source) + code(body),
         Instruction::Loop(body, _) => code(body),
-        Instruction::Try(body, _, after) | Instruction::Protect(body, _, _, after) => code(body) + code(after),
+        Instruction::Try(body, _, after) | Instruction::Protect(body, _, _, after, _) => code(body) + code(after),
         Instruction::If(condition, yes, no) => value(condition) + code(yes) + code(no),
         Instruction::Return(a) => a.as_ref().map_or(0, value),
         Instruction::Break | Instruction::Continue | Instruction::Cover(_) => 0,
@@ -328,7 +328,7 @@ impl Plan<'_> {
                 live = head;
                 self.value(source, first, &mut live)?;
             }
-            Instruction::Protect(body, kind, value, cleanup) => {
+            Instruction::Protect(body, kind, value, cleanup, _) => {
                 if code_places(cleanup, self.waiting) > 0 {
                     return unsupported("an await in a cleanup");
                 }
