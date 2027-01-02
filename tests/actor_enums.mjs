@@ -69,7 +69,8 @@ pub fnc main(): int { val m = spawn Meter(); m.send(Level.High); m.send(Level.Mi
   for (const forged of [3n, -1n, 1n << 32n]) assert.throws(() => mailed.own[0].actor_receive(0, forged, 9n), WebAssembly.RuntimeError, `${forged}`);
 
   ran('an enum with fields in the code', `${actor('int', `
-    val Step s = mail.value > 1 ? Step.Go { by: mail.value, to: next(Level.Mid) } : Step.Wait;
+    let Step s = Step.Wait;
+    if mail.value > 1 then set s <- Step.Go { by: mail.value, to: next(Level.Mid) }; fi
     stdio.println(self.size(s));`, `fnc size(Step s): int { return match s over on Step.Wait -> 0, on Step.Go { by, to } -> by * rank(to) end; }`)}
 pub fnc main(): int { val m = spawn Meter(); m.send(1); m.send(5); return 0; }`, ['0', '15']);
 
