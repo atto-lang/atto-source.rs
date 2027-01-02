@@ -13,6 +13,7 @@ const LEVEL = `define enum Level as Low Mid High end
 define enum Step { Wait, Go { by: int, to: Level } }
 fnc rank(Level l): int { return match l over on Level.Low -> 1, on Level.Mid -> 2, on Level.High -> 3 end; }
 fnc next(Level l): Level { return l == Level.Low ? Level.Mid : Level.High; }
+fnc steps(Step s): int { return match s over on Step.Wait -> 0, on Step.Go { by, to } -> by end; }
 `;
 const actor = (payload, body, rest = '') => `${LEVEL}define actor Meter as
   receive(ActorMail<${payload}> mail): void { ${body} return; }
@@ -78,7 +79,7 @@ pub fnc main(): int { val m = spawn Meter(); m.send(1); m.send(5); return 0; }`,
   const turns = 20_000;
   const many = run(`${actor('int', `
     let int n = 0;
-    for (let int i = 0; i < 50; i++) { val s = Step.Go { by: i, to: Level.Low }; val by = match s over on Step.Wait -> 0, on Step.Go { by, to } -> by end; n += by; }
+    for (let int i = 0; i < 50; i++) { val s = Step.Go { by: i, to: Level.Low }; n += steps(s); }
     if mail.value == 1 then stdio.println(n); fi`)}
 pub fnc main(): int { val m = spawn Meter(); m.send(1); return 0; }`);
   for (let turn = 1; turn < turns; turn += 1) many.own[0].actor_receive(0, 0n, BigInt(turn));
