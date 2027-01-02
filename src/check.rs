@@ -8521,16 +8521,9 @@ impl<'a> FnCx<'a> {
     #[inline(never)]
     fn expr_cold(&mut self, e: &Expr) -> R<TE> {
         let pos = e.pos;
-        if let Owner::FieldInit { actor } = self.owner {
+        if let Owner::FieldInit { .. } = self.owner {
             if let ExprKind::Member(base, variant) = &e.kind {
                 if let ExprKind::Var(n) = &base.kind {
-                    if actor {
-                        return Err(Diagnostic::new(
-                            pos,
-                            "E_UNSUPPORTED",
-                            "actor field initializers must be int, bool, float or string constants",
-                        ));
-                    }
                     return self.enum_value(n, variant, base.pos, pos);
                 }
             }
