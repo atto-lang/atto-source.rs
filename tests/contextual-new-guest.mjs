@@ -70,7 +70,7 @@ try {
  const open=contextual.replace('pub final int x;','pub let int x;').replace('pub final int y;','pub val int y;\n pub let int z = 5;')
    .replace('return self.x+self.y;','return self.x+self.y+self.z;');
  run('let-val-and-declared-fields',open,true,[],{result:47n});
- run('let-field-changes-later',open.replace('return p.sum();','p.x = 50; return p.sum();'),true,[],{result:57n});
+ run('let-field-changes-later',open.replace('let p','let mut p').replace('return p.sum();','p.x = 50; return p.sum();'),true,[],{result:57n});
  // Preserve the first object, evaluate the failing second initializer once,
  // skip subsequent initializer effects and leave its destination unwritten.
  const failing=effects.replace('let p: Point = new {y:mark(2),x:mark(40)};',
