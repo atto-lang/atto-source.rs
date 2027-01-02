@@ -72,6 +72,9 @@ impl Declarations {
             Ty::ThreadHandle(_) => Some("E_THREAD: a thread handle must be joined"),
             Ty::Option(id) => self.must_use(self.option_types.borrow()[id]),
             Ty::Result(id) => self.must_use(self.result_types.borrow()[id].0),
+            // A kept protocol step holds the handle until it is awaited.
+            Ty::Future(id) | Ty::CallFuture(id) => self.must_use(self.future_types.borrow()[id]),
+            Ty::Class(_) => self.unfinished(ty),
             _ => None,
         }
     }
@@ -174,12 +177,13 @@ impl Checker<'_> {
         let (options, moved): (Vec<_>, Vec<_>) = args
             .iter()
             .partition(|arg| matches!(arg, Expr::NamedArg(name, _) if name.starts_with("with ")));
-        let [entry, argument] = moved.as_slice() else {
+        let [named, argument] = moved.as_slice() else {
             return Err(error(
                 "E_THREAD: thread.create takes a function and its one argument",
             ));
         };
-        let function = self.thread_entry(scope, entry)?;
+        let function = self.thread_entry(scope, named)?;
+        self.note_function_value(named, function);
         let signature = &self.declarations.functions[function];
         let (parameter, result) = (signature.params[0].ty, signature.result);
         let entry = ThreadEntry {

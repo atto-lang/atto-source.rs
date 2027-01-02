@@ -10,7 +10,7 @@
 //! sources fail closed before artifact emission. The broader compiler must
 //! eventually integrate Array as a first-class nominal generic AST type.
 
-use crate::ast::{BinOp, Type};
+use crate::ast::{BinOp, BindKind, Type};
 use crate::check::{Import, TExpr, TFunc, TProgram, TStmt, TE};
 use crate::collection_layout_plan::{Plan, ScalarField, Storage};
 use crate::diag::{Diagnostic, Pos};
@@ -251,7 +251,14 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     p.expect(Tok::Arrow, "'->' after main")?;
     p.word("int")?;
     p.expect(Tok::LBrace, "'{' in main")?;
-    p.word("let")?;
+    let keyword = p.ident()?;
+    let explicit_mut = p.word("mut").is_ok();
+    let declared = match keyword.as_str() {
+        "let" if explicit_mut => BindKind::LetMutOwner,
+        "let" => BindKind::Let,
+        "val" => BindKind::Val,
+        _ => return Err(error(p.pos(), "E_LAYOUT_SYNTAX", "expected 'let' or 'val'")),
+    };
     let variable = p.ident()?;
     p.expect(Tok::Colon, "':' after binding")?;
     let mut capture = None;
@@ -346,6 +353,7 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         let idx = fields.iter().position(|f| f == &field)
             .ok_or_else(|| error(pos, "E_STRUCT_FIELD", "unknown struct field"))?;
         p.expect(Tok::PlusAssign, "'+=' on mutable scalar cell")?;
+        if let Some(why) = crate::check::read_only_object(declared, &variable) { return Err(error(pos, "E_IMMUTABLE", why)); }
         let delta = p.number()?;
         p.expect(Tok::Semi, "';' after mutation")?;
         let offset = plan.offset(row, idx).ok_or_else(||
@@ -392,7 +400,7 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         funcs: vec![TFunc { name: "main".to_owned(), params: vec![], ret: Type::Int,
             locals: vec![Type::Array(0)], body }],
         generators: vec![], tasks: vec![], task_main: false, main: 0, imports: vec![], data: vec![],
-        heap: true, globals: vec![], actors: vec![],
+        heap: true, globals: vec![], records: Default::default(), actors: vec![],
         strings: false, guest_eh: false, raise_tag: false, catch_depth: false, arith_errors: None,
     })
 }
@@ -596,7 +604,7 @@ fn finish_scalar_recovery(p: &mut Parser<'_>,owner: &str,index: &str,len: usize,
             TFunc{name:"main".into(),params:vec![],ret:Type::Void,locals,body}],
         generators:vec![],tasks:vec![],task_main:false,main:1,
         imports:recovery.imports.into_iter().collect(),data:recovery.data,
-        heap:true,globals:vec![],actors:vec![],strings:true,
+        heap:true,globals:vec![], records: Default::default(),actors:vec![],strings:true,
         guest_eh:true,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
@@ -751,7 +759,7 @@ fn finish_float_array(p: &mut Parser<'_>, owner: &str, len: usize,
     Ok(TProgram {
         funcs:vec![TFunc {name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body}],
         generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
-        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
+        heap:true,globals:vec![], records: Default::default(),actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -962,7 +970,7 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     Ok(TProgram {
         funcs, generators: vec![], tasks: vec![], task_main: false, main, imports: vec![],
         data: vec![],
-        heap: true, globals: vec![], actors: vec![],
+        heap: true, globals: vec![], records: Default::default(), actors: vec![],
         strings: false, guest_eh: false, raise_tag: false, catch_depth: false, arith_errors: None,
     })
 }
@@ -1034,7 +1042,7 @@ fn borrowed_array_read(p:&mut Parser<'_>)->Result<TProgram,Diagnostic> {
             TFunc{name:helper,params:vec![Type::Array(0),Type::Int],ret:Type::Int,locals:vec![],body:callee},
             TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
         ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],
-        data:vec![],heap:true,globals:vec![],actors:vec![],
+        data:vec![],heap:true,globals:vec![], records: Default::default(),actors:vec![],
         strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
@@ -1112,7 +1120,7 @@ fn owned_array_return(p:&mut Parser<'_>)->Result<TProgram,Diagnostic>{
             TFunc{name:helper,params:vec![],ret:Type::Array(0),locals:vec![Type::Array(0)],body:callee},
             TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
         ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],data:vec![],
-        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
+        heap:true,globals:vec![], records: Default::default(),actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -1145,7 +1153,7 @@ define struct Particle {
     velocity: int;
 }
 fnc main() -> int {
-    let particles: Array<Particle, layout=soa> = [
+    val particles: Array<Particle, layout=soa> = [
         Particle(x=10, y=20, velocity=1),
         Particle(x=30, y=40, velocity=2)
     ];

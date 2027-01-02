@@ -9,7 +9,7 @@
 //! `a[i].f`, `a.columns.f[i]` and `a.length`. Whole arrays and whole rows do not
 //! move, escape or reach another function yet; those uses are refused.
 
-use crate::ast::ArrayType;
+use crate::ast::{ArrayType, BindKind};
 use crate::collection_layout_plan::{Plan, ScalarField, Storage};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{self, Tok, Token};
@@ -58,7 +58,7 @@ struct Array {
     class: usize,
     fields: Vec<String>,
     rows: usize,
-    mutable: bool,
+    declared: BindKind,
     /// Brace depth of the block that owns the binding.
     depth: usize,
 }
@@ -133,9 +133,19 @@ fn int_struct(t: &[Token], i: usize) -> Option<(String, Vec<String>, usize)> {
 }
 
 /// A binding whose type is an Array of a known struct. Returns the binding
-/// name, the array type and the index of the first token after `=`.
-fn binding(t: &[Token], i: usize, structs: &BTreeMap<String, Vec<String>>) -> R<Option<(String, ArrayType, usize)>> {
-    if !["let", "val", "const"].iter().any(|k| word(t, i, k)) { return Ok(None); }
+/// name, its declaration, the array type and the index of the first token
+/// after `=`.
+fn binding(t: &[Token], i: usize, structs: &BTreeMap<String, Vec<String>>)
+    -> R<Option<(String, BindKind, ArrayType, usize)>> {
+    let explicit_mut = word(t, i + 1, "mut");
+    let declared = match name(t, i) {
+        Some("let") if explicit_mut => BindKind::LetMutOwner,
+        Some("let") => BindKind::Let,
+        Some("const") if !explicit_mut => BindKind::Const,
+        Some("val" | "const") => BindKind::Val,
+        _ => return Ok(None),
+    };
+    let i = i + usize::from(explicit_mut);
     let (at, named) = if word(t, i + 1, "Array") && is(t, i + 2, Tok::Lt) {
         (i + 1, None)
     } else if is(t, i + 2, Tok::Colon) && word(t, i + 3, "Array") && is(t, i + 4, Tok::Lt) {
@@ -159,7 +169,7 @@ fn binding(t: &[Token], i: usize, structs: &BTreeMap<String, Vec<String>>) -> R<
     if !is(t, next, Tok::Assign) {
         return err(pos(t, next), "E_SYNTAX", "an Array binding needs '=' and a literal");
     }
-    Ok(Some((bound.to_owned(), ty, next + 1)))
+    Ok(Some((bound.to_owned(), declared, ty, next + 1)))
 }
 
 /// End of an expression: the first `,`, `;` or closing bracket outside nesting.
@@ -257,11 +267,11 @@ impl Lower<'_> {
                 i = next;
                 continue;
             }
-            if let Some((bound, ty, first)) = binding(t, i, &self.structs)? {
+            if let Some((bound, declared, ty, first)) = binding(t, i, &self.structs)? {
                 if self.live.contains_key(&bound) {
                     return err(p, "E_UNSUPPORTED", format!("layout array '{bound}' cannot be shadowed"));
                 }
-                i = self.literal(bound, ty, !word(t, i, "let"), first, depth, out)?;
+                i = self.literal(bound, ty, declared, first, depth, out)?;
                 continue;
             }
             match &t[i].tok {
@@ -278,13 +288,13 @@ impl Lower<'_> {
                         && matches!(t[i - 1].tok, Tok::LParen | Tok::Comma | Tok::LBrace)) =>
                 {
                     let array = &self.live[n];
-                    let (rows, mutable) = (array.rows, array.mutable);
+                    let (rows, declared) = (array.rows, array.declared);
                     match self.usage(array, i)? {
                         Use::Length { end } => {
                             out.push(Token { tok: Tok::Int(Some(rows as u64)), pos: p });
                             i = end;
                         }
-                        Use::Cell { field, index, end } => i = self.cell(i, field, index, end, mutable, out)?,
+                        Use::Cell { field, index, end } => i = self.cell(i, field, index, end, declared, out)?,
                     }
                     continue;
                 }
@@ -296,7 +306,7 @@ impl Lower<'_> {
         Ok(())
     }
 
-    fn cell(&mut self, at: usize, field: usize, index: (usize, usize), end: usize, mutable: bool,
+    fn cell(&mut self, at: usize, field: usize, index: (usize, usize), end: usize, declared: BindKind,
         out: &mut Vec<Token>) -> R<usize> {
         let t = self.t;
         let p = pos(t, at);
@@ -313,9 +323,7 @@ impl Lower<'_> {
                 return Ok(end);
             }
         };
-        if !mutable {
-            return err(p, "E_VAL_ASSIGN", "this array is read-only; declare it with 'let' to change elements");
-        }
+        if let Some(why) = name(t, at).and_then(|n| crate::check::read_only_object(declared, n)) { return err(p, "E_IMMUTABLE", why); }
         if set { out.pop(); }
         self.open_call(out, at, format!("{method}{field}"), index)?;
         out.push(Token { tok: Tok::Comma, pos: p });
@@ -334,7 +342,7 @@ impl Lower<'_> {
 
     /// `[S{f: e, ...}, S(f=e, ...)]`: allocate, then store every field expression
     /// once, in source order.
-    fn literal(&mut self, bound: String, ty: ArrayType, readonly: bool, open: usize, depth: usize,
+    fn literal(&mut self, bound: String, ty: ArrayType, declared: BindKind, open: usize, depth: usize,
         out: &mut Vec<Token>) -> R<usize> {
         let t = self.t;
         let p = pos(t, open);
@@ -401,7 +409,7 @@ impl Lower<'_> {
         // Source-level writes are checked by cell() against the original binding.
         out.extend(fragment(&format!("val {bound} = new {CLASS_PREFIX}{class}();"), p)?);
         out.extend(stores);
-        self.live.insert(bound, Array { class, fields, rows, mutable: !readonly, depth });
+        self.live.insert(bound, Array { class, fields, rows, declared, depth });
         Ok(i + 2)
     }
 }
@@ -463,7 +471,7 @@ mod tests {
         crate::compile(src).expect("initialize the private storage of a constant layout array");
         for write in ["a[0].x = 9;", "a.columns.x[0] += 1;", "set a[0].x <- 42;"] {
             let program = src.replace("return", &format!("{write} return"));
-            assert_eq!(crate::compile(&program).unwrap_err().code, "E_VAL_ASSIGN", "{write}");
+            assert_eq!(crate::compile(&program).unwrap_err().code, "E_IMMUTABLE", "{write}");
         }
     }
 

@@ -29,12 +29,11 @@ fn slot_offset(index: usize) -> u32 {
 // One bit per eight-byte-aligned address in the original 1 MiB memory.
 // Reserve the tail from ALL bump allocations in task modules, including
 // strings/classes. Static literals are capped at 32 KiB by the checker.
-const TASK_BITMAP_BYTES: i32 = (HEAP_PAGES as i32 * 65536) / 64;
-pub(super) const TASK_HEAP_LIMIT: i32 = HEAP_PAGES as i32 * 65536 - TASK_BITMAP_BYTES;
+pub(super) const TASK_BITMAP_BYTES: i32 = (HEAP_PAGES as i32 * 65536) / 64;
 
 fn bitmap_addr(e: &mut Emit, ptr: u32) {
     e.get(ptr); e.i32c(6); e.op(0x76); // ptr >>u 6
-    e.i32c(TASK_HEAP_LIMIT); e.op(0x6A);
+    e.i32c(e.l.heap_limit); e.op(0x6A);
 }
 fn bitmap_mask(e: &mut Emit, ptr: u32) {
     e.i32c(1); e.get(ptr); e.i32c(3); e.op(0x76);
@@ -145,6 +144,7 @@ fn receive_start(e: &mut Emit<'_>, p: &TProgram, heap_global: u32, cells: Receiv
             e.get(1); e.i64c(i64::from(values) - 1); e.op(0x56); // value >u the last one
             e.open(0x04, 0x40, Frame::Other); task_panic(e); e.close();
         }
+        byte_mail::receive(e, p, a, 1);
         e.i32c(task as i32); e.call(rt(e.l, RT_NEW)); e.set(PTR);
         e.get(PTR); e.get(1); e.store_i64(slot_offset(0));
         e.get(PTR); e.get(2); e.store_i64(slot_offset(1));
@@ -155,7 +155,7 @@ fn receive_start(e: &mut Emit<'_>, p: &TProgram, heap_global: u32, cells: Receiv
 }
 
 /// Gives back the memory of all receives since `mark`. Called when the last
-/// frame closes, so only the texts of the actor's String fields are in use.
+/// frame closes, so only what the fields of the actor refer to is in use.
 fn receives_idle(c: &mut Vec<u8>, p: &TProgram, l: &Layout, heap_global: u32, free_base: u32,
     cells: ReceiveCells, text: Option<StateText>) {
     let global = |c: &mut Vec<u8>, g: u32| { c.push(0x23); uleb(c, g as u64); };
@@ -163,16 +163,13 @@ fn receives_idle(c: &mut Vec<u8>, p: &TProgram, l: &Layout, heap_global: u32, fr
     c.extend_from_slice(&[0x22, MARK, 0x45, 0x04, 0x40, 0x0F, 0x0B]); // mark == 0: main
     // Clear the allocation bits of the frames in [mark, heap_ptr).
     c.extend_from_slice(&[0x20, MARK, 0x41, 6, 0x76, 0x41]);
-    sleb(c, TASK_HEAP_LIMIT as i64);
+    sleb(c, i64::from(l.heap_limit));
     c.extend_from_slice(&[0x6A, 0x41, 0]);
     global(c, heap_global);
     c.extend_from_slice(&[0x41, 6, 0x76, 0x20, MARK, 0x41, 6, 0x76, 0x6B, 0x41, 1, 0x6A, 0xFC, 0x0B, 0x00]); // memory.fill
     if let Some(text) = text {
         // The instance runs one actor type; the fields of others hold no text.
-        let fields: Vec<u32> = p.actors.iter().flat_map(|a| &a.inits)
-            .filter(|(g, _)| p.globals[*g as usize] == Type::Str)
-            .map(|(g, _)| l.state_base + g).collect();
-        keep_state_text(c, &fields, text);
+        keep_state(c, p, l, p.actors.iter(), text);
     }
     let free = l.gen_free_base.unwrap_or(0);
     reclaim_receive(c, heap_global, free..free + l.gen_free_count, text);

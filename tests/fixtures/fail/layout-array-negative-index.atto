@@ -4,7 +4,7 @@ define struct Cell {
   m: int;
 }
 pub fnc main(): int {
-  let a: Array<Cell, layout=soa> = [Cell{n: 1, m: 2}];
+  val a: Array<Cell, layout=soa> = [Cell{n: 1, m: 2}];
   a[-1].n = 2;
   return 0;
 }

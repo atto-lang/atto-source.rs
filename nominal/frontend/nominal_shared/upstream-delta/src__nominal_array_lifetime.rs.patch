@@ -1,0 +1,11 @@
+--- a/src/nominal_array_lifetime.rs
++++ b/src/nominal_array_lifetime.rs
+@@ -332,2 +332,3 @@
+             | CliOp::Write(..)
++            | CliOp::MailSpawn(..)
+             | CliOp::MailSend(..)
+@@ -335,2 +336,4 @@
+             | CliOp::MailReply(..)
++            | CliOp::ActorStop
++            | CliOp::ActorAwaitDone
+             | CliOp::MailRestarted

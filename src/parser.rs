@@ -801,6 +801,11 @@ fn unsupported(pos: Pos, what: &str) -> Diagnostic {
     Diagnostic::new(pos, "E_UNSUPPORTED", format!("{what} is not supported by the browser compiler yet"))
 }
 
+/// A variable gets a new value only with `set a <- b`.
+pub(crate) fn assign_needs_arrow(pos: Pos, name: &str) -> Diagnostic {
+    Diagnostic::new(pos, "E_ASSIGN_NEEDS_ARROW", format!("write `set {name} <- value` to give a variable a new value"))
+}
+
 fn lazy_guard_predicate(expr: Expr) -> Expr {
     let pos = expr.pos;
     match expr.kind {
@@ -4454,18 +4459,16 @@ impl Parser {
             if grouped { self.expect(Tok::RParen, "')' after the defer factory")?; }
             (params, body, args)
         } else {
-            // Bounded synchronous profile: a direct call or simple assignment
-            // is delayed as a single statement in the existing cleanup body.
+            // Bounded synchronous profile: a direct call is delayed as a single
+            // statement in the existing cleanup body. A write needs a block.
             // No implicit callable-value invocation, by-reference capture or
             // await is admitted until its typed lifetime/effect lowering exists.
             let expr = self.parse_expr()?;
-            let stmt = if self.eat(&Tok::Assign) {
-                let ExprKind::Var(name) = expr.kind else {
-                    return Err(Diagnostic::new(pos, "E_ASSIGN_TARGET",
-                        "braceless defer assignment requires a simple local target"));
-                };
-                let value = self.parse_expr()?;
-                Stmt::Assign { name, value, pos }
+            let stmt = if *self.peek() == Tok::Assign {
+                return Err(match &expr.kind {
+                    ExprKind::Var(name) => assign_needs_arrow(pos, name),
+                    _ => Diagnostic::new(pos, "E_ASSIGN_TARGET", "write `defer { ...; }` to defer a field write"),
+                });
             } else if matches!(&expr.kind, ExprKind::Call(..)) {
                 Stmt::Expr(expr)
             } else {
@@ -5436,18 +5439,6 @@ impl Parser {
                 self.parse_state_critical_stmt(),
             // Narrow contextual literal scalar update. Do not consume calls
             // named set or introduce implicit object ownership transfer.
-            Some("set") if self.implicit_local_loan_profile
-                && matches!(self.peek_at(1), Tok::Ident(_))
-                && *self.peek_at(2) == Tok::Assign => {
-                self.advance();
-                let (name, _) = self.ident("a scalar local name")?;
-                self.expect(Tok::Assign, "'='")?;
-                let value = self.parse_expr()?;
-                self.terminator()?;
-                // The closed profile must validate scalar-only assignments
-                // before ordinary type checking and emission.
-                Ok(Stmt::Assign { name, value, pos })
-            }
             Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
                 && *self.peek_at(2) == Tok::LeftArrow => {
                 self.advance();
@@ -5482,17 +5473,8 @@ impl Parser {
             // Keep named functions/methods called set unaffected.
             Some("set") if matches!(self.peek_at(1), Tok::Ident(_)) => {
                 self.advance();
-                // Retain the ordinary checked assignment path for '='.
-                if *self.peek_at(1) != Tok::LeftArrow {
-                    let mut s = self.parse_simple_assign()?;
-                    // The statement starts at `set`, as it does for every other form.
-                    if let Stmt::Assign { pos: at, .. } = &mut s {
-                        *at = pos;
-                    }
-                    self.terminator()?;
-                    return Ok(s);
-                }
                 let (name, _) = self.ident("an existing local binding")?;
+                if *self.peek() == Tok::Assign { return Err(assign_needs_arrow(pos, &name)); }
                 self.expect(Tok::LeftArrow, "'<-' after set target")?;
                 let value = self.parse_expr()?;
                 Self::reject_self_set(&name, &value, pos)?;
@@ -5880,10 +5862,7 @@ impl Parser {
                         Ok(value)
                     };
                     return match e.kind {
-                        ExprKind::Var(name) => {
-                            let value = value_of(self)?;
-                            Ok(Stmt::Assign { name, value, pos })
-                        }
+                        ExprKind::Var(name) => Err(assign_needs_arrow(pos, &name)),
                         ExprKind::Member(target, field) => {
                             let value = value_of(self)?;
                             Ok(Stmt::FieldAssign {
@@ -6052,8 +6031,10 @@ impl Parser {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
             ExprKind::Var(name) => name != "s",
-            ExprKind::Member(base, field) => matches!(base.kind, ExprKind::SelfRef)
-                || field == "value" && matches!(&base.kind, ExprKind::Var(mail) if mail != "s"),
+            // `Level.Low` and `mail.value`; only the checker knows the enums.
+            ExprKind::Member(base, _) => matches!(base.kind, ExprKind::SelfRef)
+                || matches!(&base.kind, ExprKind::Var(name) if name != "s"),
+            ExprKind::New(name, args) => crate::ast::variant_parts(name).is_some() && args.iter().all(Self::pure_state_value),
             ExprKind::Unary(_, v) => Self::pure_state_value(v),
             ExprKind::Binary(_, a, b) => Self::pure_state_value(a) && Self::pure_state_value(b),
             _ => false,
@@ -6102,16 +6083,20 @@ impl Parser {
         Ok(ExprKind::StateRead(field))
     }
 
-    /// Only direct, one-to-one initialization of every public deferred-final
-    /// scalar field is admitted. This does not invent field access or bypass
-    /// the ordinary constructor, ownership checker or allocator.
+    /// The fields `new {...}` must be given, in constructor argument order: every
+    /// public scalar field that the constructor initializes from a parameter of
+    /// its own. A field with a declaration initializer is not one of them
+    /// (atto-spec chapter 28, constructor field lifecycle). This does not invent
+    /// field access or bypass the ordinary constructor, ownership checker or
+    /// allocator.
     fn contextual_new_schema(decl: &ClassDecl) -> Option<Vec<(String, Type)>> {
         let ctor = decl.ctor.as_ref()?;
-        if decl.state_container || decl.fields.is_empty() || decl.fields.len() > 32
-            || decl.fields.len() != ctor.params.len() || ctor.body.len() != ctor.params.len()
-            || decl.fields.iter().any(|f| f.visibility != FieldVisibility::Public
-                || f.binding != FieldBinding::Final || f.init.is_some()
-                || !matches!(f.ty, Type::Int | Type::Bool))
+        let required: Vec<_> = decl.fields.iter().filter(|f| f.init.is_none()).collect();
+        if decl.state_container || required.is_empty() || decl.fields.len() > 32
+            || required.len() != ctor.params.len() || ctor.body.len() != ctor.params.len()
+            || decl.fields.iter().any(|f| f.visibility != FieldVisibility::Public)
+            || required.iter().any(|f| !matches!(f.ty, Type::Int | Type::Bool)
+                || !matches!(f.binding, FieldBinding::Let | FieldBinding::Val | FieldBinding::Final))
             || ctor.params.iter().any(|p| p.mutable) {
             return None;
         }
@@ -6122,7 +6107,7 @@ impl Parser {
             if !matches!(&target.kind, ExprKind::SelfRef) { return None; }
             let ExprKind::Var(param) = &value.kind else { return None };
             let index = ctor.params.iter().position(|p| &p.name == param)?;
-            let destination = decl.fields.iter().find(|f| &f.name == field)?;
+            let destination = required.iter().find(|f| &f.name == field)?;
             if destination.ty != ctor.params[index].ty || !initialized.insert(field.as_str())
                 || ordered[index].replace((field.clone(), destination.ty)).is_some() { return None; }
         }
@@ -6148,7 +6133,8 @@ impl Parser {
             if i != 0 { self.expect(Tok::Comma, "',' between contextual fields")?; }
             let (written, field_pos) = self.ident("a contextual constructor field")?;
             let slot = fields.iter().position(|(field, _)| field == &written)
-                .ok_or_else(|| Diagnostic::new(field_pos, "E_CONTEXTUAL_NEW", "unknown contextual field"))?;
+                .ok_or_else(|| Diagnostic::new(field_pos, "E_CONTEXTUAL_NEW",
+                    format!("'{written}' is not a field that the constructor of '{owner}' takes a value for")))?;
             if !seen.insert(slot) {
                 return Err(Diagnostic::new(field_pos, "E_CONTEXTUAL_NEW", "duplicate contextual field"));
             }
@@ -6428,6 +6414,7 @@ impl Parser {
     /// `name <- value` after `set`. The checker owns mutability, type and scope.
     fn parse_set_arrow(&mut self, pos: Pos) -> R<Stmt> {
         let (name, _) = self.ident("a local variable name")?;
+        if *self.peek() == Tok::Assign { return Err(assign_needs_arrow(pos, &name)); }
         self.expect(Tok::LeftArrow, "'<-'")?;
         let value = self.parse_expr()?;
         Self::reject_self_set(&name, &value, pos)?;
@@ -6539,6 +6526,7 @@ impl Parser {
         if self.eat(&Tok::MinusMinus) {
             return Ok((name, Some(BinOp::Sub), one(), true, pos));
         }
+        if *self.peek() == Tok::Assign { return Err(assign_needs_arrow(pos, &name)); }
         let op = self.parse_set_operator()?;
         // Account for the compiler-generated ascriptions and binary parent.
         self.grow(3)?;
@@ -8598,8 +8586,13 @@ impl Parser {
                 init,
                 pos,
             }))
+        } else if self.is_word("set") && matches!(self.peek_at(1), Tok::Ident(_)) {
+            let at = self.pos();
+            self.advance();
+            Some(Box::new(self.parse_set_arrow(at)?))
         } else {
-            Some(Box::new(self.parse_simple_assign()?))
+            let (name, at) = self.ident("a variable name")?;
+            return Err(assign_needs_arrow(at, &name));
         };
         self.expect(Tok::Semi, "';'")?;
         let cond = if *self.peek() == Tok::Semi {
@@ -8629,9 +8622,7 @@ impl Parser {
             } else if self.eat(&Tok::MinusMinus) {
                 Some(Box::new(incr(name, upos, BinOp::Sub)))
             } else {
-                self.expect(Tok::Assign, "'++', '--' or '='")?;
-                let value = self.parse_expr()?;
-                Some(Box::new(Stmt::Assign { name, value, pos: upos }))
+                return Err(assign_needs_arrow(upos, &name));
             }
         };
         if paren {
@@ -8645,14 +8636,6 @@ impl Parser {
             body,
             pos,
         })
-    }
-
-    fn parse_simple_assign(&mut self) -> R<Stmt> {
-        let pos = self.pos();
-        let (name, _) = self.ident("a variable name")?;
-        self.expect(Tok::Assign, "'='")?;
-        let value = self.parse_expr()?;
-        Ok(Stmt::Assign { name, value, pos })
     }
 
     // ---------------------------------------------------------- expressions

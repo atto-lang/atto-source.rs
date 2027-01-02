@@ -1,0 +1,71 @@
+// Messages with several fields, references in them, and actors that start with arguments.
+// A Shop starts one Clerk for each order and tells it where to send the receipt. The Till fails on a wrong one.
+define class Item as
+  pub val int price;
+  pub val int count;
+  pub val bool gift;
+end
+define enum Discount { None_, Percent { share: int }, Fixed { off: int, twice: bool } }
+define class Order as
+  pub val int number;
+  pub val Item item;
+  pub val Discount discount;
+  pub val Option<int> tip;
+  pub val int expected;
+end
+define class Receipt as
+  pub val int number;
+  pub val int total;
+  pub val int expected;
+end
+define class Work as
+  pub val Item item;
+  pub val Option<int> tip;
+  pub val ActorRef<Till> till;
+end
+fnc less(int price, Discount d): int {
+  do match d over
+    on None_ -> { return price; }
+    on Percent { share } -> { return price - Integer.div_trunc(price * share, 100); }
+    on Fixed { off, twice } -> { return price - (twice ? 2 * off : off); }
+  end
+}
+fnc worth(Item item): int { return item.price * item.count + (item.gift ? 5 : 0); }
+fnc same(Item item): Item { return new Item(item.price, item.count, item.gift); }
+define actor Till as
+  receive(ActorMail<Receipt> mail): void {
+    val Receipt r = take! mail.value;
+    if r.total != r.expected * r.number { panic! new Error("a wrong receipt"); }
+  }
+end
+define serial actor Clerk as
+  state { let int number = 0; let int off = 0; let int starts = 100; }
+  init(int number, Discount discount, bool strict) using state.write {
+    self.handle_state(critical-write |s| -> {
+      set s.number <- strict ? number : 0;
+      set s.off <- less(1000, discount);
+      set s.starts <- 0;
+    });
+  }
+  on_start(): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.starts += 1; });
+  }
+  receive(ActorMail<Work> mail): void using state.read {
+    val Work work = take! mail.value;
+    val int off = self.handle_state(critical-read |s| -> s.off);
+    val int number = self.handle_state(critical-read |s| -> s.number * s.starts);
+    val int total = Integer.div_trunc(worth(work.item) * off, 1000) + work.tip.unwrap_or(0);
+    work.till.send(new Receipt(number, total * number, total));
+    if total == 13 { panic! new Error("unlucky"); }
+  }
+end
+define serial actor Shop as
+  receive(ActorMail<Order> mail): void {
+    val till = spawn Till();
+    val clerk = spawn Clerk(mail.value.number, mail.value.discount, true);
+    clerk.send(new Work(same(mail.value.item), mail.value.tip.is_some() ? Some(mail.value.tip.unwrap()) : None, till));
+    val int total = Integer.div_trunc(worth(mail.value.item) * less(1000, mail.value.discount), 1000) + mail.value.tip.unwrap_or(0);
+    if total != mail.value.expected { panic! new Error("another total"); }
+  }
+end
+pub fnc main(): int { return 0; }

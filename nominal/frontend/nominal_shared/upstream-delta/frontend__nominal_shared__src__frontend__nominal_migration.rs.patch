@@ -1,11 +1,11 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_migration.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_migration.rs
-@@ -63,3 +63,3 @@
+@@ -73,3 +73,3 @@
  #[derive(Clone, Debug, PartialEq)]
 -pub(crate) enum MailDefault {
 +pub enum MailDefault {
      Word(i64),
-@@ -74,13 +74,13 @@
+@@ -86,13 +86,13 @@
  /// One field as another image can compare it: `name:type`.
 -pub(crate) struct MailField {
 -    pub(crate) text: String,

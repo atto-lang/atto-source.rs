@@ -108,7 +108,7 @@ fn implicit_local_profile_scoped_scalar_update_and_lexical_fences() {
         ("const Cell v = new Cell(); const Cell y = v; const Cell w = take! y; return w.number;", "E_BORROW"),
         ("const Cell v = new Cell(); const Cell y = v; y.number = 42; return y.number;", "E_BORROW"),
         ("const Cell v = new Cell(); const Cell y = v; const z = y; const Cell w = take! v; return w.number;", "E_BORROW"),
-        ("let Cell v = new Cell(); const Cell y = v; set v = 42; return y.number;", "E_LOCAL_LOAN_PROFILE"),
+        ("let Cell v = new Cell(); const Cell y = v; set v <- 42; return y.number;", "E_LOCAL_LOAN_PROFILE"),
         ("const Cell v = new Cell(); const Cell w = take! v; const Cell y = v; return y.number;", "E_MOVED"),
     ] {
         let err=atto_compiler::compile_implicit_local_loans_v1(&make(body)).unwrap_err();

@@ -1,0 +1,63 @@
+// Another version of lists.atto: an array under another name, one twice, one dropped and a new one.
+define class Seen as
+  pub val String text;
+end
+define actor Log as
+  receive(ActorMail<Seen> mail): void { }
+end
+fnc numbers(Array<int> list): String {
+  let out = "";
+  for (let int i = 0; i < list.size; set i <- i + 1) { set out <- out + to_string(list.get(i)) + ","; }
+  return out;
+}
+fnc texts(Array<String> list): String {
+  let out = "";
+  for (let int i = 0; i < list.size; set i <- i + 1) { set out <- out + list.get(i) + ","; }
+  return out;
+}
+fnc flags(Array<bool> list): String {
+  let out = "";
+  for (let int i = 0; i < list.size; set i <- i + 1) { set out <- out + (list.get(i) ? "y" : "n"); }
+  return out;
+}
+define actor Lists as
+  state {
+    let int total = 7;
+    let Array<String> words = new Array<String>();
+    let Array<int> first = new Array<int>();
+    let Array<int> second = new Array<int>();
+    let Array<String> added = new Array<String>();
+    val ActorRef<Log> log;
+  }
+  upgrade from (Array<int> counts, int sum, Array<String> names, Array<bool> even, ActorRef<Log> log) as |old, s| -> {
+    s.total = old.sum * 10;
+    s.words = take! old.names;
+    s.first = copy! old.counts;
+    s.second = take! old.counts;
+    drop! old.even;
+  }
+  downgrade to (Array<int> counts, int sum, Array<String> names, Array<bool> even, ActorRef<Log> log) as |cur, s| -> {
+    s.counts = take! cur.second;
+    s.sum = Integer.div_trunc(cur.total, 10);
+    s.names = take! cur.words;
+    s.even = new Array<bool>();
+    drop! cur.first;
+    drop! cur.added;
+  }
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val int n = mail.value;
+    if n >= 0 {
+      self.handle_state(critical-write |s| -> {
+        s.second.add(n);
+        s.added.add("+" + to_string(n));
+      });
+    }
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val text = self.handle_state(critical-read |s| -> numbers(s.first) + " " + numbers(s.second) + " " + texts(s.words) + " " + texts(s.added) + " " + to_string(s.total));
+    log.send(new Seen(text));
+  }
+end
+pub fnc main(): int { return 0; }

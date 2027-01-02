@@ -20,7 +20,7 @@ pub fnc main(): int {
   let a: Array<layout=soa, T=Cell> = [Cell{m: show(2), n: show(1)}, Cell(n=show(3), m=show(4))];
   let result = 0;
   if a[a[0].n].m == 4 do
-    let b: Array<Cell> = [Cell{n: a[1].n, m: 10}];
+    val b: Array<Cell> = [Cell{n: a[1].n, m: 10}];
     b[0].m += b[0].n * 2;
     set result <- b[0].m;
   fi

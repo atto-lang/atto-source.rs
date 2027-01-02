@@ -66,6 +66,11 @@ try {
  // language-level reference-equality or general allocator ABI guarantee.
  const two=contextual.replace('return p.sum();','let q: Point = new {x:40,y:2}; return p.sum()+q.sum();');
  run('distinct-equal-objects',two,true,[],{result:84n,words:[40n,2n,40n,2n,0n,0n]});
+ // let and val fields, and a field whose declaration already gives its value.
+ const open=contextual.replace('pub final int x;','pub let int x;').replace('pub final int y;','pub val int y;\n pub let int z = 5;')
+   .replace('return self.x+self.y;','return self.x+self.y+self.z;');
+ run('let-val-and-declared-fields',open,true,[],{result:47n});
+ run('let-field-changes-later',open.replace('let p','let mut p').replace('return p.sum();','p.x = 50; return p.sum();'),true,[],{result:57n});
  // Preserve the first object, evaluate the failing second initializer once,
  // skip subsequent initializer effects and leave its destination unwritten.
  const failing=effects.replace('let p: Point = new {y:mark(2),x:mark(40)};',
@@ -79,7 +84,7 @@ try {
  // this no-data program. The next request must trap without overwriting
  // the first object or growing memory.
  const exhausted=contextual.replace('let p: Point = new {x:40,y:2};\n return p.sum();',
-   'let total=0; for(let i=0;i<65537;i++){ let p: Point = new {x:40,y:2}; total=total+p.sum(); } return total;');
+   'let total=0; for(let i=0;i<65537;i++){ let p: Point = new {x:40,y:2}; set total <- total+p.sum(); } return total;');
  assert.notEqual(exhausted,contextual);
  const full=exhausted.replace('i<65537','i<65536');
  assert.notEqual(full,exhausted);
@@ -92,9 +97,10 @@ try {
  ['duplicate',contextual.replace('x:40,y:2','x:40,x:2')],
  ['wrong-kind',contextual.replace('x:40,y:2','x:true,y:2')],
  ['unknown-field',contextual.replace('x:40,y:2','x:40,z:2')],
+ ['declared-field',open.replace('x:40,y:2','x:40,y:2,z:1')],
  ['private',contextual.replace('pub final int x','private final int x')],
  ['non-fieldwise',contextual.replace('self.x=a','self.x=a+1')],
  ['allocator',contextual.replace('new {x:40,y:2}','new {x:40,y:2} with actor_heap')]
  ]) run(name,source,false);
- console.log('8 successful guest cases, 2 runtime panic cases, and 9 negative no-artifact checks');
+ console.log('10 successful guest cases, 2 runtime panic cases, and 10 negative no-artifact checks');
 } finally {rmSync(dir,{recursive:true,force:true});}

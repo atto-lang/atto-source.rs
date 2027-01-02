@@ -1,10 +1,10 @@
-// expect-error: E_VAL_ASSIGN
+// expect-error: E_IMMUTABLE
 define struct Cell {
   n: int;
   m: int;
 }
 pub fnc main(): int {
-  val a: Array<Cell, layout=soa> = [Cell{n: 1, m: 2}];
+  let a: Array<Cell, layout=soa> = [Cell{n: 1, m: 2}];
   a[0].n = 3;
   return a[0].n;
 }

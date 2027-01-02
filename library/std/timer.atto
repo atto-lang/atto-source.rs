@@ -13,9 +13,9 @@
 //   sleep behind, which ends by itself.
 // - debounce asks its source for an item until a due time. A source made with
 //   stream.from_pull ignores that, so its next item or its end has to come first.
-import module time from "atto.std/time";
-import module stream from "atto.std/stream";
-import module backoff from "atto.core/backoff";
+import module time from std.time;
+import module stream from std.stream;
+import module backoff from core.backoff;
 
 define module timer as
   // The clock_id of every Instant made here.
@@ -89,7 +89,7 @@ define module timer as
           return stream.late_until<T>(stream.earlier(quiet_until, step.again_ns));
         fi
         if step.late; do return step; fi
-        match step.item over
+        match take! step.item over
           on Some(v) -> {
             val older = held.pop();
             held.add(take! v);
@@ -117,7 +117,7 @@ define module timer as
       task scope {
         val Future<void> work = task {
           val T value = step();
-          if now().ticks_ns < due_ns; do val kept = try writech result, take! value; fi
+          if now().ticks_ns < due_ns; do stream.put<T>(result, take! value); fi
           val told = try writech first, true;
           return;
         };
@@ -130,7 +130,7 @@ define module timer as
       }
       val Option<T> value = try readch result;
       if value.is_none(); do throw new Error("E_TIMEOUT: the time limit has passed"); fi
-      return value.unwrap();
+      return (take! value).unwrap();
     };
   }
 

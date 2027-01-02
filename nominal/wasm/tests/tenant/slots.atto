@@ -1,0 +1,64 @@
+define class Seen as
+  pub val String text;
+end
+define actor Log as
+  receive(ActorMail<Seen> mail): void { }
+end
+define enum Mark { Plain, Cut { depth: int, why: String } }
+define actor Keeper as
+  state {
+    let Option<int> last = None;
+    let Option<String> name = None;
+    let Option<Mark> mark = None;
+    let Option<Option<bool>> even = None;
+    val ActorRef<Log> log;
+  }
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  // 0 forgets everything, 5 fails after the first field is written, and a negative number only looks.
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val int n = mail.value;
+    if n == 0 {
+      self.handle_state(critical-write |s| -> {
+        set s.last <- None;
+        set s.name <- None;
+        set s.mark <- None;
+        set s.even <- Some(None);
+      });
+    }
+    if n > 0 {
+      self.handle_state(critical-write |s| -> {
+        set s.last <- Some(n);
+        val int inverse = Integer.div_trunc(100, n - 5);
+        set s.name <- Some("n" + to_string(inverse));
+        if n == 1 { set s.mark <- Some(Mark.Plain); } else { set s.mark <- Some(Mark.Cut { depth: n, why: "é" }); }
+        set s.even <- Some(Some(Integer.mod(n, 2) == 0));
+      });
+    }
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val last = self.handle_state(critical-read |s| -> s.last.unwrap_or(-7));
+    val name = self.handle_state(critical-read |s| -> match s.name over on Some(text) -> text, on None -> "nobody" end);
+    val mark = self.handle_state(critical-read |s| -> marked(s.mark));
+    val even = self.handle_state(critical-read |s| -> known(s.even));
+    log.send(new Seen(to_string(last) + " " + name + " " + mark + " " + even));
+  }
+end
+fnc marked(Option<Mark> mark): String {
+  do match mark over
+    on None -> { return "unmarked"; }
+    on Some(m) -> {
+      do match m over
+        on Plain -> { return "plain"; }
+        on Cut { depth, why } -> { return why + to_string(depth); }
+      end
+    }
+  end
+}
+fnc known(Option<Option<bool>> even): String {
+  do match even over
+    on None -> { return "never"; }
+    on Some(now) -> { return match now over on Some(yes) -> (yes ? "even" : "odd"), on None -> "forgotten" end; }
+  end
+}
+pub fnc main(): int { return 0; }

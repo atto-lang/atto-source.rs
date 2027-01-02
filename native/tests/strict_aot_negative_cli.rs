@@ -114,7 +114,7 @@ const CASES: &[Case] = &[
         name: "double-caret-operator.atto",
         source: include_str!("../../tests/fixtures/strict_aot_negative/double-caret-operator.atto"),
         stage: Stage::Parse,
-        class: "removed_operator",
+        class: "unsupported_operator",
     },
     Case {
         name: "eval-absent.atto",

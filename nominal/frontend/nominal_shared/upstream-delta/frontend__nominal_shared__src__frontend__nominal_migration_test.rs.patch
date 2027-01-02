@@ -1,0 +1,11 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_migration_test.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_migration_test.rs
+@@ -278,7 +278,3 @@
+         ),
+-        (
+-            "Array<int> kept",
+-            "s.total = old.kept;",
+-            "only carry it whole",
+-        ),
++        ("Array<int> kept", "s.total = old.kept;", "only carry it whole"),
+         (

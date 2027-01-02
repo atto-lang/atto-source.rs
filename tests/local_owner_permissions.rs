@@ -54,8 +54,8 @@ fn explicit_mut_preserves_owner_guards() {
 #[test]
 fn fresh_replacement_and_owner_moves_preserve_uniqueness() {
     check("let mut x = new Cell(); x.value = 3; set x <- new Cell(); x.value = 7; return x.value;").unwrap();
-    // Plain assignment moves a unique object. It leaves no alias to y.
-    let moved = "let mut x = new Cell(); val y = new Cell(); x = y;";
+    // `take!` moves a unique object. It leaves no alias to y.
+    let moved = "let mut x = new Cell(); val y = new Cell(); set x <- take! y;";
     check(&format!("{moved} x.value = 2; set x <- new Cell(); x.value = 4; return x.value;")).unwrap();
     assert_eq!(check(&format!("{moved} return y.value;")).unwrap_err().code, "E_MOVED");
 }
@@ -124,5 +124,63 @@ fn only_val_mut_reports_a_redundant_qualifier() {
         let mut parser = Parser::new(lex(&src).unwrap());
         parser.parse_program().unwrap();
         assert_eq!(parser.warnings().len(), warnings, "{binding}");
+    }
+}
+
+/// Every way to change an object, for each kind of read-only declaration.
+#[test]
+fn the_error_names_the_variable_and_what_to_write() {
+    // A file with a method outside its class does not take `mut Cell c` as a parameter.
+    let helper = |write: &str| if write.contains("double") {
+        "pub mtd (mut self: Cell) double(): void { self.value = self.value + self.value; return; }"
+    } else { "fnc fill(mut Cell c): void { c.put(3); return; }" };
+    let program = |binding: &str, write: &str| format!(
+        "define class Cell as
+           pub let int value = 1;
+           pub put(mut self)(int n): void {{ self.value = n; return; }}
+           pub clear(): void {{ self.value = 0; return; }}
+         end
+         {}
+         pub fnc main(): int {{ {binding} cell = new Cell(); {write} return cell.value; }}", helper(write));
+    let writes = ["cell.value = 2;", "set cell.value <- 2;", "set cell.value += 2;", "cell.put(2);", "cell.clear();",
+        "fill(borrow! cell);", "block { val w = borrow! mut cell; w.value = 2; }", "cell.double();"];
+    for write in writes {
+        for binding in ["val", "const mut", "val mut", "let mut"] {
+            compile(&program(binding, write)).unwrap_or_else(|e| panic!("{binding} {write}: {e}"));
+        }
+        for (binding, fix) in [("let", "write 'let mut cell', or 'val cell'"), ("const", "write 'val cell'")] {
+            let message = compile(&program(binding, write)).unwrap_err().message;
+            assert!(message.contains("'cell'") && message.contains(fix), "{binding} {write}: {message}");
+        }
+    }
+}
+
+#[test]
+fn array_elements_follow_the_same_rule() {
+    for write in ["xs[0] = 42;", "xs[0] += 2;", "xs.add(42);", "xs.set(0, 42);"] {
+        let program = |binding: &str| format!("pub fnc main(): int {{ {binding} xs = [3, 1]; {write} return xs[0]; }}");
+        for binding in ["val", "const mut", "let mut"] {
+            compile(&program(binding)).unwrap_or_else(|e| panic!("{binding} {write}: {e}"));
+        }
+        for binding in ["let", "const"] {
+            let message = compile(&program(binding)).unwrap_err().message;
+            assert!(message.contains("'val xs"), "{binding} {write}: {message}");
+        }
+    }
+}
+
+/// Arrays with a declared layout are lowered before the checker sees them.
+#[test]
+fn layout_arrays_follow_the_same_rule() {
+    for write in ["ps[0].x = 9;", "ps[0].x += 1;", "ps.columns.x[0] = 9;", "set ps[0].x <- 9;"] {
+        let program = |binding: &str| format!("define struct P {{ x: int; y: int; }}
+            pub fnc main(): int {{ {binding} ps: Array<P, layout=soa> = [P{{x: 1, y: 2}}, P{{x: 3, y: 4}}]; {write} return ps[0].x; }}");
+        for binding in ["val", "const mut", "let mut"] {
+            compile(&program(binding)).unwrap_or_else(|e| panic!("{binding} {write}: {e}"));
+        }
+        for binding in ["let", "const"] {
+            let error = compile(&program(binding)).unwrap_err();
+            assert!(error.code == "E_IMMUTABLE" && error.message.contains("'val ps"), "{binding} {write}: {error}");
+        }
     }
 }

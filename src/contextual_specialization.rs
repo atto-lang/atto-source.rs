@@ -228,7 +228,6 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
             return Err(bad(i,"nested scopes and control flow are outside contextual scalar profile"));
         }
         // Explicit set is a standalone reassignment of an existing scalar let.
-        // Only the already checked legacy assignment lowering is reused.
         let boundary = i==main_at+1 || is(&t,i-1,Tok::Semi);
         if boundary && w(&t,i)==Some("let") && is(&t,i+2,Tok::Assign) {
             let name=w(&t,i+1).ok_or_else(|| bad(i,"scalar let name required"))?;
@@ -237,12 +236,10 @@ fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnosti
         }
         if boundary && w(&t,i)==Some("set") {
             let name=w(&t,i+1).ok_or_else(|| bad(i,"set target required"))?;
-            let arrow = is(&t,i+2,Tok::LeftArrow);
-            if main_return_seen || !writable.contains(name) || aliases.contains_key(name) || !(arrow || is(&t,i+2,Tok::Assign)) {
+            if is(&t,i+2,Tok::Assign) { return Err(crate::parser::assign_needs_arrow(t[i].pos, name)); }
+            if main_return_seen || !writable.contains(name) || aliases.contains_key(name) || !is(&t,i+2,Tok::LeftArrow) {
                 return Err(bad(i,"set requires an existing writable scalar binding"));
             }
-            // `set a <- b` is the ordinary statement and stays as written.
-            if !arrow { i+=1; continue; }
         }
         // Immutable stored binding. The source alias has no scalar value
         // representation; only its generated, typed capture slot does.
@@ -437,7 +434,7 @@ mod tests {
         assert_eq!(original, lowered);
     }
     #[test] fn stored_capture_and_direct_compile() {
-        let src=program("let n = 3; const x = Scale::(n); n = 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);");
+        let src=program("let n = 3; const x = Scale::(n); set n <- 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);");
         let bytes=crate::compile(&src).expect("checked contextual guest compilation");
         assert_eq!(&bytes[..4],b"\0asm");
     }
@@ -449,12 +446,12 @@ mod tests {
         use std::io::Write;
         use std::process::{Command, Stdio};
         for (source, expected) in [
-            (program("let n = 3; const x = Scale::(n); n = 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);"), "41"),
+            (program("let n = 3; const x = Scale::(n); set n <- 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);"), "41"),
             (program("const x = Scale::(2); const y = Scale::(3); return x.apply(4) + y.apply(4);"), "20"),
             (program("return Scale::(6).apply(7);"), "42"),
             (program("const x = Scale::(6); const y = x; const z = y; return z.apply(7);"), "42"),
-            (program("let n = 3; const x = Scale::(n + 1); n = 9; return x.apply(n) + Scale::(n - 7).apply(3);"), "42"),
-            (multi_program("let n = 3; const x = Scale::(n, n + 1); n = 9; return x.apply(5) + Scale::(2, 1).apply(7);"), "34"),
+            (program("let n = 3; const x = Scale::(n + 1); set n <- 9; return x.apply(n) + Scale::(n - 7).apply(3);"), "42"),
+            (multi_program("let n = 3; const x = Scale::(n, n + 1); set n <- 9; return x.apply(5) + Scale::(2, 1).apply(7);"), "34"),
             (multi_program("const x = Scale::(2, 3); const y = Scale::(4, 5); return x.apply(7) + y.apply(7);"), "50"),
             (multi_program("const x = Scale::(offset=7,factor=5); return x.apply(7);"), "42"),
             (multi_program("return Scale::(offset=7,factor=5).apply(7);"), "42"),
@@ -462,9 +459,9 @@ mod tests {
             (multi_program("return 1 + Scale::(offset=7,factor=5).apply(7);"), "43"),
             (multi_program("return Scale::(offset=7,factor=5).apply(7) + 1;"), "43"),
             (multi_program("return Scale::(offset=7,factor=5).apply(7) - Scale::(factor=2,offset=1).apply(5);"), "31"),
-            (multi_program("let n = 3; const x = Scale::(offset=n+1,factor=n); set n = 9; return x.apply(5) + Scale::(2,1).apply(7);"), "34"),
+            (multi_program("let n = 3; const x = Scale::(offset=n+1,factor=n); set n <- 9; return x.apply(5) + Scale::(2,1).apply(7);"), "34"),
             (type_level_program("const x = Scale::(offset=2, factor=6); return x.apply(7);"), "44"),
-            (type_level_program("let n = 3; const x = Scale::(offset=n+1, factor=n); set n = 9; const y = x; return y.apply(5) + x.apply(6);"), "41"),
+            (type_level_program("let n = 3; const x = Scale::(offset=n+1, factor=n); set n <- 9; const y = x; return y.apply(5) + x.apply(6);"), "41"),
             (type_level_program("return Scale::(offset=2, factor=6).apply(7) + Scale::(2,1).apply(3);"), "51"),
         ] {
             let wasm = crate::compile(&source).expect("compile guest");
@@ -518,7 +515,7 @@ mod tests {
         }
     }
     #[test] fn multiple_contexts_compile() {
-        let src = multi_program("let n = 3; const x = Scale::(n, n + 1); n = 9; return x.apply(5) + Scale::(2, 1).apply(7);");
+        let src = multi_program("let n = 3; const x = Scale::(n, n + 1); set n <- 9; return x.apply(5) + Scale::(2, 1).apply(7);");
         assert!(crate::compile(&src).is_ok());
     }
     #[test] fn multiple_contexts_reject() {
@@ -529,8 +526,8 @@ mod tests {
             "return Scale::(2,).apply(3);",
             "return Scale::(,2).apply(3);",
             "const x = Scale::(factor=2, factor=1); return x.apply(3);",
-            "const x = Scale::(2,1); set x = 9; return x.apply(3);",
-            "set n = 9; return Scale::(2,1).apply(3);",
+            "const x = Scale::(2,1); set x <- 9; return x.apply(3);",
+            "set n <- 9; return Scale::(2,1).apply(3);",
             "const x = Scale::(offset=2, 1); return x.apply(3);",
             "const x = Scale::(unknown=2, factor=1); return x.apply(3);",
             "return Scale::(offset=2, 1).apply(3);",
@@ -565,7 +562,7 @@ mod tests {
     #[test] fn immutable_context_aliases() {
         assert!(crate::compile(&program("const x = Scale::(6); const y = x; const z = y; return z.apply(7);")).is_ok());
         for body in [
-            "const x = Scale::(6); const y = x; y = 3; return x.apply(7);",
+            "const x = Scale::(6); const y = x; set y <- 3; return x.apply(7);",
             "const x = Scale::(6); const x = x; return x.apply(7);",
             "const x = Scale::(6); const y = x; return y;",
             "const x = Scale::(6); return x.apply(7); const y = x;",
@@ -611,7 +608,7 @@ mod tests {
             "const x = Scale::(true); return x.apply(3);",
             "return Scale.apply(3);",
             "const x = Scale::(2); return x;",
-            "const x = Scale::(2); x = 9; return x.apply(3);",
+            "const x = Scale::(2); set x <- 9; return x.apply(3);",
             "const x = Scale::(2); return x.other(3);",
             "const x = Scale::(2); const x = Scale::(3); return x.apply(3);",
             "let x = 1; const x = Scale::(2); return x.apply(3);",

@@ -9,7 +9,7 @@
 +pub const DB_ERROR_SCHEMA: i64 = (1 << 25) + 2;
 +pub const SELECT_RESULT_SCHEMA: i64 = (1 << 25) + 3;
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -30,3 +30,3 @@
+@@ -33,3 +33,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum CliOp {
 +pub enum CliOp {

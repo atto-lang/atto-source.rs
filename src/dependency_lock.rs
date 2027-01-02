@@ -13,8 +13,9 @@
 //! * **Offline is a mode, not a fallback.** With `offline = true`, every
 //!   package must be satisfied by a vendored tree whose digest matches;
 //!   nothing is fetched and a registry-only package fails closed.
-//! * **Bounded and acyclic.** At most 512 packages, a single version per
-//!   name (no silent duplicate resolution), and no dependency cycles.
+//! * **Bounded.** At most 512 packages and a single version per name (no
+//!   silent duplicate resolution). Packages may depend on each other, but
+//!   not on themselves; the compiler warns about the cycle.
 //!
 //! Authenticity still comes from a trusted lock digest supplied
 //! out-of-band (as with compile_package_locked); an unsigned lock next to
@@ -322,9 +323,12 @@ fn validate(lock: &Lock) -> R<()> {
             if !seen.insert(d) {
                 return Err(err("E_LOCK", format!("{} lists '{d}' twice", p.id())));
             }
+            if *d == p.id() {
+                return Err(err("E_LOCK_CYCLE", format!("{d} depends on itself")));
+            }
         }
     }
-    install_order(lock).map(|_| ())
+    Ok(())
 }
 
 /// Canonical rendering: packages sorted by name, deps sorted, fixed key
@@ -358,7 +362,8 @@ pub fn render(lock: &Lock) -> String {
 }
 
 /// Deterministic dependencies-first order (Kahn's algorithm, ties broken
-/// by name). Fails closed on cycles.
+/// by name). Packages that depend on each other have no such order, so a
+/// cycle is an error here although the lock itself is valid.
 pub fn install_order(lock: &Lock) -> R<Vec<String>> {
     let mut indegree: BTreeMap<String, usize> = BTreeMap::new();
     let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();

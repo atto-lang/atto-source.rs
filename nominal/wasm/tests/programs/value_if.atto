@@ -1,0 +1,25 @@
+// Each arm of a value `if` may bind names before its value, and frees what it makes.
+define class Box as
+  val int n;
+  constructor(int n) { self.n = n; }
+  pub twice(): int { return self.n * 2; }
+end
+fnc pick(int x): int {
+  return if x > 1 then const int twice = x * 2; twice + 32; else 0 fi;
+}
+fnc name(int n): string {
+  return if n == 1 then "one" elif n == 2 then val string t = "tw"; t + "o"; else "many" fi;
+}
+fnc boxes(): int {
+  let int total = 0;
+  for (let int i = 0; i < 20000; set i <- i + 1) do
+    val int part = if (i & 1) == 0 then val b = new Box(i); b.twice(); elif i < 10000 then 1 else 3 fi;
+    set total <- total + part;
+  done
+  return total;
+}
+pub fnc main(): int {
+  stdio.println(name(1) + " " + name(2) + " " + name(3));
+  stdio.println(to_string(boxes()));
+  return pick(5) + pick(1);
+}

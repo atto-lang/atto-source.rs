@@ -1,0 +1,49 @@
+// Arrays in the state of an actor. A negative number only looks, and 13 fails after the first write.
+define class Seen as
+  pub val String text;
+end
+define actor Log as
+  receive(ActorMail<Seen> mail): void { }
+end
+fnc numbers(Array<int> list): String {
+  let out = "";
+  for (let int i = 0; i < list.size; set i <- i + 1) { set out <- out + to_string(list.get(i)) + ","; }
+  return out;
+}
+fnc texts(Array<String> list): String {
+  let out = "";
+  for (let int i = 0; i < list.size; set i <- i + 1) { set out <- out + list.get(i) + ","; }
+  return out;
+}
+fnc flags(Array<bool> list): String {
+  let out = "";
+  for (let int i = 0; i < list.size; set i <- i + 1) { set out <- out + (list.get(i) ? "y" : "n"); }
+  return out;
+}
+define actor Lists as
+  state {
+    let Array<int> counts = new Array<int>();
+    let int sum = 0;
+    let Array<String> names = new Array<String>();
+    let Array<bool> even = new Array<bool>();
+    val ActorRef<Log> log;
+  }
+  init(ActorRef<Log> log): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- log; });
+  }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val int n = mail.value;
+    if n >= 0 {
+      self.handle_state(critical-write |s| -> {
+        s.counts.add(n);
+        set s.sum <- s.sum + n + Integer.div_trunc(0, n - 13);
+        s.names.add("é" + to_string(n));
+        s.even.add(Integer.mod(n, 2) == 0);
+      });
+    }
+    val log = self.handle_state(critical-read |s| -> s.log);
+    val text = self.handle_state(critical-read |s| -> numbers(s.counts) + " " + texts(s.names) + " " + flags(s.even) + " " + to_string(s.sum));
+    log.send(new Seen(text));
+  }
+end
+pub fnc main(): int { return 0; }

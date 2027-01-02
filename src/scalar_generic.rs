@@ -1430,7 +1430,7 @@ mod tests {
             ("val original = Channel.new<i8>(1); val alias = original; val output = carry(alias);","E_CHANNEL_GUEST_UNSUPPORTED"),
             ("val original = Channel.new<i8>(1); val alias = original; val output = carry<i64>(alias);","E_CHANNEL_WIDTH"),
             ("let original = Channel.new<i8>(1); val output = carry<i8>(original);","E_INFER"),
-            ("val original = Channel.new<i8>(1); original = Channel.new<int>(1); val output = carry<i8>(original);","E_INFER"),
+            ("val original = Channel.new<i8>(1); set original <- Channel.new<int>(1); val output = carry<i8>(original);","E_INFER"),
             ("val original = Channel.new<i8>(1); val original = Channel.new<int>(1); val output = carry<i8>(original);","E_INFER"),
             ("val Channel<int> original = Channel.new<i8>(1); val output = carry<i8>(original);","E_INFER"),
             ("val original = Channel.new<i8>(1); val original = carry<i8>(original);","E_INFER"),
@@ -1474,7 +1474,7 @@ mod tests {
             ("val original = Channel.new<i8>(1); val transported = carry(original); writech transported, -128;","E_CHANNEL_GUEST_UNSUPPORTED"),
             ("val original = Channel.new<i8>(1); val Channel<i8> transported = carry(original); writech transported, 128;","E_CHANNEL_LITERAL_RANGE"),
             ("val original = Channel.new<i8>(1); val transported = carry(original); writech original, 128;","E_CHANNEL_GUEST_UNSUPPORTED"),
-            ("val original = Channel.new<i8>(1); val transported = carry(original); transported = original; writech transported, 128;","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); set transported <- original; writech transported, 128;","E_CHANNEL_GUEST_UNSUPPORTED"),
             ("val original = Channel.new<i8>(1); val transported = carry(original); if true then writech transported, 128; fi","E_CHANNEL_GUEST_UNSUPPORTED"),
             ("val original = Channel.new<i8>(1); val transported = carry(original); writech transported, 127+1;","E_CHANNEL_GUEST_UNSUPPORTED"),
         ] {

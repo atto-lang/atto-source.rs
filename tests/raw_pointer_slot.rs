@@ -12,7 +12,7 @@ fn reusable_slot_erases_to_ordinary_scalar_guest() {
 fn reusable_slot_invalid_programs_fail_closed() {
     for (from, to) in [
         ("ref! p to a;", ""),
-        ("unref! p;", "p = null;"),
+        ("unref! p;", "set p <- null;"),
         ("unref! p;", "unref! p; unref! p;"),
         ("unref! p;", ""),
         ("ref! p to a;", "ref! p to missing;"),

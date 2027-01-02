@@ -467,7 +467,12 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::Bind { kind: BindKind::Const, target: BindTarget::Name(name), ty: Some(ty), init, pos })
             }
-            // `set a <- b;` writes one local or field, as `a = b;` does.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Assign => {
+                self.advance();
+                let (name, _) = self.ident("a variable name")?;
+                Err(crate::parser::assign_needs_arrow(pos, &name))
+            }
+            // `set a <- b;` writes one local or field.
             Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
                 && matches!(self.peek_at(2), Tok::LeftArrow | Tok::Dot) =>
             {
@@ -586,11 +591,13 @@ impl Parser {
                 }
                 if *self.peek() == Tok::Assign {
                     let at = self.pos();
+                    if let Ex::Var(name) = &e.kind {
+                        return Err(crate::parser::assign_needs_arrow(pos, name));
+                    }
                     self.advance();
                     let value = self.parse_expr()?;
                     self.terminator()?;
                     return match e.kind {
-                        Ex::Var(name) => Ok(Stmt::Assign { name, value, pos }),
                         Ex::Member(target, field) => Ok(Stmt::FieldAssign { target: *target, field, value, pos }),
                         _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET", "only a variable or a field can be assigned")),
                     };

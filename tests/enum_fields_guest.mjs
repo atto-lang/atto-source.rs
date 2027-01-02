@@ -193,7 +193,7 @@ const REFUSED = [
   ['define enum S { One, One }\n' + main('return 0;'), "duplicate variant 'One'"],
   ['define enum S { One, is_one(): bool { return true; } }\n' + main('return 0;'), 'a method in an enum is not supported'],
   ['define enum S { One(int) }\n' + main('return 0;'), 'write { name: type }'],
-  [LEVEL + 'define actor A as\n receive(ActorMail<Level> mail): void { }\nend\n' + main('return 0;'), 'Level'],
+  [CRATE + 'define actor A as\n receive(ActorMail<Shape> mail): void { }\nend\n' + main('return 0;'), 'Shape'],
   [CRATE + main('val s = Shape.One { crate: new Crate(1), n: 1 }; do match s over on Empty -> { return 0; } on other -> { val k = take! other; return 1; } end'), 'E_BORROW'],
   [CRATE + 'fnc grow_it(mut Crate c): void { c.grow(); }\n' + main('val s = Shape.One { crate: new Crate(1), n: 1 }; do match s over on One { crate } -> { grow_it(borrow! crate); } on Empty -> { } end return peek(s);'), 'E_BORROW'],
   [TREE + main('val a = insert(Tree<int>.Leaf, 5); val b = Tree.Node { left: take! a, value: 1, right: take! a }; return 0;'), 'E_MOVED'],

@@ -5,7 +5,7 @@ define struct Point {
   y: int;
 }
 pub fnc main(): int {
-  let a: Array<Point, layout=aosoa(2)> = [Point{x: 101, y: 201}, Point{y: 202, x: 102}, Point{x: 103, y: 203}];
+  val a: Array<Point, layout=aosoa(2)> = [Point{x: 101, y: 201}, Point{y: 202, x: 102}, Point{x: 103, y: 203}];
   for (let i = 0; i < a.length; i++) { a[i].x += 10; }
   return a.columns.x[a.length - 1];
 }

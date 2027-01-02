@@ -43,8 +43,8 @@ fn immutable_default_forms_all_compile_from_validated_scalar_mir() {
 #[test]
 fn immutable_reassignments_have_a_specific_diagnostic() {
     for body in [
-        "int x = 7; x = 8; return x;",
-        "const x = 7; x = 8; return x;",
+        "int x = 7; set x <- 8; return x;",
+        "const x = 7; set x <- 8; return x;",
         "const int x = 7; x += 1; return x;",
         "val x = 7; x -= 1; return x;",
     ] {
@@ -74,8 +74,8 @@ fn binding_initializers_remain_closed_world_and_ordered() {
 fn immutable_bindings_reject_reassignment() {
     // Mutable locals (`let`, `mut`) execute in native_object_execution.rs.
     for body in [
-        "int x = 7; x = 8; return x;",
-        "val x = 7; val y = x + 1; y = 9; return y;",
+        "int x = 7; set x <- 8; return x;",
+        "val x = 7; val y = x + 1; set y <- 9; return y;",
     ] {
         let source = format!("pub fnc main(): int {{ {body} }}");
         assert!(
@@ -115,10 +115,10 @@ fn canonical_define_fnc_spellings_keep_export_and_scalar_checks() {
 #[test]
 fn explicit_mutable_scalar_bindings_lower_to_unique_ordered_mir_versions() {
     for body in [
-        "let int x = 7; x = x + 1; return x;",
+        "let int x = 7; set x <- x + 1; return x;",
         "let x = 7; x += 1; return x;",
         "let x: int = 7; x -= 1; return x;",
-        "mut int x = 7; x = x * 6; return x;",
+        "mut int x = 7; set x <- x * 6; return x;",
         "mut x = 7; x += 1; x -= 2; return x;",
         "let x = 7; x += 1; const y = x; return y;",
     ] {
@@ -143,7 +143,7 @@ fn explicit_mutable_scalar_bindings_lower_to_unique_ordered_mir_versions() {
 fn mutable_scalar_reassignment_preserves_prior_reads_without_capture() {
     let source = concat!(
         "pub fnc main(): int { let x = 7; let a = x; x += 1; ",
-        "let b = x; x = 42; return a + b + x; }"
+        "let b = x; set x <- 42; return a + b + x; }"
     );
     let checked = mir::lower(frontend::parse(source).unwrap()).unwrap();
     let locals = &checked.functions[0].locals;
@@ -162,9 +162,9 @@ fn mutable_scalar_violations_fail_closed() {
         ("let x = x + 1; return x;", "unknown_name"),
         ("let x = 7; let x = 8; return x;", "duplicate_declaration"),
         ("let x = 7; const x = 8; return x;", "duplicate_declaration"),
-        ("let x = 7; missing = x; return x;", "unknown_name"),
+        ("let x = 7; set missing <- x; return x;", "unknown_name"),
         (
-            "let x = 7; const y = x; y = 1; return y;",
+            "let x = 7; const y = x; set y <- 1; return y;",
             "immutable_binding",
         ),
         ("let x = 7; x *= 2; return x;", "syntax_error"),
@@ -202,7 +202,7 @@ fn a_variable_is_set_with_an_arrow() {
 fn generated_ssa_names_cannot_capture_source_identifiers() {
     let source = concat!(
         "pub fnc main(): int { let x = 1; const __atto_scalar_rebind_0 = 3; ",
-        "x = 42; return x + __atto_scalar_rebind_0; }"
+        "set x <- 42; return x + __atto_scalar_rebind_0; }"
     );
     let parsed = frontend::parse(source).unwrap();
     assert_ne!(parsed.functions[0].locals[2].name, "__atto_scalar_rebind_0");

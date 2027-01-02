@@ -1898,7 +1898,269 @@
           }
         }
       },
-      "error": "E_PACKAGE_CYCLE"
+      "graph": [
+        "@acme.net.http",
+        "@acme.bar.baz",
+        "@acme.bar.app"
+      ],
+      "cycles": [
+        [
+          "@acme.bar.baz",
+          "@acme.net.http",
+          "@acme.bar.baz"
+        ]
+      ]
+    },
+    {
+      "id": "cycle-through-root",
+      "packages": {
+        "app": {
+          "name": "@acme.bar.app",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.bar.baz": {
+              "path": "../baz"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        },
+        "baz": {
+          "name": "@acme.bar.baz",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.bar.app": {
+              "path": "../app"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        }
+      },
+      "graph": [
+        "@acme.bar.baz",
+        "@acme.bar.app"
+      ],
+      "cycles": [
+        [
+          "@acme.bar.app",
+          "@acme.bar.baz",
+          "@acme.bar.app"
+        ]
+      ]
+    },
+    {
+      "id": "cycles-that-share-a-package",
+      "packages": {
+        "app": {
+          "name": "@acme.bar.app",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.bar.baz": {
+              "path": "../baz"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        },
+        "baz": {
+          "name": "@acme.bar.baz",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.net.http": {
+              "path": "../net"
+            },
+            "@acme.net.url": {
+              "path": "../url"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        },
+        "net": {
+          "name": "@acme.net.http",
+          "version": "1.4.2",
+          "dependencies": {
+            "@acme.bar.baz": {
+              "path": "../baz"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        },
+        "url": {
+          "name": "@acme.net.url",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.bar.baz": {
+              "path": "../baz"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        }
+      },
+      "graph": [
+        "@acme.net.http",
+        "@acme.net.url",
+        "@acme.bar.baz",
+        "@acme.bar.app"
+      ],
+      "cycles": [
+        [
+          "@acme.bar.baz",
+          "@acme.net.http",
+          "@acme.bar.baz"
+        ],
+        [
+          "@acme.bar.baz",
+          "@acme.net.url",
+          "@acme.bar.baz"
+        ]
+      ]
+    },
+    {
+      "id": "cycle-not-listed",
+      "packages": {
+        "app": {
+          "name": "@acme.bar.app",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.bar.baz": {
+              "path": "../baz"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        },
+        "baz": {
+          "name": "@acme.bar.baz",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.net.http": {
+              "path": "../net"
+            },
+            "@acme.net.url": {
+              "path": "../url"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        },
+        "net": {
+          "name": "@acme.net.http",
+          "version": "1.4.2",
+          "dependencies": {
+            "@acme.bar.baz": {
+              "path": "../baz"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        },
+        "url": {
+          "name": "@acme.net.url",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.net.http": {
+              "path": "../net"
+            }
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        }
+      },
+      "graph": [
+        "@acme.net.http",
+        "@acme.net.url",
+        "@acme.bar.baz",
+        "@acme.bar.app"
+      ],
+      "cycles": [
+        [
+          "@acme.bar.baz",
+          "@acme.net.http",
+          "@acme.bar.baz"
+        ]
+      ]
+    },
+    {
+      "id": "cycle-locked",
+      "packages": {
+        "app": {
+          "name": "@acme.bar.app",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.bar.baz": "1.0.0"
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        },
+        "app/vendor/baz": {
+          "name": "@acme.bar.baz",
+          "version": "1.0.0",
+          "dependencies": {
+            "@acme.net.http": "1.4.2"
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        },
+        "app/vendor/net": {
+          "name": "@acme.net.http",
+          "version": "1.4.2",
+          "dependencies": {
+            "@acme.bar.baz": "1.0.0"
+          },
+          "namespaces": {
+            "http": "src/http.atto"
+          }
+        }
+      },
+      "lock": {
+        "root": "@acme.bar.app@1.0.0",
+        "packages": [
+          {
+            "name": "@acme.bar.baz",
+            "version": "1.0.0",
+            "source": "vendor:vendor/baz",
+            "deps": [
+              "@acme.net.http@1.4.2"
+            ]
+          },
+          {
+            "name": "@acme.net.http",
+            "version": "1.4.2",
+            "source": "vendor:vendor/net",
+            "deps": [
+              "@acme.bar.baz@1.0.0"
+            ]
+          }
+        ]
+      },
+      "graph": [
+        "@acme.net.http",
+        "@acme.bar.baz",
+        "@acme.bar.app"
+      ],
+      "cycles": [
+        [
+          "@acme.bar.baz",
+          "@acme.net.http",
+          "@acme.bar.baz"
+        ]
+      ]
     },
     {
       "id": "two-folders",

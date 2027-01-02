@@ -135,6 +135,8 @@ class Tenant {
       memory,
       oreslang_vm_spawn: kind => BigInt(this.spawn(Number(kind))),
       atto_vm_send: (target, at, length) => {
+        // A service of this VM, by the number of its kind.
+        if (target < 0n) return this.files ? this.files(Number(-1n - target), read(at, length)) : 0;
         const to = this.actors[Number(target) - 1];
         if (!to || to.full || to.stopped) return 0;
         const message = read(at, length);
@@ -146,6 +148,7 @@ class Tenant {
     };
     const code = new WebAssembly.Instance(this.module, { env }).exports;
     const view = { code, memory, read };
+    actor.waits = 0;
     if (actor.kept) {
       new Uint8Array(memory.buffer).set(actor.kept, code.atto_state_at());
       code.atto_restore(actor.kept.length);
@@ -166,6 +169,7 @@ class Tenant {
       if (kept && !main) {
         ok(kept <= this.stateBytes);
         actor.kept = read(code.atto_state_at(), kept);
+        actor.waits = code.atto_waiting?.() ?? 0;
       }
       return length < 0 ? length : read(output, length);
     };
@@ -249,6 +253,88 @@ function step_of(vm, name, ...values) {
   return { Add: by => [0, by, ''], Label: text => [1, 0, text], Raise: (by, why) => [2, by, why] }[name](...values);
 }
 
+// A VM with a `Log`, a `Reader` and a file service that answers when `next` is called, in any order.
+class Waits {
+  constructor(files = {}, name = 'waits') {
+    this.vm = new Tenant(join(folder, `${name}.wasm`));
+    this.files = { other: 'o', ...files };
+    this.asked = [];
+    this.service = this.vm.kinds.findIndex(kind => kind.name === 'atto.std.fs');
+    this.log = this.vm.start('Log');
+    this.reader = this.vm.start('Reader');
+    this.actor = this.vm.actors[this.reader - 1];
+    const kind = this.vm.kinds[this.actor.kind];
+    this.answer = kind.messages.at(-1);
+    same([this.answer.name, this.answer.shape], ['class std.fs.FileAnswer{val id:int;val outcome:Result<String,String>;}', ['T', 'I', ['R', 'S', 'S']]]);
+    this.vm.files = (service, message) => {
+      same(service, this.service);
+      if (this.refuses) return -1;
+      const type = this.vm.kinds[service].messages.find(type => same_start(type.prefix, message));
+      this.asked.push({ name: /std\.fs\.(\w+)/.exec(type.name)[1], value: type.value(message) });
+      return 1;
+    };
+  }
+  ask(what, path, number = 0) { return this.vm.ask(this.reader, 0, [this.log, what, path, number]); }
+  // Answers the request at this place, and returns its path.
+  next(at = 0) {
+    const [{ name, value: [id, path, text] }] = this.asked.splice(at, 1);
+    if (name === 'WriteText') this.files[path] = text;
+    const outcome = path in this.files ? { ok: name === 'ReadText' ? this.files[path] : '' } : { err: 'not_found' };
+    this.last = [id, outcome];
+    same(this.give(id, outcome), []);
+    return path;
+  }
+  give(id, outcome) { return this.vm.turn(this.reader, this.answer.frame([id, outcome])); }
+  // What the log got once nothing waits any more.
+  all() {
+    while (this.asked.length) this.next();
+    same(this.actor.waits, 0);
+    return this.said();
+  }
+  said() { return this.vm.sent('Log').map(([text]) => text); }
+}
+
+// A VM with a `Browser`. `pages` has the answers: [status, headers, body], or the name of an error.
+class Pages {
+  constructor(pages = {}) {
+    this.vm = new Tenant(join(folder, 'pages.wasm'));
+    this.pages = pages;
+    this.calls = [], this.waiting = [];
+    this.log = this.vm.start('Log');
+    this.browser = this.vm.start('Browser');
+    this.actor = this.vm.actors[this.browser - 1];
+    const answers = this.vm.kinds[this.actor.kind].messages.slice(1);
+    same(answers.map(answer => answer.shape), [['T', 'I', ['R', 'S', 'S']], ['T', 'I', ['R', ['T', 'I', ['A', ['T', 'S', 'S']], 'S'], 'S']]]);
+    [this.file, this.web] = answers;
+    this.vm.files = (service, message) => {
+      const { name, messages } = this.vm.kinds[service];
+      const type = messages.find(type => same_start(type.prefix, message));
+      if (name === 'atto.std.fs') this.waiting.push([this.file, type.value(message)[0], { ok: 'saved ' }]);
+      else {
+        same([name, messages.length], ['atto.std.http', 1]);
+        const [id, method, url, headers, body] = type.value(message);
+        same([method, headers, body], ['GET', [], '']);
+        this.calls.push(url);
+        const page = this.pages[url] ?? 'not_resolved';
+        this.waiting.push([this.web, id, typeof page === 'string' ? { err: page } : { ok: page }]);
+      }
+      return 1;
+    };
+  }
+  ask(what, url) { return this.vm.ask(this.browser, 0, [this.log, what, url]); }
+  next(at = 0) {
+    const [[type, id, outcome]] = this.waiting.splice(at, 1);
+    return this.vm.turn(this.browser, type.frame([id, outcome]));
+  }
+  // What the log got once nothing waits any more.
+  all() {
+    while (this.waiting.length) same(this.next(), []);
+    same(this.actor.waits, 0);
+    return this.vm.sent('Log').map(([text]) => text);
+  }
+  get(url) { this.calls = []; this.ask('page', url); return this.all()[0].replace(/^\d+ /, ''); }
+}
+
 const folder = process.argv[2];
 const checks = {
   'the frame of a known shape is the one other compilers write'() {
@@ -278,6 +364,26 @@ const checks = {
     same(vm.turn(cart, init.frame([1])), []);
     same(vm.turn(cart, init.frame([1])), WRONG_MESSAGE);
     same(vm.ask(cart, 0, ['tea', 2]), [2, 3, 'tea']);
+  },
+
+  'init of an actor that answers runs once'() {
+    const vm = new Tenant(join(folder, 'begins.wasm'));
+    const shop = vm.start('Shop', 3, [4], 'ab');
+    same(vm.ask(shop, 0, [10, 'x']), [18, 1, 4, 'first-ab-x', [1, 4, 3, 18]]);
+    same(vm.ask(shop, 0, [-1, 'y']), 'failed');
+    same(vm.ask(shop, 0, [1, 'z']), [19, 1, 5, 'first-ab-x-z', [1, 4, 3, 18, 19]]);
+    same(vm.ask(vm.start('Shop', 101, [], ''), 0, [0, '']), [1000106, 1, 3, 'first-', [0, 101, 106]]);
+    same(vm.ask(vm.start('Shop', -5, [], 'q'), 0, [0, '']), [0, 1, 3, 'first-q', [0, -5, 0]]);
+  },
+
+  'on_start of an actor that answers runs at every start, and keeps first values'() {
+    const vm = new Tenant(join(folder, 'begins.wasm'));
+    const diary = vm.start('Diary');
+    same(vm.ask(diary, 0, [5, '']), [12, 1, 3, 's', [1, 2, 5]]);
+    same(vm.ask(diary, 0, [-1, '']), 'failed');
+    same(vm.ask(diary, 0, [1, '']), [13, 2, 4, 'ss', [1, 2, 5, 1]]);
+    same(vm.ask(diary, 0, [-1, '']), 'failed');
+    same(vm.ask(diary, 0, [1, '']), [14, 3, 5, 'sss', [1, 2, 5, 1, 1]]);
   },
 
   'a reply that does not fit changes nothing'() {
@@ -461,6 +567,50 @@ const checks = {
     same(vm.actors[store - 1].restarts, 0);
   },
 
+  'an Option is kept with its value, and a failed turn changes none'() {
+    const vm = new Tenant(join(folder, 'slots.wasm'));
+    const log = vm.start('Log'), keeper = vm.start('Keeper', log);
+    const said = n => { vm.ask(keeper, 0, n); return vm.sent('Log').at(-1); };
+    same(said(-1), ['-7 nobody unmarked never']);
+    same(said(3), ['3 n-50 é3 odd']);
+    same(vm.ask(keeper, 0, 5), 'failed');
+    same(said(-1), ['3 n-50 é3 odd']);
+    same(said(0), ['-7 nobody unmarked forgotten']);
+    same(said(1), ['1 n-25 plain odd']);
+    upgrade(vm, new Tenant(join(folder, 'slots_more.wasm')), keeper); // in another order
+    same(said(-1), ['1001 n-25 plain odd']);
+    same(said(8), ['1008 n33 é8 even']);
+  },
+
+  'arrays move to the next version and back, as they are'() {
+    const [vm, v1, v2] = ['lists', 'lists', 'lists_blocks'].map(name => new Tenant(join(folder, `${name}.wasm`)));
+    const log = vm.start('Log'), lists = vm.start('Lists', log);
+    const said = n => { vm.ask(lists, 0, n); return vm.sent('Log').at(-1); };
+    same(said(-1), ['   0']);
+    upgrade(vm, v2, lists); // without elements
+    same(said(-1), ['    0']);
+    upgrade(vm, v1, lists);
+    same(said(4), ['4, é4, y 4']);
+    same(said(7), ['4,7, é4,é7, yn 11']);
+    same(vm.ask(lists, 0, 13), 'failed');
+    upgrade(vm, v2, lists);
+    same(said(-1), ['4,7, 4,7, é4,é7,  110']);
+    same(said(1), ['4,7, 4,7,1, é4,é7, +1, 110']); // the copy is another array
+    upgrade(vm, v1, lists);
+    same(said(-1), ['4,7,1, é4,é7,  11']);
+    same(said(2), ['4,7,1,2, é4,é7,é2, y 13']);
+  },
+
+  'an array is carried by name, and a new one has no elements'() {
+    const [vm, more] = ['lists', 'lists_more'].map(name => new Tenant(join(folder, `${name}.wasm`)));
+    const log = vm.start('Log'), lists = vm.start('Lists', log);
+    const said = n => { vm.ask(lists, 0, n); return vm.sent('Log').at(-1); };
+    same(said(300), ['300, é300, y 300']);
+    upgrade(vm, more, lists); // in another order
+    same(said(-1), ['300, é300, y 300 ']);
+    same(said(5), ['300,5, é300,é5, yn 305 5,']);
+  },
+
   'fields are carried by name, and new ones start from their literals'() {
     const [vm, v3] = ['store', 'store_more'].map(name => new Tenant(join(folder, `${name}.wasm`)));
     const log = vm.start('Log'), store = vm.start('Store', log);
@@ -501,6 +651,266 @@ const checks = {
     const other = (at, byte) => input.map((each, index) => index === at ? byte : each);
     for (const wrong of [[], input.slice(0, -1), input.slice(0, -3), [...input, 73, 0, 0], other(0, 3), other(0, 9), other(1, 83), other(1, 65), other(3, 255)])
       throws(() => run(wrong), WebAssembly.RuntimeError, String(wrong));
+  },
+
+  'a function value, a kept call and an object behind an interface can wait'() {
+    const files = { a: 'b', b: 'c', c: 'C', p0: 'a', p1: 'b', p2: 'c', b2: 'q', c2: 'r' };
+    const said = (what, number) => {
+      const w = new Waits(files, 'values');
+      same(w.ask(what, '', number), undefined);
+      return w.all().map(text => text.slice(2));
+    };
+    same(said('function', 0), ['a,b,c,']);
+    same(said('function', 1), ['ab,bc,cC,']);
+    same(said('function', 2), ['<p0>,<p1>,<p2>,']);
+    same(said('function', 3), ['s3a11,s3b22,s3c33,']); // it keeps what it changed
+    same(said('source', 0), ['b7|c7']);
+    same(said('source', 1), ['fixed|fixed']);
+    same(said('source', 2), ['b2+q2|c2+r2']);
+    same(said('later', 0), ['c,<x>']);
+    same(said('later', 1), ['c,b5']);
+    same(said('later', 2), ['c,bc']);
+    same(said('fails', 0), ['read_text none']);
+    same(said('fails', 3), ['read_text none']);
+    // Several receives of one actor, each in another function.
+    const w = new Waits(files, 'values');
+    w.ask('function', '', 3), w.ask('source', '', 2), w.ask('function', '', 4), w.ask('later', '', 2);
+    same(w.actor.waits, 4);
+    while (w.asked.length) w.next(w.asked.length >> 1);
+    same(w.said().map(text => text.slice(2)).sort(), ['b2+q2|c2+r2', 'c,bc', 's3a11,s3b22,s3c33,', 's4a11,s4b22,s4c33,']);
+  },
+
+  'a tuple and a function value that own objects are kept while a receive waits'() {
+    const files = { a: 'b', b: 'c', c: 'C' };
+    const said = (what, path, number) => {
+      const w = new Waits(files, 'owners');
+      same(w.ask(what, path, number), undefined);
+      return w.all().map(text => text.slice(2));
+    };
+    same(said('tuple', 'a', 3), ['p3cb+13,x,y,b,0']);
+    same(said('tuple', 'b', 8), ['p8Cb+18,x,y,c,8']);
+    same(said('function', '', 5), ['t+6/1b t++7/2c t+51/1b C100/3C C+101/4b']);
+    // Receives of one actor do not share them.
+    const w = new Waits(files, 'owners');
+    w.ask('function', '', 5), w.ask('tuple', 'a', 3), w.ask('function', '', 7);
+    while (w.asked.length) w.next(w.asked.length >> 1);
+    same(w.said().map(text => text.slice(2)).sort(), ['p3cb+13,x,y,b,0', 't+6/1b t++7/2c t+51/1b C100/3C C+101/4b', 't+8/1b t++9/2c t+51/1b C100/3C C+101/4b']);
+  },
+
+  'a receive waits for the host, and others run meanwhile'() {
+
+    const w = new Waits({ a: 'A', b: 'B' });
+    same(w.ask('none', ''), undefined);
+    same(w.said(), ['1 none ? after none']);
+    const empty = w.actor.kept.length;
+    same(w.ask('read', 'a'), undefined);
+    same([w.actor.waits, w.said()], [1, []]);
+    same(w.ask('read', 'b'), undefined);
+    same(w.ask('none', ''), undefined);
+    same([w.actor.waits, w.said()], [2, ['4 none ? after none']]);
+    w.next(1);
+    same([w.actor.waits, w.said()], [1, ['3 read B after none']]);
+    w.next();
+    same([w.actor.waits, w.said()], [0, ['2 read A after read']]);
+    // Nothing of them is left in the state: it has the same length again.
+    same(w.actor.kept.length, empty);
+    // An answer that nothing waits for is no message.
+    same(w.give(...w.last), []);
+    same(w.give(77, { ok: 'x' }), []);
+    same(w.ask('read', 'a'), undefined);
+    same(w.all(), ['5 read A after read']);
+    same(w.actor.restarts, 0);
+  },
+
+  'an error of the host reaches the code that waits'() {
+    const w = new Waits();
+    w.ask('write', 'new', 7);
+    same(w.all(), ['1 write written after none']);
+    same(w.files.new, 'n7');
+    w.vm.files = undefined; // no service in this VM
+    w.ask('write', 'x');
+    same(w.said(), ['2 write write_text x: permission_denied after write']);
+    w.vm.files = () => -1; // it takes no more
+    w.ask('write', 'x');
+    same(w.said(), ['3 write write_text x: resource_limit after write']);
+    same(w.ask('read', 'x'), 'failed');
+    same([w.actor.waits, w.actor.restarts], [0, 1]);
+  },
+
+  'an object that two functions hold is kept once'() {
+    const w = new Waits({ p: 'P' });
+    w.ask('tally', 'p', 5);
+    same(w.all(), ['1 tally 6P65P5-|65P5- after none']);
+    const length = text => {
+      const w = new Waits({ p: text });
+      w.ask('tally', 'p', 5), w.next();
+      return w.actor.kept.length;
+    };
+    same(length('x'.repeat(1900)) - length('x'.repeat(900)), 1000);
+  },
+
+  'try, catch and finally go on where they were'() {
+    const w = new Waits({ p: 'q', q: 'Q', s: 'stop', r: 'none' });
+    const guarded = path => { w.ask('guarded', path); return w.all().map(text => text.replace(/^\d+ guarded | after .*$/g, '')); };
+    same(guarded('p'), ['finally4', 'Q4']);
+    same(guarded('s'), ['finally3', 'stopped3']);
+    same(guarded('r'), ['finally3', 'read_text none: not_found/o3']);
+    same(guarded('x'), ['finally2', 'read_text x: not_found/o2']);
+    delete w.files.other;
+    w.ask('guarded', 'x');
+    w.next();
+    const [{ value: [id] }] = w.asked.splice(0);
+    same(w.give(id, { err: 'busy' }), 'failed');
+    same(w.said(), ['finally2']);
+  },
+
+  'an error from a finally after a wait goes on, and a second one is a panic'() {
+    const w = new Waits({ p: 'q', s: 'stop' });
+    w.ask('late', 'p');
+    same(w.all(), ['1 late late after none']);
+    for (const path of ['s', 'x']) {
+      w.ask('late', path);
+      const [{ value: [id] }] = w.asked.splice(0);
+      same(w.give(id, path in w.files ? { ok: w.files[path] } : { err: 'not_found' }), 'failed');
+      same(w.said(), []);
+    }
+    w.ask('late', 'p');
+    // What a turn did to the state before it waited stays, also when the turn fails later.
+    same(w.all(), ['4 late late after late']);
+  },
+
+  'errors are kept with their own fields'() {
+    const w = new Waits();
+    w.ask('failures', 'no');
+    same(w.all(), ['1 failures plaino,read_textnootrue,read_text no: not_found,1 after none']);
+  },
+
+  'loops go on where they were'() {
+    const w = new Waits({ p: 'pp', p0: 'x', p1: 'yy', p2: 'zzz', p3: '!' });
+    const loops = limit => { w.ask('loops', 'p', limit); return w; };
+    loops(9);
+    const read = [];
+    while (w.asked.length) { if (read.length === 9) w.files.p = 'end'; read.push(w.next()); }
+    same(read, ['p0', 'p2', 'p3', 'p1', 'p3', 'p1', 'p', 'p', 'p', 'p']);
+    same(w.said(), ['1 loops 0x2zzz3!:508:3 after none']);
+    loops(0);
+    same(w.all(), ['2 loops :0:0 after loops']);
+  },
+
+  'an await inside another one'() {
+    const w = new Waits({ p: 'q', q: 'four' });
+    w.ask('nested', 'p', 3);
+    same(w.all(), ['1 nested 7 after none']);
+  },
+
+  'a restart forgets what waited, and keeps the state'() {
+    const w = new Waits({ a: 'A' });
+    w.ask('read', 'a');
+    w.ask('none', '');
+    same(w.ask('fail', ''), 'failed');
+    w.said();
+    same(w.ask('read', 'a'), undefined);
+    same(w.actor.waits, 1);
+    w.next();
+    same([w.actor.waits, w.said()], [1, []]); // that was the first one's
+    w.next();
+    same([w.actor.waits, w.said()], [0, ['3 read A after none']]);
+  },
+
+  'more that waits than the state has room for fails the turn'() {
+    const w = new Waits({ a: 'A' });
+    const path = 'x'.repeat(1500);
+    let count = 0;
+    while (Array.isArray(w.vm.turn(w.reader, w.vm.kinds[w.actor.kind].messages[0].frame([w.log, 'read', path, 0])))) count += 1;
+    ok(count > 3 && count < 11, String(count));
+    same(w.ask('read', 'a'), undefined);
+    same(w.actor.waits, 1);
+  },
+
+  'an actor waits for a web server'() {
+    const p = new Pages({ 'http://a/': [200, [['X-Tea', '1'], ['B', ''], ['x-tea', 'ü']], 'hé'], 'http://a/no': [404, [], 'gone'], 'http://t/': 'timeout' });
+    same(p.get('http://a/#part'), '200 ok http://a/ hé');
+    same(p.calls, ['http://a/']);
+    same(p.get('http://a/no'), '404 not ok http://a/no gone');
+    same(p.get('http://t/'), 'get http://t/: timeout');
+    same(p.get('http://b/'), 'get http://b/: not_resolved');
+    for (const what of ['headers', 'twice', 'trap']) p.ask(what, 'http://a/');
+    p.ask('trap', 'http://t/');
+    same(p.all(), ['5 3 2,1,ü 0', '6 hé then get http://a/: body_consumed', '7 got 200', '8 no: get http://t/: timeout']);
+    p.vm.files = undefined; // no service in this VM
+    p.ask('page', 'http://a/');
+    same(p.all(), ['9 get http://a/: permission_denied']);
+    p.vm.files = () => -1; // it takes no more
+    p.ask('page', 'http://a/');
+    same(p.all(), ['10 get http://a/: resource_limit']);
+    same(p.actor.restarts, 0);
+  },
+
+  'web servers and files answer in any order'() {
+    const p = new Pages({ 'http://a/': [200, [], 'A'], 'http://b/': [201, [], 'B'] });
+    p.ask('save', 'http://a/'), p.ask('save', 'http://b/'), p.ask('page', 'http://b/');
+    same(p.actor.waits, 3);
+    same(p.next(1), []), same(p.next(2), []), same(p.next(1), []);
+    same(p.all(), ['2 saved 201B', '3 201 ok http://b/ B', '1 saved 200A']);
+  },
+
+  'an answer of the wrong service fails the turn'() {
+    const p = new Pages({ 'http://a/': [200, [], 'A'] });
+    p.ask('page', 'http://a/');
+    p.waiting[0][0] = p.file, p.waiting[0][2] = { ok: 'x' };
+    same(p.next(), 'failed');
+    same(p.actor.restarts, 1);
+    same(p.get('http://a/'), '200 ok http://a/ A'); // and nothing waits after it
+  },
+
+  'redirects are followed, each as a call of its own'() {
+    const to = location => [302, [['Server', 'x'], ['LOCATION', location]], 'moved'];
+    const page = [200, [], 'P'];
+    const from = 'http://a:8/x/y/z?q=/1';
+    const leads = { // RFC 3986, 5.4
+      'http://b/': 'http://b/', 'HTTPS://b/?u=a:b': 'HTTPS://b/?u=a:b', '//b/c': 'http://b/c', '/c/./d/../e': 'http://a:8/c/e', 'w': 'http://a:8/x/y/w',
+      '../w?k=//v?': 'http://a:8/x/w?k=//v?', '../../../../w': 'http://a:8/w', '..': 'http://a:8/x/', '.': 'http://a:8/x/y/', './': 'http://a:8/x/y/',
+      '?r=2': 'http://a:8/x/y/z?r=2', 'w#part': 'http://a:8/x/y/w', '/w?u=http://c/': 'http://a:8/w?u=http://c/',
+    };
+    for (const [location, url] of Object.entries(leads)) {
+      const p = new Pages({ [from]: to(location), [url]: page });
+      same([location, p.get(from), p.calls], [location, `200 ok ${url} P`, [from, url]]);
+    }
+    for (const location of ['ftp://b/', 'mailto:x', 'http:b', 'javascript:1//2']) {
+      const p = new Pages({ [from]: to(location) });
+      same([p.get(from), p.calls], [`get ${from}: invalid_request`, [from]]);
+    }
+    // No path in the first address, a status that only looks like one, and no place to go to.
+    same(new Pages({ 'http://a?q': to('w'), 'http://a/w': page }).get('http://a?q'), '200 ok http://a/w P');
+    same(new Pages({ 'http://a/': [304, [['Location', '/b']], ''] }).get('http://a/'), '304 not ok http://a/ ');
+    same(new Pages({ 'http://a/': [301, [], 'where?'] }).get('http://a/'), '301 not ok http://a/ where?');
+    // The server that a redirect leads to may be one that is denied.
+    same(new Pages({ 'http://a/': to('http://c/'), 'http://c/': 'permission_denied' }).get('http://a/'), 'get http://c/: permission_denied');
+    const chain = Object.fromEntries(Array.from({ length: 11 }, (_, n) => [`http://a/${n}`, to(String(n + 1))]));
+    const ten = new Pages({ ...chain, 'http://a/10': page }), eleven = new Pages({ ...chain, 'http://a/11': page });
+    same([ten.get('http://a/0'), ten.calls.length], ['200 ok http://a/10 P', 11]);
+    same([eleven.get('http://a/0'), eleven.calls.length], ['get http://a/11: too_many_redirects (many)', 11]);
+  },
+
+  'a module has a kind for each service that it can ask'() {
+    const services = name => new Tenant(join(folder, name)).kinds.map(kind => kind.name).filter(name => name.startsWith('atto.'));
+    same(services('pages.wasm'), ['atto.std.fs', 'atto.std.http']);
+    same(services('waits.wasm'), ['atto.std.fs']);
+  },
+
+  'a page can be asked for by a kept call and by a function value'() {
+    const p = new Pages({ 'http://a/x': [200, [], 'one'], 'http://a/x2': [404, [], 'two'] });
+    p.ask('kept', 'http://a/x');
+    same(p.all(), ['1 saved 200one']);
+    same(p.calls, ['http://a/x']);
+    p.ask('function', 'http://a/x');
+    same(p.all(), ['2 200 ok http://a/x one and 404 not ok http://a/x2 two']);
+  },
+
+  'the kind of the service takes no turns'() {
+    const w = new Waits();
+    const service = w.vm.spawn(w.service);
+    same(w.vm.turn(service, w.vm.kinds[w.service].messages[0].frame([1, 'a'])), WRONG_MESSAGE);
   },
 
   'main runs once, as an actor of its own'() {
