@@ -45,9 +45,9 @@ pub(super) fn functions() -> Vec<Function> {
         function("supervise_failure", &[("a", I32)], None,
             &[("limit", I32), ("q", I32), ("slot", I32), ("now", I64)], "
             local.get a i64.load offset=72 i32.wrap_i64 local.tee limit if retry
-                local.get a i64.load offset=88 i32.wrap_i64 local.tee q i32.eqz if first
+                global.get restart_history local.tee q i32.eqz if first
                     local.get limit i32.const 1 i32.add i32.const 8 i32.mul call alloc local.set q
-                    local.get a local.get q i64.extend_i32_u i64.store offset=88
+                    local.get q global.set restart_history
                 end
                 local.get q local.get q i32.load i32.const 8 i32.mul i32.add local.set slot
                 call monotonic_ns local.set now
