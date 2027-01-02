@@ -17,23 +17,29 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 | --- | --- |
 | `wasm/` | The code generator, its runtime for memory, arrays and strings, and the tests |
 | `attoassembly/` | A second code generator, for actors only |
-| `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
+| `frontend/nominal_shared/` | Parser and checker derived from atto-source.llvm |
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
 | `stdlib/` | The five library files the checker embeds, also unchanged copies |
 
-The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
-is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `daa364c893997e7d77a26b0a58df242d4b1bffba`. Fix the checker there, not here.
-To verify the copies:
+The checker snapshot starts at [the upstream Wasm repository revision](https://github.com/atto-lang/atto-source.rs/commit/09e8952766c047e74df2bd895fbe4018a986c81e).
+That revision already contains local changes beyond the older LLVM snapshot.
+The only additional checker change here is the diagnostic and test from
+[LLVM #2974](https://github.com/atto-lang/atto-source.llvm/pull/2974). Keep
+checker fixes upstream. Verify the entire frontend from the Wasm repository
+root with a sibling LLVM checkout containing the referenced commit.
 
 ```sh
-diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shared
-cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
+llvm=../atto-source.llvm
+base=09e8952766c047e74df2bd895fbe4018a986c81e
+report=78806afc2016b9ec77df51cc9ca31ce82f89bae3
+snapshot=$(mktemp -d)
+git archive "$base" nominal/frontend | tar -x -C "$snapshot"
+git -C "$llvm" diff "$report^" "$report" -- frontend/nominal_shared/src frontend/nominal_shared/tests | git -C "$snapshot" apply --directory=nominal
+diff -qr -x target nominal/frontend "$snapshot/nominal/frontend"
 ```
 
-`diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
-copy is one folder deeper. That library is smaller here than in atto-source.llvm, so importing one of the
-files it lacks is refused here.
+The comparison should print nothing. The smaller standard library in this
+repository still limits which imports a program can use.
 
 ## Actors for a tenant VM
 
@@ -117,6 +123,32 @@ and every frame with one changed byte.
 `cargo test --manifest-path nominal/attoassembly/Cargo.toml` compares random actors with an evaluator of the language. With
 `-- --ignored`, a checkout of atto-source.llvm in `ATTO_LLVM_SOURCE` and a C++17 compiler, it also runs `tests/cases.tsv` in the real
 tenant VM, with both AttoAssembly backends.
+
+### Experimental tenant broadcast import
+
+The tenant compiler can broadcast to a fixed list supplied by a trusted host
+at actor initialization. It resolves the payload type against a declared mail
+receiver, encodes one ordinary typed frame and reads the resulting
+`DeliveryReport` in Wasm. Programs without broadcasts keep their old imports.
+This slice does not implement guest list construction, slot reservation,
+the standalone actor CLI or a production VM provider.
+
+The proposed synchronous `env.atto_vm_broadcast_v1` takes five i32 values
+(entries pointer and byte length, frame pointer and byte length, status
+output pointer) and returns an i32 count. The host must check memory ranges,
+verify the exact authorized list and schema for this sender, and enforce the
+256-target limit before admission. Entries use the nominal frontend's
+`actor:ordinal,` encoding. Treat those bytes as untrusted input. Never
+derive authority from the numbers. Write one ASCII digit per target in
+order, from 0 through 4 for Admitted, Full, Closed, Terminated and Denied.
+Return the exact length or a negative error. The host must limit writes to 256 bytes. After the call the guest validates the returned length,
+status codes and report indices. The host must stage mail until commit and
+release reservations on any failed turn. Pointers expire on return.
+
+The fixture VM in `wasm/tests/tenant.mjs` exercises prewired lists with
+a single receiver type, partial backpressure and failed turns. It has no
+production authorization or multi-tenant isolation role. Run
+`cargo test --locked --manifest-path nominal/wasm/Cargo.toml --test tenant`.
 
 ### Local serial requests
 

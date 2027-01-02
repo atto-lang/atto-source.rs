@@ -302,6 +302,7 @@ fn function_name(index: usize) -> String {
 }
 
 struct Lower<'a, 'b> {
+    local_types: &'b [Ty],
     output: &'a mut Output<'b>,
     body: String,
     /// Locals that only live between two instructions of one expression.
@@ -337,6 +338,7 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     let kind = (function.actor).and_then(|actor| program.actor_interfaces.iter().position(|kind| kind.actor == actor));
     let migrates = output.tenant.as_ref().is_some_and(|guest| guest.migrates(index));
     let mut lower = Lower {
+        local_types: &function.local_types,
         output,
         kind,
         migrates,

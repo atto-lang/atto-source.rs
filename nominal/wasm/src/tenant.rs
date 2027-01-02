@@ -79,6 +79,8 @@ struct Actor {
 
 /// What the code of every function in the module refers to.
 pub struct Guest {
+    broadcasts: bool,
+    reports: bool,
     actors: Vec<Actor>,
     /// Kind of each general actor.
     mail: Vec<usize>,
@@ -228,6 +230,8 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
     output.wanted.extend(&migrations);
     let state_at = output.reserve(state_bytes);
     output.tenant = Some(Guest {
+        broadcasts: false,
+        reports: false,
         actors,
         mail: (interfaces.iter().enumerate())
             .filter_map(|(kind, actor)| matches!(actor.kind, ActorKind::Mail(_)).then_some(kind))
@@ -380,7 +384,31 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
         exports.push((function.into(), name.into()));
     }
     let guest = output.tenant.take().expect("a guest");
+    let broadcasts = guest.broadcasts;
     functions.extend(guest.codec.functions());
+    if guest.reports {
+        functions.push(function(
+            "delivery_report",
+            &[("text", I64), ("what", I64), ("at", I64)],
+            Some(I64),
+            &[("p", I32), ("n", I64), ("count", I64)],
+            "
+        local.get text i32.wrap_i64 local.tee p i64.load local.set n
+        local.get what i64.eqz if status
+          local.get at local.get n i64.ge_u if bounds unreachable end
+          local.get p local.get at i32.wrap_i64 i32.add i32.load8_u offset=8
+          i32.const 48 i32.sub i64.extend_i32_u return
+        end
+        local.get what i64.const 1 i64.eq if size local.get n return end
+        block done loop next
+          local.get n i64.eqz br_if done
+          local.get p i32.load8_u offset=8 i32.const 48 i32.eq i64.extend_i32_u
+          local.get count i64.add local.set count
+          local.get p i32.const 1 i32.add local.set p
+          local.get n i64.const 1 i64.sub local.set n br next
+        end end local.get count",
+        ));
+    }
     for function in &mut functions {
         // The tenant VM takes no bulk memory instructions.
         function.body = function.body.replace("memory.copy", "call copy");
@@ -393,12 +421,39 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
             result: Some(result),
         },
     };
+    let mut imports = vec![
+        import("oreslang_vm_spawn", &[I64], I64),
+        import("atto_vm_send", &[I64, I32, I32], I32),
+        import("atto_vm_stop", &[I64], I32),
+    ];
+    if broadcasts {
+        // Existing modules retain their import surface. The legacy boolean
+        // send result cannot encode partial admission or lifecycle failures.
+        imports.push(import("atto_vm_broadcast_v1", &[I32, I32, I32, I32, I32], I32));
+        functions.push(function(
+            "broadcast",
+            &[("edges", I32), ("result", I32)],
+            Some(I64),
+            &[("n", I32), ("i", I32)],
+            "
+            global.get refused if memory unreachable end
+            local.get edges i32.const 8 i32.add local.get edges i32.load
+            global.get heap global.get cursor global.get heap i32.sub
+            local.get result i32.const 8 i32.add call atto_vm_broadcast_v1 local.set n
+            global.get heap global.get cursor call clear
+            local.get n i32.const 256 i32.gt_u if overflow unreachable end
+            block done loop check
+              local.get i local.get n i32.eq br_if done
+              local.get result local.get i i32.add i32.load8_u offset=8
+              i32.const 48 i32.sub i32.const 4 i32.gt_u if invalid unreachable end
+              local.get i i32.const 1 i32.add local.set i br check
+            end end
+            local.get result local.get n i64.extend_i32_u i64.store
+            local.get result i64.extend_i32_u",
+        ));
+    }
     let module = Module {
-        imports: vec![
-            import("oreslang_vm_spawn", &[I64], I64),
-            import("atto_vm_send", &[I64, I32, I32], I32),
-            import("atto_vm_stop", &[I64], I32),
-        ],
+        imports,
         functions,
         globals: [
             ("heap", output.next as i32),
@@ -789,6 +844,44 @@ impl Lower<'_, '_> {
                 put!(self, "drop i32.const {reply}");
                 self.value(given)?;
                 put!(self, "i64.store i64.const {schema} i64.const 1 i64.const 0 call sum");
+            }
+            CliOp::MailBroadcast(_) => {
+                // The frontend binds the payload once. Resolve the wire by
+                // nominal type, never by inspecting a destination at runtime.
+                let [_, Value::Local(local)] = arguments else {
+                    return Err("E_NOMINAL_WASM_BROADCAST".into());
+                };
+                let ty = self.local_types.get(*local).ok_or("E_NOMINAL_WASM_PAYLOAD")?;
+                let wire = self
+                    .output
+                    .program
+                    .actor_interfaces
+                    .iter()
+                    .enumerate()
+                    .find_map(|(kind, interface)| {
+                        let mail = self.output.program.actors[interface.actor].mail.as_ref()?;
+                        mail.messages.iter().position(|t| t == ty).map(|ordinal| (kind, ordinal))
+                    });
+                let Some((kind, ordinal)) = wire else {
+                    return unsupported("broadcast without a declared receiver of this type");
+                };
+                self.guest()?.broadcasts = true;
+                self.all(arguments)?;
+                self.take(2);
+                let (prefix, writers) = self.frame(kind, |actor| &actor.messages[ordinal])?;
+                let [writer] = writers.as_slice() else {
+                    return unsupported("broadcast of a multi-part frame");
+                };
+                put!(
+                    self,
+                    "local.get t0 i32.wrap_i64 i64.const 256 call text_new
+                    call outbox {prefix} local.get t1 call write{writer} call broadcast"
+                );
+            }
+            CliOp::MailReport => {
+                self.guest()?.reports = true;
+                self.all(arguments)?;
+                put!(self, "call delivery_report");
             }
             CliOp::MailSend(actor, ordinal, schema, _) => {
                 self.all(arguments)?;
