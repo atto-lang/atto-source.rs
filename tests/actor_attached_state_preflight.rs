@@ -62,7 +62,7 @@ fn owner_resolution_and_exactly_one_state_schema_are_checked_before_codegen() {
         ("define class Counter as end define state on actor Counter as { let int count; }", "E_ACTOR"),
         ("declare struct Counter; define state on actor Counter as { let int count; }", "E_ACTOR"),
         ("define actor Counter as end define state on actor Counter as { let int a; } define state on actor Counter as { let int b; }", "E_DUPLICATE"),
-        ("define actor Counter as let int count = 0; end define state on actor Counter as { let int count; }", "E_DUPLICATE"),
+        ("define actor Counter as state { let int count = 0; } end define state on actor Counter as { let int count; }", "E_DUPLICATE"),
         ("define actor Counter as pub count(): int { return 0; } end define state on actor Counter as { let int count; }", "E_DUPLICATE"),
     ] {
         fail_source(source, code);
