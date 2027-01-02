@@ -32,7 +32,7 @@ susp fnc described(Tally tally, String path): String {
   return to_string(before) + text + tally.text();
 }
 susp fnc guarded(String path, ActorRef<Log> log): String {
-  let int set step <- 1;
+  let int step = 1;
   try {
     set step <- step + 1;
     val first = await fs.read_text(path);
@@ -57,7 +57,7 @@ susp fnc late(String path): void {
 }
 // Errors are kept too, whatever their class has.
 susp fnc failures(String path): String {
-  let String set all <- "";
+  let String all = "";
   val none = trap! await fs.read_text(path);
   val some = trap! await size("other");
   try { throw! new Error("plain"); }
@@ -75,7 +75,7 @@ susp fnc failures(String path): String {
   return all;
 }
 susp fnc loops(String path, int limit): String {
-  let String set all <- "";
+  let String all = "";
   let mut Array<int> sizes = new Array<int>();
   for (let int i = 0; i < limit; set i <- i + 1) {
     if i == 1 do continue; fi
@@ -85,7 +85,7 @@ susp fnc loops(String path, int limit): String {
     sizes.add(text.length);
     set all <- before + to_string(i) + text;
   }
-  let int set sum <- 0;
+  let int sum = 0;
   for (val each of sizes) {
     val more = await size(path + to_string(each));
     set sum <- sum + each * 100 + more;
