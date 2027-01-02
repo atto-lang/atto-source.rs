@@ -5,10 +5,7 @@
 // -14 exhausted clock. Host must bind trusted command authority.
 // This intentionally has no externally visible cancellation tickets.
 define serial actor VirtualTimeline as
-    let int now = 0;
-    let int used = 0;
-    let int first = 0;
-    let int second = 0;
+    state { let int now = 0; let int used = 0; let int first = 0; let int second = 0; }
     receive(ActorMail<int> mail): void {
         if mail.value == -4 then
             stdio.println(self.handle_state(critical-read |s| -> s.now));

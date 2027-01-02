@@ -8,3 +8,4 @@
 /stdlib/std/path_posix.atto text eol=lf
 /stdlib/std/path_windows.atto text eol=lf
 /vendor/atto-stdlib/** text eol=lf
+src/shared_units.packed binary

@@ -1,0 +1,5 @@
+// expect: E_TYPE
+define enum Level as Low High end
+define enum Other as Low High end
+define struct Gauge as Level level; end
+pub fnc main(): int { val g = Gauge{level: Other.Low}; return 0; }

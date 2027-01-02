@@ -20,6 +20,20 @@ pub mod separate;
 mod source_identity;
 pub mod static_facts;
 pub mod tiering;
+#[cfg(feature = "struct-values")]
+mod struct_values;
+
+/// Checked i64 entry, linked as main. This mode produces no effect certificates.
+#[cfg(feature = "struct-values")]
+pub fn compile_struct_values(source: &str) -> Result<Vec<u8>, String> {
+    let program = atto_compiler::check_closed_struct(source).map_err(|e| e.render())?;
+    let ast = struct_values::adapt(&program)?;
+    lower_and_emit_checked_i64(
+        ast,
+        ref_layout::ManagedRefLayout::default(),
+        CheckedI64Admission::Runtime,
+    )
+}
 
 /// Compile a closed, uniformly unsigned scalar module to a native object.
 /// The entry symbol is atto_guest_main (u64), not process main. Arithmetic

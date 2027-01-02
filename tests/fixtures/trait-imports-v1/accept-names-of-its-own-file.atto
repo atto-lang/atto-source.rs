@@ -1,0 +1,8 @@
+// expect: 1009
+import trait Scaled from "./support/shapes.atto";
+define const int scale = 1000;
+fnc less(int n): int { return 0; }
+define class Tile implements Scaled as
+  pub fnc own(): int { return scale + less(1); }
+end
+pub fnc main(): int { val t = new Tile(); return t.own() + t.scaled(4); }

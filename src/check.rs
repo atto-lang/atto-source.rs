@@ -544,6 +544,8 @@ pub struct TActor {
     pub kind: ActorKind,
     /// Verified ingress wire type, never inferred from host-supplied payload.
     pub payload: Type,
+    /// How many values the payload can have when it is a bool or an enum.
+    pub payload_values: Option<u32>,
     /// `(state global, initializer)` in declaration order.
     pub inits: Vec<(u32, TE)>,
     /// The same fields by name, for the hot-upgrade state manifest.
@@ -731,6 +733,10 @@ struct Globals<'a> {
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     extension_imports: &'a [crate::extension_methods::Activation],
+    /// The declared functions. Methods have the indexes after them.
+    funcs: &'a [Func],
+    /// Calls from an actor to a function: actor, function, place.
+    actor_calls: std::cell::RefCell<Vec<(u32, u32, Pos)>>,
 }
 
 /// Where the code being checked lives.
@@ -986,6 +992,10 @@ fn type_err(pos: Pos, msg: impl Into<String>) -> Diagnostic {
 impl Globals<'_> {
     fn tn(&self, t: Type) -> String {
         match t {
+            Type::Class(i) if self.is_tuple(t) => {
+                let parts: Vec<_> = self.classes[i as usize].fields.iter().map(|f| self.tn(f.ty)).collect();
+                format!("Tuple<{}>", parts.join(", "))
+            }
             Type::Class(i) => data_enums::shown(&self.classes[i as usize].name).to_owned(),
             Type::Enum(i) => self.enums[i as usize].name.clone(),
             Type::Data(i) => self.data.get(i).name.clone(),
@@ -994,6 +1004,11 @@ impl Globals<'_> {
             Type::Named(i) | Type::NamedRef(i) | Type::Callable(i) => self.type_names[i as usize].0.clone(),
             t => t.name().to_string(),
         }
+    }
+
+    /// Whether this is the class that stores a tuple.
+    fn is_tuple(&self, t: Type) -> bool {
+        matches!(t, Type::Class(c) if self.classes[c as usize].name.starts_with(crate::tuple_binding_lower::PREFIX))
     }
 
     fn class(&self, name: &str) -> Option<u32> {
@@ -2181,7 +2196,10 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
             let ty = res(f.ty)?;
             let ok = match ty {
                 Type::Int | Type::Bool | Type::Float | Type::Str => true,
-                Type::Enum(_) | Type::Data(_) => !actor,
+                Type::Enum(_) => true,
+                // The memory of a turn is given back after it, and a record
+                // lies in that memory.
+                Type::Data(_) => !actor,
                 Type::Class(child) => !actor && !f.referent_mutable && f.binding != FieldBinding::Const &&
                     f.mode != FieldMode::ActorState && immutable_copy_leaves[child as usize] &&
                     matches!(f.init.as_ref().map(|e| &e.kind), Some(ExprKind::New(name, args))
@@ -2197,7 +2215,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
                         f.name,
                         tn_plain(ty, tn, &class_names, enums, &actor_names),
                         if actor { "actor" } else { "class" },
-                        if actor { " or string" } else { ", string or an enum" }
+                        if actor { ", string or an enum without fields" } else { ", string or an enum" }
                     ),
                 ));
             }
@@ -2349,12 +2367,12 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
-                if !matches!(t, Type::Int | Type::Bool) && integer_mail_field(&classes, t).is_none() {
+                if !matches!(t, Type::Int | Type::Bool | Type::Enum(_)) && integer_mail_field(&classes, t).is_none() {
                     return Err(Diagnostic::new(
                         r.pos,
                         "E_UNSUPPORTED_TYPE",
                         format!(
-                            "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool or a plain single-public-int class",
+                            "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool, an enum without fields or a plain single-public-int class",
                             tn_plain(t, tn, &class_names, enums, &actor_names)
                         ),
                     ));
@@ -2375,9 +2393,9 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
                 return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
                     "void is not an outbound DATA payload"));
             }
-            if !matches!(declared, Type::Int | Type::Bool) {
+            if !matches!(declared, Type::Int | Type::Bool | Type::Enum(_)) {
                 return Err(Diagnostic::new(a.pos, "E_UNSUPPORTED_TYPE",
-                    "outbound DATA payload requires the verified int/bool mailbox profile"));
+                    "outbound DATA payload must be int, bool or an enum without fields"));
             }
         }
         actors.push(ActorInfo {
@@ -2424,6 +2442,8 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         actors,
         type_names: tn,
         extension_imports: &p.extension_imports,
+        funcs: &p.funcs,
+        actor_calls: Default::default(),
         suspending: p.funcs.iter().filter(|f| f.is_suspending)
             .map(|f| (f.name.clone(), f.params.len())).collect(),
         starters,
@@ -2766,6 +2786,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
 
     // ---- actors: state initializers, receive, methods
     let mut tactors = Vec::new();
+    let host_names = crate::module_lower::host_names(p.actors.iter().map(|a| a.name.as_str()));
     for (ai, a) in p.actors.iter().enumerate() {
         let info = &g.actors[ai];
         let owner = Owner::Actor { a: ai as u32 };
@@ -2839,9 +2860,14 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
             });
         }
         tactors.push(TActor {
-            name: a.name.clone(),
+            name: host_names[ai].clone(),
             kind: a.kind,
             payload: info.payload,
+            payload_values: match info.payload {
+                Type::Bool => Some(2),
+                Type::Enum(e) => Some(p.enums[e as usize].variants.len() as u32),
+                _ => None,
+            },
             inits,
             state: a.fields.iter().zip(&info.fields).map(|(f, fi)| crate::actor_state_manifest_v1::StateField {
                 name: fi.name.clone(),
@@ -2859,6 +2885,15 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
+    for (actor, callee, pos) in g.actor_calls.take() {
+        let resumes = |at: usize| tasks.iter().any(|t| t.function as usize == at)
+            || p.funcs.get(at).is_some_and(|f| f.is_generator || f.is_suspending);
+        if let Some(why) = crate::actor_stack_bound::call_effect(&funcs, resumes, callee as usize) {
+            return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
+                "actor '{}' cannot call '{}': it {why}",
+                g.actors[actor as usize].name, p.funcs[callee as usize].name)));
+        }
+    }
     // Explicit DATA effects must survive actual typed body lowering. Task
     // and generator bodies have separate IR; do not silently audit stubs.
     if p.actors.iter().any(|a| a.sends.is_some()) {
@@ -3548,13 +3583,28 @@ fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &EnumTable
     }
 }
 
-/// Actors are isolated from sibling classes, enums and other actors.
+/// The variant whose number is the mail in local 0, which the receive entry has
+/// checked. Mail is one i64, and a variant is an i32.
+fn mailed_variant(tags: std::ops::Range<u32>, ty: Type) -> TE {
+    if tags.len() == 1 { return TE { e: TExpr::EnumVal(tags.start), ty }; }
+    let middle = tags.start + tags.len() as u32 / 2;
+    let int = |e| Box::new(TE { e, ty: Type::Int });
+    let below = TE { e: TExpr::Bin(BinOp::Lt, int(TExpr::Local(0)), int(TExpr::I64(i64::from(middle)))), ty: Type::Bool };
+    TE {
+        e: TExpr::Ternary(Box::new(below), Box::new(mailed_variant(tags.start..middle, ty)), Box::new(mailed_variant(middle..tags.end, ty))),
+        ty,
+    }
+}
+
+/// Actors are isolated from sibling classes and other actors, and from enums
+/// that own something. Any other enum is only data.
 fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     match t {
         // Arrays and pairs are part of the language, not a declaration beside the actor.
         Type::Class(_) if scalar_arrays::is_array(g, t).is_some() || pairs::is_pair(g, t).is_some() => Ok(()),
+        Type::Class(_) if g.data.of(t).is_some() => Err(Diagnostic::new(pos, "E_ISOLATION", format!(
+            "actor '{actor}' cannot use enum '{}': it can hold an object, and an actor may only use an enum of plain values", g.tn(t)))),
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
-        Type::Enum(_) | Type::Data(_) => Err(isolation(pos, actor, "sibling enum", &g.tn(t))),
         Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
         _ => Ok(()),
     }
@@ -4195,13 +4245,15 @@ fn body_check_with_return_origin(
     let mut cx = FnCx::new(g, owner, ret, imports, data);
     cx.declared_pure = g.pure_indices.calls.contains(&index);
     cx.nparams = named.len() as u32;
-    if matches!(owner, Owner::TopLevel) {
-        cx.extension_scope = crate::import_link::file_scope(label);
-        cx.const_scope = crate::file_constants::Scope::of(label);
-    }
-    if let Owner::Class { c, ctor: false, .. } = owner {
-        cx.const_scope = g.consts.method_scope(&g.classes[c as usize].name, pos);
-    }
+    let home = match owner {
+        Owner::TopLevel => label,
+        Owner::Class { c, ctor: false, .. } => g.consts.method_home(&g.classes[c as usize].name, pos),
+        Owner::Class { c, .. } => &g.classes[c as usize].name,
+        Owner::Actor { a } => &g.actors[a as usize].name,
+        Owner::FieldInit { .. } => "",
+    };
+    cx.extension_scope = crate::import_link::file_scope(home);
+    cx.const_scope = crate::file_constants::Scope::of(home);
     cx.suspending = match owner {
         Owner::TopLevel => g.suspending.contains(&(label.to_string(), named.len())),
         Owner::Actor { a } => mail.is_some() && g.actors[a as usize].receive_suspends,
@@ -4652,10 +4704,7 @@ impl<'a> FnCx<'a> {
             g,
             owner,
             extension_scope: Some(String::new()),
-            const_scope: match owner {
-                Owner::Class { c, .. } => crate::file_constants::Scope::of(&g.classes[c as usize].name),
-                _ => crate::file_constants::Scope::File,
-            },
+            const_scope: crate::file_constants::Scope::File,
             ret,
             scopes: vec![Vec::new()],
             locals: Vec::new(),
@@ -4712,8 +4761,8 @@ impl<'a> FnCx<'a> {
 
     /// Allocate the function's unwind slots once (top-level `fnc` only).
     ///
-    /// Lifting this gate for actor methods (or E_ISOLATION for callables
-    /// reached from actors) must also implement atto-spec
+    /// Lifting this gate for actor methods (or the one for functions that
+    /// actors call, `actor_stack_bound::call_effect`) must also implement atto-spec
     /// defer-recover-unwind-v1 "Panic cleanup scope": a panic inside an actor
     /// runs no `defer`/`finally`. Pinned by
     /// tests/actor-panic-skips-cleanup-guest.test.mjs.
@@ -6950,7 +6999,9 @@ impl<'a> FnCx<'a> {
                 if self.read_only_params.contains(&slot) {
                     return Err(receives::read_only_param(pos));
                 }
-                if cfg!(feature = "local-owner-permissions") && !writable_referent {
+                // Parameter modes have separate ownership diagnostics. A parameter
+                // that is both retained and written must still fail the check below.
+                if slot >= self.nparams && cfg!(feature = "local-owner-permissions") && !writable_referent {
                     return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                         "direct class field writes require a 'val', 'const mut' or 'let mut' binding"));
                 }
@@ -7422,6 +7473,18 @@ impl<'a> FnCx<'a> {
         if mutable && self.read_only_params.contains(&owner) {
             return Err(receives::read_only_param(pos));
         }
+        // Tuple roots are value-aggregate anchors. Their non-Copy storage
+        // is a private implementation detail, not a writable user class.
+        // Mutable loans could bypass as-val/as-const guarantees and mutate
+        // projected fields behind independently copied element binders.
+        if mutable {
+            if let Type::Class(c) = owner_ty {
+                if self.g.classes[c as usize].name.starts_with("__atto_tuple_private_") {
+                    return Err(Diagnostic::new(pos, "E_BORROW",
+                        "mutable borrowing of a tuple root is not supported; use explicit element binding modes"));
+                }
+            }
+        }
         if mutable && owner >= self.nparams
             && matches!(owner_ty, Type::Class(_)) && !writable
         {
@@ -7499,18 +7562,6 @@ impl<'a> FnCx<'a> {
             self.loans.insert(slot, ScopedLoan { owner, field: Some(field), mutable: false });
             if let Some(r)=self.loan_census.as_mut(){r.issue(slot,owner,Some(field),crate::loan_binding_census::Kind::FieldSnapshot);}
             return Ok(TStmt::Set(slot, value));
-        }
-        // Tuple roots are value-aggregate anchors. Their non-Copy storage
-        // is a private implementation detail, not a writable user class.
-        // Mutable loans could bypass as-val/as-const guarantees and mutate
-        // projected fields behind independently copied element binders.
-        if mutable {
-            if let Type::Class(c) = owner_ty {
-                if self.g.classes[c as usize].name.starts_with("__atto_tuple_private_") {
-                    return Err(Diagnostic::new(pos, "E_BORROW",
-                        "mutable borrowing of a tuple root is not supported; use explicit element binding modes"));
-                }
-            }
         }
         if !matches!(owner_ty, Type::Class(_)) {
             if mutable {
@@ -9033,6 +9084,10 @@ impl<'a> FnCx<'a> {
                             ),
                             ty: Type::Bool,
                         }),
+                        "value" if matches!(payload, Type::Enum(_)) => {
+                            let Type::Enum(e) = payload else { unreachable!() };
+                            Ok(mailed_variant(0..self.g.enums[e as usize].variants.len() as u32, payload))
+                        }
                         "value" => Ok(TE {
                             e: TExpr::Local(0),
                             ty: Type::Int,
@@ -9050,9 +9105,6 @@ impl<'a> FnCx<'a> {
                     };
                 }
             } else if self.g.enum_(n).is_some() {
-                if let Some(me) = self.actor_name() {
-                    return Err(isolation(base.pos, me, "sibling enum", n));
-                }
                 return self.enum_value(n, name, base.pos, pos);
             } else if self.g.class(n).is_some() {
                 return Err(Diagnostic::new(
@@ -9123,6 +9175,9 @@ impl<'a> FnCx<'a> {
     fn member_on(&mut self, obj: TE, name: &str, pos: Pos) -> R<TE> {
         if obj.ty == Type::Str && self.extension(obj.ty, name).is_none() {
             return Err(string_member_err(name, pos));
+        }
+        if let (true, Ok(index)) = (self.g.is_tuple(obj.ty), name.parse()) {
+            return self.tuple_element(obj, index, pos);
         }
         match obj.ty {
             Type::Class(_) => self.field_get(obj, name, pos),
@@ -9631,9 +9686,7 @@ impl<'a> FnCx<'a> {
         if matches!(self.owner, Owner::FieldInit { .. }) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
         }
-        if let Some(me) = self.actor_name() {
-            return Err(isolation(pos, me, "file/module callable", name));
-        }
+        self.actor_call(idx, name, &params, ret, pos)?;
         self.arity(name, params.len() - 1, args.len(), pos)?;
         // A class receiver is lent until the last argument is evaluated.
         let g = self.g;
@@ -9724,7 +9777,7 @@ impl<'a> FnCx<'a> {
             });
             if !exclusive && !lent_to_write {
                 return Err(Diagnostic::new(pos, "E_OWNERSHIP", if is_array {
-                    "cannot change this array through this name; declare the array with let or val"
+                    "cannot change this array through this name; declare the array with let mut or val"
                 } else { "mutable class method requires a fresh mutable owner without an active loan" }));
             }
         }
@@ -10060,11 +10113,6 @@ impl<'a> FnCx<'a> {
                 format!("'{name}' is a local value, not a function"),
             ));
         }
-        if let Some(me) = self.actor_name() {
-            if self.g.names.contains_key(name) {
-                return Err(isolation(pos, me, "file/module callable", name));
-            }
-        }
         // A nominal class name may denote direct construction only when no
         // ordinary callable family owns that spelling. Preserve legacy
         // overload/arity errors and the local-shadow rejection above.
@@ -10094,6 +10142,7 @@ impl<'a> FnCx<'a> {
                 }, format!("omittable overload selection for '{name}' failed: {err:?}"))
             })?;
             let (idx, formals, ret) = family[plan.candidate].clone();
+            self.actor_call(idx, name, &formals.iter().map(|f| f.ty).collect::<Vec<_>>(), ret, pos)?;
             let mut typed = Vec::new();
             let mut provenance = Vec::new();
             for (j, (formal, slot)) in formals.iter().zip(&plan.slots).enumerate() {
@@ -10137,6 +10186,7 @@ impl<'a> FnCx<'a> {
                 }, format!("typed overload selection for '{name}' failed: {err:?}"))
             })?;
             let (idx, params, ret) = family[plan.candidate].clone();
+            self.actor_call(idx, name, &params, ret, pos)?;
             // The ordinary ownership/type checker still verifies every operand
             // against the selected signature, in source order, exactly once.
             let targs = self.args_of(idx, None, name, args, &params)?;
@@ -10166,11 +10216,32 @@ impl<'a> FnCx<'a> {
                 })
             }
         };
+        self.actor_call(idx, name, &params, ret, pos)?;
         let targs = self.args_of(idx, None, name, args, &params)?;
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: ret,
         })
+    }
+
+    /// An actor may call the functions of its file and those it imports. What
+    /// a function does is known once every body is checked; see `call_effect`.
+    fn actor_call(&self, idx: u32, name: &str, params: &[Type], ret: Type, pos: Pos) -> R<()> {
+        let Owner::Actor { a } = self.owner else { return Ok(()) };
+        let me = self.g.actors[a as usize].name.as_str();
+        if self.g.funcs.get(idx as usize).is_none_or(|f| f.name == "main") {
+            return Err(Diagnostic::new(pos, "E_ISOLATION", format!("actor '{me}' cannot call '{name}', which starts the program")));
+        }
+        for &ty in params.iter().chain([&ret]) {
+            actor_type_ok(self.g, me, ty, pos)?;
+            if matches!(ty, Type::GeneratorInt | Type::FutureInt | Type::Callable(_) | Type::Error
+                | Type::ResultError(_) | Type::GenericResult(_)) {
+                return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
+                    "actor '{me}' cannot call '{name}': an actor does not pass or receive a {} here", self.tn(ty))));
+            }
+        }
+        self.g.actor_calls.borrow_mut().push((a, idx, pos));
+        Ok(())
     }
 
     /// The Java reference's string members (TypeChecker string member

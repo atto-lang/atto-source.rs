@@ -270,7 +270,7 @@ use namespace web;
 import module Orders from "+lib/orders.atto";
 define class Invoice as pub let int total = 0; end
 pub fnc main(): int {
-    let invoice = new Invoice();
+    let mut invoice = new Invoice();
     invoice.total = Orders.total(21);
     return invoice.total;
 }

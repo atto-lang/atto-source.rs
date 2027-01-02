@@ -1,0 +1,10 @@
+// expect: 2 8 actors: Worker
+import fnc boxed from "./support/tools.atto";
+define actor Worker as
+  receive(ActorMail<int> mail): void {
+    val int n = mail.value;
+    stdio.println(boxed(n));
+    return;
+  }
+end
+pub fnc main(): int { val w = spawn Worker(); w.send(1); w.send(4); return 0; }

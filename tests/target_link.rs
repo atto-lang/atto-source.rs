@@ -59,7 +59,7 @@ fn actor_definitions_are_real_production_ast_nodes() {
 use namespace workers;
 declare actor Counter;
 define serial actor Counter as
-    let int count = 0;
+    state { let int count = 0; }
     receive(ActorMail<int> mail): void {
         self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
         return;
@@ -118,7 +118,7 @@ fn implementation_method_signature_collisions_are_rejected() {
 fn concrete_fields_cannot_collide_with_extension_methods() {
     reject("use namespace workers;
         declare actor Foo;
-        define actor Foo as let int count = 0; end
+        define actor Foo as state { let int count = 0; } end
         mtd (Foo self) count(): int {return 0;}","E_DUPLICATE");
 }
 #[test]

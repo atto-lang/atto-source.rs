@@ -140,9 +140,9 @@ fn receive_start(e: &mut Emit<'_>, p: &TProgram, heap_global: u32, cells: Receiv
         let Some(task) = receive_task(p, a) else { continue };
         e.get(0); e.i32c(ai as i32); e.op(0x46);
         e.open(0x04, 0x40, Frame::Other);
-        if a.payload == Type::Bool {
+        if let Some(values) = a.payload_values {
             // Only 0 and 1 are bools, as in actor_receive.
-            e.get(1); e.i64c(1); e.op(0x56); // value >u 1
+            e.get(1); e.i64c(i64::from(values) - 1); e.op(0x56); // value >u the last one
             e.open(0x04, 0x40, Frame::Other); task_panic(e); e.close();
         }
         e.i32c(task as i32); e.call(rt(e.l, RT_NEW)); e.set(PTR);

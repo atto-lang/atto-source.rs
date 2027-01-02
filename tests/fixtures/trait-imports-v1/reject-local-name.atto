@@ -1,0 +1,6 @@
+// expect: E_DUPLICATE
+import interface Area from "./support/shapes.atto";
+define interface Area as
+  area(): int;
+end
+pub fnc main(): int { return 0; }

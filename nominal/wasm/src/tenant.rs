@@ -907,7 +907,7 @@ impl Lower<'_, '_> {
                      i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA} i64.const 0 i64.const {refused} call sum call sum end"
                 );
             }
-            CliOp::MailSpawn(actor, _, _) => {
+            CliOp::MailSpawn(actor, _, _, None) => {
                 self.all(arguments)?;
                 self.take(arguments.len());
                 let child = arguments.len();
