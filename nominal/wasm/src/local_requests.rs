@@ -35,7 +35,8 @@ impl Lower<'_, '_> {
                 put!(self, "i64.const 0 i64.const 0");
                 put!(self, "i64.const 0 i64.const 0");
                 put!(self, "i64.const 0 i64.const 0 i64.const 0 i64.const 1");
-                self.object(-1 - *index as i64, 12);
+                put!(self, "i64.const 0");
+                self.object(-1 - *index as i64, 13);
             }
             CliOp::MailDirectory(mode, schema) if args.len() == 2 => {
                 self.output.found.timers = true;
@@ -62,14 +63,15 @@ impl Lower<'_, '_> {
                         i64.extend_i32_u local.get p i64.load offset=64 i64.and");
                 }
             }
-            CliOp::MailSupervise if args.len() == 3 => {
+            CliOp::MailSupervise if args.len() == 4 => {
                 // A supervisor observes failures even with no source catch or defer.
                 self.output.found.errors = true;
                 self.output.found.cleanups = true;
                 self.output.found.timers = true;
                 self.all(args)?;
-                self.take(3);
+                self.take(4);
                 put!(self, "local.get t0 i32.wrap_i64 local.tee p local.get t1 i64.store offset=72
+                    local.get p local.get t3 i64.store offset=104
                     local.get p local.get t2 i64.const 1000000 i64.mul i64.store offset=80
                     local.get p global.get supervisor_children i32.store offset=88
                     local.get p global.set supervisor_children local.get t0");

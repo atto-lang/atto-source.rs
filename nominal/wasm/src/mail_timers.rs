@@ -66,6 +66,25 @@ pub(super) fn functions() -> Vec<Function> {
                     local.get a local.get a i64.load offset=96 i64.const 1 i64.add i64.store offset=96
                     local.get a i64.const 0 i64.store offset=64
                     local.get a i64.const 0 i64.store offset=40
+                    local.get a i64.load offset=104 i64.eqz if single return end
+                    global.get supervisor_children local.set q
+                    block complete_group loop group
+                        local.get q i32.eqz br_if complete_group
+                        local.get q local.get a i32.eq if origin
+                            local.get a i64.load offset=104 i64.const 2 i64.eq br_if complete_group
+                        else
+                            local.get q i64.load offset=8 i64.eqz if active
+                                local.get q i64.const 0 i64.store offset=40
+                                local.get q i64.const 0 i64.store offset=64
+                                local.get q i64.load offset=72 i64.const -1 i64.eq if temporary
+                                    local.get q i64.const 1 i64.store offset=8
+                                else
+                                    local.get q local.get q i64.load offset=96 i64.const 1 i64.add i64.store offset=96
+                                end
+                            end
+                        end
+                        local.get q i32.load offset=88 local.set q br group
+                    end end
                     return
                 end
             end
