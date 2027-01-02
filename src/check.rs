@@ -3437,13 +3437,15 @@ fn audit_actor_calls(g: &Globals<'_>, p: &Program, funcs: &[TFunc], main: u32) -
     };
     let object = |t: Type| matches!(t, Type::Class(_))
         && scalar_arrays::is_array(g, t).is_none() && pairs::is_pair(g, t).is_none();
-    let refused = |index: u32| -> Option<&'static str> {
+    // Effects already include what a callee lets escape, so an error matters
+    // only at the function that the actor calls: one below may be caught.
+    let refused = |index: u32, called: bool| -> Option<&'static str> {
         let (f, effects) = (&funcs[index as usize], effects[index as usize]);
         let declared = p.funcs.get(index as usize);
         if index == main { Some("starts the program") }
         else if declared.is_none() { Some("belongs to a class") }
         else if declared.is_some_and(|d| d.is_suspending || d.is_generator) { Some("can suspend") }
-        else if effects.throws || effects.raises { Some("can end with an error that it does not catch") }
+        else if called && (effects.throws || effects.raises) { Some("can end with an error that it does not catch") }
         else if stmt_exists(&f.body, &|s| matches!(s, TStmt::Defer { .. } | TStmt::Recover { .. }
             | TStmt::Try { finally: Some(_), .. })) { Some("uses defer, recover or finally") }
         else if f.params.iter().chain(&f.locals).chain([&f.ret]).any(|t| object(*t))
@@ -3457,7 +3459,7 @@ fn audit_actor_calls(g: &Globals<'_>, p: &Program, funcs: &[TFunc], main: u32) -
         for first in own.iter().flat_map(|root| calls(*root)).filter(|callee| !own.contains(callee)) {
             let (mut seen, mut todo) = (BTreeSet::from([first]), vec![first]);
             while let Some(index) = todo.pop() {
-                let Some(why) = refused(index) else {
+                let Some(why) = refused(index, index == first) else {
                     todo.extend(calls(index).into_iter().filter(|callee| seen.insert(*callee)));
                     continue;
                 };

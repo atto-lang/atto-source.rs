@@ -83,6 +83,9 @@ fn functions_may_call_functions_work_with_text_and_handle_their_errors() {
         ("fnc bad(int n): int { if n > 9 then throw! new Error(\"x\"); fi return n; }
           fnc safe(int n): int { val r = trap! bad(n); return r.is_err() ? 0 : n; }",
             "stdio.println(safe(n));", "0 7"),
+        ("fnc add(int n): int { return 9223372036854775797 + n; }
+          fnc safe(int n): int { try { return add(n); } catch (e) { return 0; } }",
+            "stdio.println(safe(n));", "0 9223372036854775804"),
     ] {
         assert_eq!(run(&program("actor", functions, body, SEND)), expected, "{functions}");
     }
@@ -101,14 +104,14 @@ fn a_panic_in_the_function_fails_only_the_actor_that_called_it() {
 
 #[test]
 fn what_an_actor_may_not_do_stays_refused_through_a_function() {
-    const BOX: &str = "define class Box as pub let int n = 1; pub get(): int { return self.n; } end\n";
+    const HOLDER: &str = "define class Holder as pub let int n = 1; pub get(): int { return self.n; } end\n";
     for (functions, why) in [
         ("fnc inner(int n): int { if n > 9 then throw! new Error(\"x\"); fi return n; }".to_string(), "error"),
         ("fnc inner(int n): int { raise! new Error(\"x\"); }".to_string(), "error"),
         ("fnc inner(int n): int { defer { stdio.println(0); }; return n; }".to_string(), "defer"),
         ("fnc inner(int n): int { try { return n; } finally { stdio.println(0); } }".to_string(), "finally"),
-        (format!("{BOX}fnc inner(int n): int {{ val b = new Box(); return b.n; }}"), "class"),
-        (format!("{BOX}fnc inner(int n): int {{ return new Box().get(); }}"), "class"),
+        (format!("{HOLDER}fnc inner(int n): int {{ val b = new Holder(); return b.n; }}"), "class"),
+        (format!("{HOLDER}fnc inner(int n): int {{ return new Holder().get(); }}"), "class"),
         ("fnc inner(int n): int { val c = spawn Counter(); return n; }".to_string(), "spawns"),
     ] {
         let outer = format!("{functions}\nfnc middle(int n): int {{ return inner(n); }}\nfnc outer(int n): int {{ return middle(n); }}");
