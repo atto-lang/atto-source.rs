@@ -1,9 +1,0 @@
-// expect-error: E_IMMUTABLE
-import class Point from "./support/shapes.atto";
-import extension doubled, move_by from "./support/points.atto";
-
-pub fnc main(): int {
-    let p = new Point(21);
-    p.move_by(1);
-    return p.x;
-}

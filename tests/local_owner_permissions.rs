@@ -130,15 +130,18 @@ fn only_val_mut_reports_a_redundant_qualifier() {
 /// Every way to change an object, for each kind of read-only declaration.
 #[test]
 fn the_error_names_the_variable_and_what_to_write() {
+    // A file with a method outside its class does not take `mut Cell c` as a parameter.
+    let helper = |write: &str| if write.contains("double") {
+        "pub mtd (mut self: Cell) double(): void { self.value = self.value + self.value; return; }"
+    } else { "fnc fill(mut Cell c): void { c.put(3); return; }" };
     let program = |binding: &str, write: &str| format!(
         "define class Cell as
            pub let int value = 1;
            pub put(mut self)(int n): void {{ self.value = n; return; }}
            pub clear(): void {{ self.value = 0; return; }}
          end
-         fnc fill(mut Cell c): void {{ c.put(3); return; }}
-         pub mtd (mut self: Cell) double(): void {{ self.value = self.value + self.value; return; }}
-         pub fnc main(): int {{ {binding} cell = new Cell(); {write} return cell.value; }}");
+         {}
+         pub fnc main(): int {{ {binding} cell = new Cell(); {write} return cell.value; }}", helper(write));
     let writes = ["cell.value = 2;", "set cell.value <- 2;", "set cell.value += 2;", "cell.put(2);", "cell.clear();",
         "fill(borrow! cell);", "block { val w = borrow! mut cell; w.value = 2; }", "cell.double();"];
     for write in writes {
