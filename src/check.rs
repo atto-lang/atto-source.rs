@@ -3258,6 +3258,7 @@ const ARITHMETIC_DIAGNOSTICS: [&str; 3] =
 /// ordinary arithmetic error.
 pub(crate) fn may_fail_arithmetic(value: &TE) -> bool {
     match &value.e {
+        TExpr::RefinementCheck(_, _, _, crate::wasm::PANIC_OVERFLOW) => true,
         TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv, _, _) => true,
         TExpr::Bin(op, a, _) => a.ty == Type::Int && matches!(op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div

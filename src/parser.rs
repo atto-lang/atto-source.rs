@@ -279,7 +279,7 @@ fn reject_intrinsic_type_name(name: &str, pos: Pos) -> R<()> {
 
 // Nominal admission runs before parser lowering. Share the exact type vocabulary.
 pub(crate) fn is_builtin_type_word(name: &str) -> bool {
-    matches!(name, "int" | "bool" | "boolean" | "void" | "float" | "f64" | "string" | "String" | "fnc")
+    matches!(name, "int" | "bool" | "boolean" | "void" | "float" | "f64" | "double" | "string" | "String" | "fnc")
         || UNSUPPORTED_TYPES.contains(&name)
         || is_unlowered_ownership_intrinsic(name)
 }
@@ -1118,7 +1118,7 @@ impl Parser {
 
     fn scalar_parameter(&mut self) -> R<String> {
         let (name, pos) = self.ident("a scalar type parameter")?;
-        if matches!(name.as_str(), "int" | "bool" | "boolean" | "void" | "Option" | "Result" | "string" | "String" | "float" | "f64")
+        if matches!(name.as_str(), "int" | "bool" | "boolean" | "void" | "Option" | "Result" | "string" | "String" | "float" | "f64" | "double")
             || UNSUPPORTED_TYPES.contains(&name.as_str())
             || self.scalar_vars.iter().any(|v| v.0 == name) || self.scalar_owners.contains(&name) {
             return Err(Diagnostic::new(pos, "E_TYPE", "invalid scalar type parameter"));
@@ -1303,7 +1303,7 @@ impl Parser {
             },
             "bool" | "boolean" => Type::Bool,
             "void" => Type::Void,
-            "float" | "f64" => Type::Float,
+            "float" | "f64" | "double" => Type::Float,
             "string" | "String" => Type::Str,
             "Pointer" => {
                 // Fail closed until typed ownership, provenance and actual
@@ -1954,7 +1954,7 @@ impl Parser {
                 match current.as_str() {
                     "int" => break Type::Int,
                     "bool" | "boolean" => break Type::Bool,
-                    "float" | "f64" => break Type::Float,
+                    "float" | "f64" | "double" => break Type::Float,
                     "string" | "String" => break Type::Str,
                     _ => {}
                 }
@@ -2064,7 +2064,7 @@ impl Parser {
             reject_intrinsic_type_name(&name, pos)?;
         }
         if UNSUPPORTED_TYPES.contains(&name.as_str()) ||
-            matches!(name.as_str(), "int" | "bool" | "boolean" | "float" | "f64" | "string" | "String" | "void") {
+            matches!(name.as_str(), "int" | "bool" | "boolean" | "float" | "f64" | "double" | "string" | "String" | "void") {
             return Err(Diagnostic::new(pos, "E_RESERVED_TYPE", "struct name is an intrinsic type"));
         }
         let name = if let Some(boolean) = variant {
@@ -8224,7 +8224,7 @@ impl Parser {
         if array { self.expect(Tok::RBracket, "']' in Pattern[]")?; }
         let name_index = self.i;
         let (name, _) = self.ident("compile-time pattern name")?;
-        if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "String" | "string") ||
+        if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "double" | "String" | "string") ||
             self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) || self.named_pattern_enums.contains_key(&name) {
             return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "duplicate or reserved Pattern name"));
         }
@@ -8307,7 +8307,7 @@ impl Parser {
         let ty = match spelling.as_str() {
             "int" | "Int" => Type::Int,
             "bool" | "boolean" => Type::Bool,
-            "float" | "f64" => Type::Float,
+            "float" | "f64" | "double" => Type::Float,
             "string" | "String" => Type::Str,
             _ => return Err(unsupported(pos, "unknown, forward/cyclic or non-scalar pattern type")),
         };
@@ -8334,7 +8334,7 @@ impl Parser {
         self.expect_word("type")?;
         let name_index = self.i;
         let (name, _) = self.ident("scalar pattern type alias")?;
-        if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "String" | "string")
+        if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "double" | "String" | "string")
             || self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) || self.named_pattern_enums.contains_key(&name) {
             return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "duplicate or reserved scalar pattern type alias"));
         }

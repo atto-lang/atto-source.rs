@@ -97,3 +97,11 @@ fn members_and_text_keep_their_spelling() {
     let words: Vec<_> = lex("end. int64").unwrap().iter().filter_map(|t| word(&t.tok)).collect();
     assert_eq!(words, ["end", "int"]);
 }
+
+#[test]
+fn double_names_binary64_without_reserving_value_names() {
+    let guest = "fnc convert(@ n): f64 { return n + 0.5; } pub fnc main(): int { val @ x = 41.5; if convert(x) == 42.0 { return 42; } return 0; }";
+    let canonical = compile(&guest.replace('@', "f64")).unwrap();
+    assert!(compile(&guest.replace('@', "double")).unwrap() == canonical);
+    compile("fnc double(int x): int { return x+x; } pub fnc main(): int { return double(21); }").unwrap();
+}
