@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "4b94af8aa8106ef1ab2eb171e44989b7f069f165",
-    "tree": "e201c267b38b677a64e8c11264714554d2b76413"
+    "commit": "b7219fc0838668ec4f7f35c151669ac1d2160969",
+    "tree": "0c0ec32a9937b96d25f16c9479297e024de4615f"
   },
   "units": [
     {
@@ -58,6 +58,12 @@
       "output": "stdlib/alloc/arena.atto",
       "source_sha256": "6c8aabb80232f24e7db053a33370035268d42146f407bcb2c1812711734d4a14",
       "output_sha256": "6c8aabb80232f24e7db053a33370035268d42146f407bcb2c1812711734d4a14"
+    },
+    {
+      "source": "stdlib/alloc/array_with.atto",
+      "output": "library/alloc/array_with.atto",
+      "source_sha256": "276ca3a904237ce238d333ee486083dc4da13ac0e2afa5ca280b227feea239f7",
+      "output_sha256": "276ca3a904237ce238d333ee486083dc4da13ac0e2afa5ca280b227feea239f7"
     },
     {
       "source": "stdlib/alloc/bigint.atto",
@@ -815,6 +821,12 @@
       "output": "library/core/string_growth.atto",
       "source_sha256": "10e22bc6fb2b8a764df3fd3c964c23f1f20c0f0ea7af169474ba7d8caee4963c",
       "output_sha256": "10e22bc6fb2b8a764df3fd3c964c23f1f20c0f0ea7af169474ba7d8caee4963c"
+    },
+    {
+      "source": "stdlib/core/tensor.atto",
+      "output": "library/core/tensor.atto",
+      "source_sha256": "fc766004bc943c0f7abab7c696a132c23109eea58a441cd5adf7fc2919d3c79c",
+      "output_sha256": "fc766004bc943c0f7abab7c696a132c23109eea58a441cd5adf7fc2919d3c79c"
     },
     {
       "source": "stdlib/core/time_index_aligned_layout.atto",
