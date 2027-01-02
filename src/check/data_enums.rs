@@ -261,7 +261,7 @@ impl<'a> EnumTable<'a> {
         }
         self.open.borrow_mut().pop();
         let i = early.unwrap_or_else(|| add(owns));
-        self.get(i as u32).fields.set(variants).ok().expect("fields are resolved once");
+        assert!(self.get(i as u32).fields.set(variants).is_ok(), "fields are resolved once");
         self.type_of(i)
     }
 
