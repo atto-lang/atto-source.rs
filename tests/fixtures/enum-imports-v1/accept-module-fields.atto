@@ -1,0 +1,19 @@
+// expect-exit: 15
+define module store as
+  define pub class Item as
+    pub let int size;
+    pub constructor(int size) { self.size = size; }
+  end
+  define pub enum Slot<T> { Item, Full { item: Item, T extra } }
+  pub fnc size(Slot<int> s): int {
+    match s over
+      on Slot.Item -> { return 0; }
+      on Slot.Full { item, extra } -> { return item.size + extra; }
+    end
+  }
+end
+pub fnc main(): int {
+  let store.Slot<int> s = store.Slot.Full { item: new store.Item(5), extra: 7 };
+  let store.Slot<int> none = store.Slot<int>.Item;
+  return store.size(s) + store.size(none) + 3;
+}

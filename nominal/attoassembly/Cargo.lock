@@ -28,7 +28,7 @@ source = "git+https://github.com/atto-lang/atto-assembly.rs?rev=2cedcde0e9d383df
 [[package]]
 name = "atto-assembly-cranelift"
 version = "0.0.1"
-source = "git+https://github.com/atto-lang/atto-assembly-aot.cranelift?rev=8b31d456bbcc551c9789efcc950ac3a4ce3facff#8b31d456bbcc551c9789efcc950ac3a4ce3facff"
+source = "git+https://github.com/atto-lang/atto-assembly-aot.cranelift?rev=a2725a57aaa8fbcb0ae6540b624d039cc8dc3eb4#a2725a57aaa8fbcb0ae6540b624d039cc8dc3eb4"
 dependencies = [
  "atto-assembly",
  "atto-assembly-validator",

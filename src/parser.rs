@@ -60,6 +60,8 @@ pub const MAX_PARAMS: usize = 32;
 /// Members (fields, methods, constructor, receive) in one class or actor,
 /// and variants in one enum.
 pub const MAX_MEMBERS: usize = 256;
+/// Enums with written type arguments in one source.
+const MAX_ENUM_TYPES: usize = 4096;
 /// Bound on the height of any syntax tree the parser builds. Left-associative
 /// operator chains (`a + b + ...`) and `elif` arms are parsed iteratively but
 /// produce trees that the checker, emitter and `Drop` walk recursively, so
@@ -299,10 +301,15 @@ pub(crate) const SIGNED_TUPLE_CANDIDATE: &str = "$atto_signed_tuple:";
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
     let Tok::Ident(name) = &member.tok else { return false; };
-    if is_reserved(name) || name == "do" || name.ends_with('!') || first.pos.line < member.pos.line
+    // `not ready` negates: it is no call of a function `not`.
+    if is_reserved(name) || matches!(name.as_str(), "do" | "not") || name.ends_with('!') || first.pos.line < member.pos.line
         || (first.pos.line != member.pos.line && matches!(&first.tok, Tok::Ident(n) if n != "true" && n != "false"))
         || (first.pos.line == member.pos.line
             && first.pos.col <= member.pos.col.saturating_add(name.chars().count() as u32)) {
+        return false;
+    }
+    // `Poll.Pending with <T=int>` is a variant, not a call.
+    if matches!((&first.tok, tokens.get(2).map(|t| &t.tok)), (Tok::Ident(word), Some(Tok::Lt)) if word == "with") {
         return false;
     }
     match &first.tok {
@@ -323,7 +330,7 @@ pub(crate) fn bare_direct_operand_start(tokens: &[Token]) -> bool {
 }
 
 pub(crate) fn bare_receiver(name: &str, member: bool) -> bool {
-    (member && name == "self") || (!is_reserved(name) && !name.ends_with('!'))
+    (member && name == "self") || (!is_reserved(name) && name != "not" && !name.ends_with('!'))
 }
 
 pub fn is_reserved(name: &str) -> bool {
@@ -503,6 +510,9 @@ pub struct Parser {
     has_array_literal: bool,
     /// Canonical ordinary-AST Result<Ok,Err> type applications, not backend erasure.
     generic_results: Vec<GenericResultType>,
+    enum_types: Vec<EnumType>,
+    /// The enums of this source that have type parameters.
+    generic_enums: std::collections::BTreeSet<String>,
     /// Scope of an explicit generator function body.
     in_generator: bool,
     /// Parsing the body of a top-level susp/suspends callable.
@@ -875,6 +885,10 @@ impl Parser {
 
     pub fn with_version(toks: Vec<Token>, language_version: LanguageVersion) -> Self {
         let own_pair = crate::pair_value::shadowed(&toks);
+        let generic_enums = toks.windows(3).filter_map(|t| match (&t[0].tok, &t[1].tok, &t[2].tok) {
+            (Tok::Ident(word), Tok::Ident(name), Tok::Lt) if word == "enum" => Some(name.clone()),
+            _ => None,
+        }).collect();
         Parser {
             language_version,
             own_pair,
@@ -897,6 +911,8 @@ impl Parser {
             scalar_arrays: 0,
             has_array_literal: false,
             generic_results: Vec::new(),
+            enum_types: Vec::new(),
+            generic_enums,
             in_generator: false,
             in_suspending: false,
             erlang_body: false,
@@ -1067,8 +1083,9 @@ impl Parser {
                 }
                 // Operator words may name a callable (`option.or`), never a
                 // variable or parameter: `a xor b` must not depend on scope.
-                if matches!(s.as_str(), "and" | "or" | "xor")
-                    && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w)) {
+                // Nor may a function be called `not`: `not (x)` negates.
+                if matches!(s.as_str(), "and" | "or" | "xor") && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w))
+                    || s == "not" && ["variable", "parameter", "binding", "local", "function"].iter().any(|w| what.contains(w)) {
                     return Err(Diagnostic::new(pos, "E_RESERVED",
                         format!("'{s}' is a Boolean operator and cannot be used as {what}")));
                 }
@@ -1314,6 +1331,8 @@ impl Parser {
             }
             n if self.scalar_denotations.contains_key(n) => self.scalar_denotations[n].0,
             n if is_reserved(n) => return Err(Diagnostic::new(pos, "E_UNKNOWN_TYPE", format!("unknown type '{n}'"))),
+            n if *self.peek() == Tok::Lt && self.generic_enums.contains(n) =>
+                Type::EnumOf(self.enum_type_args(&name, pos)?),
             // A class or enum name; the checker resolves it.
             n => Type::Named(self.type_name(n.to_string(), pos)),
         };
@@ -1339,6 +1358,65 @@ impl Parser {
     /// The built-in Error, which a program may not redeclare next to Result<T,Error>.
     fn is_error_type(&self, ty: Type) -> bool {
         matches!(ty, Type::Named(i) if self.type_names[i as usize].0 == "Error")
+    }
+
+    /// `<int>`, `<T=int>` or a mix of both after the name of an enum.
+    fn enum_type_args(&mut self, name: &str, pos: Pos) -> R<u32> {
+        self.expect(Tok::Lt, "'<'")?;
+        let mut args: Vec<(Option<String>, Type, Pos)> = Vec::new();
+        loop {
+            let at = self.pos();
+            let label = if *self.peek_at(1) == Tok::Assign {
+                let (label, _) = self.ident("the name of a type parameter")?;
+                self.advance();
+                Some(label)
+            } else if args.iter().any(|arg| arg.0.is_some()) {
+                return Err(Diagnostic::new(at, "E_SYNTAX", "a type argument without a name cannot follow one with a name"));
+            } else { None };
+            args.push((label, self.parse_type()?, at));
+            if !self.eat(&Tok::Comma) { break; }
+        }
+        self.expect(Tok::Gt, "'>' after type arguments")?;
+        if self.enum_types.len() >= MAX_ENUM_TYPES {
+            return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", format!("more than {MAX_ENUM_TYPES} enums with type arguments")));
+        }
+        self.enum_types.push(EnumType { name: name.to_owned(), args, pos });
+        Ok(self.enum_types.len() as u32 - 1)
+    }
+
+    /// `<int>.Ready` after `Poll`, with the fields of the variant.
+    fn parse_generic_variant(&mut self, name: &str, pos: Pos) -> R<ExprKind> {
+        let id = self.enum_type_args(name, pos)?;
+        self.expect(Tok::Dot, "'.' and a variant after the type arguments of an enum")?;
+        let (variant, _) = self.ident("an enum variant")?;
+        let owner = format!("{name}#{id}");
+        if *self.peek() == Tok::LBrace && matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Colon {
+            return self.parse_variant_value(&owner, &variant);
+        }
+        Ok(ExprKind::New(crate::ast::variant_name(&owner, &variant, &[]), Vec::new()))
+    }
+
+    /// `Poll.Ready { value: 1 } with <T=int>` means `Poll<T=int>.Ready { value: 1 }`.
+    fn parse_variant_with(&mut self, value: Expr) -> R<Expr> {
+        let pos = self.pos();
+        self.advance();
+        let misplaced = || Diagnostic::new(pos, "E_SYNTAX", "'with <...>' can only follow a variant of an enum");
+        let (owner, variant, labels, fields) = match value.kind {
+            ExprKind::Member(base, variant) => match base.kind {
+                ExprKind::Var(owner) => (owner, variant, Vec::new(), Vec::new()),
+                _ => return Err(misplaced()),
+            },
+            ExprKind::New(name, fields) => {
+                let Some((owner, variant, labels)) = crate::ast::variant_parts(&name) else { return Err(misplaced()) };
+                (owner.to_owned(), variant.to_owned(), labels.into_iter().map(str::to_owned).collect(), fields)
+            }
+            _ => return Err(misplaced()),
+        };
+        if owner.contains('#') {
+            return Err(Diagnostic::new(pos, "E_DUPLICATE", "the type arguments are written twice, after the enum and in 'with <...>'"));
+        }
+        let id = self.enum_type_args(&owner, pos)?;
+        Ok(Expr { kind: ExprKind::New(crate::ast::variant_name(&format!("{owner}#{id}"), &variant, &labels), fields), pos: value.pos })
     }
 
     fn type_name(&mut self, name: String, pos: Pos) -> u32 {
@@ -1505,6 +1583,11 @@ impl Parser {
                 self.parse_scalar_denotation()?;
                 continue;
             }
+            if let Some(value_at) = self.constant_ahead() {
+                self.i += value_at;
+                prog.consts.push(self.parse_file_constant()?);
+                continue;
+            }
             if denotation_prefix { self.resolve_scalar_denotations()?; }
             denotation_prefix = false;
             let public = self.is_word("pub");
@@ -1654,11 +1737,12 @@ impl Parser {
                     self.i += at + 2;
                     prog.newtypes.push(self.parse_newtype(public)?);
                 }
+                (Some("define"), Some("pub")) if !public && self.word_at(2) == Some("enum") => {
+                    self.i += 3;
+                    prog.enums.push(self.parse_enum()?);
+                }
                 (Some("define"), Some("enum")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' enums"));
-                    }
-                    self.i += 2;
+                    self.i += at + 2;
                     prog.enums.push(self.parse_enum()?);
                 }
                 (Some("define"), _) if Self::return_first_header_tokens(
@@ -1748,6 +1832,7 @@ impl Parser {
         prog.pairs = self.pairs;
         prog.has_array_literal = self.has_array_literal;
         prog.generic_results = std::mem::take(&mut self.generic_results);
+        prog.enum_types = std::mem::take(&mut self.enum_types);
         virtual_scalar::lower(&mut prog)?;
         Ok(prog)
     }
@@ -2736,13 +2821,45 @@ impl Parser {
     }
 
     /// After `define enum`: `Name as Variant { Variant } end`.
+    /// `define const`, `define pub const` or `pub define const`: how many
+    /// tokens stand before the type. A module checks who may see it.
+    fn constant_ahead(&self) -> Option<usize> {
+        let words = [self.word_at(0), self.word_at(1), self.word_at(2)];
+        match words {
+            [Some("define"), Some("const"), _] => Some(2),
+            [Some("define"), Some("pub"), Some("const")] | [Some("pub"), Some("define"), Some("const")] => Some(3),
+            _ => None,
+        }
+    }
+
+    /// `T name = value;` or `T name as value;`
+    fn parse_file_constant(&mut self) -> R<ConstDecl> {
+        let at = self.pos();
+        if self.is_word("mut") {
+            return Err(Diagnostic::new(at, "E_GLOBAL_MUTABLE", "a file or namespace holds no variables: a constant cannot be 'mut'"));
+        }
+        let ty = if self.eat_word(crate::linker::CONSTANT_IMPORT) { None } else { Some(self.parse_type()?) };
+        if ty.is_some_and(|ty| !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str)) {
+            return Err(unsupported(at, "constants that are not int, bool, double or string"));
+        }
+        let (name, pos) = self.ident("a constant name")?;
+        if !self.eat(&Tok::Assign) && !self.eat_word("as") { return Err(self.expected("'=' or 'as' and the value of the constant")); }
+        let value = self.parse_expr()?;
+        if !self.eat(&Tok::Semi) { return Err(self.expected("';'")); }
+        Ok(ConstDecl { name, pos, ty, value })
+    }
+
     fn parse_enum(&mut self) -> R<EnumDecl> {
         let (name, pos) = self.ident("an enum name")?;
         reject_intrinsic_type_name(&name, pos)?;
+        let params = self.enum_type_params(&name)?;
         self.decl_head("enum")?;
-        self.expect_word("as")?;
+        // `Name { A, B { x: int } }`, or `Name as A B end` without fields.
+        let braced = self.eat(&Tok::LBrace);
+        if !braced { self.expect_word("as")?; }
         let mut variants: Vec<(String, Pos)> = Vec::new();
-        while !self.eat_word("end") {
+        let mut fields = Vec::new();
+        while !(if braced { self.eat(&Tok::RBrace) } else { self.eat_word("end") }) {
             if variants.len() >= MAX_MEMBERS {
                 return Err(Diagnostic::new(
                     self.pos(),
@@ -2752,10 +2869,21 @@ impl Parser {
             }
             let (v, vpos) = self.ident("an enum variant or 'end'")?;
             match self.peek() {
-                Tok::LParen => return Err(unsupported(self.pos(), "enum variants with payloads")),
+                Tok::LParen => {
+                    let close = (self.i..self.toks.len()).find(|&at| self.toks[at].tok == Tok::RParen);
+                    let method = close.and_then(|at| self.toks.get(at + 1)).is_some_and(|t|
+                        matches!(t.tok, Tok::Colon | Tok::LBrace));
+                    return Err(unsupported(self.pos(), if method { "a method in an enum" }
+                        else { "a variant field in parentheses (write { name: type })" }));
+                }
                 Tok::Assign => return Err(unsupported(self.pos(), "enum variants with explicit values")),
-                Tok::Comma => return Err(self.expected("an enum variant on its own line")),
+                Tok::Comma if !braced => return Err(self.expected("an enum variant on its own line")),
                 _ => {}
+            }
+            let has_fields = self.eat(&Tok::LBrace);
+            fields.push(if has_fields { self.parse_variant_fields(&name, &v)? } else { Vec::new() });
+            if braced && !self.eat(&Tok::Comma) && *self.peek() != Tok::RBrace {
+                return Err(self.expected("',' or '}' after an enum variant"));
             }
             if variants.iter().any(|(w, _)| *w == v) {
                 return Err(Diagnostic::new(
@@ -2773,7 +2901,120 @@ impl Parser {
                 format!("enum '{name}' needs at least one variant"),
             ));
         }
-        Ok(EnumDecl { name, pos, variants })
+        Ok(EnumDecl { name, pos, params, variants, fields })
+    }
+
+    /// After `High {`: `by: int, note: String }`. `int by` is the same as `by: int`.
+    /// `<T, E = String>` after the name of a declared enum.
+    fn enum_type_params(&mut self, name: &str) -> R<Vec<(String, Pos, Option<Type>)>> {
+        let mut params: Vec<(String, Pos, Option<Type>)> = Vec::new();
+        if !self.eat(&Tok::Lt) { return Ok(params); }
+        loop {
+            let (param, pos) = self.ident("the name of a type parameter")?;
+            if params.iter().any(|other| other.0 == param) {
+                return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("type parameter '{param}' of {name} is declared twice")));
+            }
+            if *self.peek() == Tok::Colon || self.is_word("extends") {
+                return Err(unsupported(self.pos(), "a bound on a type parameter of an enum"));
+            }
+            let default = if self.eat(&Tok::Assign) { Some(self.parse_type()?) } else { None };
+            if default.is_none() && params.last().is_some_and(|last| last.2.is_some()) {
+                return Err(Diagnostic::new(pos, "E_SYNTAX", format!("type parameter '{param}' needs a default, like the one before it")));
+            }
+            params.push((param, pos, default));
+            if params.len() > 8 { return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "more than 8 type parameters")); }
+            if !self.eat(&Tok::Comma) { break; }
+        }
+        self.expect(Tok::Gt, "'>' after type parameters")?;
+        Ok(params)
+    }
+
+    fn parse_variant_fields(&mut self, name: &str, variant: &str) -> R<Vec<(String, Type, Pos)>> {
+        let mut fields: Vec<(String, Type, Pos)> = Vec::new();
+        while !self.eat(&Tok::RBrace) {
+            if fields.len() >= MAX_MEMBERS {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", format!("more than {MAX_MEMBERS} fields in {name}.{variant}")));
+            }
+            let (field, ty, pos) = if *self.peek_at(1) == Tok::Colon {
+                let (field, pos) = self.ident("a field name")?;
+                self.advance();
+                (field, self.parse_type()?, pos)
+            } else {
+                let ty = self.parse_type()?;
+                let (field, pos) = self.ident("a field name")?;
+                (field, ty, pos)
+            };
+            if fields.iter().any(|(other, ..)| *other == field) {
+                return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate field '{field}' in {name}.{variant}")));
+            }
+            fields.push((field, ty, pos));
+            if !self.eat(&Tok::Comma) && *self.peek() != Tok::RBrace {
+                return Err(self.expected("',' or '}' after a field"));
+            }
+        }
+        Ok(fields)
+    }
+
+    /// `{ a, b }` and then `->` or `when`: the fields of a pattern. A block that
+    /// starts here instead is the body of the arm.
+    fn pattern_fields_ahead(&self) -> bool {
+        if *self.peek() != Tok::LBrace { return false; }
+        let mut at = 1;
+        while matches!(self.peek_at(at), Tok::Ident(_)) {
+            at += 1;
+            if *self.peek_at(at) != Tok::Comma { break; }
+            at += 1;
+        }
+        *self.peek_at(at) == Tok::RBrace && (*self.peek_at(at + 1) == Tok::Arrow
+            || matches!(self.peek_at(at + 1), Tok::Ident(word) if word == "when" || word == "as"))
+    }
+
+    /// The rest of `Level.High { by }` or `High { by }`, after the variant.
+    fn variant_pattern(&mut self, owner: Option<String>, variant: String) -> R<Pattern> {
+        let named = self.pattern_fields_ahead();
+        let mut names = Vec::new();
+        if named {
+            self.advance();
+            while !self.eat(&Tok::RBrace) {
+                names.push(self.ident("a field name")?);
+                self.eat(&Tok::Comma);
+            }
+        }
+        if self.is_word("as") || *self.peek() == Tok::Dot {
+            return Err(unsupported(self.pos(), "naming the whole variant with 'as'; name its fields in braces"));
+        }
+        Ok(match owner {
+            Some(owner) if !named => Pattern::Variant(owner, variant),
+            owner => Pattern::Fields { owner, variant, names },
+        })
+    }
+
+    /// `{ name: value, ... }` after `Level.High`. A block cannot start like this,
+    /// except with the label of a loop.
+    fn variant_value_ahead(&self, owner: &Expr, variant: &str) -> bool {
+        let upper = |name: &str| name.chars().next().is_some_and(|c| c.is_uppercase());
+        *self.peek() == Tok::LBrace && upper(variant)
+            && matches!(&owner.kind, ExprKind::Var(name) if upper(crate::module_lower::own_name(name)))
+            && matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Colon
+            && !matches!(self.peek_at(3), Tok::Ident(word) if matches!(word.as_str(), "for" | "while" | "loop" | "do"))
+    }
+
+    /// The fields of `Level.High { by: 2 }`, from `{`.
+    fn parse_variant_value(&mut self, owner: &str, variant: &str) -> R<ExprKind> {
+        self.advance();
+        let (mut labels, mut values) = (Vec::new(), Vec::new());
+        while !self.eat(&Tok::RBrace) {
+            if labels.len() >= MAX_MEMBERS {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", format!("more than {MAX_MEMBERS} fields in {owner}.{variant}")));
+            }
+            labels.push(self.ident("a field name")?.0);
+            self.expect(Tok::Colon, "':' after a field name")?;
+            values.push(self.parse_expr()?);
+            if !self.eat(&Tok::Comma) && *self.peek() != Tok::RBrace {
+                return Err(self.expected("',' or '}' after a field"));
+            }
+        }
+        Ok(ExprKind::New(crate::ast::variant_name(owner, variant, &labels), values))
     }
 
     fn at_close(&self, close: &str) -> bool {
@@ -3860,7 +4101,11 @@ impl Parser {
         // return-first declaration, never a name-first or receiver form.
         if !has_keyword && !self.is_return_first_header() {
             if let Some(w) = self.word_at(0) {
-                if UNSUPPORTED_STMT.contains(&w) || matches!(w, "val" | "let" | "const") {
+                if matches!(w, "val" | "let" | "var") {
+                    return Err(Diagnostic::new(self.pos(), "E_GLOBAL_MUTABLE", format!(
+                        "a file or namespace holds no variables, so '{w}' cannot stand here; write 'define const' for a value that never changes")));
+                }
+                if UNSUPPORTED_STMT.contains(&w) || w == "const" {
                     return Err(unsupported(self.pos(), &format!("top-level '{w}'")));
                 }
             }
@@ -6056,7 +6301,7 @@ impl Parser {
             (name, Some(self.parse_type()?))
         } else if matches!(self.peek(), Tok::Ident(_))
             && (matches!(self.peek_at(1), Tok::Ident(_))
-                || (self.word_at(0).is_some_and(|w| self.scalar_owners.contains(w)) && *self.peek_at(1) == Tok::Lt)
+                || (self.word_at(0).is_some_and(|w| self.scalar_owners.contains(w) || self.generic_enums.contains(w)) && *self.peek_at(1) == Tok::Lt)
                 || (matches!(self.word_at(0), Some("Option" | "Result" | "ActorRef" | "Array" | "Future" | "Pair"))
                     && *self.peek_at(1) == Tok::Lt))
         {
@@ -8200,6 +8445,12 @@ impl Parser {
                 "structural" => Err(unsupported(pos, "structural type patterns")),
                 _ => {
                     self.advance();
+                    if *self.peek() == Tok::Lt && self.generic_enums.contains(&w) {
+                        let id = self.enum_type_args(&w, pos)?;
+                        self.expect(Tok::Dot, "'.' and a variant after the type arguments of an enum")?;
+                        let (variant, _) = self.ident("an enum variant")?;
+                        return self.variant_pattern(Some(format!("{w}#{id}")), variant);
+                    }
                     if *self.peek() == Tok::Dot {
                         self.advance();
                         // `of` is reserved, so this check must run BEFORE
@@ -8212,10 +8463,7 @@ impl Parser {
                             return Err(unsupported(pos, "structural sequence patterns"));
                         }
                         let (variant, _) = self.ident("an enum variant")?;
-                        if self.is_word("as") || *self.peek() == Tok::Dot {
-                            return Err(unsupported(self.pos(), "variant payload patterns"));
-                        }
-                        return Ok(Pattern::Variant(w, variant));
+                        return self.variant_pattern(Some(w), variant);
                     }
                     if *self.peek() == Tok::LParen {
                         return Err(unsupported(pos, "constructor patterns"));
@@ -8226,7 +8474,7 @@ impl Parser {
                         }
                     }
                     if w.chars().next().is_some_and(|c| c.is_uppercase()) {
-                        return Err(unsupported(pos, "constructor patterns"));
+                        return self.variant_pattern(None, w);
                     }
                     if is_reserved(&w) {
                         return Err(Diagnostic::new(pos, "E_RESERVED", format!("'{w}' is a reserved word")));
@@ -9361,6 +9609,7 @@ impl Parser {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Plus,
             Tok::Bang | Tok::UnicodeNot => UnOp::Not,
+            Tok::Ident(word) if word == "not" => UnOp::Not,
             Tok::Tilde => UnOp::BitNot,
             Tok::Amp | Tok::Star => return Err(Diagnostic::new(
                 pos,
@@ -9965,6 +10214,9 @@ impl Parser {
                             kind: ExprKind::MethodCall(Box::new(e), member, args),
                             pos: dot,
                         };
+                    } else if self.variant_value_ahead(&e, &member) {
+                        let ExprKind::Var(owner) = &e.kind else { unreachable!("checked above") };
+                        e = Expr { kind: self.parse_variant_value(owner, &member)?, pos };
                     } else {
                         e = Expr {
                             kind: ExprKind::Member(Box::new(e), member),
@@ -9977,6 +10229,18 @@ impl Parser {
                     *chain += 1;
                     e = self.parse_index_or_slice(e)?;
                 },
+                Tok::Lt if matches!(&e.kind, ExprKind::Var(name) if self.generic_enums.contains(name)) => {
+                    let ExprKind::Var(name) = &e.kind else { unreachable!("checked above") };
+                    let name = name.clone();
+                    self.grow(1)?;
+                    *chain += 1;
+                    e = Expr { kind: self.parse_generic_variant(&name, e.pos)?, pos: e.pos };
+                }
+                Tok::Ident(word) if word == "with" && *self.peek_at(1) == Tok::Lt => {
+                    self.grow(1)?;
+                    *chain += 1;
+                    e = self.parse_variant_with(e)?;
+                }
                 Tok::Question if !self.question_opens_ternary() => {
                     let question = self.pos();
                     self.advance();

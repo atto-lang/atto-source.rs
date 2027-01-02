@@ -1,0 +1,3 @@
+// expect-exit: 1
+import fnc hidden from "./support/paint.atto";
+pub fnc main(): int { return hidden(); }

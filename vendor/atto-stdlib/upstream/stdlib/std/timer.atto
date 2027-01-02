@@ -1,0 +1,136 @@
+// std/timer: real waiting on top of std/time.
+//
+// std/time decides when something is due: Duration, Instant, Deadline, Interval.
+// This unit adds the two things it leaves to the host, the clock and the wakeup,
+// and builds the timed stream operators from them. No second timer policy lives
+// here.
+//
+// A backend must supply process.monotonic_ns() and sleep(ms).
+//
+// Known limits:
+// - Wakeups have millisecond resolution and are never early.
+// - Atto cannot withdraw a sleep. A stream that is dropped leaves at most one
+//   sleep behind, which ends by itself.
+// - debounce asks its source for an item until a due time. A source made with
+//   stream.from_pull ignores that, so its next item or its end has to come first.
+import module time from "atto.std/time";
+import module stream from "atto.std/stream";
+
+define module timer as
+  // The clock_id of every Instant made here.
+  pub fnc now(): time.Instant {
+    return time.instant(1, process.monotonic_ns());
+  }
+
+  // Settles once `wait` has passed.
+  pub fnc after(time.Duration wait): Future<void> {
+    val int due_ns = due_in(wait.nanos);
+    return task { await wake_at(due_ns); };
+  }
+
+  // 0, 1, 2, ... one per `period`. The first comes after one period. Ticks that
+  // nobody pulled in time are skipped, not queued.
+  pub fnc every(time.Duration period): stream.Stream<int> {
+    val int period_ns = positive(period.nanos);
+    let mut int tick_ns = due_in(period_ns);
+    let mut int count = 0;
+    return new stream.Stream<int>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<int> -> {
+      if bell.is_some() && process.monotonic_ns() < tick_ns; do return stream.late_until<int>(tick_ns); fi
+      if due_ns != 0 && due_ns < tick_ns; do
+        await wake_at(due_ns);
+        return stream.late<int>();
+      fi
+      await wake_at(tick_ns);
+      val int n = count;
+      set count <- count + 1;
+      set tick_ns <- next_tick(tick_ns, period_ns);
+      return stream.yielded<int>(n);
+    });
+  }
+
+  // Pass an item through, then drop the ones that arrive within `period` of it.
+  pub fnc throttle<T: Sendable>(rebind stream.Stream<T> source, time.Duration period): stream.Stream<T> {
+    val int period_ns = positive(period.nanos);
+    let mut int next_ns = process.monotonic_ns();
+    return stream.filter<T>(take! source, |T item| : bool -> {
+      val int due_ns = next_tick(next_ns, period_ns);
+      if due_ns == next_ns; do return false; fi
+      set next_ns <- due_ns;
+      return true;
+    });
+  }
+
+  // Deliver an item only once `quiet` has passed with no newer one, which would
+  // replace it. The time counts from when the item is read. When the source
+  // ends, the last item is delivered at once. If the source fails, this
+  // stream fails at once and drops the waiting item.
+  pub fnc debounce<T: Sendable>(rebind stream.Stream<T> source, time.Duration quiet): stream.Stream<T> {
+    val int quiet_ns = positive(quiet.nanos);
+    // The waiting item, if any. A list, because a lambda may take an element out
+    // of a list that it keeps, but may not give the list away.
+    let mut Array<T> held = new Array<T>();
+    let mut int quiet_until = 0;
+    let mut bool finished = false;
+    return new stream.Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<T> -> {
+      while !finished {
+        // Whichever comes first. With nothing held, only the caller's due time counts.
+        val bool ours = held.size > 0 && (due_ns == 0 || quiet_until <= due_ns);
+        let mut stream.Step<T> step = stream.ended<T>();
+        if ours && bell.is_none(); do
+          set step = await source.next_until(quiet_until);
+        else
+          set step = await source.next_for(due_ns, bell);
+        fi
+        if step.late && ours && process.monotonic_ns() >= quiet_until; do
+          return stream.yielded<T>(held.pop().unwrap());
+        fi
+        if step.late && held.size > 0; do
+          return stream.late_until<T>(stream.earlier(quiet_until, step.again_ns));
+        fi
+        if step.late; do return step; fi
+        match step.item over
+          on Some(v) -> {
+            val older = held.pop();
+            held.add(take! v);
+            set quiet_until <- due_in(quiet_ns);
+          }
+          on None -> { set finished <- true; }
+        end
+      }
+      if held.size > 0; do return stream.yielded<T>(held.pop().unwrap()); fi
+      return stream.ended<T>();
+    });
+  }
+
+  fnc positive(int period_ns): int {
+    if period_ns <= 0; do throw! new Error("E_TIMER_PERIOD: the period must be more than zero"); fi
+    return period_ns;
+  }
+
+  fnc due_in(int wait_ns): int {
+    return time.deadline_after(now(), time.nanoseconds(wait_ns).unwrap()).unwrap().due.ticks_ns;
+  }
+
+  // The next due time of a time.Interval polled now, or `due_ns` if not due yet.
+  fnc next_tick(int due_ns, int period_ns): int {
+    let mut time.Interval every = time.interval(time.instant(1, due_ns), time.nanoseconds(period_ns).unwrap());
+    val fired = every.poll(now()).unwrap();
+    return every.next_due().unwrap().ticks_ns;
+  }
+
+  fnc left_ms(int due_ns): int {
+    val time.Deadline deadline = time.deadline_after(time.instant(1, due_ns), time.nanoseconds(0).unwrap()).unwrap();
+    return deadline.remaining(now()).unwrap().as_ms_ceil();
+  }
+
+  // One sleep is at most a day, so a longer wait takes several.
+  susp fnc wake_at(int due_ns): void {
+    let mut int left = left_ms(due_ns);
+    while left > 0 {
+      await sleep(if left > 86400000 then 86400000 else left fi);
+      set left = left_ms(due_ns);
+    }
+    return;
+  }
+
+end

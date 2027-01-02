@@ -150,6 +150,17 @@ pub fnc main(): int { return max_header(); }
 
 Limits: outside the program's own namespace, shared files can hold only functions, classes and modules, as for any import. A file that holds only a module must import what it uses from such a namespace. The browser project API cannot list a folder, so there only files that are imported share names.
 
+## Library files
+
+The library comes from [atto-common-source](https://github.com/atto-lang/atto-common-source). `vendor/atto-stdlib/lock.json` pins the exact files. A program imports one by its name there:
+
+```atto
+import module dag from "atto.core/dag";
+import fnc tcp_local_port_valid from core.net.tcp_policy;
+```
+
+This compiler embeds the files it can compile; `src/shared_units.rs` lists them. `tests/shared_library_import.rs` lists the others, mostly files with classes, which the compiler in `nominal/` takes. Write new library code in atto-common-source, not here.
+
 ## Packages that use other packages
 
 `attoc --package app/src/main.atto -o out.wasm` follows the `[dependencies]` of the nearest `.atto.pkg.toml`:
@@ -600,8 +611,9 @@ The following are rejected, with the code shown:
 - `f32`, sized integers, unsupported generic ADT instantiations, arrays and collections give `E_UNSUPPORTED_TYPE`. Admitted profiles are `Option<int>`, `Result<int,string>`, and `Option<Result<int,string>>`.
 - `string + int` is `E_TYPE`, as in Java (no implicit conversion). `string.replace_literal`, `split_literal`, `is_identifier` and `is_route_segment` give `E_UNSUPPORTED`; unknown string members are `E_UNBOUND`.
 - `maybe ... else ... end` remains reserved and rejected with `E_UNSUPPORTED` until typed matching and `defer` unwind semantics are compiled. A failed `?=` must not become `throw`, and `else` must not become `catch`.
+- Enums can have fields: `define enum Level { Low, High { by: int, note: String } }`. A field is an `int`, `bool`, `float`, `string` or another enum. `Level.High { by: 1, note: "a" }` builds a value, `on High { by } -> …` reads it, and `eq` compares all fields. Such an enum is a value, like a string. An enum can have type parameters, `define enum Poll<T> { Pending, Ready { value: T } }`: write `Poll<int>.Pending` or `Poll.Pending with <T=int>`, or let the expected type or the fields decide. A field can also be an object, an array or the enum itself, as in `define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }`. The enum then owns its fields: building a variant takes them (`take! x` for a named object), `match x` lends them to the arm, and `match take! x` moves them into the arm. Such an enum moves like an object; `eq`, `copy!` and printing refuse it, and a class field, a suspending function or a ternary cannot hold or choose one yet. Methods in an enum and use in actors give an error.
 - Match patterns other than the admitted scalar/enum patterns and v1 ADT constructor variants (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) give `E_UNSUPPORTED`. Tuple and type patterns remain unsupported; wrong-family or non-exhaustive ADT patterns fail with typed diagnostics. Negative literal patterns, `1 | 4` alternatives and `name when …` remain `E_SYNTAX`.
-- `switch`, value `match<T>`, imports, lambdas, non-v1 generic ADT instantiations, `for … of`, `try`, `defer`, abstract classes, inheritance, generic classes, static fields, enum payloads and values, `spawn` inside actors, and calling actor methods directly all give `E_UNSUPPORTED`.
+- `switch`, value `match<T>`, imports, lambdas, non-v1 generic ADT instantiations, `for … of`, `try`, `defer`, abstract classes, inheritance, generic classes, static fields, enum variants with parentheses or explicit values, `spawn` inside actors, and calling actor methods directly all give `E_UNSUPPORTED`.
 - Comparing object or actor references, a `self` value (`return self`), ternaries choosing between objects, and class-typed fields give `E_UNSUPPORTED`. Fields need an initializer, and field initializers must be constant expressions.
 
 ### Known divergences from the Java reference
