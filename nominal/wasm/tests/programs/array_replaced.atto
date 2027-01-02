@@ -1,7 +1,7 @@
 // `set` gives the variable another array. The one it had is dropped.
-fnc row(int from, int count): Array<int> {
+fnc row(int source, int count): Array<int> {
   let mut Array<int> row = new Array<int>();
-  for (let int i = 0; i < count; set i <- i + 1) { row.add(from + i); }
+  for (let int i = 0; i < count; set i <- i + 1) { row.add(source + i); }
   return row;
 }
 fnc total(Array<int> row): int {

@@ -229,6 +229,11 @@ fn what_a_tenant_vm_cannot_do_is_refused_by_name() {
             actor("val int now = process.monotonic_ns(); if now < 0 do return; fi", ""),
             "printing or a clock",
         ),
+        (
+            "environment",
+            actor("val text = os.read_env(\"HOME\"); if text == \"\" do return; fi", ""),
+            "the environment in a tenant VM",
+        ),
         ("wait", actor("await sleep(1ms);", ""), "await"),
         ("end", actor("", "  tear_down(): void { }\n"), "tear_down of actor A"),
         (

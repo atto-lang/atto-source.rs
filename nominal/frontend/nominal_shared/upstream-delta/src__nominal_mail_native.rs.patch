@@ -1,41 +1,42 @@
 --- a/src/nominal_mail_native.rs
 +++ b/src/nominal_mail_native.rs
-@@ -2,6 +2,6 @@
+@@ -2,7 +2,7 @@
  //! (NativeSourceMailActorsV1.h).
 -use super::actor_code::ActorCode;
 -use super::actor_v2::{LayoutData, data, fill_layout, put32, put64, reloc_layout};
 +use super::actor_code::{ActorCode, Recorder};
 +use super::actor_v2::{data, fill_layout, put32, put64, reloc_layout, LayoutData};
  use super::*;
--use crate::nominal_frontend::{CliOp, MailActorProgram, SEND_ERROR_SCHEMA, SupervisorSelection};
-+use crate::nominal_frontend::{CliOp, MailActorProgram, SupervisorSelection, SEND_ERROR_SCHEMA};
- use cranelift_module::DataId;
-@@ -43,3 +43,3 @@
+ use crate::nominal_frontend::{
+-    CliOp, MailActorProgram, SEND_ERROR_SCHEMA, Says, SupervisorSelection,
++    CliOp, MailActorProgram, Says, SupervisorSelection, SEND_ERROR_SCHEMA,
+ };
+@@ -48,3 +48,3 @@
  impl MailImports<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule, program: &Program) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule, program: &Program) -> Result<Self, String> {
          let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
-@@ -82,3 +82,3 @@
-     /// Lets spawns, sends and failures say which statement they are.
--    pub(super) fn declare_sites(&mut self, module: &mut ObjectModule) -> Result<(), String> {
-+    pub(super) fn declare_sites(&mut self, module: &mut IrModule) -> Result<(), String> {
-         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[]);
-@@ -90,3 +90,3 @@
+@@ -93,3 +93,3 @@
+         &mut self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         says: Says,
+@@ -109,3 +109,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -335,3 +335,3 @@
+@@ -376,3 +376,3 @@
  fn layout_array(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -358,3 +358,3 @@
+@@ -399,3 +399,3 @@
  pub(super) fn export(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -371,6 +371,10 @@
+@@ -412,6 +412,10 @@
  /// because it covers everything else.
 -pub(super) fn emit_code(module: &mut ObjectModule, program: &Program) -> Result<ActorCode, String> {
 +pub(super) fn emit_code(
@@ -48,7 +49,7 @@
 -    let code = module.recorded().finish(module.declarations(), &names)?;
 +    let code = recorder.finish(module.declarations(), &names)?;
      let mut bytes = vec![0; 8];
-@@ -392,5 +396,5 @@
+@@ -433,5 +437,5 @@
  /// only renames an argument still fits.
 -fn emit_arguments(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 -    let actors = program.mail_actors.iter();
@@ -57,17 +58,17 @@
 +    let actors = &program.mail_actors;
 +    let texts: Vec<_> = actors.iter().map(|actor| actor.arguments.as_str()).collect();
      emit_texts(module, "arguments", &texts)
-@@ -399,3 +403,3 @@
+@@ -440,3 +444,3 @@
  /// One text for each descriptor, in the same order.
 -fn emit_texts(module: &mut ObjectModule, name: &str, rows: &[&str]) -> Result<(), String> {
 +fn emit_texts(module: &mut IrModule, name: &str, rows: &[&str]) -> Result<(), String> {
      let mut bytes = vec![0; rows.len() * TEXT];
-@@ -421,3 +425,3 @@
+@@ -462,3 +466,3 @@
  /// accepts new actor code while it runs reads this table.
 -fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -454,3 +458,3 @@
+@@ -495,3 +499,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

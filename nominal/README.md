@@ -10,6 +10,7 @@ node nominal/run.mjs program.wasm
 
 `run.mjs` prints the value `main` returns. The program can read and write only the files that options name, such as
 `--allow-read=data,settings.txt --allow-write=out`. `files.mjs` has the rules, which are those of the native programs.
+It can read only the environment variables that `--allow-env=HOME,APP_*` names, see `env.mjs`.
 Add `--text` instead of `-o` to read the generated code.
 
 `--emit-borrow-report program.atto --out report.jsonl --compiler-git-sha SHA` writes what the checker decided about
@@ -21,12 +22,12 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 | `attoassembly/` | A second code generator, for actors only |
 | `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
-| `stdlib/` | The five library files the checker embeds, also unchanged copies |
+| `stdlib/` | The six library files the checker embeds, also unchanged copies |
 | `nominal-compiler/` | The one program that the checker's own tests include, also an unchanged copy |
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `5c10501f74be4d7cd563544c23c62dbd6253ea7c`. Fix the checker there, not here.
+come from atto-source.llvm at `31de8b6b4f31978451c830c62b00d3034e9a4641`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
@@ -35,8 +36,9 @@ cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/p
 ```
 
 `diff` must report these only: `build.rs` reads the vendored standard library from `../../..`, because this copy is one
-folder deeper, and `Widths` in `nominal_interface.rs`, `ErrorLayout` in `nominal_error.rs`, `enum_places` in `nominal_enum.rs` and the export of `Reference` say
-how the AttoAssembly generator takes values apart. A new copy has to keep them.
+folder deeper, and a few parts say how the AttoAssembly generator takes values apart: `widths_with_errors` in `nominal.rs`, with
+`ErrorLayout` in `nominal_error.rs` and `Layout` in `nominal_interface.rs`, `starts_again` in `nominal_mail.rs`, the export of
+`Reference`, and the refusal of `a = b;` for a variable (`E_ASSIGN_NEEDS_ARROW`). A new copy has to keep them, unless LLVM has them by then.
 That library is smaller here than in atto-source.llvm, so importing one of the files it lacks is refused here.
 
 ## Actors for a tenant VM
@@ -63,7 +65,7 @@ union, a string, an array, a number or a reference to another actor.
   another version. Fields that both versions have, and new ones with a literal, need no block. An actor with an array in
   its state cannot change its fields yet, and neither can one that answers requests.
 
-Refused by name: `await`, `tear_down`, printing, clocks, channels, `durable` actors, `self.send`, and streaming or HTTP actors. The sequence
+Refused by name: `await` of anything but files, `tear_down`, printing, clocks, the environment, channels, `durable` actors, `self.send`, and streaming or HTTP actors. The sequence
 number that `send` returns is always 0.
 
 Compiling a program this way does not make it safe to run code from strangers. That also needs the VM, and no
@@ -146,7 +148,7 @@ other work can suspend the whole instance there instead, for example with JavaSc
 
 `cargo test --manifest-path nominal/wasm/Cargo.toml` needs Node. The expected output in
 `wasm/tests/programs/*.out` and `wasm/tests/waits/*.out` is that of the native LLVM compiler for the same source. The
-programs in `waits` and `files` come from its tests, except `anywhere.atto`.
+programs in `waits`, `files` and `env` come from its tests, except `anywhere.atto`.
 `wasm/tests/tenant.mjs` is a small tenant VM with its own MessagePack code. It sends every shortened frame,
 and every frame with one changed byte.
 

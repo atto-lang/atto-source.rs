@@ -2,7 +2,7 @@
 // if what arrives is not what was sent, because it cannot answer.
 define enum Mood { Fine, Says { text: String, times: int }, Sign { text: String } }
 define class Letter as
-  pub val String from;
+  pub val String sender;
   pub val int pages;
   pub val Mood mood;
   pub val Option<String> more;
@@ -21,7 +21,7 @@ fnc told(Mood m): String {
   end
 }
 fnc line(Letter l): String {
-  let String out = l.from + "/" + to_string(l.pages) + "/" + told(l.mood) + "/" + l.more.unwrap_or("nothing");
+  let String out = l.sender + "/" + to_string(l.pages) + "/" + told(l.mood) + "/" + l.more.unwrap_or("nothing");
   do match l.result over
     on Ok(n) -> { set out <- out + "/" + to_string(n); }
     on Err(why) -> { set out <- out + "/!" + why; }
