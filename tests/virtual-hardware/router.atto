@@ -38,8 +38,8 @@ pub fnc prefix_divisor(int length): int {
   let int divisor = 1;
   let int step = length;
   while step < 32 do
-    divisor = divisor * 2;
-    step = step + 1;
+    set divisor <- divisor * 2;
+    set step <- step + 1;
   done
   return divisor;
 }
@@ -56,8 +56,8 @@ pub fnc ipv4_prefix_matches(int address, int network, int prefix_length): bool {
     let int place = 1;
     let int bit = 0;
     while bit < 31 - index do
-      place = place * 2;
-      bit = bit + 1;
+      set place <- place * 2;
+      set bit <- bit + 1;
     done
     let bool a_bit = address_rem >= place;
     let bool n_bit = network_rem >= place;
@@ -65,12 +65,12 @@ pub fnc ipv4_prefix_matches(int address, int network, int prefix_length): bool {
       return false;
     fi
     if a_bit then
-      address_rem = address_rem - place;
+      set address_rem <- address_rem - place;
     fi
     if n_bit then
-      network_rem = network_rem - place;
+      set network_rem <- network_rem - place;
     fi
-    index = index + 1;
+    set index <- index + 1;
   done
   return true;
 }
@@ -115,12 +115,12 @@ pub fnc select_egress_port(
   let int best_prefix = -1;
   if port_a >= 0 && port_a < 4096 &&
      ipv4_prefix_matches(destination, network_a, prefix_a) then
-    best_port = port_a;
-    best_prefix = prefix_a;
+    set best_port <- port_a;
+    set best_prefix <- prefix_a;
   fi
   if port_b >= 0 && port_b < 4096 && prefix_b > best_prefix &&
      ipv4_prefix_matches(destination, network_b, prefix_b) then
-    best_port = port_b;
+    set best_port <- port_b;
   fi
   return best_port;
 }
@@ -150,11 +150,11 @@ pub fnc quotient_nonnegative(int dividend, int divisor): int {
     let int chunk = divisor;
     let int multiple = 1;
     while chunk <= remaining - chunk do
-      chunk = chunk * 2;
-      multiple = multiple * 2;
+      set chunk <- chunk * 2;
+      set multiple <- multiple * 2;
     done
     remaining = remaining - chunk;
-    quotient = quotient + multiple;
+    set quotient <- quotient + multiple;
   done
   return quotient;
 }
@@ -182,10 +182,10 @@ pub fnc select_canonical_egress_port(
   let int safe_port_a = -1;
   let int safe_port_b = -1;
   if canonical_ipv4_network(network_a, prefix_a) then
-    safe_port_a = port_a;
+    set safe_port_a <- port_a;
   fi
   if canonical_ipv4_network(network_b, prefix_b) then
-    safe_port_b = port_b;
+    set safe_port_b <- port_b;
   fi
   return select_egress_port(destination, network_a, prefix_a, safe_port_a,
                             network_b, prefix_b, safe_port_b);

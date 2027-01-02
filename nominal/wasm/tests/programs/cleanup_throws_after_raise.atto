@@ -1,0 +1,6 @@
+// A raise stays when the cleanup only throws, and no `catch` takes it.
+fnc f(): void { try { raise! new Error("raised"); } finally { stdio.println("finally"); throw! new Error("thrown"); } }
+pub fnc main(): int {
+  try { f(); } catch (e) { stdio.println("WRONG"); } finally { stdio.println("main"); }
+  return 1;
+}

@@ -9,11 +9,11 @@ pub fnc main(): int {
   let int k = 0;
   let int n = 0;
   while n < 2 {
-    n = n + 1;
-    k = k + v.x;
+    set n <- n + 1;
+    set k <- k + v.x;
     let int i = 0;
     while i < 3 {
-      i = i + 1;
+      set i <- i + 1;
       if i == 2 then
         c.x = 9;
         break;

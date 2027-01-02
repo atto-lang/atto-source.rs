@@ -6,6 +6,6 @@ pub fnc main(): int {
   stdio.println("start");
   let s = "0123456789abcdef";
   loop {
-    s = s + s;
+    set s <- s + s;
   }
 }

@@ -967,7 +967,7 @@ impl Lower<'_, '_> {
 
     /// Statements and then a cleanup, on every way out. There is one copy of the cleanup;
     /// the locals `kind` and `value` remember where to go afterwards.
-    fn protect(&mut self, body: &[Instruction], kind: usize, value: usize, cleanup: &[Instruction]) -> Result<(), String> {
+    fn protect(&mut self, body: &[Instruction], kind: usize, value: usize, cleanup: &[Instruction], finally: bool) -> Result<(), String> {
         self.output.found = Needs {
             errors: true,
             cleanups: true,
@@ -995,14 +995,17 @@ impl Lower<'_, '_> {
             self,
             "global.get error i64.extend_i32_s local.set v{value} i32.const 0 global.set failed end"
         );
-        // A failure that leaves the cleanup is a panic.
         put!(self, "block {done} block {escaped}");
         self.handlers.push(Handler::Cleanup(escaped));
         let written = self.statements(cleanup);
         self.handlers.pop();
         written?;
         put!(self, "br {done} end");
-        self.fail(PANICKED);
+        if finally {
+            self.second_error(kind, value);
+        } else {
+            self.fail(PANICKED);
+        }
         put!(self, "end");
         if exits.returned {
             put!(self, "local.get v{kind} i64.const {RETURNED} i64.eq if again local.get v{value}");
@@ -1034,6 +1037,28 @@ impl Lower<'_, '_> {
             put!(self, "if runs");
         }
         skips
+    }
+
+    /// A failure left a `finally`. It takes the place of how the statements had ended, but
+    /// a panic stays. When another error was on its way, it is a panic inside an actor;
+    /// outside, a raise also stays when the new error is only thrown.
+    fn second_error(&mut self, kind: usize, value: usize) {
+        if self.output.tenant.is_some() {
+            put!(self, "local.get v{kind} i64.const {CONTINUED} i64.gt_s if second");
+        } else {
+            put!(self, "local.get v{kind} i64.const {} i64.eq if second", CONTINUED + PANICKED);
+        }
+        self.fail(PANICKED);
+        put!(self, "end");
+        if self.output.tenant.is_none() {
+            put!(self, "local.get v{kind} i64.const {} i64.eq", CONTINUED + RAISED);
+            put!(self, "global.get failed i32.const {THROWN} i32.eq i32.and if raised");
+            put!(self, "local.get v{value} i32.wrap_i64 global.set error");
+            put!(self, "i32.const {RAISED} global.set failed end");
+        }
+        let (thrown, other) = self.edges();
+        self.throws |= other.is_empty();
+        put!(self, "{}", leave(&thrown, &other));
     }
 
     /// The body of a loop, with `continue` leaving `round` and `break` leaving `exit`.
@@ -1156,7 +1181,7 @@ impl Lower<'_, '_> {
                 }
                 Instruction::Break => self.finish_loop_exit(false)?,
                 Instruction::Continue => self.finish_loop_exit(true)?,
-                Instruction::Protect(body, kind, value, cleanup) => self.protect(body, *kind, *value, cleanup)?,
+                Instruction::Protect(body, kind, value, cleanup, finally) => self.protect(body, *kind, *value, cleanup, *finally)?,
                 Instruction::Try(body, failure, catch) => {
                     self.output.found.errors = true;
                     let (handler, done) = (self.label("catch"), self.label("tried"));

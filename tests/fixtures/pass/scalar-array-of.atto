@@ -1,6 +1,6 @@
 // expect-exit: 15
 // `Array.of` is the written-out form of a literal.
-fnc total(Array<int> v): int { let int t = 0; for x in v { t = t + x; } return t; }
+fnc total(Array<int> v): int { let int t = 0; for x in v { set t <- t + x; } return t; }
 pub fnc main(): int {
   let a = Array.of(1, 2, 3);
   let Array<int> none = Array.of();

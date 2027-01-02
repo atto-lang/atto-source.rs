@@ -455,6 +455,18 @@ const checks = {
     same(told(NOTHING, 1), ['finally', 'total 22', 'deferred']);
   },
 
+  'a second error from a finally is a panic'() {
+    const vm = new Tenant(join(folder, 'late.wasm'));
+    const listener = vm.start('Listener'), late = vm.start('Late');
+    const told = (first, answer) => {
+      same(vm.ask(late, 0, [listener, first]), answer);
+      return vm.sent('Listener').map(([text]) => text);
+    };
+    same(told(false), ['caught late', 'finally']);
+    same(told(true, 'failed'), []);
+    same(told(false), ['caught late', 'finally']);
+  },
+
   'an actor starts others and gives them their arguments'() {
     const vm = new Tenant(join(folder, 'office.wasm'));
     const boss = vm.start('Boss');
@@ -600,6 +612,20 @@ const checks = {
     const [{ value: [id] }] = w.asked.splice(0);
     same(w.give(id, { err: 'busy' }), 'failed');
     same(w.said(), ['finally2']);
+  },
+
+  'an error from a finally after a wait goes on, and a second one is a panic'() {
+    const w = new Waits({ p: 'q', s: 'stop' });
+    w.ask('late', 'p');
+    same(w.all(), ['1 late late after none']);
+    for (const path of ['s', 'x']) {
+      w.ask('late', path);
+      const [{ value: [id] }] = w.asked.splice(0);
+      same(w.give(id, path in w.files ? { ok: w.files[path] } : { err: 'not_found' }), 'failed');
+      same(w.said(), []);
+    }
+    w.ask('late', 'p');
+    same(w.all(), ['2 late late after late']);
   },
 
   'errors are kept with their own fields'() {

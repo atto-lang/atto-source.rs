@@ -129,7 +129,7 @@ fn negative_fixtures_fail_closed_with_expected_code() {
 
 #[test]
 fn diagnostics_carry_line_and_column() {
-    let d = atto_compiler::compile("pub fnc main(): int {\n  val x = 1;\n  x = 2;\n  return x;\n}").unwrap_err();
+    let d = atto_compiler::compile("pub fnc main(): int {\n  val x = 1;\n  set x <- 2;\n  return x;\n}").unwrap_err();
     assert_eq!((d.code, d.pos.line, d.pos.col), ("E_IMMUTABLE", 3, 3));
     let d = atto_compiler::compile("pub fnc main(): int {\n  return y;\n}").unwrap_err();
     assert_eq!((d.code, d.pos.line, d.pos.col), ("E_UNBOUND", 2, 10));
