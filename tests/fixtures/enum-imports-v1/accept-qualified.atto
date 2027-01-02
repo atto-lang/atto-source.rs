@@ -1,0 +1,10 @@
+// expect-exit: 4
+import namespace paint from "./support/paint.atto";
+fnc value(paint.Color c): int {
+  match c over
+    on paint.Color.Red -> { return 2; }
+    on paint.Color.Green -> { return 4; }
+    on paint.Color.Blue -> { return 8; }
+  end
+}
+pub fnc main(): int { return value(paint.next(paint.Color.Red)); }

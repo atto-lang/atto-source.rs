@@ -1,0 +1,3 @@
+// expect-error: E_UNSUPPORTED
+import enum Color from "./support/paint.atto";
+pub fnc main(): int { val c = new Color(); return 0; }
