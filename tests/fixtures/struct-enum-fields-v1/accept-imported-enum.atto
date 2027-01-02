@@ -1,7 +1,8 @@
 // expect: 6
 import enum Level, enum Poll, fnc rank from "./support/levels.atto";
 define struct Gauge as Level level; Poll<int> next; end
+fnc number(Poll<int> p): int { return match p over on Poll.Pending -> 0, on Poll.Ready { item } -> item end; }
 pub fnc main(): int {
   val g = Gauge{level: Level.Mid, next: Poll<int>.Ready { item: 4 }};
-  return rank(g.level) + match g.next over on Poll.Pending -> 0, on Poll.Ready { item } -> item end;
+  return rank(g.level) + number(g.next);
 }
