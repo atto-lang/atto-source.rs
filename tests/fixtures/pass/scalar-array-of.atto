@@ -2,7 +2,7 @@
 // `Array.of` is the written-out form of a literal.
 fnc total(Array<int> v): int { let int t = 0; for x in v { set t <- t + x; } return t; }
 pub fnc main(): int {
-  let a = Array.of(1, 2, 3);
+  let mut a = Array.of(1, 2, 3);
   let Array<int> none = Array.of();
   a.add(4);
   return total(a) + none.size + total(Array.of(5));

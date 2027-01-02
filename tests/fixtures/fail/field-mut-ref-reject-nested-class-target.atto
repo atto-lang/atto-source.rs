@@ -9,7 +9,7 @@ define class Person as
   pub let Nested child;
 end
 pub fnc main(): int {
-  let person = new Person();
+  let mut person = new Person();
   let child_ref = borrow! mut person.child;
   return 0;
 }

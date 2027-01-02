@@ -8,11 +8,13 @@ define actor Log as
   receive(ActorMail<Seen> mail): void { }
 end
 define actor Store as
-  let int count = 0;
-  let Level level = Level.Low;
-  let String title = "";
-  let bool open = true;
-  val ActorRef<Log> log;
+  state {
+    let int count = 0;
+    let Level level = Level.Low;
+    let String title = "";
+    let bool open = true;
+    val ActorRef<Log> log;
+  }
   init(ActorRef<Log> log): void using state.write {
     self.handle_state(critical-write |s| -> { set s.log <- log; });
   }

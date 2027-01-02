@@ -11,9 +11,9 @@ fn parse(s: &str) -> Result<atto_compiler::ast::Program, atto_compiler::Diagnost
 
 #[test]
 fn new_actor_modifiers_survive_parsing_and_volatiles_remain_distinct() {
-    let p = parse("define durable actor A as state count: int = 0; end\n\
-                   define persistent actor B as state active: bool = false; end\n\
-                   define actor C as let int count = 0; end\n\
+    let p = parse("define durable actor A as state { let int count = 0; } end\n\
+                   define persistent actor B as state { let bool active = false; } end\n\
+                   define actor C as state { let int count = 0; } end\n\
                    pub fnc main(): int { return 0; }").unwrap();
     assert_eq!(p.actors.len(), 3);
     assert_eq!(p.actors[0].persistence, ActorPersistenceMode::Durable);
@@ -49,10 +49,10 @@ fn modifier_collisions_and_wrong_kinds_are_diagnostics() {
 
 #[test]
 fn no_automatic_disk_artifact_without_implemented_runtime() {
-    let durable = "define durable actor A as state count: int = 0; end\n\
+    let durable = "define durable actor A as state { let int count = 0; } end\n\
                    pub fnc main(): int { return 0; }";
     assert_eq!(compile(durable).unwrap_err().code, "E_DURABLE_RUNTIME_UNAVAILABLE");
-    let persistent = "define persistent actor A as state count: int = 0; end\n\
+    let persistent = "define persistent actor A as state { let int count = 0; } end\n\
                       pub fnc main(): int { return 0; }";
     assert_eq!(compile(persistent).unwrap_err().code, "E_PERSIST_HOOKS");
 }
@@ -67,7 +67,7 @@ fn custom_durable_hooks_are_not_silently_granted_authority() {
 
 #[test]
 fn nonpersistable_type_fails_before_disk_emission() {
-    let src = "define durable actor A as state socket: Socket = 0; end\n\
+    let src = "define durable actor A as state { let Socket socket = 0; } end\n\
                  pub fnc main(): int { return 0; }";
     let p = parse(src).unwrap();
     assert_eq!(ActorStateSchema::for_actor(&p.actors[0]).unwrap_err().code,
@@ -78,8 +78,7 @@ fn nonpersistable_type_fails_before_disk_emission() {
 #[test]
 fn compiled_scalar_schema_is_stable_and_roundtrips_owned_values() {
     let src = "define durable actor Counter as\n\
-                 state count: int = 0;\n\
-                 state enabled: bool = false;\n end";
+                 state { let int count = 0; let bool enabled = false; }\n end";
     let p = parse(src).unwrap();
     let schema = ActorStateSchema::for_actor(&p.actors[0]).unwrap();
     let values = [StateScalar::Int(i64::MIN), StateScalar::Bool(true)];
@@ -90,14 +89,14 @@ fn compiled_scalar_schema_is_stable_and_roundtrips_owned_values() {
     let mismatch = schema.encode(&[StateScalar::Bool(true), StateScalar::Int(7)]);
     assert_eq!(mismatch.unwrap_err().code, "E_PERSISTENCE_IO");
     let other = parse("define durable actor Counter as\n\
-        state count: int = 0;\n state renamed: bool = false;\n end").unwrap();
+        state { let int count = 0; let bool renamed = false; }\n end").unwrap();
     assert_eq!(ActorStateSchema::for_actor(&other.actors[0])
         .unwrap().decode(&bytes).unwrap_err().code, "E_PERSIST_SCHEMA_MISMATCH");
 }
 
 #[test]
 fn codec_rejects_torn_corrupt_and_noncanonical_snapshots() {
-    let p = parse("define durable actor Counter as state active: bool = true; end").unwrap();
+    let p = parse("define durable actor Counter as state { let bool active = true; } end").unwrap();
     let schema = ActorStateSchema::for_actor(&p.actors[0]).unwrap();
     let valid = schema.encode(&[StateScalar::Bool(true)]).unwrap();
     for cut in 0..valid.len() {
@@ -119,7 +118,7 @@ fn codec_rejects_torn_corrupt_and_noncanonical_snapshots() {
 fn suspended_hook_signatures_are_structurally_checked_without_executing_bodies() {
     let source = r#"
 define persistent actor Cart as
-    state count: int = 0;
+    state { let int count = 0; }
     susp fnc load_state(ctx: PersistenceContext):
       Result<Option<ActorStateSnapshot<Cart>>, PersistenceError> {
         return None;
@@ -221,8 +220,7 @@ fn golden_scalar_wire_matches_shared_cross_backend_fixture() {
     // This is a host serializer assertion, NOT guest AOT codegen or disk recovery.
     let p = parse(
         r#"define durable actor Counter as
-    state count: int = 0;
-    state enabled: bool = true;
+    state { let int count = 0; let bool enabled = true; }
 end"#
     ).unwrap();
     let schema = ActorStateSchema::for_actor(&p.actors[0]).unwrap();
@@ -244,7 +242,7 @@ fn suspension_aliases_preserve_persistence_gate_and_lower_susp_main() {
     for spelling in ["suspends", "susp", "⧖", "∂"] {
         let source = format!(r#"
 define persistent actor Cart as
-    state count: int = 0;
+    state {{ let int count = 0; }}
     {spelling} fnc load_state(ctx: PersistenceContext):
       Result<Option<ActorStateSnapshot<Cart>>, PersistenceError> {{ return None; }}
     {spelling} fnc save_state(ctx: PersistenceContext, snapshot: ActorStateSnapshot<Cart>):
@@ -277,7 +275,7 @@ fn anonymous_actor_spawn_fails_closed_before_emission() {
 #[test]
 fn mixed_ledger_checkpoint_matches_native_broker_golden_vector() {
     let p = parse(
-        "define durable actor Ledger as state balance: int = 0; state open: bool = true; state last: int = 0; end",
+        "define durable actor Ledger as state { let int balance = 0; let bool open = true; let int last = 0; } end",
     ).unwrap();
     let schema = ActorStateSchema::for_actor(&p.actors[0]).unwrap();
     let values = [StateScalar::Int(i64::MIN), StateScalar::Bool(true), StateScalar::Int(i64::MAX)];

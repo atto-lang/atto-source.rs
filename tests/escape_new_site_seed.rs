@@ -83,7 +83,7 @@ fn explicit_move_transfers_return_origin_without_inventing_allocation(){
     let blocked=src.replace("let c = move! b;","block { val k = 1; } let c = move! b;");
     assert_eq!(compile_with_checked_new_seed(&blocked,"src/main.atto").unwrap().1.sites[0].boundary_mask,32);
     // The new owner may write, also when a call made the object. The old name may not.
-    let write="define class Parcel as pub let int value = 42; end pub fnc main(): int { let a = new Parcel(); let b = move! a; b.value = 41; return b.value; }";
+    let write="define class Parcel as pub let int value = 42; end pub fnc main(): int { let a = new Parcel(); let mut b = move! a; b.value = 41; return b.value; }";
     let (bytes,r)=compile_with_checked_new_seed(write,"src/main.atto").unwrap();
     assert_eq!(bytes,compile(write).unwrap());
     assert_eq!((r.sites.len(),r.retains.len(),r.placement_authorized),(1,0,false));

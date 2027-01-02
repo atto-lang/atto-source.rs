@@ -6,10 +6,7 @@
 // Host must authenticate orchestration and bind actor references.
 // This actor is not a sandbox or a host authorization service.
 define serial actor VirtualDeviceRuntime as
-    let int phase = 0;
-    let int used = 0;
-    let int first = 0;
-    let int second = 0;
+    state { let int phase = 0; let int used = 0; let int first = 0; let int second = 0; }
 
     receive(ActorMail<int> mail): void {
         if mail.value == -5 then
