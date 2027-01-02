@@ -925,3 +925,21 @@ This v1 integration **does not yet provide per-send `Result<T,E>`, guest suspens
 `browser_worker::SEND_RECEIPT_PROTOCOL` identifies `atto.browser.send-receipt.v1`. `RemoteReceiptOutcome`, `RemoteReceiptCode`, and `RemoteReceiptHeader` give the Rust compiler/build tools typed metadata matching the JS host and Wasm admission contracts. `BrowserTenantArtifact.send_receipt_protocol` advertises the version. `processed` means handler completion; `rejected` means no delivery was dispatched; `unknown` indicates uncertain processing after dispatch. The final case must never be treated as a safe implicit retry.
 
 **The emitted `actor_send` guest ABI still returns `void`, and `await remote.send_async(...)` is intentionally rejected.** Compiler-owned suspension frames, guest-visible `Result<int,string>`, per-send completion propagation and ownership checking across `await` are separate next milestones. The new tests enforce this limitation rather than pretending the feature exists.
+
+### Checking statement syntax in examples
+
+Use `attoc --check-statements example.atto` to parse one source file with
+compiler-owned library imports and catch migration spellings before publishing.
+Write local reassignments as `set queued <- queued + 5;` and imperative
+branches as `if full do return -1; fi`. An initializer such as `let queued = 9;`
+and a value expression such as `return if full then 1 else 0 fi;` remain valid.
+
+This opt-in check never writes or executes a guest. It checks source tokens
+before lowering, including counting-loop assignments. Ordinary examples use the
+parser, so a successful check does not guarantee type correctness. For programs
+outside that grammar, such as records, interfaces and dimensions, the command
+also requires the full single-file compiler to accept the original source.
+A canonical error in a program accepted by the ordinary parser is always fatal.
+
+Follow the check with the normal build and execution tests. The default
+compiler continues to accept older source files during migration.
