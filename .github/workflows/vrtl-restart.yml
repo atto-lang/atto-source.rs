@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/vrtl-restart/restart_actor.atto)" = "adec423ce480e6dcd9fa86fdacbb6a2e8ba64486"
+          test "$(git hash-object tests/vrtl-restart/restart_actor.atto)" = "d094aa29ac28c82a95ca0377984a57d06329fc31"
           rustup toolchain install 1.85.1 --profile minimal
           rustup default 1.85.1
       - name: Execute independent sliding-window host reference

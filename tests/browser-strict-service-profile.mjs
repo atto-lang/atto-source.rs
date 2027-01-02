@@ -9,7 +9,7 @@ test('actual retained strict service accepts, rejects without stale bytes, and r
   assert.equal(typeof api.compile_strict_i64, 'function');
   // Strict mode admits only typed quantity programs.
   const positive = Buffer.from('type Bounded = int where self >= 1 and self <= 42; ' +
-    'pub fnc main() -> int { let Bounded x=1; while x<42 { x=x+1; } return x; }');
+    'pub fnc main() -> int { let Bounded x=1; while x<42 { set x <- x+1; } return x; }');
   const negative = await readFile(new URL('./fixtures/strict_aot_negative/unknown-callee.atto', import.meta.url));
   function stage(source) {
     assert.ok(source.length <= api.input_capacity());

@@ -39,7 +39,7 @@ fnc __str_eq(int a, int b): int {
     if __load8(pa + i) != __load8(pb + i) then
       return 0;
     fi
-    i = i + 1;
+    set i <- i + 1;
   done
   return 1;
 }
@@ -48,22 +48,22 @@ fnc __str_eq(int a, int b): int {
 fnc __gate(int list, int kind): int {
   let acc = 0;
   if kind == 0 then
-    acc = 1;
+    set acc <- 1;
   fi
   val n = __load(list, 0);
   let i = 0;
   while i < n do
     val v = __load(list, 8 + 8 * i);
     if kind == 0 then
-      if v == 0 then acc = 0; fi
+      if v == 0 then set acc <- 0; fi
     fi
     if kind == 1 then
-      if v != 0 then acc = 1; fi
+      if v != 0 then set acc <- 1; fi
     fi
     if kind == 2 then
-      if v != 0 then acc = 1 - acc; fi
+      if v != 0 then set acc <- 1 - acc; fi
     fi
-    i = i + 1;
+    set i <- i + 1;
   done
   return acc;
 }
@@ -164,37 +164,37 @@ fnc __sched(int main): int {
           __resume(t);
         fi
       fi
-      t = __load(t, 48);
+      set t <- __load(t, 48);
     done
     if __rt(4) == 0 then
       let wake = 0;
       let limit = 0;
-      t = __rt(2);
+      set t <- __rt(2);
       while t != 0 do
         if __load(t, 16) != 2 then
           val w = __load(t, 56);
           val d = __load(t, 64);
           if w > __rt(5) then
             if wake == 0 then
-              wake = w;
+              set wake <- w;
             fi
             if w < wake then
-              wake = w;
+              set wake <- w;
             fi
           fi
           if d != 0 then
             // blocked without a wake time, or sleeping past its deadline
             if w <= __rt(5) then
-              if limit == 0 then limit = d; fi
-              if d < limit then limit = d; fi
+              if limit == 0 then set limit <- d; fi
+              if d < limit then set limit <- d; fi
             fi
             if w > d then
-              if limit == 0 then limit = d; fi
-              if d < limit then limit = d; fi
+              if limit == 0 then set limit <- d; fi
+              if d < limit then set limit <- d; fi
             fi
           fi
         fi
-        t = __load(t, 48);
+        set t <- __load(t, 48);
       done
       if limit != 0 then
         if wake == 0 then
@@ -255,7 +255,7 @@ fnc __deadline_push(int ms): int {
   let limit = __rt(5) + ms;
   if old != 0 then
     if old < limit then
-      limit = old;
+      set limit <- old;
     fi
   fi
   __store(t, 64, limit);
@@ -384,7 +384,7 @@ fnc __mail_send(int a, int v): void {
 fnc __actor_link(int a, int b): int {
   let t = a;
   while __load(t, 8) != 0 do
-    t = __load(t, 8);
+    set t <- __load(t, 8);
   done
   __store(t, 8, b);
   return a;
@@ -451,10 +451,10 @@ fnc __span_cancel_all(): void {
         __store(g, 0, 0);
         __span_close(span);
       fi
-      g = next;
+      set g <- next;
     done
     __store(t, 72, 0);
-    t = __load(t, 48);
+    set t <- __load(t, 48);
   done
 }
 

@@ -47,7 +47,7 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   // Forward-port the historical Rust #452 line-comment shielding cases to
   // both current browser code generators, including actual guest execution.
   for (const newline of ['\n','\r','\r\n']) {
-    const source='// fake /* '+newline+'pub fnc main(): int { let x=40; x=x+2; return x; }';
+    const source='// fake /* '+newline+'pub fnc main(): int { let x=40; set x <- x+2; return x; }';
     const js=await run(source);
     const wasm=compile(source,'compile');
     assert.equal(wasm.status,0,wasm.diagnostic+' '+JSON.stringify(source));
@@ -87,9 +87,9 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   console.log('LINE_ENDING_SHARED_CORPUS positive='+linePositive+' negative='+lineNegative);
   // Compare real emitted guests, not a host-only model.
   for(const [source,expected] of [
-    ['pub fnc main(): int { let s=0; loop { s=s+1; if s eq 7 then break; fi } return s; }',7n],
-    ['pub fnc main(): int { let s=0; for (let i=0; i<10; i=i+1) { if i eq 4 then continue; fi s=s+i; } return s; }',41n],
-    ['pub fnc main(): int { let s=0; for (let i=0; i<4; i=i+1) { for (let j=0; j<5; j=j+1) { if j eq 2 then continue; fi if j eq 4 then break; fi s=s+1; } } return s; }',12n]
+    ['pub fnc main(): int { let s=0; loop { set s <- s+1; if s eq 7 then break; fi } return s; }',7n],
+    ['pub fnc main(): int { let s=0; for (let i=0; i<10; set i <- i+1) { if i eq 4 then continue; fi set s <- s+i; } return s; }',41n],
+    ['pub fnc main(): int { let s=0; for (let i=0; i<4; set i <- i+1) { for (let j=0; j<5; set j <- j+1) { if j eq 2 then continue; fi if j eq 4 then break; fi set s <- s+1; } } return s; }',12n]
   ]){
     const js=await run(source);
     const wasm=compile(source,'compile');
@@ -186,7 +186,7 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   assert.deepEqual(emptyJs,{value:42n,events:[['newline'],['str',''],['newline']]});
   console.log('DUAL_TARGET_EMPTY_OUTPUT_EVENTS_PASS');
   // Both emitters must trap instead of growing the bounded string heap.
-  const exhaustion='pub fnc main(): int { let s: string = "a"; for (let i=0; i<22; i=i+1) { s=s+s; } return 42; }';
+  const exhaustion='pub fnc main(): int { let s: string = "a"; for (let i=0; i<22; set i <- i+1) { set s <- s+s; } return 42; }';
   const jsEx=await run(exhaustion);
   const wasmEx=compile(exhaustion,'compile');
   assert.equal(wasmEx.status,0);

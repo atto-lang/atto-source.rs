@@ -13,7 +13,7 @@
     {
       "path": "src/vmm_boundary.atto",
       "copy": "tests/virtual_hardware/nic/vmm_boundary.atto",
-      "git_blob_sha1": "8d7727b697829825d04155f6545a677d3087d1af"
+      "git_blob_sha1": "e0268a0064254171059e8dacf738dfda340400e7"
     },
     {
       "path": "src/fast_path.atto",
@@ -23,7 +23,7 @@
     {
       "path": "src/queue.atto",
       "copy": "tests/virtual_hardware/nic/queue.atto",
-      "git_blob_sha1": "a33ec9d289cebf4d13a9a4ee96c95f38baca68fa"
+      "git_blob_sha1": "0f5b286a730cb138d1ebc208f3da9eb0c3699a9d"
     }
   ],
   "scope": "real Atto pure-device functions executed as Wasm; actor control plane and KVM remain unimplemented"

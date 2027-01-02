@@ -2,6 +2,6 @@
 pub fnc main(): int {
   let number = 5;
   val moved = take! number;
-  number = 37;
+  set number <- 37;
   return moved + copy! number;
 }

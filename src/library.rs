@@ -9,7 +9,7 @@
 //! (module_lower, parser, checker, Wasm emitter) compiles them.
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{self, Tok, Token};
-use crate::shared_units::SHARED_UNITS;
+use crate::shared_units;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -142,8 +142,7 @@ fn find(layer: Layer, unit: &str, os: TargetOs) -> Option<Unit> {
         OsFilter::Posix => os == TargetOs::Posix,
         OsFilter::Windows => os == TargetOs::Windows,
     }).map_or(name.as_str(), |(_, _, file)| file);
-    let at = SHARED_UNITS.binary_search_by_key(&name, |(file, _)| file).ok()?;
-    let (file, source) = SHARED_UNITS[at];
+    let (file, source) = shared_units::find(name)?;
     Some(Unit { name: declared_module(source).unwrap_or(module_name(file)), source })
 }
 

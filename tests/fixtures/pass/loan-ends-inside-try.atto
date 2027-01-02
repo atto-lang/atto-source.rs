@@ -9,19 +9,19 @@ fnc work(int n): int {
   val w = borrow! c;
   let int k = 0;
   try {
-    k = v.x;
+    set k <- v.x;
     if n > 1 then throw new Error("large"); fi
     c.x = 20;
-    k = k + c.x;
+    set k <- k + c.x;
   } catch (Error e) {
     c.x = 19;
-    k = k + c.x;
+    set k <- k + c.x;
   }
   val u = borrow! c;
   try {
-    k = k + 1;
+    set k <- k + 1;
   } catch (Error e) {
-    k = k + u.x;
+    set k <- k + u.x;
   } finally {
     c.x = 0;
   }

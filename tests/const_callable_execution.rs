@@ -137,7 +137,7 @@ fn a_let_callable_can_change_and_a_const_cannot() {
         let source = format!("type F=(int)=>int; pub fnc main():int {{ {body} }}");
         atto_compiler::compile(&source).unwrap_or_else(|d| panic!("{source}: {d}"));
     }
-    rejects("type F=(int)=>int; pub fnc main():int { const F f=|x:int| :int -> x; f=|y:int| :int -> y; return 0; }", "E_IMMUTABLE");
+    rejects("type F=(int)=>int; pub fnc main():int { const F f=|x:int| :int -> x; set f <- |y:int| :int -> y; return 0; }", "E_IMMUTABLE");
     rejects(
         "type F=(int)=>int; pub fnc main():int { const F f=|x:int| :int -> x; return f; }",
         "E_TYPE",
