@@ -84,7 +84,7 @@ try {
     rmSync(join(root, 'src', name));
   }
   assert.deepEqual(failures, []);
-  assert.deepEqual(counts, { accept: 19, reject: 24 });
+  assert.deepEqual(counts, { accept: 23, reject: 23 });
   console.log(`actor imports: ${counts.accept} ran, ${counts.reject} rejected`);
 } finally {
   rmSync(root, { recursive: true, force: true });

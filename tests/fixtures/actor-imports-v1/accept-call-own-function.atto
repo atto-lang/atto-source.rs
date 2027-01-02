@@ -1,4 +1,4 @@
-// expect: E_ISOLATION
+// expect: 2 8 actors: Worker
 import fnc twice from "./support/tools.atto";
 define actor Worker as
   receive(ActorMail<int> mail): void {

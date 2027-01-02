@@ -162,10 +162,10 @@ fn effect(item: &Work<'_>) -> Option<&'static str> {
     }
 }
 
-/// Why an actor may not call function `root` of another file, if something that
-/// `root` reaches says so. `resumes` tells which functions are lowered apart
+/// Why an actor may not call function `root`, if something that `root` reaches
+/// says so. `resumes` tells which functions are lowered apart
 /// from `funcs`, so that their bodies here do not show what they do.
-pub(crate) fn imported_effect(funcs: &[TFunc], resumes: impl Fn(usize) -> bool, root: usize) -> Option<&'static str> {
+pub(crate) fn call_effect(funcs: &[TFunc], resumes: impl Fn(usize) -> bool, root: usize) -> Option<&'static str> {
     let (mut open, mut seen) = (vec![root], std::collections::BTreeSet::from([root]));
     while let Some(at) = open.pop() {
         if resumes(at) { return Some("can wait"); }

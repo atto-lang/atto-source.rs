@@ -724,8 +724,8 @@ struct Globals<'a> {
     extension_imports: &'a [crate::extension_methods::Activation],
     /// The declared functions. Methods have the indexes after them.
     funcs: &'a [Func],
-    /// Calls from an actor to a function of another file: actor, function, place.
-    imported_calls: std::cell::RefCell<Vec<(u32, u32, Pos)>>,
+    /// Calls from an actor to a function: actor, function, place.
+    actor_calls: std::cell::RefCell<Vec<(u32, u32, Pos)>>,
 }
 
 /// Where the code being checked lives.
@@ -1047,12 +1047,6 @@ fn sealed_actor_state(actor: &ActorInfo, field: &str, pos: Pos) -> Diagnostic {
     Diagnostic::new(pos, "E_SEALED", format!(
         "state '{field}' of actor '{0}' cannot be read or written directly; use self.handle_state(critical-read |s| -> s.{field}) or self.handle_state(critical-write |s| -> {{ ... }})",
         actor.name))
-}
-
-/// Whether a function is declared in another file than the actor. A lambda that
-/// was lifted out of its function belongs to no file that is known here.
-fn in_other_file(actor: &str, function: &str) -> bool {
-    crate::import_link::file_scope(function).is_some_and(|file| Some(file) != crate::import_link::file_scope(actor))
 }
 
 fn isolation(pos: Pos, actor: &str, what: &str, name: &str) -> Diagnostic {
@@ -2392,7 +2386,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         type_names: tn,
         extension_imports: &p.extension_imports,
         funcs: &p.funcs,
-        imported_calls: Default::default(),
+        actor_calls: Default::default(),
         suspending: p.funcs.iter().filter(|f| f.is_suspending)
             .map(|f| (f.name.clone(), f.params.len())).collect(),
         starters,
@@ -2826,12 +2820,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
-    for (actor, callee, pos) in g.imported_calls.take() {
+    for (actor, callee, pos) in g.actor_calls.take() {
         let resumes = |at: usize| tasks.iter().any(|t| t.function as usize == at)
             || p.funcs.get(at).is_some_and(|f| f.is_generator || f.is_suspending);
-        if let Some(why) = crate::actor_stack_bound::imported_effect(&funcs, resumes, callee as usize) {
+        if let Some(why) = crate::actor_stack_bound::call_effect(&funcs, resumes, callee as usize) {
             return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
-                "actor '{}' cannot call imported '{}': it {why}",
+                "actor '{}' cannot call '{}': it {why}",
                 g.actors[actor as usize].name, p.funcs[callee as usize].name)));
         }
     }
@@ -4159,13 +4153,15 @@ fn body_check_with_return_origin(
     let mut cx = FnCx::new(g, owner, ret, imports, data);
     cx.declared_pure = g.pure_indices.calls.contains(&index);
     cx.nparams = named.len() as u32;
-    if matches!(owner, Owner::TopLevel) {
-        cx.extension_scope = crate::import_link::file_scope(label);
-        cx.const_scope = crate::file_constants::Scope::of(label);
-    }
-    if let Owner::Class { c, ctor: false, .. } = owner {
-        cx.const_scope = g.consts.method_scope(&g.classes[c as usize].name, pos);
-    }
+    let home = match owner {
+        Owner::TopLevel => label,
+        Owner::Class { c, ctor: false, .. } => g.consts.method_home(&g.classes[c as usize].name, pos),
+        Owner::Class { c, .. } => &g.classes[c as usize].name,
+        Owner::Actor { a } => &g.actors[a as usize].name,
+        Owner::FieldInit { .. } => "",
+    };
+    cx.extension_scope = crate::import_link::file_scope(home);
+    cx.const_scope = crate::file_constants::Scope::of(home);
     cx.suspending = match owner {
         Owner::TopLevel => g.suspending.contains(&(label.to_string(), named.len())),
         Owner::Actor { a } => mail.is_some() && g.actors[a as usize].receive_suspends,
@@ -4612,11 +4608,7 @@ impl<'a> FnCx<'a> {
             g,
             owner,
             extension_scope: Some(String::new()),
-            const_scope: match owner {
-                Owner::Class { c, .. } => crate::file_constants::Scope::of(&g.classes[c as usize].name),
-                Owner::Actor { a } => crate::file_constants::Scope::of(&g.actors[a as usize].name),
-                _ => crate::file_constants::Scope::File,
-            },
+            const_scope: crate::file_constants::Scope::File,
             ret,
             scopes: vec![Vec::new()],
             locals: Vec::new(),
@@ -4671,8 +4663,8 @@ impl<'a> FnCx<'a> {
 
     /// Allocate the function's unwind slots once (top-level `fnc` only).
     ///
-    /// Lifting this gate for actor methods (or E_ISOLATION for callables
-    /// reached from actors) must also implement atto-spec
+    /// Lifting this gate for actor methods (or the one for functions that
+    /// actors call, `actor_stack_bound::call_effect`) must also implement atto-spec
     /// defer-recover-unwind-v1 "Panic cleanup scope": a panic inside an actor
     /// runs no `defer`/`finally`. Pinned by
     /// tests/actor-panic-skips-cleanup-guest.test.mjs.
@@ -9977,11 +9969,6 @@ impl<'a> FnCx<'a> {
                 format!("'{name}' is a local value, not a function"),
             ));
         }
-        if let Some(me) = self.actor_name() {
-            if self.g.names.contains_key(name) && !in_other_file(me, name) {
-                return Err(isolation(pos, me, "file/module callable", name));
-            }
-        }
         // A nominal class name may denote direct construction only when no
         // ordinary callable family owns that spelling. Preserve legacy
         // overload/arity errors and the local-shadow rejection above.
@@ -10093,23 +10080,23 @@ impl<'a> FnCx<'a> {
         })
     }
 
-    /// An actor may call a function that its file imports. What the function
-    /// does is known once every body is checked; see `imported_effect`.
+    /// An actor may call the functions of its file and those it imports. What
+    /// a function does is known once every body is checked; see `call_effect`.
     fn actor_call(&self, idx: u32, name: &str, params: &[Type], ret: Type, pos: Pos) -> R<()> {
         let Owner::Actor { a } = self.owner else { return Ok(()) };
         let me = self.g.actors[a as usize].name.as_str();
-        if !self.g.funcs.get(idx as usize).is_some_and(|f| in_other_file(me, &f.name)) {
-            return Err(isolation(pos, me, "file/module callable", name));
+        if self.g.funcs.get(idx as usize).is_none_or(|f| f.name == "main") {
+            return Err(Diagnostic::new(pos, "E_ISOLATION", format!("actor '{me}' cannot call '{name}', which starts the program")));
         }
         for &ty in params.iter().chain([&ret]) {
             actor_type_ok(self.g, me, ty, pos)?;
             if matches!(ty, Type::GeneratorInt | Type::FutureInt | Type::Callable(_) | Type::Error
                 | Type::ResultError(_) | Type::GenericResult(_)) {
                 return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
-                    "actor '{me}' cannot call imported '{name}': an actor does not pass or receive a {} here", self.tn(ty))));
+                    "actor '{me}' cannot call '{name}': an actor does not pass or receive a {} here", self.tn(ty))));
             }
         }
-        self.g.imported_calls.borrow_mut().push((a, idx, pos));
+        self.g.actor_calls.borrow_mut().push((a, idx, pos));
         Ok(())
     }
 
