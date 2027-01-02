@@ -1,14 +1,40 @@
 //! Files of atto-common-source that this compiler embeds, by their name there.
 //! The text is the exact upstream file that `vendor/atto-stdlib/lock.json` pins.
 //! `tests/shared_library_import.rs` compiles every one of them and lists the rest.
+//! `build.rs` reads the list below and packs the files: one name per line, in order.
 
 macro_rules! shared_units {
     ($($name:literal)*) => {
-        /// ("core/net/tcp_policy", source), in name order.
-        pub(crate) const SHARED_UNITS: &[(&str, &str)] = &[$(
-            ($name, include_str!(concat!("../vendor/atto-stdlib/upstream/stdlib/", $name, ".atto"))),
+        /// "core/net/tcp_policy", in name order.
+        const NAMES: &[&str] = &[$($name),*];
+
+        /// The plain files, for a build without Cargo, which runs no `build.rs`.
+        #[cfg(not(atto_packed_units))]
+        const PLAIN: &[&str] = &[$(
+            include_str!(concat!("../vendor/atto-stdlib/upstream/stdlib/", $name, ".atto")),
         )*];
     };
+}
+
+/// The file's name and its text.
+pub(crate) fn find(name: &str) -> Option<(&'static str, &'static str)> {
+    let at = NAMES.binary_search(&name).ok()?;
+    Some((NAMES[at], text(at)))
+}
+
+#[cfg(not(atto_packed_units))]
+fn text(at: usize) -> &'static str { PLAIN[at] }
+
+/// The first import of a library file unpacks all of them, once per process.
+#[cfg(atto_packed_units)]
+fn text(at: usize) -> &'static str {
+    /// Where each file ends in the unpacked text.
+    const ENDS: &[usize] = include!(concat!(env!("OUT_DIR"), "/shared_unit_ends.rs"));
+    static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shared_units.bin"));
+    static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| String::from_utf8(crate::unpack::unpack(PACKED, ENDS[ENDS.len() - 1]))
+        .expect("the library files are UTF-8"));
+    &all[if at == 0 { 0 } else { ENDS[at - 1] }..ENDS[at]]
 }
 
 shared_units! {
@@ -122,4 +148,19 @@ shared_units! {
     "std/path_windows"
     "std/reactive"
     "std/thread"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_file_has_its_exact_upstream_text() {
+        assert!(NAMES.windows(2).all(|pair| pair[0] < pair[1]), "the list must be in name order");
+        for name in NAMES {
+            let upstream = std::fs::read_to_string(format!("vendor/atto-stdlib/upstream/stdlib/{name}.atto")).unwrap();
+            assert!(find(name) == Some((*name, upstream.as_str())), "{name}");
+        }
+        assert!(find("core/no_such_file").is_none());
+    }
 }
