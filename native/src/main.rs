@@ -85,6 +85,16 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     target_arch = "x86_64"
 ))]
 mod native_session;
+#[cfg(all(feature = "native-buffer-v1", target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod native_buffer;
+#[cfg(all(
+    target_os = "linux",
+    any(
+        all(feature = "native-session-v1", target_arch = "x86_64"),
+        all(feature = "native-buffer-v1", any(target_arch = "x86_64", target_arch = "aarch64"))
+    )
+))]
+mod native_object;
 
 fn bounded_read(path: &str) -> Result<String, String> {
     String::from_utf8(bounded_bytes(path, MAX_SOURCE_BYTES)?).map_err(|e| e.to_string())
@@ -275,6 +285,17 @@ fn separate(args: &[String]) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(all(feature = "native-buffer-v1", target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    if env::args_os().nth(1).is_some_and(|s| s == "--native-dep-v1") {
+        let args: Vec<_> = env::args_os().skip(1).collect();
+        return match native_buffer::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     #[cfg(all(
         feature = "native-session-v1",
         target_os = "linux",
