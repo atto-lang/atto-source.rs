@@ -19,6 +19,9 @@ const BUILTIN_ALLOC_PREFIX: &str = "__atto_builtin/alloc/";
 pub(crate) const BUILTIN_ALIGNED_PATH: &str = "__atto_builtin/alloc/aligned.atto";
 /// Prefix of every linked module identity; source cannot spell it.
 pub(crate) const MODULE_ID: &str = "__atto_q_";
+/// Stands for the type of a name that `import const` binds:
+/// `define const AttoConstImport limit = Edge.max;`.
+pub(crate) const CONSTANT_IMPORT: &str = "AttoConstImport";
 const MANIFEST_BINDING_PREFIX: &str = "__atto_manifest_import_";
 
 #[derive(Clone, Copy, Debug)]
@@ -243,12 +246,12 @@ pub(crate) fn header(source: &str, file: &str) -> R<Header> {
 
 /// `AttoFnImport<n>` names the hidden edge of a function import. `header` writes
 /// it into bodies that are read again, so only the supplied source is checked.
-fn refuse_hidden_names(source: &str) -> R<()> {
-    if !source.contains("AttoFnImport") { return Ok(()); }
-    let hidden = |name: &str| name.strip_prefix("AttoFnImport")
+pub(crate) fn refuse_hidden_names(source: &str, constants: bool) -> R<()> {
+    if !source.contains("AttoFnImport") && !source.contains(CONSTANT_IMPORT) { return Ok(()); }
+    let hidden = |name: &str| constants && name == CONSTANT_IMPORT || name.strip_prefix("AttoFnImport")
         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|ch| ch.is_ascii_digit()));
     match lexer::lex(source)?.iter().find(|t| matches!(&t.tok, Tok::Ident(s) if hidden(s))) {
-        Some(token) => Err(err(token.pos, "E_RESERVED", "compiler-owned function import binding in source")),
+        Some(token) => Err(err(token.pos, "E_RESERVED", "compiler-owned import binding in source")),
         None => Ok(()),
     }
 }
@@ -309,7 +312,7 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         // Plain single `module`/`namespace` imports keep the established
         // branch below (it also owns '+' project-root paths); only typed
         // fnc/class selections and genuinely mixed lists use the v2 parser.
-        let kind_led = (["fnc", "class", "type", "enum"].iter().any(|k| word(&t, i + 1, k))
+        let kind_led = (["fnc", "class", "type", "enum", "const"].iter().any(|k| word(&t, i + 1, k))
                 && !matches!(t.get(i + 2).map(|x| &x.tok), Some(Tok::Ident(s)) if s == "from" || s == "as"))
             || (["module", "namespace"].iter().any(|k| word(&t, i + 1, k))
                 && crate::import_v2::is_mixed(&t, i + 1))
@@ -360,10 +363,10 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
                         imports.push(Import { name: sel.path.clone(), local: sel.binding.clone(), path: path.clone(),
                             pos, namespace: sel.kind == Kind::Namespace, star: false });
                     }
-                    Kind::Fnc | Kind::Class | Kind::Type | Kind::Enum | Kind::Extension => member_bindings.push(
+                    Kind::Fnc | Kind::Class | Kind::Type | Kind::Enum | Kind::Const | Kind::Extension => member_bindings.push(
                         (path.clone(), sel.kind, sel.path.clone(), sel.binding.clone(), pos)),
                     _ => return Err(err(pos, "E_UNSUPPORTED",
-                        "only namespace, module, fnc, class, type, enum and extension selections are linked in projects")),
+                        "only namespace, module, fnc, class, type, enum, const and extension selections are linked in projects")),
                 }
             }
             spans.push(span(source, &t, i, end - 1)?);
@@ -492,12 +495,15 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
     let mut members: Vec<MemberBinding> = Vec::new();
     let mut selected = Vec::new();
     let mut extensions = Vec::new();
+    // `import const` becomes a declaration where the import stood, so that
+    // locals can hide the name as they hide any other constant.
+    let mut constants: Vec<(Pos, String, String)> = Vec::new();
     for (path, kind, export, local, pos) in member_bindings {
         selected.push((path.clone(), export.clone(), kind, pos));
         let edge = match imports.iter().find(|x| x.path == path) {
             Some(existing) if existing.namespace => existing.local.clone(),
             Some(_) => return Err(err(pos, "E_UNSUPPORTED",
-                "fnc, class, type, enum and extension selections cannot be combined with a module import of the same file")),
+                "fnc, class, type, enum, const and extension selections cannot be combined with a module import of the same file")),
             None => {
                 if imports.len() >= MAX_IMPORTS {
                     return Err(err(pos, "E_SOURCE_LIMIT", "too many module imports"));
@@ -512,11 +518,12 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
             extensions.push(ExtensionImport { path, export, local, pos });
             continue;
         }
-        if members.iter().any(|m| m.local == local)
+        if members.iter().any(|m| m.local == local) || constants.iter().any(|(_, _, name)| *name == local)
             || imports.iter().any(|x| x.local == local)
             || fnc_bindings.iter().any(|(names, _)| names.contains(&local)) {
             return Err(err(pos, "E_DUPLICATE", format!("duplicate import binding '{local}'")));
         }
+        if kind == Kind::Const { constants.push((pos, format!("define const {CONSTANT_IMPORT} {local} = {edge}.{export};"), local)); continue; }
         members.push(MemberBinding { local, export, edge, kind });
     }
     let explicit_namespace = namespace.is_some();
@@ -526,6 +533,10 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
     }
     if !members.is_empty() {
         body = qualify_member_imports(&body, &members)?;
+    }
+    if !constants.is_empty() {
+        // Rewritten names stand after the imports, which are blank by now.
+        for (pos, text, _) in constants.iter().rev() { body.insert_str(byte_at(source, *pos)?, text); }
     }
     Ok(Header {
         namespace: namespace.or_else(|| default_namespace(file)),
@@ -583,6 +594,16 @@ fn declarations(t: &[Token]) -> R<BTreeMap<String, (Kind, bool)>> {
                 i = j + 1;
                 continue;
             }
+            let const_at = if !word(t, at, "define") { None } else if word(t, at + 1, "const") { Some(at + 1) }
+                else if !public && word(t, at + 1, "pub") && word(t, at + 2, "const") { Some(at + 2) } else { None };
+            if let Some(const_at) = const_at {
+                // `const T name = value;` or `const T name as value;`
+                let ends = |j: usize| matches!(t[j].tok, Tok::Assign | Tok::Semi) || word(t, j, "as");
+                let Some(after) = (const_at..t.len()).find(|&j| ends(j)) else { break };
+                if let Tok::Ident(name) = &t[after - 1].tok { out.insert(name.clone(), (Kind::Const, public || const_at == at + 2)); }
+                i = after;
+                continue;
+            }
             if word(t, at, "fnc") {
                 if let Some(Tok::Ident(name)) = t.get(at + 1).map(|x| &x.tok) {
                     let (name, kind) = match crate::extension_methods::method_name(name) {
@@ -614,7 +635,7 @@ fn check_selections(hdr: &Header, files: &BTreeMap<&str, &LinkUnit<'_>>) -> R<()
         let dep = files.get(path.as_str())
             .ok_or_else(|| err(*pos, "E_UNBOUND", format!("missing imported source '{path}'")))?;
         let decls = top_level_declarations(&header(dep.source, path)?.body)?;
-        let what = match wanted { Kind::Class => "class", Kind::Type => "struct", Kind::Enum => "enum", Kind::Extension => "extension method", _ => "function" };
+        let what = match wanted { Kind::Class => "class", Kind::Type => "struct", Kind::Enum => "enum", Kind::Const => "constant", Kind::Extension => "extension method", _ => "function" };
         match decls.get(export) {
             None => return Err(err(*pos, "E_UNBOUND", format!("'{path}' declares no {what} '{export}'"))),
             Some((kind, _)) if kind != wanted => return Err(err(*pos, "E_IMPORT_KIND",
@@ -1056,7 +1077,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         let any_public = top_level_declarations(&hdr.body).map_err(here)?.values().any(|(_, public)| *public);
         if !any_public {
             return Err(err(imp.pos, "E_VISIBILITY",
-                "imported namespace must explicitly publish a function, class, struct or enum"));
+                "imported namespace must explicitly publish a function, class, struct, enum or constant"));
         }
         // Internal executable bridge only. No new user-facing module
         // declaration or runtime namespace value is manufactured.
@@ -1189,6 +1210,7 @@ fn linked_module(imp: &Import, hdr: &Header, added: u32, imports: &[Import], dep
         || !parsed.actors.is_empty()
         || parsed.enums.iter().any(|e| !e.name.starts_with("__atto_internal_module_"))
         || parsed.funcs.iter().any(|f| !f.name.starts_with("__atto_internal_module_"))
+        || parsed.consts.iter().any(|c| !c.name.starts_with("__atto_internal_module_"))
     {
         return Err(err(
             imp.pos,
@@ -1561,7 +1583,8 @@ fn compile_linked_impl(
                 "source unit exceeds browser source limit",
             ));
         }
-        refuse_hidden_names(unit.source)?;
+        // `namespace_units` checked the files of a joined unit one by one.
+        refuse_hidden_names(unit.source, joined.is_none())?;
         if files.insert(unit.path, unit).is_some() {
             return Err(err(Pos::default(), "E_DUPLICATE", "duplicate canonical source file path"));
         }

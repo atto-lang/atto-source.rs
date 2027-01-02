@@ -1,0 +1,4 @@
+// expect: 100
+
+import const max, fnc span from "./support/limits.atto";
+pub fnc main(): int { return span() + max; }

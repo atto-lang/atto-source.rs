@@ -1,0 +1,17 @@
+// expect: 6
+
+define const string name = "at" + "to";
+define const bool long = name eq "atto";
+define const float half = 1 / 2;
+define const int low = -9223372036854775808;
+define const int bits = (1 <<< 4) + 3;
+pub fnc main(): int {
+  let total = 0;
+  if name eq "atto" { set total <- total + 1; }
+  if long { set total <- total + 1; }
+  if half < 1 and half > 0.25 { set total <- total + 1; }
+  if low < 0 { set total <- total + 1; }
+  if bits eq 19 { set total <- total + 1; }
+  if (long ? low : 0) eq low { set total <- total + 1; }
+  return total;
+}
