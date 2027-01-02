@@ -2,6 +2,7 @@ name: Conditional return exact-head browser compiler differential (non-release)
 on:
   pull_request:
     paths:
+      - 'tests/conditional-scalar-chrome.py'
       - 'tests/conditional-return-browser.mjs'
       - 'tests/fixtures/conditional-return-playground.atto'
       - 'tests/fixtures/conditional-return-boundaries-v1.json'
@@ -60,6 +61,7 @@ jobs:
           compiler=target/wasm32-unknown-unknown/release/atto_compiler.wasm
           wc -c "$compiler"
           sha256sum "$compiler"
+          python3 tests/conditional-scalar-chrome.py
           node tests/pure-conditionals.mjs target/release/attoc
           node --test tests/fixtures/conditional-return-selector-corpus.test.mjs
           ATTO_SHARED_SELECTOR_CORPUS=1 node --test tests/conditional-return-browser.mjs

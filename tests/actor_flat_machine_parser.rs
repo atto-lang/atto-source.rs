@@ -46,7 +46,7 @@ fn malformed_graphs_fail_before_lowering() {
 
 #[test]
 fn contextual_machine_does_not_reserve_ordinary_field_name() {
-    let source = "define actor Foo as state machine: int = 0; end";
+    let source = "define actor Foo as state { let int machine = 0; } end";
     let mut parser = Parser::new(lexer::lex(source).unwrap());
     assert!(parser.parse_program().is_ok());
 }
@@ -115,7 +115,7 @@ fn empty_storage_is_retained_without_synthesizing_fields() {
 fn inspection_rejects_duplicate_or_mixed_storage() {
     for source in [
         "define actor Foo as state {} state {} end",
-        "define actor Foo as state {} state machine: int = 0; end",
+        "define actor Foo as state {} state { let int machine = 0; } end",
         "define actor Foo as state { let int n: 0; let int n: 1; } end",
     ] {
         assert!(Parser::inspect_actor_machines(source).is_err());

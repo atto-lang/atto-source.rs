@@ -10,7 +10,7 @@
 // expect-stdout: 10
 fnc start(int first): void {
     val counter = spawn actor receives int as
-        let int total = 0;
+        state { let int total = 0; }
         seen(): int { return self.handle_state(critical-read |s| -> s.total); }
         receive(ActorMail<int> mail): void {
             self.handle_state(critical-write |s| -> { s.total += mail.value; });

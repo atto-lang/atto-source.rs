@@ -6,7 +6,7 @@ mod module_link;
 mod module_names;
 
 pub use frontend::nominal::{
-    ERROR_SCHEMA, ERROR_HAS_FIELDS, IO_ERROR_SCHEMA, DB_ERROR_SCHEMA, SELECT_RESULT_SCHEMA, CliOp, SupervisorSelection, ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA, PIPE_ERROR_SCHEMA, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA, ActorInterface, ActorKind, ActorSignature, ActorStateField, ActorType, Binary, CoverSite, DoubleOp, Function, MailDefault, MailField, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, FlatShape, HttpOp, BytesOp, NioOp, NIO_PAIR_SCHEMA, Instruction, StreamStage, TrapLayers, LoopScratch, ProcessOp,
+    ERROR_SCHEMA, RESULT_SCHEMAS, ERROR_HAS_FIELDS, IO_ERROR_SCHEMA, DB_ERROR_SCHEMA, SELECT_RESULT_SCHEMA, CliOp, SupervisorSelection, ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA, PIPE_ERROR_SCHEMA, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA, ActorInterface, ActorKind, Widths, ActorSignature, ActorStateField, ActorType, Binary, CoverSite, DoubleOp, Function, MailDefault, MailField, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, FlatShape, HttpOp, BytesOp, NioOp, NIO_PAIR_SCHEMA, Instruction, StreamStage, TrapLayers, LoopScratch, ProcessOp,
     Program, TaskSignature, Ty, Unary, Value, actor_sites, loop_can_exit, check, parse, parse_covered,
 };
 pub use functional_pipelines::{LinkedImportKind, LinkedUnit};

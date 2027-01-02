@@ -3,7 +3,7 @@
 // expect-stdout: 14
 // Literals, `add`, element reads and writes, and growth past the first cells.
 pub fnc main(): int {
-  let Array<int> a = [1, 2, 3];
+  let mut Array<int> a = [1, 2, 3];
   a.add(4);
   a[0] = 10;
   stdio.println(a.size);

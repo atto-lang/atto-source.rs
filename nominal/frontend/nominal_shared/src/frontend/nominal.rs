@@ -51,7 +51,7 @@ mod errors;
 mod function;
 pub use function::Targets;
 #[allow(unused_imports)] // Used by the copy in atto-source.rs.
-pub use interface::{ActorInterface, ActorKind, ActorType};
+pub use interface::{ActorInterface, ActorKind, ActorType, Widths};
 #[path = "nominal_export.rs"]
 mod export;
 #[path = "nominal_actor.rs"]
@@ -3550,6 +3550,8 @@ fn primitive_type(name: &str) -> Option<Ty> {
         _ => return None,
     })
 }
+/// The schemas of `Result` types start here, those of `Option` types below.
+pub const RESULT_SCHEMAS: i64 = 1 << 21;
 pub const ERROR_SCHEMA: i64 = 1 << 25;
 
 impl Ty {
@@ -3898,6 +3900,8 @@ pub struct Program {
     /// The actors another host could run, in source order.
     #[allow(dead_code)]
     pub actor_interfaces: Vec<ActorInterface>,
+    #[allow(dead_code)]
+    pub widths: Widths,
     /// The code word and name of each error class, to report an uncaught one.
     pub errors: Vec<(i64, String)>,
 }
@@ -4312,7 +4316,7 @@ impl Declarations {
         // Distinct nominal record schema spaces, independent of class IDs.
         match ty {
             Ty::Option(index) => Some((1 << 20) + index as i64),
-            Ty::Result(index) => Some((1 << 21) + index as i64),
+            Ty::Result(index) => Some(RESULT_SCHEMAS + index as i64),
             _ => None,
         }
     }
@@ -9269,6 +9273,9 @@ impl<'d> Checker<'d> {
                             if payload == Ty::Text {
                                 self.uses_text = true;
                             }
+                            if let Some(audit) = &mut self.audit {
+                                audit.may_throw(scope);
+                            }
                             let value = Value::SumUnwrap(schema, 1, Box::new(receiver.value));
                             return Ok(if payload.owner() {
                                 if receiver.access == Access::Own {
@@ -11591,11 +11598,13 @@ fn checked_units(
     }
     let mail_actors = declarations.mail_programs(&mail_tasks);
     let actor_interfaces = declarations.actor_interfaces()?;
+    let widths = declarations.widths();
     let array_free = declarations.array_free_types();
     let threads = declarations.thread_entries.take();
     Ok(entry.map(|entry| Program {
         mail_actors,
         actor_interfaces,
+        widths,
         errors: declarations.error_identities(),
         functions,
         array_free,
