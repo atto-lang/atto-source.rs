@@ -44,12 +44,12 @@ detection, bounded eviction, and fail-closed missing entry and duplicate paths.
    executable code that is not re-verified on load.
 3. **attoc/LSP integration:** `attoc --watch` and the language server reuse
    one `IncrementalCompiler` and refresh only `affected_by(changed)`.
-4. **Cross-backend:** the same key encoding (domain `atto-incremental-build-key-v2`)
+4. **Cross-backend:** the same key encoding (domain `atto-incremental-build-key-v3`)
    for Java/LLVM, so a shared CI cache can be addressed by any toolchain.
 
 ## Current-main reconciliation
 
-The process-local key includes target OS; compilation pins that value on the synchronous compiler thread. Borrow-report mode bypasses the cache so evidence is not suppressed. Error cache hits require the same input order because the linker can choose the first invalid input in caller order. Package identity changes now invalidate editor refresh even when file bytes are unchanged. This remains a whole-build in-memory cache, not namespace-selective codegen or a persistent cache. The shared durable cache envelope in `compiler_cache_key.rs` remains separate. New-head execution is required; old local receipts do not qualify the merged candidate.
+The process-local key includes the target OS and the build configuration that `#[cfg(...)]` reads; compilation pins both on the synchronous compiler thread. Borrow-report mode bypasses the cache so evidence is not suppressed. Error cache hits require the same input order because the linker can choose the first invalid input in caller order. Package identity changes now invalidate editor refresh even when file bytes are unchanged. This remains a whole-build in-memory cache, not namespace-selective codegen or a persistent cache. The shared durable cache envelope in `compiler_cache_key.rs` remains separate. New-head execution is required; old local receipts do not qualify the merged candidate.
 
 ### Exact-hit work avoidance
 

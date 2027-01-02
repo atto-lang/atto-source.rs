@@ -613,6 +613,7 @@ pub fn compile_package(root: &Path, entry: &str) -> R<Vec<u8>> {
 }
 
 fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) -> R<Vec<u8>> {
+    let _session = crate::attributes::session();
     if !linker::path_ok(entry) {
         return Err(error("E_IMPORT_PATH", "entry path must be canonical and package-relative"));
     }
@@ -688,6 +689,7 @@ pub(crate) fn compile_local_snapshot(
     entry: &str,
     mut load: impl FnMut(&str) -> R<String>,
 ) -> R<Vec<u8>> {
+    let _session = crate::attributes::session();
     metadata.refuse_dependencies()?;
     metadata.check_project_entry(entry)?;
     let source = load(entry)?;
@@ -1035,6 +1037,7 @@ pub fn compile_locked_snapshot(
     expected_lock_sha256: &str,
     inputs: &[SnapshotSource<'_>],
 ) -> R<Vec<u8>> {
+    let _session = crate::attributes::session();
     if !linker::path_ok(entry) {
         return Err(error("E_IMPORT_PATH", "snapshot entry path is not canonical"));
     }

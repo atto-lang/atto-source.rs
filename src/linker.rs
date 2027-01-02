@@ -1628,6 +1628,7 @@ fn compile_linked_impl(
     entry_path: &str, units: &[LinkUnit<'_>], original_digests: Option<&BTreeMap<String, String>>,
     joined: Option<&BTreeMap<String, BTreeSet<String>>>,
 ) -> R<Vec<u8>> {
+    let _session = crate::attributes::session();
     if units.is_empty() || units.len() > MAX_UNITS {
         return Err(err(Pos::default(), "E_SOURCE_LIMIT", "invalid linked source-unit count"));
     }
@@ -1926,6 +1927,8 @@ fn same_token(linked: &str, col: u32, original: &str) -> u32 {
 
 /// Generated extension names and activation records exist only as tokens.
 fn compile_with_extensions(linked: &str, activations: Vec<Token>) -> R<Vec<u8>> {
+    // The pieces were lexed on their own before; only the linked source counts.
+    crate::attributes::begin();
     let mut tokens = lexer::lex(linked)?;
     // Each file already proved that its extensions are file-level.
     crate::extension_methods::lower(&mut tokens)?;
@@ -2133,6 +2136,19 @@ pub(crate) mod unit_memo {
         bodies: HashMap<String, Vec<Token>>,
         modules: HashMap<(String, String), (String, bool)>,
         bytes: usize,
+        /// What `#[cfg(...)]` read when these entries were made.
+        config: crate::build_config::BuildConfig,
+    }
+
+    /// Whether the memo is used. Forgets the entries of another build configuration.
+    fn usable() -> bool {
+        if !ENABLED.with(Cell::get) { return false; }
+        let config = crate::build_config::current();
+        MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.config != config { *m = Memo { config, ..Memo::default() }; }
+        });
+        true
     }
 
     thread_local! {
@@ -2146,14 +2162,14 @@ pub(crate) mod unit_memo {
     fn admit(m: &mut Memo, bytes: usize) -> bool {
         if bytes > MAX_BYTES / 4 { return false; }
         if m.headers.len() + m.bodies.len() + m.modules.len() >= MAX_ENTRIES || m.bytes + bytes > MAX_BYTES {
-            *m = Memo::default();
+            *m = Memo { config: std::mem::take(&mut m.config), ..Memo::default() };
         }
         m.bytes += bytes;
         true
     }
 
     pub(super) fn header(source: &str, file: &str, compute: fn(&str, &str) -> R<Header>) -> R<Header> {
-        if !ENABLED.with(Cell::get) { return compute(source, file); }
+        if !usable() { return compute(source, file); }
         let key = (file.to_owned(), source.to_owned());
         if let Some(h) = MEMO.with(|m| m.borrow().headers.get(&key).cloned()) {
             return Ok(h);
@@ -2168,7 +2184,7 @@ pub(crate) mod unit_memo {
     }
 
     pub(super) fn module_key(body: &str, name: &str) -> Option<(String, String)> {
-        (ENABLED.with(Cell::get) && body.len() + name.len() <= MAX_BYTES / 4)
+        (usable() && body.len() + name.len() <= MAX_BYTES / 4)
             .then(|| (body.to_owned(), name.to_owned()))
     }
 
@@ -2196,7 +2212,7 @@ pub(crate) mod unit_memo {
     }
 
     pub(super) fn lex_body(body: &str) -> R<Vec<Token>> {
-        if !ENABLED.with(Cell::get) { return lexer::lex(body); }
+        if !usable() { return lexer::lex(body); }
         if let Some(t) = MEMO.with(|m| m.borrow().bodies.get(body).cloned()) {
             return Ok(t);
         }

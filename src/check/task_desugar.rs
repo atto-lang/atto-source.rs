@@ -832,6 +832,11 @@ fn find_expr(e: &Expr, pred: &dyn Fn(&Expr) -> bool, depth: usize) -> Option<Pos
     found
 }
 
+/// Visit every expression of a callable body. Task and lambda bodies are not entered.
+pub(crate) fn walk_exprs(body: &[Stmt], f: &mut dyn FnMut(&Expr)) {
+    any_method_expr(body, &mut |e| { f(e); false });
+}
+
 /// Visit every expression of a callable body until `f` returns true. Task and
 /// lambda bodies are separate callables and are not entered.
 pub(super) fn any_method_expr(body: &[Stmt], f: &mut dyn FnMut(&Expr) -> bool) -> bool {
@@ -1027,7 +1032,7 @@ fn stmt_pos(s: &Stmt) -> Pos {
 }
 
 /// Pre-order visit of every statement, including nested bodies.
-pub(super) fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
+pub(crate) fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
     for s in body {
         f(s);
         match s {

@@ -74,6 +74,9 @@ pub enum Tok {
     Caret,
     Tilde,
     At,
+    /// `#[` and `#![`. Only `crate::attributes` reads them; `lex` never returns one.
+    AttrOpen,
+    InnerAttrOpen,
     /// Compiler-generated proof marker. The lexer never emits this token;
     /// only a validated file-export directive can create it.
     CheckedFileExport,
@@ -159,6 +162,12 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
     lex_profile(source, false)
 }
 
+/// The tokens of a source that is not compiled from them, such as to look for an `import`.
+pub fn scan(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    let _session = crate::attributes::session();
+    lex(source)
+}
+
 pub(crate) fn lex_regex_guest(source: &str) -> Result<Vec<Token>, Diagnostic> {
     lex_profile(source, true)
 }
@@ -189,6 +198,7 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
     let mut out = Vec::new();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
     let mut previous_cr = false;
+    let mut attribute_depth = 0usize;
     macro_rules! bump {
         () => {{
             advance_source_position(chars[i], &mut previous_cr, &mut line, &mut col);
@@ -644,6 +654,13 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
                     "template strings are not supported by the browser compiler yet",
                 ))
             }
+            ('#', Some('[')) => { attribute_depth = 1; (Tok::AttrOpen, 2) }
+            ('#', Some('!')) if chars.get(i + 2) == Some(&'[') => { attribute_depth = 1; (Tok::InnerAttrOpen, 3) }
+            // A symbol is a value only as an attribute argument: `restart(#permanent)`.
+            ('#', Some(c)) if attribute_depth > 0 && (c.is_ascii_alphabetic() || c == '_') => {
+                let length = chars[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').count();
+                (Tok::Ident(chars[i..=i + length].iter().collect()), length + 1)
+            }
             ('#', _) => {
                 return Err(Diagnostic::new(
                     pos,
@@ -656,12 +673,22 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
         for _ in 0..len {
             bump!();
         }
+        // Follow the brackets of `#[...]` and of `@name(...)`.
+        match tok {
+            Tok::LParen if attribute_depth == 0 && matches!(out.as_slice(),
+                [.., Token { tok: Tok::At, .. }, Token { tok: Tok::Ident(_), .. }]) => attribute_depth = 1,
+            Tok::LParen | Tok::LBracket if attribute_depth > 0 => attribute_depth += 1,
+            Tok::RParen | Tok::RBracket => attribute_depth = attribute_depth.saturating_sub(1),
+            _ => {}
+        }
         out.push(Token { tok, pos });
     }
     out.push(Token {
         tok: Tok::Eof,
         pos: Pos { line, col },
     });
+    // First: `#![deny(unsafe)]` names a lint. What stays in the program is checked below.
+    let mut out = crate::attributes::resolve(out)?;
     reject_unsafe_guest_tokens(&out)?;
     crate::project_root_import::normalize(&mut out)?;
     Ok(out)

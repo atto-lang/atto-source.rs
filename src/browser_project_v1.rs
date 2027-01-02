@@ -201,6 +201,7 @@ fn compile_types(entry: &str, files: &FileMap<'_>) -> Result<Vec<u8>, ProjectDia
 /// Opt-in transitive profile; existing compile_request keeps the one-hop
 /// contract. The same ATP1 frame and diagnostic ordinals apply.
 pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
+    let _session = crate::attributes::session();
     let (entry, files) = decode_request(input)?;
     let linked = match crate::import_link::link_project_graph(entry,&files) {
         Err(_) if files.len() > 1 && uses_types(entry, &files) =>

@@ -90,20 +90,23 @@ fn report(source: &str, unit: &str, git: &str, version: u8) -> Result<(bool, Str
     if !warnings.is_empty() {
         let mut entries = Vec::new();
         for warning in warnings {
-            if warning.code != "redundant_mut" {
-                return Err("unmapped compiler warning");
-            }
+            let (code, token) = match warning.code {
+                "redundant_mut" => ("W_REDUNDANT_VAL_MUT", "mut"),
+                "W_DEPRECATED" | "W_UNUSED_RESULT" | "W_EXPECT_UNMET" | "W_NO_EFFECT" => (warning.code, ""),
+                _ => return Err("unmapped compiler warning"),
+            };
             let Pos { line, col } = warning.pos;
             let matches = unchanged && line > 0 && col > 0 &&
                 source.split('\n').nth(line as usize - 1).is_some_and(|text|
-                    text.chars().skip(col as usize - 1).take(3).eq("mut".chars()));
+                    (col as usize) <= text.chars().count() &&
+                    text.chars().skip(col as usize - 1).take(token.len()).eq(token.chars()));
             let (pos, precision) = if matches {
                 (format!(r#"{{"line":{line},"col":{col}}}"#), "compiler_reported_start")
             } else {
                 ("null".into(), "unknown")
             };
-            entries.push(format!(r#"{{"code":"W_REDUNDANT_VAL_MUT","severity":"warning","message":{},"position":{},"precision":{},"expected":null,"actual":null,"fixes":[],"rule":null}}"#,
-                q(&warning.message), pos, q(precision)));
+            entries.push(format!(r#"{{"code":{},"severity":"warning","message":{},"position":{},"precision":{},"expected":null,"actual":null,"fixes":[],"rule":null}}"#,
+                q(code), q(&warning.message), pos, q(precision)));
         }
         if !items.is_empty() { entries.push(items); }
         items = entries.join(",");

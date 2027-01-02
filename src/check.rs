@@ -45,6 +45,7 @@ mod inline_factory;
 mod static_callback;
 pub mod inline_factory_certificate;
 mod task_desugar;
+pub(crate) use task_desugar::{visit_stmts as visit_statements, walk_exprs};
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_HEADER_BYTES, TASK_SLOT_BYTES};
@@ -5983,6 +5984,7 @@ impl<'a> FnCx<'a> {
                     return Ok(TStmt::Expr(last_value));
                 }
                 let v = self.expr(e)?;
+                if let Type::Class(c) = v.ty { crate::attributes::discarded(&self.g.classes[c as usize].name, e.pos); }
                 if self.cleanup_depth > 0 && matches!(v.ty,
                     Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) |
                     Type::OptionResultIntStr | Type::Callable(_))
@@ -9436,6 +9438,7 @@ impl<'a> FnCx<'a> {
                         && self.alias_constructor_supported(c) {
                         return self.new_object(n, args, pos);
                     }
+                    crate::attributes::method_used(n, name, args.len(), pos);
                     let m = match class.methods.iter().find(|m| m.name == name) {
                         Some(m) => m.clone(),
                         None => {
@@ -9506,6 +9509,7 @@ impl<'a> FnCx<'a> {
                             "receive runs only for delivered mail; it cannot be called directly",
                         ));
                     }
+                    crate::attributes::method_used(&actor.name, name, args.len(), pos);
                     let m = match actor.methods.iter().find(|m| m.name == name) {
                         Some(m) => m.clone(),
                         None => {
@@ -9704,6 +9708,7 @@ impl<'a> FnCx<'a> {
 
     fn instance_call(&mut self, recv: TE, c: u32, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         let class = &self.g.classes[c as usize];
+        crate::attributes::method_used(&class.name, name, args.len(), pos);
         let m = match class.methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
             Some(m) => m.clone(),
             None if class.methods.iter().any(|m| m.name == name) => {
