@@ -17,6 +17,7 @@ pub(crate) fn find(name: &str) -> Option<(&'static str, &'static str)> {
 
 /// In name order, for example "core/net/tcp_policy".
 const NAMES: &[&str] = &[
+    "actor/actor_result_policy",
     "actor/perf_ids",
     "actor/policy",
     "alloc/arena",
@@ -26,6 +27,7 @@ const NAMES: &[&str] = &[
     "alloc/db_pool",
     "alloc/dense_index",
     "alloc/heap",
+    "alloc/layout_advice",
     "alloc/layout_policy",
     "alloc/net/udp_stream_budget",
     "alloc/policy/arena_lifecycle",
@@ -76,9 +78,14 @@ const NAMES: &[&str] = &[
     "core/option",
     "core/perf_ids",
     "core/perf_policy",
+    "core/policy/admission_deadline_policy",
     "core/policy/arena_limits",
+    "core/policy/cpu_budget_policy",
+    "core/policy/http_response_phase_policy",
     "core/policy/mem",
+    "core/policy/region_policy",
     "core/policy/sync",
+    "core/policy/task_parallel_policy",
     "core/policy/telemetry",
     "core/process_policy",
     "core/ptr",
