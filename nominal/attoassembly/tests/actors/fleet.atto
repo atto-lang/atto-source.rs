@@ -14,7 +14,7 @@ define serial actor Ordered receives N sends Seen as
   receive(ActorMail<N> mail): void using state.read, state.write {
     val int n = mail.value.n;
     self.handle_state(critical-write |s| -> { set s.seen <- next_in_order(s.seen, n); });
-    mail.respond_with(new Seen(self.handle_state(critical-read |s| -> s.seen)));
+    mail.respond_with(new Seen(self.handle_state(critical-read |s| -> s.seen))).unwrap();
     return;
   }
 end
@@ -23,7 +23,7 @@ define serial actor Summer receives N sends Seen as
   receive(ActorMail<N> mail): void using state.read, state.write {
     val int n = mail.value.n;
     self.handle_state(critical-write |s| -> { set s.total <- s.total + n; });
-    mail.respond_with(new Seen(self.handle_state(critical-read |s| -> s.total)));
+    mail.respond_with(new Seen(self.handle_state(critical-read |s| -> s.total))).unwrap();
     return;
   }
 end

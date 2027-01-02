@@ -668,7 +668,7 @@ impl Program {
         };
         out += "define serial actor A receives N sends R as\n  state { let int f = 0; }\n";
         out += &format!(
-            "  receive(ActorMail<N> mail): void {{\n    val {} answer = g{last}(mail.value.n);\n    mail.respond_with(new R({answer}));\n    return;\n  }}\n",
+            "  receive(ActorMail<N> mail): void {{\n    val {} answer = g{last}(mail.value.n);\n    mail.respond_with(new R({answer})).unwrap();\n    return;\n  }}\n",
             name(result)
         );
         out + "end\npub fnc main(): int { return 0; }\n"

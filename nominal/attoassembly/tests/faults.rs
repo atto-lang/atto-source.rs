@@ -53,7 +53,7 @@ fn replies(name: &str, pick: &str, body: &str, count: usize) -> Vec<i64> {
     let source = format!(
         "define class N implements UnaryRequest<R> as\n  pub val int n;\nend\ndefine class R as\n  pub val int r;\nend\n{pick}\
          define serial actor A receives N sends R as\n  state {{ let int turns = 0; }}\n  receive(ActorMail<N> mail): void {{\n\
-         let int out = 0;\n{body}\n    mail.respond_with(new R(out));\n    return;\n  }}\nend\npub fnc main(): int {{ return 0; }}\n"
+         let int out = 0;\n{body}\n    mail.respond_with(new R(out)).unwrap();\n    return;\n  }}\nend\npub fnc main(): int {{ return 0; }}\n"
     );
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name).with_extension("atto");
     std::fs::write(&path, &source).expect("write");

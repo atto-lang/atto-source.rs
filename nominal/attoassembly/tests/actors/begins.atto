@@ -43,7 +43,7 @@ define serial actor Shop receives Ask sends Told as
       for (let int i = 0; i < s.all.size; i++) { all.add(s.all[i]); }
       return s.all.size;
     });
-    mail.respond_with(new Told(total, starts, size, names, take! all));
+    mail.respond_with(new Told(total, starts, size, names, take! all)).unwrap();
   }
 end
 define serial actor Diary receives Ask sends Told as
@@ -68,7 +68,7 @@ define serial actor Diary receives Ask sends Told as
       for (let int i = 0; i < s.all.size; i++) { all.add(s.all[i]); }
       return s.all.size;
     });
-    mail.respond_with(new Told(total, starts, size, names, take! all));
+    mail.respond_with(new Told(total, starts, size, names, take! all)).unwrap();
   }
 end
 pub fnc main(): int { return 0; }

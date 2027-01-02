@@ -27,7 +27,7 @@ define serial actor Grower receives N sends Seen as
     let mut List<Step> steps = new List<Step>();
     for (const x of numbers) { steps.add(new Step(x, [x, x])); }
     val turns = self.handle_state(critical-write |s| -> { s.turns += 1; return s.turns; });
-    mail.respond_with(new Seen(sum + weigh(steps) + turns * 1000));
+    mail.respond_with(new Seen(sum + weigh(steps) + turns * 1000)).unwrap();
     return;
   }
 end

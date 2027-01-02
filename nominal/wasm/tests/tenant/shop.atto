@@ -21,7 +21,7 @@ define serial actor Cart receives Add sends Total as
     val last = self.handle_state(critical-read |s| -> s.last);
     val kinds = self.handle_state(critical-read |s| -> s.counts.size);
     if n < 0 do panic! new Error("negative"); fi
-    mail.respond_with(new Total(kinds, total, last));
+    mail.respond_with(new Total(kinds, total, last)).unwrap();
     return;
   }
 end

@@ -10,7 +10,7 @@ define serial actor Spinner receives N sends R as
   state { let int turns = 0; }
   receive(ActorMail<N> mail): void using state.read, state.write {
     self.handle_state(critical-write |s| -> { s.turns += 1; });
-    mail.respond_with(new R(forever(mail.value.n)));
+    mail.respond_with(new R(forever(mail.value.n))).unwrap();
     return;
   }
 end

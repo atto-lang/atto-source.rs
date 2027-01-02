@@ -18,7 +18,7 @@ define serial actor Pair receives N sends R as
       set s.first <- s.first + one_after_work(n, 0);
       set s.second <- s.second + one_after_work(n, 0);
     });
-    mail.respond_with(new R(self.handle_state(critical-read |s| -> s.first - s.second)));
+    mail.respond_with(new R(self.handle_state(critical-read |s| -> s.first - s.second))).unwrap();
     return;
   }
 end

@@ -13,7 +13,7 @@ define serial actor Worker receives N sends R as
   state { let int turns = 0; }
   receive(ActorMail<N> mail): void using state.read, state.write {
     self.handle_state(critical-write |s| -> { set s.turns <- s.turns + 1; });
-    mail.respond_with(new R(triangle(mail.value.n, 0)));
+    mail.respond_with(new R(triangle(mail.value.n, 0))).unwrap();
     return;
   }
 end

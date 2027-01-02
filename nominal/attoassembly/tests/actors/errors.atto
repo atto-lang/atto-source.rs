@@ -201,9 +201,9 @@ fnc given(int what, int n, String text): String {
 }
 // The actors.
 define serial actor Catches receives Ask sends String as
-  receive(ActorMail<Ask> mail): void { mail.respond_with(caught(mail.value.what, mail.value.n, mail.value.text)); }
+  receive(ActorMail<Ask> mail): void { mail.respond_with(caught(mail.value.what, mail.value.n, mail.value.text)).unwrap(); }
 end
 define serial actor Results receives Ask sends String as
-  receive(ActorMail<Ask> mail): void { mail.respond_with(given(mail.value.what, mail.value.n, mail.value.text)); }
+  receive(ActorMail<Ask> mail): void { mail.respond_with(given(mail.value.what, mail.value.n, mail.value.text)).unwrap(); }
 end
 pub fnc main(): int { return 0; }

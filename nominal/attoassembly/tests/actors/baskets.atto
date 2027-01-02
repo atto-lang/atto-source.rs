@@ -31,7 +31,7 @@ define serial actor Shop receives Basket sends Answer as
       let String last = "";
       while round < 3000 do
         set last <- to_string(round) + mail.value.owner + "................";
-        if round == 1000 { mail.respond_with(new Answer([last, "and", last + "!"], round, [round, 5], [true])); }
+        if round == 1000 { mail.respond_with(new Answer([last, "and", last + "!"], round, [round, 5], [true])).unwrap(); }
         set round <- round + 1;
       done
       if last.length > 99 { panic! new Error(last); }
@@ -58,7 +58,7 @@ define serial actor Shop receives Basket sends Answer as
     }
     if mail.value.what == 3 { names.add(mail.value.items.get(mail.value.numbers.get(0)).name); }
     val int sum = total(counts) + total(mail.value.numbers);
-    mail.respond_with(new Answer(take! names, sum, take! counts, take! fresh));
+    mail.respond_with(new Answer(take! names, sum, take! counts, take! fresh)).unwrap();
   }
 end
 define class Numbers as

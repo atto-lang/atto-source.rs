@@ -41,7 +41,7 @@ define serial actor Finder receives N sends Seen as
       }
       on None -> {
         if n < 0 {
-          mail.respond_with(new Seen(n));
+          mail.respond_with(new Seen(n)).unwrap();
           return;
         }
       }
@@ -57,7 +57,7 @@ define serial actor Finder receives N sends Seen as
       flag.send(true);
       flag.send(large(half(n)).is_none());
     }
-    mail.respond_with(new Seen(got + self.handle_state(critical-read |s| -> s.found * 10000)));
+    mail.respond_with(new Seen(got + self.handle_state(critical-read |s| -> s.found * 10000))).unwrap();
     return;
   }
 end
