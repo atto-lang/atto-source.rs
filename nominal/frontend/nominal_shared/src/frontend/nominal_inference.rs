@@ -420,7 +420,11 @@ impl Checker<'_> {
         ty
     }
     /// The type whose method `receiver.name(...)` calls, if that is known.
-    fn receiver_type(&mut self, scope: &Scope, receiver: &Expr) -> Result<Option<Ty>, String> {
+    pub(super) fn receiver_type(
+        &mut self,
+        scope: &Scope,
+        receiver: &Expr,
+    ) -> Result<Option<Ty>, String> {
         let declarations = self.declarations;
         let unit = self.signature.unit;
         Ok(Some(match receiver {

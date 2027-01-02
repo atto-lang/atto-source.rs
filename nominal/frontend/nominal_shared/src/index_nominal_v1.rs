@@ -39,6 +39,24 @@ fn quoted(value: &str) -> String {
     out.push('"');
     out
 }
+/// A type without the modules in it: `bigint.BigInt` is `BigInt`. Parameters
+/// and results come as the source writes them, locals as the checker names
+/// them, and one type has one spelling.
+fn short_type(written: &str) -> String {
+    let mut out = String::with_capacity(written.len());
+    let mut word = 0;
+    for c in written.chars() {
+        if c == '.' {
+            out.truncate(word);
+            continue;
+        }
+        out.push(c);
+        if !c.is_alphanumeric() && c != '_' {
+            word = out.len();
+        }
+    }
+    out
+}
 fn list(items: impl Iterator<Item = String>) -> String {
     let items: Vec<_> = items.map(|item| quoted(&item)).collect();
     format!("[{}]", items.join(","))
@@ -214,7 +232,7 @@ fn unit_record(header: &Header<'_>, outcome: &str, diagnostic: &str) -> String {
         false => format!(r#","dependencies":[{}]"#, files.join(",")),
     };
     format!(
-        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.llvm","compiler_version":"llvm-nominal-sites-v7","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
+        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.llvm","compiler_version":"llvm-nominal-sites-v8","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
         quoted(header.unit),
         hex_digest(header.source.as_bytes()),
         header.revision.map_or_else(|| "null".into(), quoted),
@@ -458,7 +476,7 @@ fn facts(
                 || quoted("top"),
                 |(kind, name)| quoted(&format!("{kind}:{name}"))
             ),
-            quoted(&signature.result),
+            quoted(&short_type(&signature.result)),
             signature.suspends,
             if inventory.declarations {
                 signature.end.max(line)
@@ -490,7 +508,7 @@ fn facts(
                 quoted(&format!("{id}#{name}@0")),
                 quoted(id),
                 quoted(name),
-                quoted(ty),
+                quoted(&short_type(ty)),
             );
         }
         for &at in &lists.locals {

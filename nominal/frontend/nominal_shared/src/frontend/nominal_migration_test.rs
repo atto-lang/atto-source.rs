@@ -13,13 +13,13 @@ fn program(state: &str, blocks: &str) -> String {
         define enum Mode {{ Idle, Busy }}
         define enum Shape {{ Dot, Named {{ name: String, size: int }} }}
         define enum Link {{ Nobody, To {{ sink: ActorRef<Sink>, tries: int }} }}
-        define inverted class Row as
-          pub let int id; pub let String name;
-          pub constructor(int id) {{ self.id = id; self.name = ""; }}
-        end
         define class Spot as
           pub let int x; pub let String name;
           constructor(int x) {{ self.x = x; self.name = ""; }}
+        end
+        define inverted class Row as
+          pub let int id; pub let String name;
+          pub constructor(int id) {{ self.id = id; self.name = ""; }}
         end
         define actor Sink as
           receive(ActorMail<int> mail): void {{ return; }}
@@ -196,6 +196,13 @@ fn an_object_moves_with_the_cells_of_its_fields() {
     let all = cells(&program);
     // The block writes `total`, cell 2; `at` was in cells 1 and 2 and goes to 0 and 1.
     assert_eq!(all, [(2, None), (0, Some(1)), (1, Some(2))]);
+    // Next to an array, which is one cell here: `kept` 2 to 0, `at` 0 and 1 to 1 and 2.
+    let program = accepted(
+        "let Array<int> kept = new Array<int>(); let Spot at = new Spot(1); let int total = 0;",
+        "upgrade from (Spot at, Array<int> kept) as |old, s| -> { s.total = old.at.x; }",
+    );
+    let all = cells(&program);
+    assert_eq!(all, [(3, None), (0, None), (1, Some(0)), (2, Some(1))]);
     accepted(
         held,
         "upgrade from (Spot place) as |old, s| -> { s.at = old.place; }",

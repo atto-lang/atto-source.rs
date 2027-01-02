@@ -124,10 +124,6 @@ pub struct Inventory {
 
 /// Words with no facts and no counters yet. A source that uses one is refused.
 const REFUSED: &[&str] = &[
-    "select",
-    "readch",
-    "writech",
-    "Channel",
     "Stream",
     "HttpServer",
     "recover",
@@ -135,7 +131,6 @@ const REFUSED: &[&str] = &[
     "import",
     "namespace",
     "rt",
-    "mtd",
 ];
 
 /// Those that the index reads in a source with imports.
@@ -194,9 +189,10 @@ pub(super) struct Plan {
     generic_owner: bool,
     pub(super) function: String,
     next: Ordinals,
-    refused: Option<String>,
-    /// The next `match` is the whole value of a `return`.
-    returned_match: bool,
+    /// The declaration of a local that is being read, until its value begins.
+    binds: Option<usize>,
+    /// The counter of a `match` that is the value of that local.
+    bound: Option<Stmt>,
 }
 
 /// What to put back when the parser tries a second reading of the same tokens.
@@ -207,7 +203,6 @@ pub(super) struct Mark {
     current: Option<usize>,
     open: usize,
     next: Ordinals,
-    refused: bool,
     names: names::NamesMark,
 }
 
@@ -291,8 +286,8 @@ impl Plan {
             generic_owner: false,
             function: String::new(),
             next: Ordinals::default(),
-            refused: None,
-            returned_match: false,
+            binds: None,
+            bound: None,
         })
     }
     fn hit(&mut self, kind: &'static str, key: String, token: usize) -> Stmt {
@@ -494,39 +489,60 @@ impl Parser {
             (site.line, site.column) = position;
         }
     }
-    /// Notes that a `return` begins at this token.
-    pub(super) fn cover_return(&mut self) {
-        let returned_match = self.peek() == "match";
+    /// The `let`, `val` or `const` statement at `head` begins.
+    pub(super) fn cover_binds(&mut self, head: usize) {
         if let Some(plan) = self.cover.as_mut() {
-            plan.returned_match = returned_match;
+            (plan.binds, plan.bound) = (Some(head), None);
         }
     }
-    /// A `match` uses one guard number, whatever its arms. The arms of a
-    /// returned match count as statements; other value matches are refused.
-    pub(super) fn cover_value_match(&mut self, head: usize, subject: usize) {
-        self.cover_match(head, subject);
-        if let Some(plan) = self.cover.as_mut()
-            && !std::mem::take(&mut plan.returned_match)
-        {
-            self.cover_refuse("'match' used inside an expression");
+    /// A `match` begins at `head`. As in atto-source.rs, one that
+    /// is the whole value of a local counts as a statement after the declaration,
+    /// and giving its value to the local is another one. Gives the place at which
+    /// the match is reported.
+    pub(super) fn cover_binding(&mut self, head: usize) -> usize {
+        let previous = head.saturating_sub(1);
+        if matches!(self.peek_at(previous), "return" | "^") {
+            return previous;
         }
+        let whole = self.peek_at(previous) == "=";
+        let plan = self.cover.as_mut();
+        let Some(binds) = plan.and_then(|plan| plan.binds.take()).filter(|_| whole) else {
+            return head;
+        };
+        let counter = self.cover_statement(binds);
+        if let Some(plan) = self.cover.as_mut() {
+            plan.bound = counter;
+        }
+        binds
     }
-    /// Opens the guard of a match. A returned match is reported at its
-    /// `return`.
-    pub(super) fn cover_match(&mut self, head: usize, subject: usize) {
-        let returned = head > 0 && matches!(self.peek_at(head - 1), "return" | "^");
-        self.cover_guard("match", head - usize::from(returned), subject);
+    /// The counters before and after the statement at `head`, if it gives a local
+    /// the value of a `match`.
+    pub(super) fn cover_bound(&mut self, head: usize) -> Option<(Stmt, Stmt)> {
+        let plan = self.cover.as_mut()?;
+        plan.binds = None;
+        let before = plan.bound.take()?;
+        Some((before, self.cover_statement(head)?))
     }
+    /// Opens the guard of a `match`, which has one number, whatever its arms.
+    /// The arms of a match that is used as a value count as statements.
+    pub(super) fn cover_match(&mut self, reported: usize, subject: usize) {
+        self.cover_guard("match", reported, subject);
+    }
+    /// Reads a value that counts as a statement at `token`. With `returned` it is
+    /// what the function or the lambda around it gives.
     pub(super) fn cover_value(
         &mut self,
         token: usize,
+        returned: bool,
         parse: impl FnOnce(&mut Self) -> Result<Expr, String>,
     ) -> Result<Expr, String> {
         let enclosing = self.cover_current();
         let site = self.cover_statement(token);
         let start = self.at;
         let value = parse(self)?;
-        self.names_return(token, start);
+        if returned {
+            self.names_return(token, start);
+        }
         self.cover_resume(enclosing);
         Ok(match site {
             Some(Stmt::Cover(site)) => Expr::Cover(site, Box::new(value)),
@@ -658,12 +674,6 @@ impl Parser {
     pub(super) fn peek_at(&self, at: usize) -> &str {
         self.tokens.get(at).map_or("", String::as_str)
     }
-    /// Remembers a construct the plan cannot count.
-    pub(super) fn cover_refuse(&mut self, what: &str) {
-        if let Some(plan) = self.cover.as_mut() {
-            plan.refused.get_or_insert_with(|| what.into());
-        }
-    }
     pub(super) fn cover_mark(&self) -> Option<Mark> {
         let plan = self.cover.as_ref()?;
         Some(Mark {
@@ -673,7 +683,6 @@ impl Parser {
             current: plan.current,
             open: plan.open.len(),
             next: plan.next,
-            refused: plan.refused.is_some(),
             names: plan.names.mark(),
         })
     }
@@ -686,9 +695,6 @@ impl Parser {
             plan.current = mark.current;
             plan.open.truncate(mark.open);
             plan.next = mark.next;
-            if !mark.refused {
-                plan.refused = None;
-            }
         }
     }
 }
@@ -789,9 +795,6 @@ fn covered(
     };
     let root = parser.unit_body(false, false)?;
     let mut plan = parser.cover.take().expect("the plan stays until here");
-    if let Some(what) = plan.refused.take().filter(|_| !plan.declarations) {
-        return Err(unsupported(&what));
-    }
     let own = plan.sites.len();
     let declarations = plan.declarations;
     let mut guards = std::mem::take(&mut plan.guards);

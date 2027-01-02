@@ -157,6 +157,11 @@ fn unsupported_parts_are_refused_by_name() {
             actor(quiet, "int", "", "").replace("define actor", "define durable actor"),
             "a durable actor",
         ),
+        (
+            "a_protocol_actor",
+            "define protocol Counting as\n  initial Idle\n  state Idle as on Start -> Done replies bool end\n  terminal state Done\nend\ndefine class Start implements UnaryRequest<bool> as pub val int base; end\ndefine actor A implements Counting as\n  state { let int n = 0; }\n  receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }\nend\npub fnc main(): int { return 0; }\n".into(),
+            "a protocol actor",
+        ),
         ("output", actor(quiet, "int", "self.send(mail.value);", ""), "self.send"),
         (
             "an_array_taken_out_of_the_state",

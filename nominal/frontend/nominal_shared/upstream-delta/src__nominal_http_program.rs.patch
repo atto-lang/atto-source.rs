@@ -9,14 +9,14 @@
 -    ActorSignature, CliOp, HttpOp, NioOp, SELECT_RESULT_SCHEMA, TrapLayers,
 +    ActorSignature, CliOp, HttpOp, NioOp, TrapLayers, SELECT_RESULT_SCHEMA,
  };
-@@ -330,5 +330,3 @@
+@@ -338,5 +338,3 @@
          zero_guard(self.lower.builder, scratch, self.lower.fail);
 -        let begin = if self.task_result.is_some()
 -            && let Some(v2) = &self.lower.imports.v2
 -        {
 +        let begin = if let (true, Some(v2)) = (self.task_result.is_some(), &self.lower.imports.v2) {
              v2.task_begin
-@@ -383,7 +381,8 @@
+@@ -391,7 +389,8 @@
      fn retire_lane_arrays(&mut self) {
 -        if self.lane_callback
 -            && let (Some(context), Some(arrays)) =
@@ -29,115 +29,100 @@
 +                end_array_scratch(self.lower.builder, arrays, context);
 +            }
          }
-@@ -431,5 +430,3 @@
+@@ -445,5 +444,3 @@
          }
 -        let end = if self.task_result.is_some()
 -            && let Some(v2) = &self.lower.imports.v2
 -        {
 +        let end = if let (true, Some(v2)) = (self.task_result.is_some(), &self.lower.imports.v2) {
              v2.task_end
-@@ -746,4 +743,5 @@
-                 .done_result;
--            let status = call(self.lower.builder, function, &[]);
--            self.lower.cli_success(status);
-+            let error = self.lower.cli_stack(2);
-+            let status = call(self.lower.builder, function, &[error]);
-+            self.lower.receipt_status(status, error)?;
-             return Ok(constant(self.lower.builder, 0));
-@@ -1543,4 +1541,4 @@
+@@ -1634,4 +1631,4 @@
          }
 -        if let Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args) = pending.as_ref()
 -            && let Some(probe) = self.lower.imports.channel_probe
 +        if let (Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args), Some(probe)) =
 +            (pending.as_ref(), self.lower.imports.channel_probe)
          {
-@@ -2041,4 +2039,4 @@
-                 Instruction::Panic(error) => {
--                    self.lower.expression(error)?;
--                    self.lower.panic();
-+                    let value = self.lower.expression(error)?;
-+                    self.lower.panic_with(error, value);
-                     return Ok(true);
-@@ -2399,3 +2397,3 @@
+@@ -2504,3 +2501,3 @@
  fn refs_for_helpers(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2408,3 +2406,3 @@
+@@ -2513,3 +2510,3 @@
  fn refs_for_text(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2462,3 +2460,3 @@
+@@ -2567,3 +2564,3 @@
  fn emit_root(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2676,3 +2674,3 @@
+@@ -2781,3 +2778,3 @@
  fn emit_serve_lane(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2871,3 +2869,3 @@
+@@ -2976,3 +2973,3 @@
  fn emit_root_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3962,3 +3960,3 @@
+@@ -4067,3 +4064,3 @@
  fn emit_http_invocation_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4007,3 +4005,3 @@
+@@ -4112,3 +4109,3 @@
  fn emit_actor<'a>(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4141,5 +4139,3 @@
+@@ -4246,5 +4243,3 @@
      builder.switch_to_block(start);
 -    if invocation.is_some()
 -        && let Some(context) = array_context
 -    {
 +    if let (true, Some(context)) = (invocation.is_some(), array_context) {
          init_array_context(&mut builder, context);
-@@ -4231,3 +4227,3 @@
+@@ -4336,3 +4331,3 @@
      // failure. The runtime sees the incomplete authenticated actor frame.
 -    if !persistent && let (Some(arrays), Some(context)) = (&failure_arrays, array_context) {
 +    if let (false, Some(arrays), Some(context)) = (persistent, &failure_arrays, array_context) {
          close_arrays(&mut builder, arrays, context);
-@@ -4683,3 +4679,3 @@
+@@ -4788,3 +4783,3 @@
  fn emit_task(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4811,5 +4807,3 @@
+@@ -4916,5 +4911,3 @@
          .store(MemFlagsData::new(), one, storage, layout.initialized);
 -    if let Some(arrays) = array_context
 -        && task.layout.is_none()
 -    {
 +    if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
          init_array_context_for(&mut b, arrays, array_limit);
-@@ -4967,3 +4961,3 @@
+@@ -5072,3 +5065,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -5019,3 +5013,3 @@
+@@ -5124,3 +5117,3 @@
  pub(super) fn emit_pipe_receive(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -5235,3 +5229,3 @@
+@@ -5340,3 +5333,3 @@
      fn client_capabilities_and_array_owners_survive_native_actor_continuations() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5290,3 +5284,3 @@
+@@ -5395,3 +5388,3 @@
      fn proxy_data_path_operations_lower_and_keep_their_ownership_rules() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imports = [LinkedUnit {
-@@ -5335,9 +5329,5 @@
+@@ -5440,9 +5433,5 @@
              "ores_source_http_exchange_tunnel",
 +            "@atto_source_http_state_table_v1 = ",
          ] {
@@ -149,12 +134,12 @@
 -            );
 +            assert!(object.contains(symbol), "{symbol}");
          }
-@@ -5385,3 +5375,3 @@
+@@ -5490,3 +5479,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5400,4 +5390,5 @@
+@@ -5505,4 +5494,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);

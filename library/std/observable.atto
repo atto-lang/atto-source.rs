@@ -38,7 +38,7 @@ define module observable as
     }
     pub susp fnc next_signal(): Result<Option<T>, Option<Error>> {
       val (again_ns, signal) = await self.drive(false, 0, None);
-      return signal.unwrap();
+      return (take! signal).unwrap();
     }
     // None if `due_ns`, on the clock of process.monotonic_ns(), passes first.
     pub susp fnc next_signal_until(int due_ns): Option<Result<Option<T>, Option<Error>>> {
@@ -324,7 +324,7 @@ define module observable as
     pub fnc emit(mut self)(T value): Future<int> {
       self.claim_turn();
       let mut Array<Slot<T>> live = new Array<Slot<T>>();
-      let mut Array<Future<Result<void, Error>>> pending = new Array<Future<Result<void, Error>>>();
+      let mut List<Future<Result<void, Error>>> pending = new List<Future<Result<void, Error>>>();
       let mut bool sent = false;
       let mut int waits = 0;
       let mut int dropped = 0;
@@ -339,7 +339,7 @@ define module observable as
                 on Accepted -> { }
                 on Full(rejected) -> {
                   if slot.policy == 0; do
-                    pending.add(Future.settle(nb writech slot.values, take! rejected));
+                    pending.push(Future.settle(nb writech slot.values, take! rejected));
                     set waits <- waits + 1;
                   else
                     set dropped <- dropped + 1;
@@ -405,7 +405,7 @@ define module observable as
 
   fnc finish_slot<T>(Channel<T> values, Channel<Error> failure, int terminal, string reason): void {
     if terminal == 2; do
-      val written = try writech failure, new Error(reason);
+      stream.put<Error>(failure, new Error(reason));
     fi
     values.close();
     return;
@@ -431,7 +431,7 @@ define module observable as
     return ended.map(|List<int> xs| : int -> dropped);
   }
 
-  fnc settle_emit(Channel<bool> turn, Future<List<Result<void, Error>>> writes, int dropped): Future<int> {
+  fnc settle_emit(Channel<bool> turn, rebind Future<List<Result<void, Error>>> writes, int dropped): Future<int> {
     // A subscriber that cancels while full settles its write as Err; it left.
     return writes.map(|List<Result<void, Error>> settled| : int -> {
       val released = try readch turn;

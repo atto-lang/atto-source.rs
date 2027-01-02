@@ -19,28 +19,75 @@ use atto_nominal_source::{ERROR_SCHEMA, NioOp, Ty, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-/// The actor that stands for the host's file service, and the messages that it takes.
-pub const FILES: &str = "atto.std.fs";
+/// A service of the host. One kind of the module stands for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    Files,
+    Web,
+}
+
 const PERMISSION_DENIED: &str = "permission_denied";
 const RESOURCE_LIMIT: &str = "resource_limit";
 
-pub fn file_requests() -> [Wire; 2] {
-    let wire = |name: &str, texts| Wire {
-        name: name.into(),
-        shape: Shape::Record(0, [vec![Shape::Int], vec![Shape::Text; texts]].concat()),
-    };
-    [
-        wire("class std.fs.ReadText{val id:int;val path:String;}", 1),
-        wire("class std.fs.WriteText{val id:int;val path:String;val text:String;}", 2),
-    ]
+const HEADERS: &str = "[class std.http.HttpHeader{val name:String;val value:String;}]";
+
+impl Service {
+    fn of(op: NioOp) -> Service {
+        if op == NioOp::HttpGet { Service::Web } else { Service::Files }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Files => "atto.std.fs",
+            Service::Web => "atto.std.http",
+        }
+    }
+
+    /// The messages that it takes.
+    pub fn requests(self) -> Vec<Wire> {
+        let wire = |name: &str, fields: &[Shape]| Wire {
+            name: name.into(),
+            shape: Shape::Record(0, [&[Shape::Int], fields].concat()),
+        };
+        match self {
+            Service::Files => vec![
+                wire("class std.fs.ReadText{val id:int;val path:String;}", &[Shape::Text]),
+                wire(
+                    "class std.fs.WriteText{val id:int;val path:String;val text:String;}",
+                    &[Shape::Text, Shape::Text],
+                ),
+            ],
+            Service::Web => vec![wire(
+                &format!("class std.http.HttpCall{{val id:int;val method:String;val url:String;val headers:{HEADERS};val body:String;}}"),
+                &[Shape::Text, Shape::Text, headers(), Shape::Text],
+            )],
+        }
+    }
+
+    /// What an actor gets back: the number of its request, and what it asked for or the name of an `FsErrorKind` or an
+    /// `HttpErrorKind`. In memory the outcome has the number of the service as its schema.
+    pub fn answer(self) -> Wire {
+        let (name, good) = match self {
+            Service::Files => (
+                "class std.fs.FileAnswer{val id:int;val outcome:Result<String,String>;}".into(),
+                Shape::Text,
+            ),
+            Service::Web => (
+                format!(
+                    "class std.http.HttpAnswer{{val id:int;val outcome:Result<class std.http.HttpReply{{val status:int;val headers:{HEADERS};val body:String;}},String>;}}"
+                ),
+                Shape::Record(0, vec![Shape::Int, headers(), Shape::Text]),
+            ),
+        };
+        Wire {
+            name,
+            shape: Shape::Record(0, vec![Shape::Int, Shape::Result(self as i64, Box::new((good, Shape::Text)))]),
+        }
+    }
 }
 
-/// What an actor gets back: the number of its request, and the text or the name of an `FsErrorKind`.
-pub fn file_answer() -> Wire {
-    Wire {
-        name: "class std.fs.FileAnswer{val id:int;val outcome:Result<String,String>;}".into(),
-        shape: Shape::Record(0, vec![Shape::Int, Shape::Result(0, Box::new((Shape::Text, Shape::Text)))]),
-    }
+fn headers() -> Shape {
+    Shape::Array(Box::new(Shape::Record(0, vec![Shape::Text, Shape::Text])))
 }
 
 /// The values that one place keeps: the names of the locals, and None for those that are not addresses.
@@ -52,18 +99,20 @@ pub struct Waiting {
     pub functions: BTreeSet<usize>,
     /// By number, over all functions.
     places: Vec<Kept>,
-    /// Number of the kind `FILES`.
-    pub files: usize,
+    /// Those that the program can ask, in the order of their kinds, and the number of the first.
+    pub services: Vec<Service>,
+    pub first: usize,
     /// 8 bytes: the number of this turn, which is the number of what it asks for.
     pub turn: u32,
 }
 
 impl Waiting {
-    pub fn new(functions: BTreeSet<usize>, files: usize, turn: u32) -> Waiting {
+    pub fn new(functions: BTreeSet<usize>, services: Vec<Service>, first: usize, turn: u32) -> Waiting {
         Waiting {
             functions,
             places: vec![],
-            files,
+            services,
+            first,
             turn,
         }
     }
@@ -271,12 +320,13 @@ impl Lower<'_, '_> {
         Ok(())
     }
 
-    /// Asks the host's file service. Without one, or if it takes no more, the answer is there at once.
+    /// Asks a service of the host. Without one, or if it takes no more, the answer is there at once.
     pub fn wait_for_host(&mut self, value: &Value) -> Result<(), String> {
         let (op, arguments) = asks_host(value).ok_or("E_NOMINAL_WASM_PLACE")?;
         let inside: usize = arguments.iter().map(|argument| self.places_in(argument)).sum();
         let own = self.resumable.as_ref().ok_or("E_NOMINAL_WASM_PLACE")?.next + inside;
-        let wire = &file_requests()[usize::from(op == NioOp::WriteText)];
+        let service = Service::of(op);
+        let wire = &service.requests()[usize::from(op == NioOp::WriteText)];
         put!(self, "local.get place i32.const {} i32.ne if starts", own + 1);
         self.all(arguments)?;
         let place = self.place()?;
@@ -287,28 +337,54 @@ impl Lower<'_, '_> {
         let prefix = wire.prefix();
         let count = prefix.len();
         let prefix = self.output.bytes(prefix);
-        let (turn, files) = {
+        let (turn, kind) = {
             let waiting = self.output.waiting().expect("waits");
-            (waiting.turn, waiting.files)
+            let at = waiting.services.iter().position(|known| *known == service);
+            (waiting.turn, waiting.first + at.ok_or("E_NOMINAL_WASM_SERVICE")?)
         };
         put!(self, "call outbox i32.const {prefix} i32.const {count} call put_bytes");
-        put!(self, "i32.const {} call put_array i32.const {turn} i64.load call put_int", sent + 1);
-        for index in 0..sent {
-            put!(self, "local.get t{index} call put_text");
+        let Shape::Record(_, fields) = &wire.shape else {
+            return Err("E_NOMINAL_WASM_SERVICE".into());
+        };
+        put!(
+            self,
+            "i32.const {} call put_array i32.const {turn} i64.load call put_int",
+            fields.len()
+        );
+        match service {
+            Service::Files => {
+                for index in 0..sent {
+                    put!(self, "local.get t{index} call put_text");
+                }
+            }
+            Service::Web => {
+                let (get, nothing) = (self.output.text("GET"), self.output.text(""));
+                put!(
+                    self,
+                    "i64.const {get} call put_text local.get t0 call put_text i32.const 0 call put_array i64.const {nothing} call put_text"
+                );
+            }
         }
         // 1 if the service has the request, 0 if there is none, and -1 if it does not take this one.
         put!(
             self,
             "i64.const {} call ask_service i64.extend_i32_s local.tee t{sent}",
-            -1 - files as i64
+            -1 - kind as i64
         );
         put!(self, "i64.const 0 i64.gt_s if asked");
         self.pause(place)?;
         let (denied, limit) = (self.output.text(PERMISSION_DENIED), self.output.text(RESOURCE_LIMIT));
         put!(
             self,
-            "end i64.const 0 i64.const 0 i64.const {denied} i64.const {limit} local.get t{sent} i64.eqz select call sum
-             i32.wrap_i64 global.set answer end i32.const 0 local.set place"
+            "end i64.const {} i64.const 0 i64.const {denied} i64.const {limit} local.get t{sent} i64.eqz select call sum
+             i32.wrap_i64 global.set answer end i32.const 0 local.set place",
+            service as i64
+        );
+        // An answer of another service would be something else in memory. No host sends one.
+        put!(
+            self,
+            "global.get answer i64.load i64.const {} i64.ne if other unreachable end",
+            service as i64
         );
         put!(self, "global.get answer i32.load offset=8 i32.eqz if failed");
         put!(
@@ -319,6 +395,7 @@ impl Lower<'_, '_> {
         put!(self, "end");
         match op {
             NioOp::ReadText => put!(self, "global.get answer i64.load offset=16"),
+            NioOp::HttpGet => put!(self, "global.get answer i64.load offset=16 call http_parts"),
             _ => put!(self, "i64.const 0"),
         }
         Ok(())
@@ -381,6 +458,27 @@ pub fn functions(output: &mut Output) -> Vec<Function> {
             local.get service global.get heap global.get cursor global.get heap i32.sub call atto_vm_send local.set answer
             global.get heap global.get cursor call clear
             local.get answer",
+        ),
+        // An `HttpReply` as the list of texts that `host_http.get` gives.
+        function(
+            "http_parts",
+            &[("reply", I64)],
+            Some(I64),
+            &[("out", I64), ("headers", I32), ("header", I32), ("at", I32)],
+            "
+            call array_new local.set out
+            local.get out local.get reply i32.wrap_i64 i64.load offset=8 call text_from_int call array_add
+            local.get out local.get reply i32.wrap_i64 i64.load offset=24 call array_add
+            local.get reply i32.wrap_i64 i32.load offset=16 local.set headers
+            block done loop next
+              local.get at local.get headers i32.load i32.ge_u br_if done
+              local.get headers i32.load offset=16 local.get at i32.const 3 i32.shl i32.add i32.load local.set header
+              local.get out local.get header i64.load offset=8 call array_add
+              local.get out local.get header i64.load offset=16 call array_add
+              local.get at i32.const 1 i32.add local.set at
+              br next
+            end end
+            local.get out",
         ),
         function(
             "frames_out",

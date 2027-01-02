@@ -160,27 +160,27 @@
 +    pub calls: Vec<CoverCall>,
 +    pub names: names::Names,
  }
-@@ -696,3 +696,3 @@
+@@ -702,3 +702,3 @@
  /// The same program as `parse`, with an `Instruction::Cover` at every site.
 -pub(crate) fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
 +pub fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
      let (tokens, starts) = lex_at(source)?;
-@@ -709,3 +709,3 @@
+@@ -715,3 +715,3 @@
  /// A `library` has no `main`. The program is only for `resolved_calls`.
 -pub(crate) fn parse_linked(
 +pub fn parse_linked(
      source: &str,
-@@ -869,3 +869,3 @@
+@@ -872,3 +872,3 @@
  /// sites: each of them can spawn, send or fail. Empty for other programs.
 -pub(crate) fn actor_sites(program: &Program, sites: &[CoverSite]) -> Result<Vec<u32>, String> {
 +pub fn actor_sites(program: &Program, sites: &[CoverSite]) -> Result<Vec<u32>, String> {
      let mut used = std::collections::BTreeSet::new();
-@@ -891,3 +891,3 @@
+@@ -894,3 +894,3 @@
  /// itself have none.
 -pub(crate) fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
 +pub fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
      let entry = |instruction: &Instruction| match instruction {
-@@ -922,9 +922,9 @@
+@@ -925,9 +925,9 @@
  #[derive(Clone, PartialEq)]
 -pub(crate) struct CallTarget {
 +pub struct CallTarget {
@@ -194,7 +194,7 @@
 -    pub(crate) waits: bool,
 +    pub waits: bool,
  }
-@@ -952,6 +952,6 @@
+@@ -955,6 +955,6 @@
  #[derive(Default)]
 -pub(crate) struct Called {
 -    pub(crate) functions: Option<CallTarget>,
@@ -204,12 +204,12 @@
 -    pub(crate) builtin: Option<names::Builtin>,
 +    pub builtin: Option<names::Builtin>,
  }
-@@ -959,3 +959,3 @@
+@@ -962,3 +962,3 @@
  /// The function that each function value is, by file and key.
 -pub(crate) fn named_values(
 +pub fn named_values(
      program: &Program,
-@@ -974,3 +974,3 @@
+@@ -977,3 +977,3 @@
  /// only when all calls of its name in the statement reach the same functions.
 -pub(crate) fn resolved_calls(
 +pub fn resolved_calls(

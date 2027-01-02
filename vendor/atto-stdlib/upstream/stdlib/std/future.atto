@@ -44,7 +44,7 @@ define module future as
       val Future<T> success = nb readch won;
       val Result<T, Error> first = trap await success;
       if first.is_ok(); do
-        writech winner, first.unwrap();
+        writech winner, (take! first).unwrap();
         return true;
       fi
       // Nobody succeeded. Waiting here raises a panic if that is why.
@@ -65,7 +65,7 @@ define module future as
     return task {
       val Result<T, Error> outcome = await Future.settle(input);
       if outcome.is_ok(); do
-        writech won, outcome.unwrap();
+        writech won, (take! outcome).unwrap();
         return 0;
       fi
       if outcome == Err(#cancelled); do return 1; fi
@@ -101,6 +101,17 @@ define module future as
     return waiting;
   }
 
+  // Writes without waiting. For a channel that has room, which a cancelled
+  // task can still write to.
+  // A value that is not accepted is dropped.
+  fnc put<T>(Channel<T> ch, rebind T value): void {
+    match (try writech ch, take! value) over
+      on Accepted -> { return; }
+      on Full(refused_value) -> { return; }
+      on Closed(refused_value) -> { return; }
+    end
+  }
+
   // pop() is the only way to move a Future out of a list, and it takes the last.
   fnc reversed<T>(rebind List<T> items): List<T> {
     let mut List<T> rest = take! items;
@@ -125,7 +136,7 @@ define module future as
       val Channel<(int, U)> finished = Channel.new<(int, U)>(count + 1);
       let mut List<T> rest = reversed<T>(take! items);
       while (rest.length > 0) {
-        val queued = try writech queue, (count - rest.length, rest.pop().unwrap());
+        put<(int, T)>(queue, (count - rest.length, rest.pop().unwrap()));
       }
       task scope {
         let mut int lanes = 0;
@@ -134,9 +145,9 @@ define module future as
             while (true) {
               val Option<(int, T)> next = try readch queue;
               if next.is_none(); do return; fi
-              val (at, item) = next.unwrap();
+              val (at, item) = (take! next).unwrap();
               val U result = worker(item);
-              val kept = try writech finished, (at, take! result);
+              put<(int, U)>(finished, (at, take! result));
             }
             return;
           };
@@ -181,7 +192,7 @@ define module future as
             defer busy.close();
             while (true) {
               val Channel<int> before = readch turn;
-              val Option<T> next = read_open<T>(input);
+              val Option<T> next = await read_open<T>(input);
               if next.is_none(); do
                 writech turn, before;
                 return;
@@ -189,7 +200,7 @@ define module future as
               val told = try writech busy, 1;
               val Channel<int> after = Channel.new<int>(1);
               writech turn, after;
-              val U result = worker(next.unwrap());
+              val U result = worker((take! next).unwrap());
               val int written = readch before;
               writech output, take! result;
               writech after, written + 1;
@@ -197,7 +208,7 @@ define module future as
             return;
           };
           set lanes <- lanes + 1;
-          val Option<int> joined = read_open<int>(busy);
+          val Option<int> joined = await read_open<int>(busy);
           set more <- joined.is_some();
         }
       }
@@ -226,7 +237,7 @@ define module future as
     while (true) {
       val Option<(int, U)> next = try readch finished;
       if next.is_none(); do break; fi
-      val (at, result) = next.unwrap();
+      val (at, result) = (take! next).unwrap();
       slots[count - 1 - at] = Some(take! result);
     }
     let mut List<U> out = [];

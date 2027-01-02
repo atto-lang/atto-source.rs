@@ -9,8 +9,17 @@
 +pub const DB_ERROR_SCHEMA: i64 = (1 << 25) + 2;
 +pub const SELECT_RESULT_SCHEMA: i64 = (1 << 25) + 3;
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -34,3 +34,3 @@
+@@ -33,3 +33,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum CliOp {
 +pub enum CliOp {
      Bytes(BytesOp, u64),
+@@ -109,2 +109,8 @@
+     MailSend(usize, usize, i64, Option<u32>),
++    /// A message that waits for its answer: the actor type, the message and the
++    /// statement. Two more operands than a send with a time limit, one without.
++    MailRequest(usize, usize, Option<u32>),
++    /// The answer of the receive that runs: the actor type, the message and the
++    /// schema of the result.
++    MailReply(usize, usize, i64),
+     MailReserve(usize),

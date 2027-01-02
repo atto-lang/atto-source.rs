@@ -615,6 +615,8 @@ impl Audit {
             return;
         }
         self.statement_end();
+        // An argument can leave the function, so the call around it is not done.
+        self.end_calls_after(0);
         self.cleanup(scope, &Scope::new(), false);
         if let Some(local) = self.message {
             self.push(Op::Drop(Self::owner(local)));

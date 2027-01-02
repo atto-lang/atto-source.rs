@@ -20,16 +20,7 @@
 -fn fields(module: &mut ObjectModule, name: &str, fields: &[MailField]) -> Result<DataId, String> {
 +fn fields(module: &mut IrModule, name: &str, fields: &[MailField]) -> Result<DataId, String> {
      let mut table = Table::records(fields.len(), FIELD);
-@@ -83,4 +83,7 @@
-         };
--        put64(&mut table.bytes, base + 24, 1);
-+        // Older programs refuse an image in which an array has a default.
-+        let has_default = *default != MailDefault::Empty;
-+        put64(&mut table.bytes, base + 24, u64::from(has_default));
-         match default {
-+            MailDefault::Empty => put64(&mut table.bytes, base + 32, 1),
-             MailDefault::Word(value) => put64(&mut table.bytes, base + 32, *value as u64),
-@@ -95,3 +98,3 @@
+@@ -98,3 +98,3 @@
  pub(super) fn emit(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

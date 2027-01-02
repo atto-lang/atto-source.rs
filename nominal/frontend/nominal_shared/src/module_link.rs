@@ -74,7 +74,6 @@ fn library_source(specifier: &str) -> Option<&'static str> {
         "core/utf8_width_v1" => Some(include_str!("../../../stdlib/core/utf8_width_v1.atto")),
         // These compiler-owned namespace interfaces carry only a trusted
         // typed provider binding. Their operations require native admission.
-        "std/http" => Some("define pub module http as end"),
         "std/stream" => Some("define pub module stream as end"),
         "std/rx" => Some("define pub module rx as end"),
         "std/flow" => Some("define pub module flow as end"),
@@ -2078,7 +2077,6 @@ impl SourceGraph<'_> {
                 if self.module_bytes == MAX_MODULE_BYTES
                     && (import.specifier.contains("alloc/string")
                         || import.specifier.contains("std/json_text_object")
-                        || import.specifier.ends_with("std/http")
                         || import.specifier.ends_with("std/db/sqlite")
                         || import.specifier.ends_with("std/stream")
                         || import.specifier.ends_with("std/rx")
@@ -2292,7 +2290,8 @@ mod tests {
             let import = parse_import_line(spelling).expect("canonical namespace alias");
             assert_eq!(import.exported_name, "http");
             assert_eq!(import.local_name, "client");
-            assert!(import.library_source.is_some());
+            assert_eq!(import.specifier, "atto.std/http");
+            assert!(import.shared_unit.is_some());
         }
         assert!(parse_import_line("import namespace fs as client from std.http;").is_err());
         assert!(parse_import_line("import namespace client from std.http;").is_err());

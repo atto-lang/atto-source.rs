@@ -41,16 +41,17 @@
 //!
 //! A receive can wait for the host. Then its turn ends, and the block goes on after the state with the frames of that
 //! receive, see `frames`. Without such a receive the block has only the state. In a module in which one can wait, the
-//! last kind before `main` is `atto.std.fs`. It stands for the host's file service, and its own turn does nothing. What
-//! it takes is sent to the reference `-1 - n`, with the number of the turn as its `id`. `atto_vm_send` returns 1 if the
+//! last kinds before `main` are `atto.std.fs`, `atto.std.http` or both. They stand for the host's file service and its
+//! service for web servers, and their own turns do nothing. What kind `n` of them takes is sent to the reference
+//! `-1 - n`, with the number of the turn as its `id`. `atto_vm_send` returns 1 if the
 //! service has the request, 0 if this VM has none, and -1 if it does not take this one. The answer goes to the actor as
-//! its last message, `std.fs.FileAnswer`. One that no receive waits for changes nothing, and after a restart none does.
+//! its last messages, `std.fs.FileAnswer` and `std.http.HttpAnswer`. One that no receive waits for changes nothing, and after a restart none does.
 //! `atto_waiting()` is the number of receives of this actor that wait, as of the last turn.
 //!
 //! Receivers never see bytes that are not a whole valid message of a type they take: the turn returns -2.
 use crate::asm::{Function, Import, Kind, Module, Signature};
 use crate::codec::{Codec, Shape, Wire, hex};
-use crate::frames::{self, Waiting};
+use crate::frames::{self, Service, Waiting};
 use crate::runtime::{self, function};
 use crate::sha256::sha256;
 use crate::{Lower, Needs, Output, function_name, output, settled, unsupported, wait, written};
@@ -120,6 +121,9 @@ impl Guest {
 impl Actor {
     fn of(program: &Program, interface: &ActorInterface) -> Result<Actor, String> {
         let signature = &program.actors[interface.actor];
+        if signature.converses {
+            return unsupported(&format!("the protocol actor {}", interface.name));
+        }
         // The host has nowhere to keep such a state, and an actor that only looks saved would lose it without a word.
         if let ActorKind::Mail(mail) = interface.kind {
             let mail = &program.mail_actors[mail];
@@ -128,6 +132,9 @@ impl Actor {
             }
             if mail.hosted {
                 return unsupported(&format!("the durable actor {}", interface.name));
+            }
+            if !mail.answers.is_empty() {
+                return unsupported(&format!("requests to the general actor {}", interface.name));
             }
         }
         if signature.retire.is_some() {
@@ -241,6 +248,11 @@ pub fn compile_tenant(program: &Program, state_bytes: u32) -> Result<Vec<u8>, St
     settled(|needs| module(program, state_bytes, needs).map(|(module, found)| (module, without_panics(found))))?.assemble()
 }
 
+/// What the program can ask of the host.
+fn services_of(output: &Output) -> Vec<Service> {
+    output.waiting().map_or(vec![], |waiting| waiting.services.clone())
+}
+
 fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, Needs), String> {
     let interfaces = &program.actor_interfaces;
     let waiting = wait::waiting(program);
@@ -263,7 +275,12 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
     let migrations: BTreeSet<usize> = blocks().map(|block| program.functions.len() + block.task).collect();
     output.wanted.extend(&migrations);
     let state_at = output.reserve(state_bytes);
-    let waiting = (!waiting.is_empty()).then(|| Waiting::new(waiting, interfaces.len(), output.reserve(8)));
+    let services = match (program.uses_files, program.uses_http_get) {
+        (true, true) => vec![Service::Files, Service::Web],
+        (false, true) => vec![Service::Web],
+        _ => vec![Service::Files],
+    };
+    let waiting = (!waiting.is_empty()).then(|| Waiting::new(waiting, services, interfaces.len(), output.reserve(8)));
     // The start hook and the receiver of each kind.
     let hooks: Vec<(Option<usize>, usize)> = (interfaces.iter())
         .map(|actor| match actor.kind {
@@ -346,15 +363,15 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
                 line("reply", reply);
             }
         }
-        if actor.waits {
-            line("message", &frames::file_answer());
+        for service in services_of(&output).iter().filter(|_| actor.waits) {
+            line("message", &service.answer());
         }
     }
-    if output.waiting().is_some() {
-        let _ = writeln!(note, "actor\t{}", frames::FILES);
+    for (at, service) in services_of(&output).into_iter().enumerate() {
+        let _ = writeln!(note, "actor\t{}", service.name());
         // A host replaces code only if it knows what each kind keeps. This one never keeps anything.
         let _ = writeln!(note, "state\tatto.state.v1.{}", hex(&sha256(b"atto.tenant.service.v1")));
-        for request in frames::file_requests() {
+        for request in service.requests() {
             let _ = writeln!(
                 note,
                 "message\t{}\t{}\t{}",
@@ -363,10 +380,12 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
                 request.shape.descriptor()
             );
         }
-        let kind = interfaces.len();
+        let kind = interfaces.len() + at;
         let only_starts = format!("local.get length i32.eqz if start i64.const 0 return end i64.const {WRONG_MESSAGE}");
         functions.push(turn(&format!("turn{kind}"), &only_starts));
         exports.push((format!("turn{kind}"), format!("atto_turn_{kind}")));
+    }
+    if output.waiting().is_some() {
         functions.extend(frames::functions(&mut output));
         exports.push(("waits_now".into(), "atto_waiting".into()));
     }
@@ -661,12 +680,12 @@ fn actor_functions(
     );
     if let Some(waiting) = guest.waiting.as_ref().filter(|_| actor.waits) {
         let _ = write!(body, "i32.const {} local.get turn i64.store ", waiting.turn);
-        let answer = frames::file_answer();
-        let read = codec.of(&answer.shape);
         // The turn is not a message. The receive goes on with what its frames have, not with these arguments.
-        let _ = write!(
-            body,
-            "local.get input local.get length call open {} if answer
+        for answer in waiting.services.iter().map(|service| service.answer()) {
+            let read = codec.of(&answer.shape);
+            let _ = write!(
+                body,
+                "local.get input local.get length call open {} if answer
              call read{read} local.set value
              call finished i32.eqz if wrong i64.const {WRONG_MESSAGE} return end
              local.get value i32.wrap_i64 i64.load offset=8 call find local.tee at i32.eqz if unknown {no_message} end
@@ -674,9 +693,10 @@ fn actor_functions(
              i32.const {cells} i32.const {cells} i64.load i64.const 1 i64.add i64.store
              local.get value i32.wrap_i64 i64.load offset=16 i32.wrap_i64 global.set answer
              i64.const 0 i64.const 0 i64.const 0 {} drop call save{kind} i64.const 0 return end ",
-            expect_prefix(output, &answer),
-            run(receive, throwing)
-        );
+                expect_prefix(output, &answer),
+                run(receive, throwing)
+            );
+        }
     }
     for (ordinal, message) in actor.messages.iter().enumerate() {
         let read = codec.of(&message.shape);

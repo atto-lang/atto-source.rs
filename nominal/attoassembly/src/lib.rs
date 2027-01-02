@@ -337,6 +337,9 @@ pub(crate) struct Module<'a> {
 fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, errors: bool, met: &Met) -> Result<Actor, String> {
     let widths = if errors { &program.widths_with_errors } else { &program.widths };
     let general = matches!(interface.kind, ActorKind::Mail(_));
+    if program.actors[interface.actor].converses {
+        return unsupported("a protocol actor");
+    }
     // The host has nowhere to keep such a state, and an actor that only looks saved would lose it without a word.
     if let ActorKind::Mail(mail) = interface.kind {
         let mail = &program.mail_actors[mail];
@@ -345,6 +348,9 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         }
         if mail.hosted {
             return unsupported("a durable actor");
+        }
+        if !mail.answers.is_empty() {
+            return unsupported("requests to a general actor");
         }
     }
     let signature = &program.actors[interface.actor];

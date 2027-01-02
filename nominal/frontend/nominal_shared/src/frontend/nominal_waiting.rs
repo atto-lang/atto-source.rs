@@ -28,6 +28,71 @@ fn suspends(value: &Value) -> bool {
     }
 }
 
+/// Whether `callee` comes back without waiting, although it is declared with `susp`.
+/// Then nobody else runs during the call, and it may change what it is lent. This
+/// knows only simple statements and calls of ordinary functions. All else may wait.
+pub(super) fn never_waits(declarations: &Declarations, callee: &Signature) -> bool {
+    let all = |values: &[Expr]| {
+        values
+            .iter()
+            .all(|value| gives_at_once(declarations, callee, value))
+    };
+    runs_at_once(&callee.body, &|value| all(std::slice::from_ref(value)))
+}
+fn runs_at_once(body: &[Stmt], value: &dyn Fn(&Expr) -> bool) -> bool {
+    body.iter().all(|statement| match statement {
+        Stmt::Let(_, _, from, _)
+        | Stmt::TupleLet(_, from, _)
+        | Stmt::Panic(from)
+        | Stmt::Throw(from)
+        | Stmt::Raise(from)
+        | Stmt::Return(Some(from))
+        | Stmt::Eval(from) => value(from),
+        Stmt::Set(place, from) => value(place) && value(from),
+        Stmt::If(condition, yes, no) => {
+            value(condition) && runs_at_once(yes, value) && runs_at_once(no, value)
+        }
+        Stmt::Return(None) => true,
+        _ => false,
+    })
+}
+fn gives_at_once(declarations: &Declarations, caller: &Signature, value: &Expr) -> bool {
+    let at_once = |value: &Expr| gives_at_once(declarations, caller, value);
+    let ordinary = |index: Option<&usize>| {
+        index.is_some_and(|index| {
+            let called = &declarations.functions[*index];
+            !called.suspends && !called.routine
+        })
+    };
+    match value {
+        Expr::Int(_) | Expr::Double(_) | Expr::Bool(_) | Expr::Text(_) | Expr::Name(_) => true,
+        Expr::Member(of, _) => at_once(of),
+        Expr::Prefix(word, of) => {
+            matches!(word.as_str(), "!" | "-" | "take!" | "borrow!" | "copy!") && at_once(of)
+        }
+        Expr::Binary(_, left, right) | Expr::Index(left, right) => at_once(left) && at_once(right),
+        Expr::New(_, arguments) => arguments.iter().all(at_once),
+        Expr::Call(callee, arguments) => {
+            let count = arguments.len();
+            let known = match callee.as_ref() {
+                Expr::Name(name) => {
+                    let key = (caller.unit, name.clone(), count);
+                    ordinary(declarations.function_names.get(&key))
+                }
+                Expr::Member(of, name) if matches!(of.as_ref(), Expr::Name(of) if of == "self") => {
+                    caller.owner.is_some_and(|class| {
+                        let key = (class, name.clone(), count);
+                        ordinary(declarations.method_names.get(&key))
+                    })
+                }
+                _ => false,
+            };
+            known && arguments.iter().all(at_once)
+        }
+        _ => false,
+    }
+}
+
 impl Checker<'_> {
     /// Whether `method` may be called here with `args`.
     pub(super) fn may_wait(

@@ -58,9 +58,12 @@ impl Parser {
             return Ok(Some(Expr::Prefix("nb readch".into(), Box::new(channel))));
         }
         self.need("writech")?;
+        let start = self.at;
         let channel = self.expr(0, depth + 1)?;
         self.need(",")?;
+        let middle = self.at;
         let value = self.expr(0, depth + 1)?;
+        self.names_written(start, middle);
         Ok(Some(Expr::StartChannelWrite(
             Box::new(channel),
             Box::new(value),

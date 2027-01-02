@@ -78,8 +78,9 @@ impl Declarations {
     pub(super) fn actor_value_layout(&self, ty: Ty) -> Result<ActorValueLayout, String> {
         self.value_layout(ty, false)
     }
-    /// With `stays`, also of what an actor can keep but not send: errors, products, and values that are one of several
-    /// records, which are function values, kept calls and objects behind an interface.
+    /// With `stays`, also of what an actor can keep but not send: errors, products, and
+    /// values that are one of several records, which are function values, kept calls and
+    /// objects behind an interface.
     pub(super) fn value_layout(&self, ty: Ty, stays: bool) -> Result<ActorValueLayout, String> {
         fn visit(
             d: &Declarations,
@@ -273,6 +274,42 @@ impl Declarations {
             }
         }
         Ok(shape)
+    }
+}
+impl Declarations {
+    /// Each message of a request actor with the answer that it names.
+    pub(super) fn actor_protocols(
+        &self,
+        message: Ty,
+        reply: Ty,
+    ) -> Result<Vec<ActorProtocol>, String> {
+        let allowed = self.union_members(reply);
+        let mut protocols: Vec<ActorProtocol> = Vec::new();
+        for request in self.union_members(message) {
+            let Ty::Class(class) = request else {
+                return Err(error("UnaryRequest payload must be nominal"));
+            };
+            let response = *self
+                .unary_requests
+                .get(&class)
+                .ok_or_else(|| error("nominal UnaryRequest required"))?;
+            if !allowed.contains(&response) {
+                return Err(error("declared actor reply differs from nominal contract"));
+            }
+            protocols.push(ActorProtocol {
+                message: class,
+                reply: response,
+                payload_layout: self.actor_value_layout(request)?,
+                reply_layout: self.actor_value_layout(response)?,
+            });
+        }
+        if allowed
+            .iter()
+            .any(|ty| !protocols.iter().any(|protocol| protocol.reply == *ty))
+        {
+            return Err(error("unused actor sends contract"));
+        }
+        Ok(protocols)
     }
 }
 impl Checker<'_> {
@@ -872,6 +909,7 @@ impl Checker<'_> {
             starts_channels: false,
             uses_nio: false,
             uses_files: false,
+            uses_http_get: false,
             uses_durable_calls: false,
             uses_env: false,
             tail_initial_reads: 0,
@@ -895,6 +933,7 @@ impl Checker<'_> {
             serve_callbacks: HashSet::new(),
             claimed_http: false,
             reply_protocol: None,
+            message_arms: Vec::new(),
             state_taken: HashSet::new(),
             in_init: false,
             state_owners: BTreeMap::new(),

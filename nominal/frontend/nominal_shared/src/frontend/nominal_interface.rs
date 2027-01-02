@@ -1,7 +1,6 @@
 //! What a host that runs an actor by itself has to know: every type that goes
 //! in or out of the actor, or that it keeps, by full name and by shape.
 use super::*;
-use errors::ErrorLayout;
 
 /// A type and how its values are laid out. `name` is written out as in an
 /// actor's upgrade contract, so equal names mean equal types in any build.
@@ -112,7 +111,7 @@ impl Widths {
 /// those of its code, its message and the fields of every error class. Classes share the words of fields of the same kind.
 struct Layout<'a> {
     declarations: &'a Declarations,
-    errors: Option<ErrorLayout>,
+    errors: Option<errors::ErrorLayout>,
 }
 impl std::ops::Deref for Layout<'_> {
     type Target = Declarations;
@@ -269,7 +268,11 @@ impl Declarations {
     /// `errors` says whether someone looks into errors.
     pub(super) fn widths(&self, errors: bool) -> Widths {
         let errors = errors.then(|| self.error_layout());
-        Layout { declarations: self, errors }.widths()
+        Layout {
+            declarations: self,
+            errors,
+        }
+        .widths()
     }
 }
 impl Layout<'_> {
@@ -308,16 +311,25 @@ impl Layout<'_> {
             ))
         };
         let elements = self.array_types.borrow().clone();
-        let mut records: BTreeMap<_, _> = options.chain(results).chain(enums).chain(classes).filter_map(record).collect();
-        if let Some(ErrorLayout { words, .. }) = &self.errors {
+        let records = options.chain(results).chain(enums).chain(classes);
+        let mut records: BTreeMap<_, _> = records.filter_map(record).collect();
+        if let Some(errors::ErrorLayout { words, .. }) = &self.errors {
             let parts = (0..words.len()).map(|word| (word, 1)).collect();
             let (words, references) = (words.clone(), vec![]);
-            records.insert(ERROR_SCHEMA, Record { words, references, parts });
+            let record = Record {
+                words,
+                references,
+                parts,
+            };
+            records.insert(ERROR_SCHEMA, record);
         }
+        let fields = self.errors.as_ref().map(|errors| errors.fields.clone());
         Widths {
             records,
-            elements: elements.iter().map(|ty| self.words(*ty, &mut vec![])).collect(),
-            error_fields: self.errors.as_ref().map_or_else(Vec::new, |errors| errors.fields.clone()),
+            elements: (elements.iter())
+                .map(|ty| self.words(*ty, &mut vec![]))
+                .collect(),
+            error_fields: fields.unwrap_or_default(),
         }
     }
 }
