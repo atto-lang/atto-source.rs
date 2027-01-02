@@ -42,11 +42,21 @@ pub(super) fn functions() -> Vec<Function> {
             i64.const 0"),
         // The standalone runtime only admits stateless handlers. Keep a
         // circular queue of restart timestamps, bounded by the declared cap.
-        function("supervise_failure", &[("a", I32)], None,
+        function("finish_turn", &[("a", I32)], None, &[], "
+            global.get failed if fault
+                local.get a i64.const 2 call supervise_exit
+                i32.const 0 global.set failed i32.const 0 global.set error
+            else
+                local.get a i64.load offset=8 i64.const 1 i64.eq if clean
+                    local.get a i64.load offset=112 i64.eqz if once return end
+                    local.get a i64.const 1 call supervise_exit
+                end
+            end"),
+        function("supervise_exit", &[("a", I32), ("reason", I64)], None,
             &[("limit", I32), ("q", I32), ("slot", I32), ("now", I64)], "
             local.get a i64.load offset=80 i64.eqz
             local.get a i64.load offset=72 i64.const -1 i64.eq i32.or if independent
-                local.get a i64.const 2 i64.store offset=8 return
+                local.get a local.get reason i64.store offset=8 return
             end
             local.get a i64.load offset=72 i32.wrap_i64 local.tee limit if retry
                 global.get restart_history local.tee q i32.eqz if first
@@ -63,6 +73,7 @@ pub(super) fn functions() -> Vec<Function> {
                     local.get q i32.load local.get limit i32.eq if wrap
                         local.get q i32.const 0 i32.store
                     end
+                    local.get a i64.const 0 i64.store offset=8
                     local.get a local.get a i64.load offset=96 i64.const 1 i64.add i64.store offset=96
                     local.get a i64.const 0 i64.store offset=64
                     local.get a i64.const 0 i64.store offset=40
@@ -88,7 +99,7 @@ pub(super) fn functions() -> Vec<Function> {
                     return
                 end
             end
-            local.get a i64.const 2 i64.store offset=8
+            local.get a local.get reason i64.store offset=8
             i32.const 1 global.set supervisor_failed
             global.get supervisor_children local.set q
             block complete loop siblings
