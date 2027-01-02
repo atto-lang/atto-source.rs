@@ -63,7 +63,7 @@ function compile(text,mode,positive,field='count') {
         assert.equal(result.status,1,result.stderr || text);
         assert.ok(result.stderr.trim());
         assert.equal(existsSync(output),false);
-        return;
+        return result.stderr;
     }
     assert.equal(result.status,0,result.stderr);
     const bytes=readFileSync(output);
@@ -94,6 +94,9 @@ end`;
     canonical.replace('critical-write','critical-read'),canonical.replace('s.count','self.count'),
     expanded.replace('s.count +','s.balance +'),canonical.replace('+=','= s.count +'),
   ])compile(bad,true,false);
+  assert.match(compile(canonical.replace('mail.value;', 'mail.value; await work();'),true,false),/E_STATE_BORROW/);
+  assert.match(compile(expanded.replace('s.count +','self.count +'),true,false),/E_STATE_ACCESS/);
+  assert.match(compile(canonical.replace('mail.value;', 'mail.value; return s;'),true,false),/E_ESCAPE/);
     // The opt-in mode must use the same safe publication path as ordinary Wasm.
     const input=join(dir,'preserve.atto');
     writeFileSync(input,source);

@@ -75,6 +75,17 @@ fn check_counter_spelling(tokens: &[crate::lexer::Token]) -> Result<(), Diagnost
         || header[5].tok != Dot || !word(&header[6].tok, "write") || header[7].tok != LBrace {
         return Err(denied(header[0].pos));
     }
+    // This profile admits a single synchronous write. Diagnose suspension
+    // here before the general browser parser reports unsupported syntax.
+    if let Some(token) = tokens.iter().find(|t| word(&t.tok, "await")) {
+        return Err(Diagnostic::new(token.pos, "E_STATE_BORROW",
+            "a durable Counter state loan cannot cross await"));
+    }
+    if let Some(access) = tokens.windows(3).find(|w| word(&w[0].tok, "self")
+        && w[1].tok == Dot && w[2].tok == field[2].tok) {
+        return Err(Diagnostic::new(access[0].pos, "E_STATE_ACCESS",
+            "access durable state through the critical-write binder"));
+    }
     // Lowering rewrites the loan binder to SelfRef. Check the actual target
     // before that rewrite, including reads in the expanded assignment.
     if !tokens.windows(11).any(|w| w[0].tok == Pipe && w[2].tok == Pipe
