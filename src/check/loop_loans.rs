@@ -70,11 +70,8 @@ pub(super) fn left_by(body: &[Stmt]) -> Vec<(&str, BTreeSet<Lender<'_>>)> {
     let mut lends = false;
     each_stmt(body, &mut |stmt| match stmt {
         Stmt::Bind { name, .. } | Stmt::ForIn { name, .. } => { scan.declared.insert(name); }
-        Stmt::Match { arms, .. } => scan.declared.extend(arms.iter().filter_map(|arm| match &arm.pattern {
-            Pattern::Bind(name) => Some(name.as_str()),
-            Pattern::Adt(_, name) => name.as_deref(),
-            _ => None,
-        })),
+        Stmt::Match { arms, .. } => scan.declared.extend(arms.iter()
+            .flat_map(|arm| arm.pattern.names()).map(String::as_str)),
         Stmt::Assign { value, .. } => lends |= lender(value).is_some(),
         _ => {}
     });

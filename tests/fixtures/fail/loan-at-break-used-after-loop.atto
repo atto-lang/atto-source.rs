@@ -9,7 +9,7 @@ pub fnc main(): int {
   let int k = 0;
   let int n = 0;
   while n < 5 {
-    n = n + 1;
+    set n <- n + 1;
     if n == 3 then
       c.x = 10;
       break;

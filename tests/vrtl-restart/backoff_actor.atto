@@ -25,7 +25,7 @@ define serial actor VirtualRestartBackoff as
         fi
         let int delay = base + mail.value;
         if delay > 64 do
-            set delay = 64;
+            set delay <- 64;
         fi
         if base < 64 do
             self.handle_state(critical-write |s| -> { s.base = s.base + s.base; });

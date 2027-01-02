@@ -1,0 +1,4 @@
+// expect: E_IMPORT_KIND
+
+import fnc max from "./support/limits.atto";
+pub fnc main(): int { return 0; }

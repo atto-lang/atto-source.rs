@@ -30,17 +30,17 @@ define serial actor VirtualRestartBudget as
             stdio.println(-2);
             return;
         fi
-        set last = mail.value;
+        set last <- mail.value;
         if mail.value - start >= 10 do
-            set start = mail.value;
-            set used = 0;
+            set start <- mail.value;
+            set used <- 0;
         fi
         if used == 2 do
             self.handle_state(critical-write |s| -> { s.start = start; s.last = last; s.used = used; });
             stdio.println(-3);
             return;
         fi
-        set used = used + 1;
+        set used <- used + 1;
         self.handle_state(critical-write |s| -> { s.start = start; s.last = last; s.used = used; });
         stdio.println(used);
         return;

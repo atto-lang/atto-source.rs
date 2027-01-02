@@ -32,10 +32,10 @@ define serial actor VirtualSwitch as
             let int egress = -2;
             if mail.value < 1 || mail.value > 281474976710655 ||
                (mail.value >= 1652522221568 && mail.value <= 1652522221583) then
-                egress = -1;
+                set egress <- -1;
                 self.handle_state(critical-write |s| -> { s.drops = s.drops + 1; });
             elif mail.value == self.handle_state(critical-read |s| -> s.learned_mac) && self.handle_state(critical-read |s| -> s.age) <= 300 then
-                egress = self.handle_state(critical-read |s| -> s.learned_port);
+                set egress <- self.handle_state(critical-read |s| -> s.learned_port);
             fi
             stdio.println(egress);
         fi

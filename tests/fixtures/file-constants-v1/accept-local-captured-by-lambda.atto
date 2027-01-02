@@ -1,0 +1,7 @@
+// expect: 6
+define const int factor = 5;
+pub fnc main(): int {
+  val factor = 2;
+  val scale = |int n| -> n * factor;
+  return scale(3);
+}

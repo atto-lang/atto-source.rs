@@ -96,7 +96,7 @@ fn a_receive_that_reads_its_string_after_many_turns_sees_its_own_text() {
 define actor Grow as
   receive(ActorMail<int> mail): void {
     let String s = "x";
-    for (let int i = 0; i < 40; i = i + 1) { s = s + "ab"; }
+    for (let int i = 0; i < 40; set i <- i + 1) { set s <- s + "ab"; }
     stdio.println(s);
   }
 end
@@ -113,7 +113,7 @@ fn one_receive_still_fails_when_it_needs_more_than_the_memory() {
 define actor Big as
   receive(ActorMail<int> mail): void {
     let String s = "0123456789abcdef";
-    for (let int i = 0; i < 20; i = i + 1) { s = s + s; }
+    for (let int i = 0; i < 20; set i <- i + 1) { set s <- s + s; }
     stdio.println("unreachable");
   }
 end
@@ -259,7 +259,7 @@ define actor Last as
   state { let String text = ""; }
   receive(ActorMail<int> mail): void {
     let String s = Integer.mod(mail.value, 2) == 0 ? "even....even....even....even...." : "odd.....odd.....odd.....odd.....";
-    for (let int i = 0; i < 11; i = i + 1) { s = s + s; }
+    for (let int i = 0; i < 11; set i <- i + 1) { set s <- s + s; }
     val String made = s;
     self.handle_state(critical-write |s| -> { s.text = made; });
     val String now = self.handle_state(critical-read |s| -> s.text);

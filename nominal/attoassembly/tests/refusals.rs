@@ -81,6 +81,33 @@ fn unsupported_parts_are_refused_by_name() {
             ),
             "a field of an error",
         ),
+        (
+            "nested_option",
+            actor(
+                quiet,
+                "int",
+                "let Option<Option<int>> o = Some(Some(mail.value)); if o.is_some() do return; fi",
+                "",
+            ),
+            "an Option or Result inside another one",
+        ),
+        (
+            "text_option",
+            "fnc name(int n): Option<String> { if n > 1 { return Some(to_string(n)); } return None; }\n".to_string()
+                + &actor(quiet, "int", "if name(mail.value).is_some() do return; fi", ""),
+            "a string",
+        ),
+        (
+            "error_of_a_result",
+            "fnc next(int n): int { return n + 1; }\n".to_string()
+                + &actor(
+                    quiet,
+                    "int",
+                    "let Result<int, Error> r = trap! next(mail.value); do match r over on Ok(v) -> { } on Err(e) -> { if e.code == 7 { return; } } end",
+                    "",
+                ),
+            "a field of an error",
+        ),
         ("end", actor(quiet, "int", "", "  tear_down(): void { }\n"), "tear_down"),
         (
             "start",

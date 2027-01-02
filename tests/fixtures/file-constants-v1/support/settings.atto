@@ -1,0 +1,5 @@
+define pub module Settings as
+  define const int step = 3;
+  define pub const int width = step * 4;
+  pub fnc twice(): int { return width * 2; }
+end

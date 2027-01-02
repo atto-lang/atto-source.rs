@@ -1,0 +1,16 @@
+// expect: 42
+import class Base from "./support/shapes.atto";
+define const int scale = 1000;
+define class Plain as
+  pub fnc own(): int { return scale; }
+end
+define class Crate extends Base as
+  pub fnc own(): int { return scale; }
+end
+pub fnc main(): int {
+  val crate = new Crate();
+  val plain = new Plain();
+  if not crate.measured() { return 1; }
+  if crate.own() neq plain.own() { return 2; }
+  return crate.scaled(14);
+}

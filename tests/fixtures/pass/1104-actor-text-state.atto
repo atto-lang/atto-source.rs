@@ -11,7 +11,7 @@ define serial actor Log as
     receive(ActorMail<int> mail): void {
         val String old = self.handle_state(critical-read |s| -> s.text);
         let String next = old + old + " é";
-        if mail.value == 0 { next = "caf"; }
+        if mail.value == 0 { set next <- "caf"; }
         self.handle_state(critical-write |s| -> { s.text = next; s.weight = s.weight + 0.5; });
         stdio.print(self.handle_state(critical-read |s| -> s.text));
         stdio.print("|");

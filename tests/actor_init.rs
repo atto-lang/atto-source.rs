@@ -71,7 +71,7 @@ fnc calculate(int x): int { return x + 2; }
 pub fnc main(): int {
   let int step = 2;
   val a = spawn Worker() with { init { step = mark(step); seed = mark(calculate(42)); } };
-  step = 9;
+  set step <- 9;
   a.send(0);
   return 0;
 }

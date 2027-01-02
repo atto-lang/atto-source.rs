@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/vrtl-dsp-actor/moving_average.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          test "$(git hash-object tests/vrtl-dsp-actor/moving_average.atto)" = "37e9eee288527be38f750eae26ee46d1224131bd"
           test "$(git hash-object tests/vrtl-dsp-actor/moving_average_actor.atto)" = "dcd96c890f0948e0922cb97a7c94ed78bd4a41bd"
           rustup toolchain install 1.85.1 --profile minimal
           rustup default 1.85.1

@@ -27,24 +27,24 @@ define serial actor VirtualRestartStrategy as
         let int mask = 7;
         let int cost = 3;
         if mail.value < 3 do
-            set cost = 1;
+            set cost <- 1;
             if mail.value == 0 do
-                set mask = 1;
+                set mask <- 1;
             fi
             if mail.value == 1 do
-                set mask = 2;
+                set mask <- 2;
             fi
             if mail.value == 2 do
-                set mask = 4;
+                set mask <- 4;
             fi
         fi
         if mail.value == 7 do
-            set mask = 6;
-            set cost = 2;
+            set mask <- 6;
+            set cost <- 2;
         fi
         if mail.value == 8 do
-            set mask = 4;
-            set cost = 1;
+            set mask <- 4;
+            set cost <- 1;
         fi
         if cost > remaining do
             stdio.println(-3);

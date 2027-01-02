@@ -766,7 +766,7 @@ check('generated/200-programs', () => {
   const seen = new Set();
   for (let i = 0; i < 200; i++) {
     const a = rand(1000), b = rand(1000) + 1, c = rand(50);
-    const src = `fnc f(int x, int y): int {\n  let acc = 0;\n  for (let i = 0; i < ${c}; i++) do\n    acc = acc + x + y;\n  done\n  return acc - y;\n}\npub fnc main(): int {\n  return f(${a}, ${b});\n}\n`;
+    const src = `fnc f(int x, int y): int {\n  let acc = 0;\n  for (let i = 0; i < ${c}; i++) do\n    set acc <- acc + x + y;\n  done\n  return acc - y;\n}\npub fnc main(): int {\n  return f(${a}, ${b});\n}\n`;
     const r = compile(src);
     assert.ok(r.ok, r.message);
     seen.add(createHash('sha256').update(r.wasm).digest('hex'));

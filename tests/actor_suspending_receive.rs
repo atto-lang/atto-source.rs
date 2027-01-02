@@ -147,7 +147,7 @@ define serial actor Many as
     val String word = "message with text that fills the heap " + (mail.value == 5 ? "five" : "six");
     val int a = await twice(mail.value);
     val int b = await twice(a);
-    for (let int i = 0; i < 3; i = i + 1) { await sleeper(1); }
+    for (let int i = 0; i < 3; set i <- i + 1) { await sleeper(1); }
     self.handle_state(critical-write |s| -> { s.total = s.total + b; s.last = word; });
     stdio.print(self.handle_state(critical-read |s| -> s.last));
     stdio.print(" ");
@@ -169,7 +169,7 @@ fn memory_and_frames_come_back_after_every_message() {
 #[test]
 fn a_message_that_needs_too_much_memory_fails_the_actor() {
     let source = MANY.replace("await sleeper(1); }", "await sleeper(1); big = big + big; }")
-        .replace("    val int a =", "    let String big = word;\n    for (let int i = 0; i < 13; i = i + 1) { big = big + big; }\n    val int a =");
+        .replace("    val int a =", "    let String big = word;\n    for (let int i = 0; i < 13; set i <- i + 1) { set big <- big + big; }\n    val int a =");
     assert!(run(&source, 1).ends_with("panic 3"));
 }
 

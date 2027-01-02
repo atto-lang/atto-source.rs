@@ -9,8 +9,8 @@ pub fnc main(): int {
     let mut C c = new C();
     let int k = eat(take! c);
     while k > 0 {
-        while k > 3 { c = new C(); k = 0; }
-        k = k - c.x;
+        while k > 3 { set c <- new C(); set k <- 0; }
+        set k <- k - c.x;
     }
     return k;
 }

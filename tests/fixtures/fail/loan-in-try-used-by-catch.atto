@@ -11,7 +11,7 @@ pub fnc main(): int {
     c.x = 5;
     if k > 1 then throw new Error("large"); fi
   } catch (Error e) {
-    k = v.x;
+    set k <- v.x;
   }
   return k;
 }
