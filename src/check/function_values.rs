@@ -273,6 +273,7 @@ impl Lower {
 
     fn statement(&mut self, stmt: &mut Stmt, scope: &mut Scope, top: bool) -> R<()> {
         let is_lambda = matches!(stmt, Stmt::Bind { init, .. } if matches!(init.kind, ExprKind::Lambda { .. }));
+        if let Stmt::Bind { init, .. } = stmt { if is_lambda { self.fill_lambda(init, scope); } }
         if is_lambda && self.stays_direct(stmt, scope, top) {
             if let Stmt::Bind { name, .. } = stmt {
                 scope.define(name, None);
@@ -601,17 +602,20 @@ impl Lower {
         if let Some(index) = expected {
             let variant = self.lift(e, index, scope)?;
             *e = self.member(index, variant, e.pos);
-        } else if let ExprKind::Lambda { params, body, .. } = &mut e.kind {
-            // `direct_lambda` takes this one, and reads every name that is left
-            // as a capture.
-            let mut own: BTreeSet<String> = params.iter().cloned().collect();
-            match body {
-                LambdaBody::Expression(value) => self.put_constants(value, &own, scope, 0),
-                LambdaBody::Statement(statement) => self.put_constants_in(std::slice::from_mut(statement), &mut own, scope, 0),
-                LambdaBody::Block(body) => self.put_constants_in(body, &mut own, scope, 0),
-            }
         }
         Ok(expected)
+    }
+
+    /// Put the constants into a lambda before its type is worked out. Later
+    /// steps, `direct_lambda` too, read every name that is left as a capture.
+    fn fill_lambda(&self, lambda: &mut Expr, scope: &Scope) {
+        let ExprKind::Lambda { params, body, .. } = &mut lambda.kind else { return };
+        let mut own: BTreeSet<String> = params.iter().cloned().collect();
+        match body {
+            LambdaBody::Expression(value) => self.put_constants(value, &own, scope, 0),
+            LambdaBody::Statement(statement) => self.put_constants_in(std::slice::from_mut(statement), &mut own, scope, 0),
+            LambdaBody::Block(body) => self.put_constants_in(body, &mut own, scope, 0),
+        }
     }
 
     /// The statements that `lambda_types` admits. A name that one of them

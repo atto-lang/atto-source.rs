@@ -246,9 +246,9 @@ pub(crate) fn header(source: &str, file: &str) -> R<Header> {
 
 /// `AttoFnImport<n>` names the hidden edge of a function import. `header` writes
 /// it into bodies that are read again, so only the supplied source is checked.
-fn refuse_hidden_names(source: &str) -> R<()> {
+pub(crate) fn refuse_hidden_names(source: &str, constants: bool) -> R<()> {
     if !source.contains("AttoFnImport") && !source.contains(CONSTANT_IMPORT) { return Ok(()); }
-    let hidden = |name: &str| name == CONSTANT_IMPORT || name.strip_prefix("AttoFnImport")
+    let hidden = |name: &str| constants && name == CONSTANT_IMPORT || name.strip_prefix("AttoFnImport")
         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|ch| ch.is_ascii_digit()));
     match lexer::lex(source)?.iter().find(|t| matches!(&t.tok, Tok::Ident(s) if hidden(s))) {
         Some(token) => Err(err(token.pos, "E_RESERVED", "compiler-owned import binding in source")),
@@ -1565,7 +1565,8 @@ fn compile_linked_impl(
                 "source unit exceeds browser source limit",
             ));
         }
-        refuse_hidden_names(unit.source)?;
+        // `namespace_units` checked the files of a joined unit one by one.
+        refuse_hidden_names(unit.source, joined.is_none())?;
         if files.insert(unit.path, unit).is_some() {
             return Err(err(Pos::default(), "E_DUPLICATE", "duplicate canonical source file path"));
         }

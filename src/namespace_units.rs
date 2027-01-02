@@ -72,6 +72,8 @@ struct Decl {
     internal_at: Option<usize>,
     /// The types of a function's parameters, as written.
     params: String,
+    /// Written by the linker for an `import const`.
+    imported: bool,
 }
 
 impl Decl {
@@ -130,7 +132,7 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
                     end += 2;
                 }
                 out.push(Decl { name: full, kind: word.clone(), access, at: name_at, public_at, internal_at,
-                    params: if function { parameter_types(t, end) } else { String::new() } });
+                    params: if function { parameter_types(t, end) } else { String::new() }, imported });
                 i = end;
                 if function { loose = !braced_body(t, i); }
                 if named { i = skip_body(t, i, word); head = i; }
@@ -360,7 +362,7 @@ pub(crate) fn check_names(files: &BTreeMap<String, String>, graph: &PackageGraph
         // Every other step reports a file that cannot be read.
         let Ok(file) = File::read(path, source, graph) else { continue };
         if file.scope.is_none() { continue; }
-        for decl in &file.decls {
+        for decl in file.decls.iter().filter(|d| !d.imported) {
             let others = seen.entry((file.scope.clone(), decl.name.clone())).or_default();
             let clash = others.iter().find(|(other, d)| other != path
                 && !(d.access == Access::Internal && decl.access == Access::Internal)
@@ -564,7 +566,10 @@ struct Joiner<'a> {
 /// `None` when no file needs another one of its namespace.
 pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &PackageGraph) -> R<Option<Joined>> {
     let mut files = BTreeMap::new();
-    for (path, source) in sources { files.insert(path.as_str(), File::read(path, source, graph)?); }
+    for (path, source) in sources {
+        linker::refuse_hidden_names(source, true).map_err(|d| d.in_file(path))?;
+        files.insert(path.as_str(), File::read(path, source, graph)?);
+    }
     let related = files.iter().any(|(path, file)| file.scope.is_some() && files.iter().any(|(other_path, other)|
         path != other_path && other.scope == file.scope
             && (file.needs(other) || file.header.imports.iter().any(|i| i.path == *other_path))));
@@ -752,8 +757,8 @@ impl<'a> Joiner<'a> {
             // `limit = Edge.limit`, where the edge leads into this unit: the
             // name means the same thing in every file of it.
             let edge = file.header.imports.iter().find(|import| text(t, decl.at + 2) == Some(import.local.as_str()));
-            if edge.is_some_and(|edge| paths.contains(&edge.path.as_str())) && decl.kind == "const"
-                && text(t, decl.at - 1) == Some(linker::CONSTANT_IMPORT) && text(t, decl.at + 4) == Some(decl.first()) { continue; }
+            if decl.imported && edge.is_some_and(|edge| paths.contains(&edge.path.as_str()))
+                && text(t, decl.at + 4) == Some(decl.first()) { continue; }
             let seen = paths.iter().any(|other| *other != path && {
                 let t = &self.files[other].tokens;
                 (0..t.len()).any(|i| bare(t, i) && text(t, i) == Some(decl.first()))
