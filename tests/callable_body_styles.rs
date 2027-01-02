@@ -52,6 +52,27 @@ fn suspension_marker_and_nested_conditional_forwardport() {
     assert!(compile("pub fnc main(): int { if true then return 42; }").is_err());
 }
 #[test]
+fn named_argument_spellings_match_the_checked_call() {
+    let source = |call: &str| format!(
+        "fnc f(int a, int b): int {{ return a*10+b; }} pub fnc main(): int {{ val a=4; val b=2; return f{call} }}"
+    );
+    for (call, control) in [
+        ("(a: 4, b: 2);", "(4,2);"),
+        ("(a = 4, b = 2);", "(4,2);"),
+        ("(a /* label gap */ = 4, b: 2);", "(4,2);"),
+        (" a: 4 b=2\n", "(4,2);"),
+        (" 4 :b\n", "(4,b);"),
+        (" :b :a\n", "(:b,:a);"),
+        ("\n  :a\n  b=2\n", "(a,2);"),
+    ] {
+        assert_eq!(compile(&source(call)).unwrap(), compile(&source(control)).unwrap(), "{call}");
+    }
+    for invalid in ["(a = set x <- 4, b: 2);", " :a a=2;", " a: 4:b;", " a=4 b==2;", " :a :missing;"] {
+        assert!(compile(&source(invalid)).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn direct_calls_accept_labels_without_changing_positional_arguments() {
     let source = |args: &str| format!(
         "fnc f(int a, int b): int {{ return a*10+b; }} pub fnc main(): int {{ return f({args}); }}");
@@ -89,7 +110,10 @@ fn named_arguments_check_permissions_and_moves_in_source_order() {
         ("rebind ValueCell first, ValueCell second", "second: x, first: take! x", "E_BORROW"),
         ("ValueCell first, rebind ValueCell second", "x, second = take! x", "E_BORROW"),
     ] {
-        assert_eq!(compile(&inspect(params, args)).unwrap_err().code, code, "{args}");
+        let source = inspect(params, args);
+        assert_eq!(compile(&source).unwrap_err().code, code, "{args}");
+        let bare = source.replace(&format!("inspect({args})"), &format!("inspect {}", args.replace(", ", " ")));
+        assert_eq!(compile(&bare).unwrap_err().code, code, "{bare}");
     }
     compile(&inspect("ValueCell first, rebind ValueCell second",
         "second: take! x, first: new ValueCell()")).unwrap();

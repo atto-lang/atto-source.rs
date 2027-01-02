@@ -9,6 +9,7 @@ pub(crate) mod attached_options;
 use attached_options::SlotDefaults;
 mod sequence;
 mod virtual_scalar;
+mod named_line;
 mod callable_alias;
 use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
@@ -537,6 +538,7 @@ pub struct Parser {
     inspect_machines: bool,
     machine_inspections: Vec<ActorMachineInspection>,
     struct_target: bool,
+    has_named_calls: bool,
     scalar_vars: Vec<(String, Type, bool)>,
     scalar_owners: std::collections::BTreeSet<String>,
     struct_value_bindings: Option<Vec<Pos>>,
@@ -650,7 +652,7 @@ pub(crate) fn attached_overload<T>(
 
 // A label is private syntax metadata, never a source-callable function.
 const STRUCT_HOLE: &str = "\0attached_hole";
-const STRUCT_LABEL: &str = "\0attached_arg:";
+pub(crate) const STRUCT_LABEL: &str = "\0attached_arg:";
 pub(crate) fn supplied_value(arg: &Expr) -> &Expr {
     match &arg.kind {
         ExprKind::Call(marker, args) if marker.starts_with(STRUCT_LABEL) => &args[0],
@@ -927,7 +929,7 @@ impl Parser {
             state_binder: None,
             inspect_machines: false,
             machine_inspections: Vec::new(),
-            struct_target: false, scalar_vars: Vec::new(), scalar_owners: Default::default(),
+            has_named_calls: false, struct_target: false, scalar_vars: Vec::new(), scalar_owners: Default::default(),
             struct_value_bindings: None,
             named_stage_allowed: false,
             named_stage_helpers: Vec::new(),
@@ -1827,6 +1829,9 @@ impl Parser {
         prog.generic_results = std::mem::take(&mut self.generic_results);
         prog.enum_types = std::mem::take(&mut self.enum_types);
         virtual_scalar::lower(&mut prog)?;
+        if self.has_named_calls {
+            crate::check::named_calls::lower(&mut prog)?;
+        }
         Ok(prog)
     }
 
@@ -4626,7 +4631,12 @@ impl Parser {
         }
         let wrapped = matches!(ty, Type::OptionInt | Type::OptionStr) && self.eat_word("Some");
         if wrapped { self.expect(Tok::LParen, "'(' after Some")?; }
-        if ty == Type::OptionStr {
+        if ty == Type::Bool {
+            if self.eat_word("true") { return Ok(DefaultLiteral::Bool(true)); }
+            if self.eat_word("false") { return Ok(DefaultLiteral::Bool(false)); }
+            return Err(Diagnostic::new(pos, "E_DEFAULT_LITERAL", "expected a boolean literal default"));
+        }
+        if matches!(ty, Type::Str | Type::OptionStr) {
             let Tok::Str(text) = self.peek().clone() else {
                 return Err(Diagnostic::new(pos, "E_DEFAULT_LITERAL", "expected a string literal default"));
             };
@@ -4655,11 +4665,16 @@ impl Parser {
         if ty == Type::Void {
             return Err(Diagnostic::new(pos, "E_TYPE", "a parameter cannot have type void"));
         }
-        if *self.peek() == Tok::Assign {
-            return Err(unsupported(self.pos(), "bare '=' default parameter values"));
-        }
         let mut none_default = None;
         let mut omission_default = None;
+        if self.eat(&Tok::Assign) {
+            // A plain scalar default has exactly the same omission semantics
+            // as ??=. Option defaults retain their distinct None clauses.
+            if !matches!(ty, Type::Int | Type::Str | Type::Bool) || !allow_omittable || mutable || !omittable {
+                return Err(unsupported(pos, "bare '=' default parameter values"));
+            }
+            omission_default = Some(self.default_literal(ty)?);
+        }
         while self.default_pair() || self.none_fallback() {
             let pair = self.default_pair();
             let p = self.pos();
@@ -4678,7 +4693,7 @@ impl Parser {
             if omission { omission_default = Some(value); } else { none_default = Some(value); }
         }
         if omittable && (!allow_omittable || mutable || !(matches!(ty, Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr)
-            || (ty == Type::Int && omission_default.is_some()))) {
+            || (matches!(ty, Type::Int | Type::Str | Type::Bool) && omission_default.is_some()))) {
             return Err(Diagnostic::new(pos, "E_OMITTABLE_DEFAULT",
                 "omittable scalar requires a supported explicit default"));
         }
@@ -8760,15 +8775,48 @@ impl Parser {
     // checked resolution; literal-led direct calls use ordinary Call ASTs.
     fn parse_bare_root(&mut self, grouped: bool) -> R<Expr> {
         let pos = self.pos();
+        if self.erlang_body && !grouped {
+            return self.parse_expr();
+        }
+        if self.is_word("new") && self.word_at(1).is_some() && self.named_tail(1) {
+            self.advance();
+            // named_line consumes the head itself. Keep the cursor on the class.
+            let owner = self.word_at(0).filter(|n| !is_reserved(n))
+                .ok_or_else(|| self.expected("a class name after 'new'"))?.to_owned();
+            let args = self.named_line(grouped)?;
+            return Ok(Expr { kind: ExprKind::New(owner, args), pos });
+        }
         let receiver = match self.peek() {
             Tok::Ident(name) if bare_receiver(name, *self.peek_at(1) == Tok::Dot) => name.clone(),
             _ => return self.parse_expr(),
         };
-        if self.erlang_body && !grouped {
-            return self.parse_expr();
-        }
         if let Some(e) = self.virtual_root(&receiver, grouped)? {
             return Ok(e);
+        }
+        if *self.peek_at(1) == Tok::ColonColon && self.word_at(2) == Some("new")
+            && (self.named_tail(2) || *self.peek_at(3) == Tok::LParen) {
+            self.advance();
+            self.advance();
+            let args = if *self.peek_at(1) == Tok::LParen {
+                self.advance();
+                self.parse_args()?
+            } else {
+                self.named_line(grouped)?
+            };
+            return Ok(Expr { kind: ExprKind::New(receiver, args), pos });
+        }
+        if *self.peek_at(1) == Tok::Dot && self.word_at(2).is_some_and(|n| !is_reserved(n))
+            && self.named_tail(2) {
+            let kind = if receiver == "self" { self.self_value() } else { ExprKind::Var(receiver) };
+            self.advance();
+            self.advance();
+            let member = self.word_at(0).unwrap().to_owned();
+            let args = self.named_line(grouped)?;
+            return Ok(Expr { kind: ExprKind::MethodCall(Box::new(Expr { kind, pos }), member, args), pos });
+        }
+        if self.named_tail(0) {
+            let args = self.named_line(grouped)?;
+            return Ok(Expr { kind: ExprKind::Call(receiver, args), pos });
         }
         let callable_value = *self.peek_at(1) == Tok::Dot
             && bare_call_operand_start(&self.toks[self.i + 2..]);
@@ -10000,12 +10048,19 @@ impl Parser {
                     args.push(self.parse_comma_sequence(Tok::RParen, pos)?);
                     break;
                 }
-                // Keep the argument in source order until the checker resolves
-                // its formal. Equality and the contiguous Pair separator are
-                // still expressions, never labels.
+                // Retain established markers for ordinary explicit calls.
+                // Puns and nominal calls need lexical resolution first.
                 let labelled = matches!(self.peek(), Tok::Ident(w) if !RESERVED.contains(&w.as_str()))
                     && matches!(self.peek_at(1), Tok::Colon | Tok::Assign)
                     && !self.pair_separator(1);
+                if self.named_item_at(0) && (!direct || !labelled) {
+                    if args.len() >= MAX_PARAMS {
+                        return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many call arguments"));
+                    }
+                    args.push(self.named_item()?);
+                    if !self.eat(&Tok::Comma) { break; }
+                    continue;
+                }
                 if labelled && !direct {
                     return Err(unsupported(self.pos(), "named arguments"));
                 }
@@ -10022,6 +10077,7 @@ impl Parser {
                     }
                 }
                 if labelled {
+                    self.has_named_calls = true;
                     let (label, pos) = self.ident("an argument label")?;
                     self.advance();
                     self.refuse_mut_argument()?;
@@ -10168,7 +10224,8 @@ impl Parser {
         let mut e = self.parse_primary()?;
         loop {
             match self.peek() {
-                Tok::LParen if !self.at_grouped_result_clause() => {
+                Tok::LParen if !self.at_grouped_result_clause()
+                    || (self.named_item_at(1) && !self.separated(self.i)) => {
                     let name = match &e.kind {
                         ExprKind::Var(n) => n.clone(),
                         _ => return Err(unsupported(self.pos(), "calling a computed value")),

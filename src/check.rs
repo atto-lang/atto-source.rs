@@ -47,6 +47,7 @@ mod inline_factory;
 mod static_callback;
 pub mod inline_factory_certificate;
 mod task_desugar;
+pub(crate) mod named_calls;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_HEADER_BYTES, TASK_SLOT_BYTES};
@@ -690,6 +691,11 @@ fn store_string(data: &mut Vec<u8>, text: &str, pos: Pos) -> R<(u32, u32)> {
 
 fn constant_default(value: &DefaultLiteral, ty: Type, tmp: u32, pos: Pos, data: &mut Vec<u8>) -> R<TE> {
     match (value, ty) {
+        (DefaultLiteral::Bool(value), Type::Bool) => Ok(TE { ty, e: TExpr::Bool(*value) }),
+        (DefaultLiteral::Str(text), Type::Str) => {
+            let (offset, len) = store_string(data, text, pos)?;
+            Ok(TE { ty, e: TExpr::StrConst(offset, len) })
+        }
         (DefaultLiteral::Int(n), Type::Int) => Ok(TE { ty, e: TExpr::I64(*n) }),
         (DefaultLiteral::Int(n), Type::OptionInt) => Ok(TE { ty, e: TExpr::AdtNew {
             tag: 1, payload: Some(Box::new(TE { ty: Type::Int, e: TExpr::I64(*n) })), tmp,
@@ -2108,7 +2114,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
     for (i, f) in p.funcs.iter().enumerate() {
         if let Some(family) = presence_families.get_mut(&f.name) {
             if f.is_generator || f.params.iter().any(|q| !matches!(q.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr)) || f.params.iter().any(|q| q.omittable &&
-                (q.mutable || !(matches!(q.ty, Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr) || (q.ty == Type::Int && q.omission_default.is_some())))) {
+                (q.mutable || !(matches!(q.ty, Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr) || (matches!(q.ty, Type::Int | Type::Bool | Type::Str) && q.omission_default.is_some())))) {
                 return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED", "unsupported omittable overload family"));
             }
             let formals = f.params.iter().map(|q| Ok(crate::call_presence_v2::Formal {
@@ -10141,7 +10147,7 @@ impl<'a> FnCx<'a> {
         if let Some(family) = self.g.presence_families.get(name) {
             use crate::call_presence_v2::{self, Item, Origin, Error};
             let items = args.iter().map(|a| {
-                if matches!(&a.kind, ExprKind::Var(n) if (n == "omit" || n == "_") && self.lookup(n).is_none()) {
+                if matches!(&a.kind, ExprKind::Var(n) if n == named_calls::OMIT || ((n == "omit" || n == "_") && self.lookup(n).is_none())) {
                     Ok(Item::Hole)
                 } else {
                     self.overload_item(a)

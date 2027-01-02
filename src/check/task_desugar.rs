@@ -676,7 +676,7 @@ fn take_susp_lambda_binds(body: &mut Vec<Stmt>, out: &mut Vec<SuspLambdaBind>, d
     Ok(())
 }
 
-fn nested_bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
+pub(super) fn nested_bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
     match s {
         Stmt::StateWrite { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body, .. } |
         Stmt::ForIn { body, .. } | Stmt::Block(body) | Stmt::Defer { body, .. } |
@@ -1056,7 +1056,7 @@ pub(super) fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
 
 /// Apply `f` to the expressions owned directly by one statement (not to
 /// expressions inside nested statement bodies).
-fn map_stmt_exprs(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
+pub(super) fn map_stmt_exprs(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
     match s {
         Stmt::Bind { init, .. } => f(init),
         Stmt::Assign { value, .. } => f(value),
@@ -1080,7 +1080,7 @@ fn map_stmt_exprs(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
 
 /// Apply `f` to each direct child expression of `e`. Task bodies and lambda
 /// bodies are separate callables and are not entered.
-fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+pub(super) fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match &mut e.kind {
         ExprKind::Unary(_, a) | ExprKind::Trap(a) | ExprKind::Ownership(_, _, a) |
         ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
