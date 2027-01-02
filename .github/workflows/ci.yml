@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@08944878aae73494c9464f62ad14d3efd80bd914
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@3c716b366eaa0ed6be6ce5711299d02636eb1f17
     with:
-      tool_revision: '08944878aae73494c9464f62ad14d3efd80bd914'
+      tool_revision: '3c716b366eaa0ed6be6ce5711299d02636eb1f17'
       require_lock: true
       compare_base: true
       profile_backend: 'rs'
@@ -175,6 +175,10 @@ jobs:
         run: |
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           sha256sum target/wasm32-unknown-unknown/release/atto_compiler.wasm
+      - name: Run Play projects with imports between files
+        env:
+          ATTO_RUST_WASM_COMPILER: target/wasm32-unknown-unknown/release/atto_compiler.wasm
+        run: node --test tests/browser_project_v1_wasm.test.mjs
       - name: Run extension import guests through native and wasm32 linkers
         run: node tests/extension_imports_guest.mjs target/release/attoc target/wasm32-unknown-unknown/release/atto_compiler.wasm
       - name: Run extension methods on imported classes

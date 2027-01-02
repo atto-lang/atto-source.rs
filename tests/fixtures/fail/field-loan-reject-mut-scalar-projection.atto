@@ -5,7 +5,7 @@ define class Person as
   pub let int age = 30;
 end
 pub fnc main(): int {
-  val person = new Person();
+  let mut person = new Person();
   val writer = borrow! mut person.age;
   return writer;
 }

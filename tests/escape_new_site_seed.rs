@@ -51,7 +51,7 @@ fn direct_return_root_is_independent_of_unknown(){
 
 #[test]
 fn adjacent_typed_store_retains_fresh_leaf_but_scalar_flow_does_not(){
-    let src="define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); pub let int extra = 0; end pub fnc main(): int { val a = new Parcel(); a.child = new Leaf(); a.extra = 1; return a.child.n; }";
+    let src="define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); pub let int extra = 0; end pub fnc main(): int { let mut a = new Parcel(); a.child = new Leaf(); a.extra = 1; return a.child.n; }";
     let (bytes,report)=compile_with_checked_new_seed(src,"src/main.atto").unwrap();
     assert_eq!(bytes,compile(src).unwrap());
     assert_eq!(report.retains.len(),1);
@@ -83,7 +83,7 @@ fn explicit_move_transfers_return_origin_without_inventing_allocation(){
     let blocked=src.replace("let c = move! b;","block { val k = 1; } let c = move! b;");
     assert_eq!(compile_with_checked_new_seed(&blocked,"src/main.atto").unwrap().1.sites[0].boundary_mask,32);
     // The new owner may write, also when a call made the object. The old name may not.
-    let write="define class Parcel as pub let int value = 42; end pub fnc main(): int { val a = new Parcel(); val b = move! a; b.value = 41; return b.value; }";
+    let write="define class Parcel as pub let int value = 42; end pub fnc main(): int { let a = new Parcel(); let mut b = move! a; b.value = 41; return b.value; }";
     let (bytes,r)=compile_with_checked_new_seed(write,"src/main.atto").unwrap();
     assert_eq!(bytes,compile(write).unwrap());
     assert_eq!((r.sites.len(),r.retains.len(),r.placement_authorized),(1,0,false));

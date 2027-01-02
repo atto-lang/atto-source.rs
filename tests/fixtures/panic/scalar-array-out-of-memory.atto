@@ -1,6 +1,6 @@
 // expect-panic: 3
 pub fnc main(): int {
-  val a = new Array<int>();
+  let mut a = new Array<int>();
   while (true) { a.add(1); }
   return 0;
 }

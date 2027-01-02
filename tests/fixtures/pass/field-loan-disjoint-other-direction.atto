@@ -9,7 +9,7 @@ define class Person as
 end
 
 pub fnc main(): int {
-  val person = new Person();
+  let mut person = new Person();
   block {
     val borrowed_age = borrow! person.age;
     person.name = "Bob";

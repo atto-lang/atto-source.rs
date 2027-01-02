@@ -12,10 +12,10 @@ impl Random {
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn below(&mut self, count: usize) -> usize {
+    pub fn below(&mut self, count: usize) -> usize {
         (self.next() >> 11) as usize % count
     }
-    fn one_in(&mut self, count: usize) -> bool {
+    pub fn one_in(&mut self, count: usize) -> bool {
         self.below(count) == 0
     }
 }
@@ -43,7 +43,7 @@ enum Value {
     Present(Box<Maybe>),
     /// The value, or this one.
     UnwrapOr(Box<Maybe>, Box<Value>),
-    /// The value. Without one the turn ends.
+    /// The value. Without one it throws.
     Unwrap(Box<Maybe>),
 }
 
@@ -1060,7 +1060,7 @@ impl Run<'_> {
                 let other = self.value(other, variables)?;
                 found.unwrap_or(other)
             }
-            Value::Unwrap(maybe) => self.maybe(maybe, variables)?.ok_or(Fatal)?,
+            Value::Unwrap(maybe) => self.maybe(maybe, variables)?.ok_or(Thrown)?,
             Value::Write(field, stored) => {
                 self.state[*field] = self.value(stored, variables)?;
                 self.state[*field]

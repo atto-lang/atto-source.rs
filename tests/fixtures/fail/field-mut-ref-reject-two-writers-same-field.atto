@@ -4,7 +4,7 @@ define class Person as
   pub let int age = 30;
 end
 pub fnc main(): int {
-  val person = new Person();
+  let mut person = new Person();
   let first = borrow! mut person.age;
   let second = borrow! mut person.age;
   set first <- 42;

@@ -13,7 +13,7 @@ fn source(body: &str) -> String {
 fn live_shared_and_exclusive_loan_reject_pending_call() {
     for loan in ["borrow! owner", "borrow! mut owner"] {
         let program = source(&format!(
-            "val owner = new Payload(); val view = {loan}; \
+            "let mut owner = new Payload(); val view = {loan}; \
              val next = await next_value(); return view.value + next;"
         ));
         let error = compile(&program).expect_err("pending call must not retain live loan");

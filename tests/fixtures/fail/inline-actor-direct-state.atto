@@ -1,7 +1,7 @@
 // expect-error: E_SEALED
 pub fnc main(): int {
     val a = spawn actor receives int as
-        let int total = 0;
+        state { let int total = 0; }
         receive(ActorMail<int> mail): void { self.total = mail.value; return; }
     end;
     a.send(1);

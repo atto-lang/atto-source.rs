@@ -9,13 +9,15 @@ define actor Log as
   receive(ActorMail<Seen> mail): void { }
 end
 define actor Store as
-  let int total = 0;
-  let String door = "?";
-  let Level level = Level.Low;
-  let String label = "";
-  let String note = "new";
-  let int seen = 40;
-  val ActorRef<Log> log;
+  state {
+    let int total = 0;
+    let String door = "?";
+    let Level level = Level.Low;
+    let String label = "";
+    let String note = "new";
+    let int seen = 40;
+    val ActorRef<Log> log;
+  }
   upgrade from (int count, bool open, String title, ActorRef<Log> log, Level level) as |old, s| -> {
     s.label = old.title + "+";
     s.total = old.count * 10 + Integer.div_trunc(0, old.count - 13);

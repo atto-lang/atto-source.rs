@@ -7,7 +7,7 @@
 pub fnc main(): int {
   let Array<float> f = [1.0, 2.5];
   let b = [true, false];
-  val Array<string> s = ["b"];
+  let mut Array<string> s = ["b"];
   s.add("cd");
   stdio.println(f[0] + f[1]);
   stdio.println(b[1]);

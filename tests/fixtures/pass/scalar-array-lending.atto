@@ -22,7 +22,7 @@ fnc sort(mut Array<int> v): void {
   }
 }
 pub fnc main(): int {
-  val a = [5, 2, 9, 1, 2];
+  let mut a = [5, 2, 9, 1, 2];
   sort(borrow! a);
   for x in a { stdio.println(x); }
   let mut Array<int> b = [];

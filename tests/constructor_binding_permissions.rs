@@ -17,15 +17,15 @@ fn constructor_forms_do_not_let_a_const_object_change() {
         assert!(compile(&fixed_name).is_ok(), "{init}");
         let readonly = source(&format!("const c = {init}; c.value = 42; return c.value;"));
         assert_eq!(compile(&readonly).unwrap_err().code, "E_IMMUTABLE", "{init}");
-        let plain_let = source(&format!("let c = {init}; c.value = 42; return c.value;"));
-        assert_eq!(compile(&plain_let).unwrap_err().code, "E_IMMUTABLE", "{init}");
+        let plain = source(&format!("let c = {init}; c.value = 42; return c.value;"));
+        assert_eq!(compile(&plain).unwrap_err().code, "E_IMMUTABLE", "{init}");
         let writable = source(&format!("let mut c = {init}; c.value = 42; return c.value;"));
         assert!(compile(&writable).is_ok(), "{init}");
-        let fixed = source(&format!("val c = {init}; c.fixed = 42; return c.value;"));
+        let fixed = source(&format!("let mut c = {init}; c.fixed = 42; return c.value;"));
         assert_eq!(compile(&fixed).unwrap_err().code, "E_IMMUTABLE", "{init}");
-        let moved = source(&format!("val c = {init}; val d = take! c; c.value = 42; return d.value;"));
+        let moved = source(&format!("let mut c = {init}; val d = take! c; c.value = 42; return d.value;"));
         assert_eq!(compile(&moved).unwrap_err().code, "E_MOVED", "{init}");
-        let loan = source(&format!("val c = {init}; val r = borrow! c; c.value = 42; return r.value;"));
+        let loan = source(&format!("let mut c = {init}; val r = borrow! c; c.value = 42; return r.value;"));
         assert_eq!(compile(&loan).unwrap_err().code, "E_BORROW", "{init}");
     }
 }

@@ -1,6 +1,6 @@
 // expect-panic: 10
 pub fnc main(): int {
-  val a = [1, 2];
+  let mut a = [1, 2];
   let int i = -1;
   a[i] = 3;
   return a[0];

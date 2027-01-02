@@ -5,9 +5,7 @@
 // -4 unknown command. Observations do not change the policy.
 // No child spawning or host-clock authentication in this small profile.
 define serial actor VirtualRestartBudget as
-    let int start = 0;
-    let int last = 0;
-    let int used = 0;
+    state { let int start = 0; let int last = 0; let int used = 0; }
     receive(ActorMail<int> mail): void {
         let int start = self.handle_state(critical-read |s| -> s.start);
         let int last = self.handle_state(critical-read |s| -> s.last);

@@ -989,6 +989,10 @@ fn type_err(pos: Pos, msg: impl Into<String>) -> Diagnostic {
 impl Globals<'_> {
     fn tn(&self, t: Type) -> String {
         match t {
+            Type::Class(i) if self.is_tuple(t) => {
+                let parts: Vec<_> = self.classes[i as usize].fields.iter().map(|f| self.tn(f.ty)).collect();
+                format!("Tuple<{}>", parts.join(", "))
+            }
             Type::Class(i) => data_enums::shown(&self.classes[i as usize].name).to_owned(),
             Type::Enum(i) => self.enums[i as usize].name.clone(),
             Type::Data(i) => self.data.get(i).name.clone(),
@@ -997,6 +1001,11 @@ impl Globals<'_> {
             Type::Named(i) | Type::NamedRef(i) | Type::Callable(i) => self.type_names[i as usize].0.clone(),
             t => t.name().to_string(),
         }
+    }
+
+    /// Whether this is the class that stores a tuple.
+    fn is_tuple(&self, t: Type) -> bool {
+        matches!(t, Type::Class(c) if self.classes[c as usize].name.starts_with(crate::tuple_binding_lower::PREFIX))
     }
 
     fn class(&self, name: &str) -> Option<u32> {
@@ -9160,6 +9169,9 @@ impl<'a> FnCx<'a> {
     fn member_on(&mut self, obj: TE, name: &str, pos: Pos) -> R<TE> {
         if obj.ty == Type::Str && self.extension(obj.ty, name).is_none() {
             return Err(string_member_err(name, pos));
+        }
+        if let (true, Ok(index)) = (self.g.is_tuple(obj.ty), name.parse()) {
+            return self.tuple_element(obj, index, pos);
         }
         match obj.ty {
             Type::Class(_) => self.field_get(obj, name, pos),

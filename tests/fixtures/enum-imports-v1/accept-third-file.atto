@@ -2,7 +2,7 @@
 import class Wall, fnc blue_wall from "./support/wall.atto";
 import enum Color, fnc score from "./support/paint.atto";
 pub fnc main(): int {
-  val wall = blue_wall();
+  let mut wall = blue_wall();
   wall.repaint();
   val Color now = wall.shown();
   if now eq Color.Red { return score(now); }

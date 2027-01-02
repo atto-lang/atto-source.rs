@@ -11,11 +11,11 @@ This implementation follows the accepted design direction in:
 
 ```atto
 define durable actor Counter as
-    state count: int = 0;
+    state { let int count = 0; }
 end
 
 define persistent actor Cart as
-    state active: bool = false;
+    state { let bool active = false; }
 end
 ```
 

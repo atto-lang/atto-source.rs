@@ -12,7 +12,7 @@ define class Controller as
 end
 
 pub fnc main(): int {
-    val c = new Controller(Capability.Dynamic);
+    let mut c = new Controller(Capability.Dynamic);
     block {
         val reader = borrow! c;
         if reader.capability neq Capability.Dynamic then return 0; fi

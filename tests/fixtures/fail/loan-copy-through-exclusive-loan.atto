@@ -5,7 +5,7 @@ define class Parcel as
   pub let int value = 42;
 end
 pub fnc main(): int {
-  val original = new Parcel();
+  let mut original = new Parcel();
   val writer = borrow! mut original;
   val twin = copy!! writer;
   return twin.value + writer.value;

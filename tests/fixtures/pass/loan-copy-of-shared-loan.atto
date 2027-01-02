@@ -7,7 +7,7 @@ end
 pub fnc main(): int {
   let original = new Parcel();
   val reader = borrow! original;
-  val twin = copy!! reader;
+  let mut twin = copy!! reader;
   twin.value = 22;
   return reader.value + twin.value;
 }

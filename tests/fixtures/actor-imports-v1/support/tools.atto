@@ -6,7 +6,7 @@ end
 fnc inner(int n): int { return twice(n); }
 pub fnc twice(int n): int { return n * 2; }
 pub fnc chain(int n): int { return inner(n) + 1; }
-pub fnc boxed(int n): int { val b = new Box(); b.add(n); return b.add(n); }
+pub fnc boxed(int n): int { let mut b = new Box(); b.add(n); return b.add(n); }
 pub fnc joined(string a, string b): string { return a + b; }
 pub fnc total(Array<int> v): int { let int sum = 0; for x in v { sum += x; } return sum; }
 pub extension mtd (int self) raised(): int { return self + 1; }
