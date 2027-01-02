@@ -36,157 +36,93 @@
 -        {
 +        let end = if let (true, Some(v2)) = (self.task_result.is_some(), &self.lower.imports.v2) {
              v2.task_end
-@@ -1371,2 +1368,7 @@
-                 .store(MemFlagsData::new(), value, self.storage, result_offset);
-+            if function.gives_task {
-+                let hand_over = self.lower.imports.hand_over.ok_or("E_TASK_RUNTIME")?;
-+                let status = call(self.lower.builder, hand_over, &[value]);
-+                self.lower.cli_success(status);
-+            }
-             self.finish_task_scope(scope_offset)?;
-@@ -1526,4 +1528,4 @@
+@@ -1538,4 +1535,4 @@
          }
 -        if let Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args) = pending.as_ref()
 -            && let Some(probe) = self.lower.imports.channel_probe
 +        if let (Guest::Cli(op @ (CliOp::ChannelRead | CliOp::ChannelWrite), args), Some(probe)) =
 +            (pending.as_ref(), self.lower.imports.channel_probe)
          {
-@@ -2246,3 +2248,3 @@
-     fn panics_skip_cleanup(&mut self) -> Value {
--        // The call depth says how this entry began. A scope that refuses a
-+        // Only the runtime knows how this entry began. A scope that refuses a
-         // task stops its body in the middle of one.
-@@ -2382,3 +2384,3 @@
+@@ -2394,3 +2391,3 @@
  fn refs_for_helpers(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2391,3 +2393,3 @@
+@@ -2403,3 +2400,3 @@
  fn refs_for_text(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -2423,5 +2425,5 @@
- /// Asks the runtime what a frame with cleanup needs to know on every entry:
--/// the call depth marked for an actor, and whether this entry only delivers a
--/// cancellation. Asking also tells the runtime that cancelling the frame has
--/// cleanup to run.
-+/// whether it is code of an actor, as the mark in a call depth, and whether this
-+/// entry only delivers a cancellation. Asking also tells the runtime that
-+/// cancelling the frame has cleanup to run.
- fn cleanup_state(
-@@ -2438,6 +2440,6 @@
-     let in_actor = b.ins().band_imm_s(state, 1);
--    let depth = b
-+    let in_actor = b
-         .ins()
-         .ishl_imm_s(in_actor, control::IN_ACTOR.trailing_zeros() as i64);
--    (depth, Some(b.ins().band_imm_s(state, 2)))
-+    (in_actor, Some(b.ins().band_imm_s(state, 2)))
- }
-@@ -2445,3 +2447,3 @@
+@@ -2457,3 +2454,3 @@
  fn emit_root(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2501,3 +2503,5 @@
-         .map(|offset| builder.ins().iadd_imm_s(storage, i64::from(offset)));
--    let (depth, cancelled) = cleanup_state(&mut builder, &refs, program, context);
-+    let (in_actor, cancelled) = cleanup_state(&mut builder, &refs, program, context);
-+    let depth = control::entry_depth(&mut builder, &refs, 0);
-+    let depth = builder.ins().bor(depth, in_actor);
-     builder.ins().jump(dispatch, &[]);
-@@ -2657,3 +2661,3 @@
+@@ -2671,3 +2668,3 @@
  fn emit_serve_lane(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2732,3 +2736,3 @@
-     };
--    let depth = constant(&mut builder, 0);
-+    let depth = control::entry_depth(&mut builder, &refs, 0);
-     builder.ins().jump(dispatch, &[]);
-@@ -2852,3 +2856,3 @@
+@@ -2866,3 +2863,3 @@
  fn emit_root_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3942,3 +3946,3 @@
+@@ -3958,3 +3955,3 @@
  fn emit_http_invocation_retire(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3987,3 +3991,3 @@
+@@ -4003,3 +4000,3 @@
  fn emit_actor<'a>(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4118,8 +4122,6 @@
-     };
--    let depth = constant(&mut builder, control::IN_ACTOR);
-+    let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
-     builder.ins().jump(dispatch, &[]);
+@@ -4137,5 +4134,3 @@
      builder.switch_to_block(start);
 -    if invocation.is_some()
 -        && let Some(context) = array_context
 -    {
 +    if let (true, Some(context)) = (invocation.is_some(), array_context) {
          init_array_context(&mut builder, context);
-@@ -4211,3 +4213,3 @@
+@@ -4227,3 +4222,3 @@
      // failure. The runtime sees the incomplete authenticated actor frame.
 -    if !persistent && let (Some(arrays), Some(context)) = (&failure_arrays, array_context) {
 +    if let (false, Some(arrays), Some(context)) = (persistent, &failure_arrays, array_context) {
          close_arrays(&mut builder, arrays, context);
-@@ -4269,3 +4271,3 @@
-             .collect();
--        let depth = constant(&mut builder, control::IN_ACTOR);
-+        let depth = control::entry_depth(&mut builder, &refs, control::IN_ACTOR);
-         let mut lower = Lower {
-@@ -4664,3 +4666,3 @@
+@@ -4680,3 +4675,3 @@
  fn emit_task(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4780,3 +4782,5 @@
-         .map(|offset| b.ins().iadd_imm_s(storage, i64::from(offset)));
--    let (depth, cancelled) = cleanup_state(&mut b, &refs, program, context);
-+    let (in_actor, cancelled) = cleanup_state(&mut b, &refs, program, context);
-+    let depth = control::entry_depth(&mut b, &refs, 0);
-+    let depth = b.ins().bor(depth, in_actor);
-     b.ins().jump(dispatch, &[]);
-@@ -4790,5 +4794,3 @@
+@@ -4808,5 +4803,3 @@
          .store(MemFlagsData::new(), one, storage, layout.initialized);
 -    if let Some(arrays) = array_context
 -        && task.layout.is_none()
 -    {
 +    if let (Some(arrays), true) = (array_context, task.layout.is_none()) {
          init_array_context_for(&mut b, arrays, array_limit);
-@@ -4946,3 +4948,3 @@
+@@ -4964,3 +4957,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -4998,3 +5000,3 @@
+@@ -5016,3 +5009,3 @@
  pub(super) fn emit_pipe_receive(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -5058,3 +5060,3 @@
-     );
--    let depth = constant(&mut b, control::IN_ACTOR);
-+    let depth = control::entry_depth(&mut b, &refs, control::IN_ACTOR);
-     b.ins().jump(dispatch, &[]);
-@@ -5214,3 +5216,3 @@
+@@ -5232,3 +5225,3 @@
      fn client_capabilities_and_array_owners_survive_native_actor_continuations() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imported = LinkedUnit {
-@@ -5269,3 +5271,3 @@
+@@ -5287,3 +5280,3 @@
      fn proxy_data_path_operations_lower_and_keep_their_ownership_rules() {
 -        use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 +        use crate::nominal_frontend::{LinkedImportKind, LinkedUnit};
          let imports = [LinkedUnit {
-@@ -5314,9 +5316,5 @@
+@@ -5332,9 +5325,5 @@
              "ores_source_http_exchange_tunnel",
 +            "@atto_source_http_state_table_v1 = ",
          ] {
@@ -198,12 +134,12 @@
 -            );
 +            assert!(object.contains(symbol), "{symbol}");
          }
-@@ -5364,3 +5362,3 @@
+@@ -5382,3 +5371,3 @@
      #[test]
 -    fn checked_state_loan_and_timer_emit_real_native_object() {
 +    fn checked_state_loan_and_timer_emit_llvm_ir() {
          let source = actor_source(
-@@ -5379,4 +5377,5 @@
+@@ -5397,4 +5386,5 @@
          let program = nominal_frontend::parse(&source, &[]).expect("typed actor source");
 -        let object = super::super::emit(&program).expect("native actor object");
 -        assert!(object.len() > 1000);

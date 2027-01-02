@@ -514,10 +514,14 @@ impl Declarations {
     }
     /// Whether a value of this type names a running actor.
     fn holds_actor(&self, ty: Ty) -> bool {
-        let (mut open, mut seen) = (vec![ty], HashSet::new());
+        let (mut open, mut seen, mut objects) = (vec![ty], HashSet::new(), HashSet::new());
         while let Some(ty) = open.pop() {
             match ty {
                 Ty::ActorRef(_) => return true,
+                Ty::Option(id) => open.push(self.option_types.borrow()[id]),
+                Ty::Class(id) if objects.insert(id) => {
+                    open.extend(self.classes[id].fields.iter().map(|field| field.ty));
+                }
                 _ if self.target_message(ty).is_some() => return true,
                 Ty::Enum(id) | Ty::Data(id) if seen.insert(id) => open.extend(self.enum_fields(id)),
                 _ => {}
@@ -539,15 +543,36 @@ impl Declarations {
     }
     /// The cells of a state field that holds a value, not memory of its own.
     /// An `Option` is one cell that says whether there is a value, and the
-    /// cells of that value, which are zero or "" when there is none.
+    /// cells of that value, which are zero or "" when there is none. An object
+    /// is the cells of its fields.
     pub(super) fn state_cells(&self, ty: Ty) -> Option<Vec<Ty>> {
+        self.cells_within(ty, &mut vec![])
+    }
+    /// `open` has the classes around `ty`. A class inside itself has no end.
+    fn cells_within(&self, ty: Ty, open: &mut Vec<usize>) -> Option<Vec<Ty>> {
         match ty {
             Ty::Int | Ty::Double | Ty::Bool | Ty::Text => Some(vec![ty]),
             Ty::ActorRef(target) if self.is_mail_actor(target) => Some(vec![ty]),
             Ty::Option(id) => {
                 let payload = self.option_types.borrow()[id];
+                if matches!(payload, Ty::Class(_)) {
+                    return None;
+                }
                 let mut cells = vec![Ty::Bool];
-                cells.extend(self.state_cells(payload)?);
+                cells.extend(self.cells_within(payload, open)?);
+                Some(cells)
+            }
+            Ty::Class(id) => {
+                let class = &self.classes[id];
+                if class.rows.is_some() || class.fields.is_empty() || open.contains(&id) {
+                    return None;
+                }
+                open.push(id);
+                let mut cells = vec![];
+                for field in &class.fields {
+                    cells.extend(self.cells_within(field.ty, open)?);
+                }
+                open.pop();
                 Some(cells)
             }
             _ => self.enum_cells(ty).map(<[Ty]>::to_vec),
@@ -557,7 +582,7 @@ impl Declarations {
     pub(super) fn state_kinds(&self, ty: Ty) -> Result<Vec<u64>, String> {
         let cells = self.state_cells(ty).ok_or_else(|| {
             error(
-                "E_STATE: actor state fields are int, double, bool, String, enum, ActorRef, an Option of these, Array or InvertedArray",
+                "E_STATE: actor state fields are int, double, bool, String, enum, ActorRef, an Option of these, an object with such fields, Array or InvertedArray",
             )
         })?;
         let kind = |cell: &Ty| match cell {
@@ -680,12 +705,6 @@ impl Declarations {
                 cell: state_kinds.len(),
             });
             let mut kinds = self.state_array_kinds(ty)?;
-            if actor.durable && kinds.contains(&STATE_TEXT_ARRAY) {
-                return Err(error(format!(
-                    "E_NON_PERSISTABLE_STATE: an array of String cannot be stored yet: {}",
-                    field.name
-                )));
-            }
             if kinds.is_empty() {
                 kinds = self.state_kinds(ty)?;
             }
@@ -1351,26 +1370,51 @@ impl Checker<'_> {
             let value = Value::Block(vec![code], Box::new(Value::Local(made)));
             return Ok(TypedValue::owned(ty, value));
         }
+        if let Ty::Class(class) = ty {
+            let (mut at, mut values) = (first, vec![]);
+            for field in self.field_types(class) {
+                values.push(self.read_cells(at, field)?.value);
+                at += self.declarations.state_cells(field).expect("cells").len();
+            }
+            let value = Value::New(class, self.mutable_mask(class), values);
+            return Ok(TypedValue::owned(ty, value));
+        }
         Ok(self.cli_value(ty, CliOp::MailStateGet(first), vec![]))
     }
-    /// An array field inside a loan. Every read in the loan names one local,
-    /// which the loan binds first (`bind_state_arrays`).
-    pub(super) fn mail_state_array(
+    fn field_types(&self, class: usize) -> Vec<Ty> {
+        let fields = self.declarations.classes[class].fields.iter();
+        fields.map(|field| field.ty).collect()
+    }
+    /// The local that stands for an array or an object of the state in a loan.
+    /// The loan binds it first (`bind_state_owners`).
+    fn state_local(&mut self, index: usize, ty: Ty, write: bool) -> Result<usize, String> {
+        if let Some((local, writes)) = self.state_owners.get_mut(&index) {
+            *writes |= write;
+            return Ok(*local);
+        }
+        let local = self.hidden_local(ty)?;
+        self.state_owners.insert(index, (local, write));
+        Ok(local)
+    }
+    /// An array or object field inside a loan. Every read in the loan names one
+    /// local.
+    pub(super) fn mail_state_owner(
         &mut self,
+        scope: &Scope,
         index: usize,
         ty: Ty,
         mutable: bool,
     ) -> Result<TypedValue, String> {
         let write = self.state_guard.as_ref().is_some_and(|(_, write)| *write);
-        let local = match self.state_arrays.get(&index) {
-            Some((local, _)) => *local,
-            None => {
-                let local = self.hidden_local(ty)?;
-                self.state_arrays.insert(index, (local, mutable && write));
-                local
-            }
-        };
+        let local = self.state_local(index, ty, mutable && write)?;
         let root = MAX_LOCALS + index;
+        if self.temporary_exclusive.contains(&root)
+            || scope
+                .values()
+                .any(|other| other.borrows(root) && other.access == Access::Write)
+        {
+            return Err(error("E_BORROW: read conflicts with exclusive object loan"));
+        }
         self.temporary_loans.insert(root);
         Ok(TypedValue {
             ty,
@@ -1381,32 +1425,70 @@ impl Checker<'_> {
             writable: mutable && write,
         })
     }
-    /// Names the actor's own arrays. A loan that may write also makes the
-    /// runtime keep what a failed turn returns to.
-    pub(super) fn bind_state_arrays(&mut self) -> Vec<Instruction> {
+    /// The statements before a loan, which name the arrays and objects that it
+    /// uses, and those after it. An array is the actor's own, and a loan that may
+    /// write also makes the runtime keep what a failed turn returns to. An object
+    /// is a copy for the time of the loan, which then goes back into its cells.
+    pub(super) fn bind_state_owners(
+        &mut self,
+    ) -> Result<(Vec<Instruction>, Vec<Instruction>), String> {
+        let (mut before, mut after) = (vec![], vec![]);
         let Some(actor) = self.signature.actor else {
-            return Vec::new();
+            return Ok((before, after));
         };
-        std::mem::take(&mut self.state_arrays)
-            .into_iter()
-            .map(|(index, (local, write))| {
-                let mail = self.declarations.mail(actor).expect("mail actor");
-                let first = mail.state_array(mail.slots[index].cell);
-                let ty = self.declarations.actors[actor].fields[index].ty;
+        for (index, (local, write)) in std::mem::take(&mut self.state_owners) {
+            let mail = self.declarations.mail(actor).expect("mail actor");
+            let cell = mail.slots[index].cell;
+            let ty = self.declarations.actors[actor].fields[index].ty;
+            let value = if let (Ty::Class(class), Some(_)) = (ty, self.declarations.state_cells(ty))
+            {
+                if write {
+                    after.extend(self.write_object(cell, class, &Value::Local(local))?);
+                }
+                self.read_cells(cell, ty)?.value
+            } else {
+                let first = mail.state_array(cell);
                 let count = self.declarations.state_arrays(ty).expect("state array");
                 let mut arrays = (0..count).map(|at| {
                     let touch = if write && at == 0 { count } else { 0 };
                     Value::Cli(CliOp::MailStateArray(first + at, touch), vec![])
                 });
-                let value = match ty {
+                match ty {
                     Ty::Class(store) => {
                         Value::New(store, self.mutable_mask(store), arrays.collect())
                     }
                     _ => arrays.next().expect("one array"),
-                };
-                Instruction::Let(local, value)
-            })
-            .collect()
+                }
+            };
+            before.push(Instruction::Let(local, value));
+        }
+        Ok((before, after))
+    }
+    /// Closes a loan: `after` runs however the loan ends, because an error can
+    /// leave it and be caught outside, where the state keeps what was written. A
+    /// panic does not come here; it undoes the whole step.
+    pub(super) fn close_state_loan(
+        &mut self,
+        mut body: Vec<Instruction>,
+        after: Vec<Instruction>,
+        ty: Ty,
+        output: Value,
+    ) -> Result<(Vec<Instruction>, Value), String> {
+        if after.is_empty() {
+            return Ok((body, output));
+        }
+        let output = if ty == Ty::Void {
+            body.push(Instruction::Eval(output));
+            Value::Int(0)
+        } else {
+            let made = self.chosen_local(ty)?;
+            body.push(Instruction::Let(made, output));
+            Value::Local(made)
+        };
+        let (ended, left) = (self.hidden_local(Ty::Int)?, self.hidden_local(Ty::Int)?);
+        self.uses_cleanup = true;
+        let code = Instruction::Protect(body, ended, left, after, false);
+        Ok((vec![code], output))
     }
     /// The place of an assignment, and whether it is the first value of a
     /// state field.
@@ -1454,8 +1536,86 @@ impl Checker<'_> {
             }));
             return Ok(Value::Block(code, Box::new(Value::Int(0))));
         }
+        if matches!(ty, Ty::Class(_)) && self.state_guard.is_some() {
+            let local = self.state_local(index, ty, true)?;
+            let code = vec![Instruction::Set(local, value)];
+            return Ok(Value::Block(code, Box::new(Value::Int(0))));
+        }
         let first = self.declarations.mail(actor).expect("mail actor").slots[index].cell;
         self.write_cells(first, ty, value)
+    }
+    /// Copies the fields of the object at `place` into its cells.
+    fn write_object(
+        &mut self,
+        first: usize,
+        class: usize,
+        place: &Value,
+    ) -> Result<Vec<Instruction>, String> {
+        let (mut cell, mut code) = (first, vec![]);
+        for (at, ty) in self.field_types(class).into_iter().enumerate() {
+            let value = Value::Field(class, at, Box::new(place.clone()));
+            match ty {
+                Ty::Class(inner) => code.extend(self.write_object(cell, inner, &value)?),
+                Ty::Option(_) => code.push(self.write_option(cell, ty, &value)?),
+                _ => code.push(Instruction::Eval(self.write_cells(cell, ty, value)?)),
+            }
+            cell += self.declarations.state_cells(ty).expect("cells").len();
+        }
+        Ok(code)
+    }
+    /// A new object with the values of one in the actor's state, which can leave
+    /// the loan. `None` for anything else. `copy!` is shallow, so an object that
+    /// has another one inside needs `copy!!`.
+    pub(super) fn copied_state(
+        &mut self,
+        source: TypedValue,
+        deep: bool,
+    ) -> Result<Option<TypedValue>, String> {
+        let (ty, Some(root)) = (source.ty, source.root) else {
+            return Ok(None);
+        };
+        let Ty::Class(class) = ty else {
+            return Ok(None);
+        };
+        let inner = |ty: &Ty| matches!(ty, Ty::Class(_));
+        if root < MAX_LOCALS
+            || self.declarations.state_cells(ty).is_none()
+            || !deep && self.field_types(class).iter().any(inner)
+        {
+            return Ok(None);
+        }
+        let local = self.hidden_local(ty)?;
+        let copy = self.copied(ty, Value::Local(local))?;
+        let code = vec![Instruction::Let(local, source.value)];
+        let value = Value::Block(code, Box::new(copy));
+        Ok(Some(TypedValue::owned(ty, value)))
+    }
+    fn copied(&mut self, ty: Ty, place: Value) -> Result<Value, String> {
+        match ty {
+            Ty::Class(class) => {
+                let fields = self.field_types(class).into_iter().enumerate();
+                let fields = fields
+                    .map(|(at, ty)| {
+                        self.copied(ty, Value::Field(class, at, Box::new(place.clone())))
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(Value::New(class, self.mutable_mask(class), fields))
+            }
+            Ty::Option(_) => {
+                let payload = self.declarations.sum_payload(ty, true)?;
+                let schema = Declarations::sum_schema(ty).expect("Option schema");
+                let some = Value::SumUnwrap(schema, 1, Box::new(place.clone()));
+                let some = Value::Sum(schema, 1, Some(Box::new(self.copied(payload, some)?)));
+                let made = self.chosen_local(ty)?;
+                let code = Instruction::If(
+                    Value::SumTest(schema, 1, Box::new(place)),
+                    vec![Instruction::Let(made, some)],
+                    vec![Instruction::Let(made, Value::Sum(schema, 0, None))],
+                );
+                Ok(Value::Block(vec![code], Box::new(Value::Local(made))))
+            }
+            _ => Ok(place),
+        }
     }
     /// Copies the `Option` at `place` into its cells. `place` is only looked
     /// at, so an `Option` inside it keeps its one owner.
@@ -1491,6 +1651,12 @@ impl Checker<'_> {
     ) -> Result<Value, String> {
         self.uses_cli = true;
         let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
+        if let Ty::Class(class) = ty {
+            let local = self.hidden_local(ty)?;
+            let mut code = vec![Instruction::Let(local, value)];
+            code.extend(self.write_object(first, class, &Value::Local(local))?);
+            return Ok(Value::Block(code, Box::new(Value::Int(0))));
+        }
         if let Ty::Option(_) = ty {
             let local = self.hidden_local(ty)?;
             let write = self.write_option(first, ty, &Value::Local(local))?;
@@ -1532,7 +1698,12 @@ impl Checker<'_> {
         let ordinal = self.declarations.mail_index(id);
         Ok(self.cli_value(
             Ty::ActorRef(id),
-            CliOp::MailSpawn(ordinal, selection, self.site, self.declarations.mail(id).unwrap().mailbox_capacity),
+            CliOp::MailSpawn(
+                ordinal,
+                selection,
+                self.site,
+                self.declarations.mail(id).unwrap().mailbox_capacity,
+            ),
             operands,
         ))
     }
@@ -1613,7 +1784,9 @@ impl Checker<'_> {
             }
             ("get_done", []) => Ok(TypedValue::owned(Ty::DoneFuture, receiver)),
             ("get_ready", []) => Ok(TypedValue::owned(Ty::SpawnFuture(actor), receiver)),
-            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => Err(error("E_TYPE: ActorRef method arity")),
+            ("send" | "try_send" | "try_send_result" | "get_done" | "get_ready", _) => {
+                Err(error("E_TYPE: ActorRef method arity"))
+            }
             _ => Err(error(
                 "E_PRIVATE: ActorRef exposes send, get_ready and get_done only",
             )),

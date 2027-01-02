@@ -147,10 +147,18 @@ impl Parser {
     /// The catch clauses of `guarded`: `catch {` and `catch (e) {` take
     /// everything thrown, `catch (Type e) {` what is a Type. The first clause
     /// that matches runs; an error that none matches is thrown on, unchanged.
-    pub(super) fn catches(&mut self, guarded: Vec<Stmt>, depth: usize) -> Result<Stmt, String> {
+    pub(super) fn catches(
+        &mut self,
+        guarded: Vec<Stmt>,
+        head: usize,
+        depth: usize,
+    ) -> Result<Stmt, String> {
         let hidden = format!("$failure{}", self.at);
         let mut clauses = Vec::new();
-        while self.eat("catch") {
+        while self.peek() == "catch" {
+            let clause = self.at;
+            self.at += 1;
+            let names = self.names_begin();
             if matches!(clauses.last(), Some((None, _, _))) {
                 return Err(error(
                     "E_CATCH_UNREACHABLE: an earlier catch takes everything",
@@ -166,12 +174,18 @@ impl Parser {
                 {
                     ty = Some(self.ty(0)?);
                 }
+                let at = self.at;
                 name = self.name()?;
+                self.names_caught(at, &name);
                 self.need(")")?;
             }
             self.need("{")?;
-            let body = self.statements(&["}"], depth + 1)?;
+            let mut body = self.statements(&["}"], depth + 1)?;
             self.need("}")?;
+            self.names_end(names);
+            // A single clause is reported at its `try`, as in atto-source.rs.
+            let only = clauses.is_empty() && self.peek() != "catch";
+            self.cover_block("error", if only { head } else { clause }, &mut body);
             clauses.push((ty, name, body));
         }
         if let [(None, _, _)] = clauses.as_slice() {
@@ -207,6 +221,13 @@ impl Parser {
 }
 
 impl Declarations {
+    pub(super) fn error_name(&self, class: usize) -> &str {
+        &self.errors[class].name
+    }
+    /// The file that declares an error class.
+    pub(super) fn error_unit(&self, class: usize) -> usize {
+        self.errors[class].unit
+    }
     /// Names every error class. Their fields come later, because a field can have
     /// the type of an enum.
     pub(super) fn register_errors(&mut self) -> Result<Vec<RawError>, String> {
@@ -396,6 +417,14 @@ impl Checker<'_> {
     /// `new Foo("text", field, ...)`: the message of an Error, then the
     /// fields without a default, inherited ones first. `new Foo()` leaves the
     /// message empty when no field needs a value.
+    /// The field that each argument of `new` goes into. The message is no field.
+    pub(super) fn error_fields(&self, class: usize, arguments: usize) -> Vec<Option<String>> {
+        let fields = self.declarations.errors[class].fields.iter();
+        let given = fields.filter(|field| field.init.is_none());
+        let given: Vec<_> = given.map(|field| Some(field.name.clone())).collect();
+        let message = arguments.saturating_sub(given.len());
+        std::iter::repeat_n(None, message).chain(given).collect()
+    }
     pub(super) fn new_error(
         &mut self,
         scope: &mut Scope,

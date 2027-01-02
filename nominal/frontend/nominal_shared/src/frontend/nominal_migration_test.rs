@@ -13,6 +13,10 @@ fn program(state: &str, blocks: &str) -> String {
         define enum Mode {{ Idle, Busy }}
         define enum Shape {{ Dot, Named {{ name: String, size: int }} }}
         define enum Link {{ Nobody, To {{ sink: ActorRef<Sink>, tries: int }} }}
+        define class Spot as
+          pub let int x; pub let String name;
+          constructor(int x) {{ self.x = x; self.name = ""; }}
+        end
         define actor Sink as
           receive(ActorMail<int> mail): void {{ return; }}
         end
@@ -174,6 +178,32 @@ fn an_option_moves_with_the_cells_of_its_value() {
         held,
         "upgrade from (int count) as |old, s| -> { s.held = Some(later(old.count)); s.sink = None; }",
         "E_UPGRADE_MIGRATE_IMPURE",
+    );
+}
+
+/// An object is carried with the cells of its fields, and a block can read them.
+#[test]
+fn an_object_moves_with_the_cells_of_its_fields() {
+    let held = "let Spot at = new Spot(1); let int total = 0;";
+    let program = accepted(
+        held,
+        "upgrade from (int count, Spot at) as |old, s| -> { s.total = old.count; }",
+    );
+    let all = cells(&program);
+    // The block writes `total`, cell 2; `at` was in cells 1 and 2 and goes to 0 and 1.
+    assert_eq!(all, [(2, None), (0, Some(1)), (1, Some(2))]);
+    accepted(
+        held,
+        "upgrade from (Spot place) as |old, s| -> { s.at = old.place; }",
+    );
+    accepted(
+        "let int total = 0;",
+        "upgrade from (Spot at) as |old, s| -> { s.total = old.at.x + old.at.x; }",
+    );
+    refused(
+        "let int total = 0;",
+        "upgrade from (Spot at) as |old, s| -> { s.total = 1; }",
+        "E_UPGRADE_FIELD_UNDISPOSED",
     );
 }
 

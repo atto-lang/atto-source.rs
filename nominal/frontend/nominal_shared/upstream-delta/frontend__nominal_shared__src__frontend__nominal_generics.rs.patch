@@ -1,6 +1,0 @@
---- a/frontend/nominal_shared/src/frontend/nominal_generics.rs
-+++ b/frontend/nominal_shared/src/frontend/nominal_generics.rs
-@@ -59,2 +59,3 @@
-     "Shared",
-+    "TaskFuture",
-     "TryWriteResult",

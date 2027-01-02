@@ -3,7 +3,7 @@
 //!   function entry  `<name>/<arity>` or `<Class>.<name>/<arity>`
 //!   statement       `<fn>/site/<n>`
 //!   if / else arm   `<fn>/g<n>`
-//!   missing else    `<fn>/coverage/<event>`
+//!   missing else, `catch`, `finally` and `defer`   `<fn>/coverage/<event>`
 //! The parser numbers the sites and puts a `Stmt::Cover` where each one counts.
 //! Without a plan it inserts nothing, so ordinary builds are unchanged.
 use super::*;
@@ -17,6 +17,17 @@ pub struct CoverSite {
     pub column: usize,
     /// The innermost guard around the site, by its number in the function.
     pub guard: Option<usize>,
+}
+
+impl CoverSite {
+    /// Whether it counts a statement, and not an entry, an arm or a block.
+    pub fn is_statement(&self) -> bool {
+        self.key[self.function.len()..].starts_with("/site/")
+    }
+    /// Whether it counts how often a `catch` is entered.
+    pub fn is_catch(&self) -> bool {
+        self.kind == "error" && !self.is_statement()
+    }
 }
 
 /// The condition of an arm, a loop or a match: `<fn>/g<number>`.
@@ -47,6 +58,9 @@ pub struct Signature {
     /// The line of the last token.
     pub end: usize,
     pub suspends: bool,
+    /// It or its class has type parameters. The program has one copy for each
+    /// type that is used, and none if it is not used.
+    pub generic: bool,
 }
 
 impl Signature {
@@ -68,8 +82,26 @@ pub struct CoverCall {
     pub column: usize,
     pub guard: Option<usize>,
     pub tokens: names::Range,
+    /// An `await` is right before them.
+    pub awaited: bool,
+    /// The tokens before the dot of a method call.
+    pub receiver: names::Range,
     /// The tokens of each argument, and the name of a named one.
     pub args: Vec<(names::Range, Option<String>)>,
+    /// The values of the arguments, and how each is passed on if it is only a name.
+    pub values: Vec<(names::Range, names::How)>,
+    /// The module that it is in.
+    pub module: Option<String>,
+}
+
+/// What a source can do besides failing, so that an object for debugging only
+/// needs the runtime calls for that.
+#[derive(Clone, Copy)]
+pub struct Says {
+    /// It goes on after some failures: it has a `catch` or a `trap!`.
+    pub catches: bool,
+    /// It has an `await`.
+    pub waits: bool,
 }
 
 /// What the plan of one source knows. A function's entry site comes before its
@@ -77,6 +109,7 @@ pub struct CoverCall {
 pub struct Inventory {
     /// It has functions and calls, but no statements and guards.
     pub declarations: bool,
+    pub says: Says,
     /// The sites of the source come first, then the function entries of files
     /// that it imports.
     pub own: usize,
@@ -91,20 +124,13 @@ pub struct Inventory {
 
 /// Words with no facts and no counters yet. A source that uses one is refused.
 const REFUSED: &[&str] = &[
-    "task",
     "select",
     "readch",
     "writech",
     "Channel",
     "Stream",
     "HttpServer",
-    "try",
-    "catch",
-    "finally",
-    "defer",
     "recover",
-    "trap",
-    "trap!",
     "module",
     "import",
     "namespace",
@@ -114,6 +140,9 @@ const REFUSED: &[&str] = &[
 
 /// Those that the index reads in a source with imports.
 const LINKED: &[&str] = &["module", "import", "namespace"];
+
+/// Words of code that goes on after a failure.
+const CATCHING: &[&str] = &["catch", "trap", "trap!", "trap!?"];
 
 /// What a plan accepts and numbers.
 #[derive(Clone, Copy, PartialEq)]
@@ -155,12 +184,14 @@ pub(super) struct Plan {
     calls: Vec<CoverCall>,
     pub(super) names: names::Names,
     /// The arguments that were read last, until `cover_call`.
-    arguments: Vec<(names::Range, Option<String>)>,
+    pub(super) arguments: Vec<(names::Range, Option<String>)>,
     /// The statement that is being parsed, as an index of `sites`.
     pub(super) current: Option<usize>,
     /// The guards around the current token, as indexes of `guards`.
     pub(super) open: Vec<usize>,
     pub(super) owner: Option<(&'static str, String)>,
+    /// The owner has type parameters.
+    generic_owner: bool,
     pub(super) function: String,
     next: Ordinals,
     refused: Option<String>,
@@ -257,6 +288,7 @@ impl Plan {
             current: None,
             open: Vec::new(),
             owner: None,
+            generic_owner: false,
             function: String::new(),
             next: Ordinals::default(),
             refused: None,
@@ -350,9 +382,23 @@ impl Parser {
     pub(super) fn cover_type(&mut self, owner: Option<(&'static str, &str)>) {
         if let Some(plan) = self.cover.as_mut() {
             plan.owner = owner.map(|(kind, name)| (kind, name.to_owned()));
+            plan.generic_owner = false;
             if let Some((kind, name)) = owner.filter(|(kind, _)| !kind.is_empty()) {
                 plan.kinds.insert(name.to_owned(), kind);
             }
+        }
+    }
+    /// The owner that has just begun has type parameters.
+    pub(super) fn cover_generic_owner(&mut self) {
+        if let Some(plan) = self.cover.as_mut() {
+            plan.generic_owner = true;
+        }
+    }
+    /// The function that ended last has type parameters.
+    pub(super) fn cover_generic(&mut self) {
+        let plan = self.cover.as_mut();
+        if let Some(signature) = plan.and_then(|plan| plan.signatures.last_mut()) {
+            signature.generic = true;
         }
     }
     /// Starts a function whose name is at `token`, and counts its entry.
@@ -382,7 +428,7 @@ impl Parser {
         self.at + usize::from(self.peek() == "do" && conditional)
     }
     pub(super) fn cover_statement(&mut self, token: usize) -> Option<Stmt> {
-        let throws = self.tokens.get(token).is_some_and(|word| word == "throw!");
+        let throws = matches!(self.peek_at(token), "throw" | "throw!" | "raise" | "raise!");
         let plan = self.cover_all()?;
         let key = format!("/site/{}", plan.next.statement);
         plan.next.statement += 1;
@@ -408,6 +454,11 @@ impl Parser {
     /// A call that begins at `start` and ends here, and is reported at `token`.
     pub(super) fn cover_call(&mut self, start: usize, token: usize, written: String, arity: usize) {
         let end = self.at;
+        let awaited = start > 0 && self.peek_at(start - 1) == "await";
+        let arguments = self.cover.as_ref().map_or(&[][..], |plan| &plan.arguments);
+        let values = arguments.iter();
+        let values = values.map(|(one, _)| self.handed(*one, names::How::Move));
+        let values: Vec<_> = values.collect();
         // A field initializer is in no function.
         if let Some(plan) = self.cover.as_mut()
             && plan.current.is_some()
@@ -422,7 +473,11 @@ impl Parser {
                 column,
                 guard: plan.open.last().map(|&open| plan.guards[open].number),
                 tokens: (start, end),
+                awaited,
+                receiver: (start, token),
                 args: std::mem::take(&mut plan.arguments),
+                values,
+                module: plan.module.clone(),
             });
         }
     }
@@ -539,6 +594,15 @@ impl Parser {
             body.insert(0, hit);
         }
     }
+    /// Counts a `catch` (`error`), or what a `finally` or `defer` runs
+    /// (`cleanup`). Its event comes after the events of its body.
+    pub(super) fn cover_block(&mut self, kind: &'static str, token: usize, body: &mut Vec<Stmt>) {
+        if let Some(plan) = self.cover_all() {
+            let key = format!("/coverage/{}", plan.next.event);
+            let hit = plan.hit(kind, key, token);
+            body.insert(0, hit);
+        }
+    }
     /// Notes the declaration of the function that was entered last.
     pub(super) fn cover_signature(
         &mut self,
@@ -561,6 +625,7 @@ impl Parser {
                 result: result.map_or_else(|| "void".into(), type_name),
                 end: 0,
                 suspends: false,
+                generic: plan.generic_owner,
             });
         }
     }
@@ -717,6 +782,11 @@ fn covered(
     files: bool,
 ) -> Result<(Program, Inventory), String> {
     parser.cover = Some(plan);
+    let has = |words: &[&str]| parser.tokens.iter().any(|word| words.contains(&&**word));
+    let says = Says {
+        catches: has(CATCHING),
+        waits: has(&["await"]),
+    };
     let root = parser.unit_body(false, false)?;
     let mut plan = parser.cover.take().expect("the plan stays until here");
     if let Some(what) = plan.refused.take().filter(|_| !plan.declarations) {
@@ -745,9 +815,10 @@ fn covered(
         .ok_or_else(|| error("main is missing"))?;
     let plan = numbered.or(kept).expect("the plan stays until here");
     require_all(&program, &plan.sites, own)?;
-    found_names.resolve(&program.local_types);
+    found_names.resolve(&program);
     let inventory = Inventory {
         declarations,
+        says,
         own,
         files: plan.files,
         sites: plan.sites,
@@ -810,7 +881,7 @@ pub fn actor_sites(program: &Program, sites: &[CoverSite]) -> Result<Vec<u32>, S
         }
     }
     if !used.is_empty() {
-        let statement = |site: &u32| matches!(sites[*site as usize].kind, "region" | "error");
+        let statement = |site: &u32| sites[*site as usize].is_statement();
         let placed = bodies(program).flat_map(|function| purity::covers(&function.body));
         used.extend(placed.filter(statement));
     }
@@ -854,6 +925,8 @@ pub struct CallTarget {
     pub kind: &'static str,
     /// More than one for an interface method.
     pub reached: Vec<(Option<PathBuf>, String)>,
+    /// It suspends, so that the call itself is a future of the result.
+    pub waits: bool,
 }
 
 impl Inventory {
@@ -875,14 +948,35 @@ impl Inventory {
     }
 }
 
-/// What each written call reaches; `None` for a builtin and for a call that cannot be told apart. The
+/// What is known about one written call.
+#[derive(Default)]
+pub struct Called {
+    pub functions: Option<CallTarget>,
+    /// It is this built-in, unless `functions` has a file of the project.
+    pub builtin: Option<names::Builtin>,
+}
+
+/// The function that each function value is, by file and key.
+pub fn named_values(
+    program: &Program,
+    inventory: &Inventory,
+) -> Vec<Option<(Option<PathBuf>, String)>> {
+    let entries = entry_sites(program, &inventory.sites);
+    let values = inventory.names.values.iter().map(|value| {
+        let site = (*entries.get(value.target)?)?;
+        Some((inventory.file(site), inventory.sites[site].function.clone()))
+    });
+    values.collect()
+}
+
+/// What each written call reaches, or nothing for a call that cannot be told apart. The
 /// checked program has the targets but no positions, so a written call is known
 /// only when all calls of its name in the statement reach the same functions.
 pub fn resolved_calls(
     program: &Program,
     inventory: &Inventory,
     imports: &[LinkedUnit],
-) -> Vec<Option<CallTarget>> {
+) -> Vec<Called> {
     let single = |unit: &&LinkedUnit| {
         matches!(
             unit.kind,
@@ -902,7 +996,12 @@ pub fn resolved_calls(
     let own = HashMap::new();
     let written_as = |(_, key): &(Option<PathBuf>, String)| call_name(key, &own);
     let target = |reach: purity::Reach| {
+        let waits = matches!(reach, purity::Reach::Suspending(_));
         let (kind, written, mut reached) = match reach {
+            purity::Reach::Suspending(target) => {
+                let key = names.get(target).cloned().flatten()?;
+                ("call", written_as(&key), vec![key])
+            }
             purity::Reach::Functions(targets) => {
                 let keys: Option<Vec<_>> = targets
                     .iter()
@@ -931,7 +1030,12 @@ pub fn resolved_calls(
             }
         };
         reached.sort_unstable();
-        Some((written, CallTarget { kind, reached }))
+        let target = CallTarget {
+            kind,
+            reached,
+            waits,
+        };
+        Some((written, target))
     };
     let mut reached: HashMap<(usize, String), Vec<CallTarget>> = HashMap::new();
     // An actor member is in the program once for each call of it.
@@ -959,11 +1063,23 @@ pub fn resolved_calls(
         *written.entry(key).or_default() += 1;
     }
     let calls = inventory.calls.iter().map(|call| {
-        let key = key(call)?;
-        let targets = reached.get(&key)?;
-        let same = targets.iter().all(|other| *other == targets[0]);
-        let all = targets.len() == written[&key] * copies[key.0];
-        (same && all).then(|| targets[0].clone())
+        let Some(key) = key(call) else {
+            return Called::default();
+        };
+        let targets = reached.get(&key);
+        let functions = targets.and_then(|targets| {
+            let same = targets.iter().all(|other| *other == targets[0]);
+            let all = targets.len() == written[&key] * copies[key.0];
+            (same && all).then(|| targets[0].clone())
+        });
+        // All calls of this name in the statement are known to be the same.
+        let site = u32::try_from(key.0).ok();
+        let builtin = site.and_then(|site| {
+            let noted = program.builtin_calls.get(&(site, call.written.clone()))?;
+            noted.clone()
+        });
+        let builtin = builtin.filter(|_| targets.is_none() || functions.is_some());
+        Called { functions, builtin }
     });
     calls.collect()
 }

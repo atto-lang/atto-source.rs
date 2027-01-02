@@ -50,6 +50,7 @@ struct Record {
 }
 /// A class that needs more is left as it is, and so is one that holds itself.
 const MAX_WORDS: usize = 64;
+#[allow(dead_code)]
 impl Widths {
     fn schema(ty: Ty) -> Option<i64> {
         match ty {
@@ -63,7 +64,9 @@ impl Widths {
     }
     /// The same for the record of a `Value`.
     pub fn of_schema(&self, schema: i64) -> usize {
-        self.records.get(&schema).map_or(1, |record| record.words.len())
+        self.records
+            .get(&schema)
+            .map_or(1, |record| record.words.len())
     }
     /// What this word of the record is. Nothing if the record is one word itself.
     pub fn word_of_schema(&self, schema: i64, word: usize) -> Option<Ty> {
@@ -89,7 +92,10 @@ impl Widths {
     }
     /// The first word of this field, cell or case, and how many it has.
     pub fn part(&self, schema: i64, at: usize) -> (usize, usize) {
-        let part = self.records.get(&schema).and_then(|record| record.parts.get(at));
+        let part = self
+            .records
+            .get(&schema)
+            .and_then(|record| record.parts.get(at));
         part.copied().unwrap_or((0, 1))
     }
 }
@@ -117,7 +123,9 @@ impl Declarations {
                 [vec![Ty::Int], shared.collect(), rest.to_vec()].concat()
             }
             // Nothing to keep, but it has a place.
-            Ty::Void if inside.len() > 1 && !matches!(inside[inside.len() - 2], Ty::Data(_)) => vec![Ty::Int],
+            Ty::Void if inside.len() > 1 && !matches!(inside[inside.len() - 2], Ty::Data(_)) => {
+                vec![Ty::Int]
+            }
             _ => match self.record_parts(ty) {
                 Some(parts) if parts.is_empty() => vec![Ty::Int],
                 Some(parts) => {
@@ -141,7 +149,10 @@ impl Declarations {
         let all = (1, words.len() - 1);
         if let Ty::Result(index) = ty {
             let (ok, err) = self.result_types.borrow()[index];
-            let (ok, err) = (self.words(ok, &mut vec![ty]), self.words(err, &mut vec![ty]));
+            let (ok, err) = (
+                self.words(ok, &mut vec![ty]),
+                self.words(err, &mut vec![ty]),
+            );
             if memory_apart(&ok, &err) {
                 return vec![(1 + ok.len(), err.len()), (1, ok.len())];
             }
@@ -160,7 +171,10 @@ impl Declarations {
                 };
                 for ((cell, when), reference) in self.enum_uses(nested) {
                     let when = when.iter().map(|(cell, case)| (places[*cell], *case));
-                    uses.push(((places[cell], [case].into_iter().chain(when).collect()), reference));
+                    uses.push((
+                        (places[cell], [case].into_iter().chain(when).collect()),
+                        reference,
+                    ));
                 }
             }
         }
@@ -169,8 +183,13 @@ impl Declarations {
     /// The references in cells that hold something else in other cases.
     fn mixed_cells(&self, id: usize) -> Vec<Reference> {
         let uses = self.enum_uses(id);
-        let other = |cell| uses.iter().any(|((used, _), reference)| *used == cell && !reference);
-        let mixed = uses.iter().filter(|((cell, _), reference)| *reference && other(*cell));
+        let other = |cell| {
+            uses.iter()
+                .any(|((used, _), reference)| *used == cell && !reference)
+        };
+        let mixed = uses
+            .iter()
+            .filter(|((cell, _), reference)| *reference && other(*cell));
         mixed.map(|(reference, _)| reference.clone()).collect()
     }
     /// The same for a value of any type, by the number of its word.
@@ -183,7 +202,10 @@ impl Declarations {
         let (mut first, mut all) = (0, Vec::new());
         for part in parts {
             for (word, when) in self.references(part) {
-                let when = when.iter().map(|(word, case)| (first + word, *case)).collect();
+                let when = when
+                    .iter()
+                    .map(|(word, case)| (first + word, *case))
+                    .collect();
                 all.push((first + word, when));
             }
             first += self.words(part, &mut vec![]).len();
@@ -198,12 +220,20 @@ impl Declarations {
                 let mut cells = self.enum_cells(ty)?.to_vec();
                 let uses = self.enum_uses(id);
                 for ((cell, _), _) in uses.iter().filter(|(_, reference)| *reference) {
-                    let other = uses.iter().any(|((used, _), reference)| used == cell && !reference);
+                    let other = uses
+                        .iter()
+                        .any(|((used, _), reference)| used == cell && !reference);
                     cells[*cell] = if other { Ty::Void } else { Ty::ActorRef(0) };
                 }
                 Some(cells)
             }
-            Ty::Class(id) => Some(self.classes[id].fields.iter().map(|field| field.ty).collect()),
+            Ty::Class(id) => Some(
+                self.classes[id]
+                    .fields
+                    .iter()
+                    .map(|field| field.ty)
+                    .collect(),
+            ),
             _ => None,
         }
     }
@@ -227,13 +257,27 @@ impl Declarations {
                 }
                 None => self.cases(ty, &words),
             };
-            let references = if words == [ty] { vec![] } else { self.references(ty) };
-            Some((Widths::schema(ty)?, Record { words, references, parts }))
+            let references = if words == [ty] {
+                vec![]
+            } else {
+                self.references(ty)
+            };
+            Some((
+                Widths::schema(ty)?,
+                Record {
+                    words,
+                    references,
+                    parts,
+                },
+            ))
         };
         let elements = self.array_types.borrow().clone();
+        let records = options.chain(results).chain(enums).chain(classes);
         Widths {
-            records: options.chain(results).chain(enums).chain(classes).filter_map(record).collect(),
-            elements: elements.iter().map(|ty| self.words(*ty, &mut vec![])).collect(),
+            records: records.filter_map(record).collect(),
+            elements: (elements.iter())
+                .map(|ty| self.words(*ty, &mut vec![]))
+                .collect(),
         }
     }
     fn actor_type(&self, ty: Ty) -> Result<ActorType, String> {
@@ -301,7 +345,8 @@ impl Declarations {
 fn memory_apart(ok: &[Ty], err: &[Ty]) -> bool {
     let error = |ty: &Ty| matches!(ty, Ty::Error | Ty::ErrorClass(_));
     let memory = |ty: &Ty| matches!(ty, Ty::Text | Ty::Array(_));
-    (ok.iter().zip(err)).any(|(ok, err)| ok != err && (memory(ok) || memory(err)) && !error(ok) && !error(err))
+    (ok.iter().zip(err))
+        .any(|(ok, err)| ok != err && (memory(ok) || memory(err)) && !error(ok) && !error(err))
 }
 
 /// A word that two cases of a `Result` share. Nobody can look into an error.

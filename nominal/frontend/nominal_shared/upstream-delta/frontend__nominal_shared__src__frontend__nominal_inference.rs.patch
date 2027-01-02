@@ -1,6 +1,0 @@
---- a/frontend/nominal_shared/src/frontend/nominal_inference.rs
-+++ b/frontend/nominal_shared/src/frontend/nominal_inference.rs
-@@ -132,2 +132,3 @@
-             Ty::Future(at) => ("Future", vec![self.future_types.borrow()[at]]),
-+            Ty::TaskFuture(at) => ("TaskFuture", vec![self.future_types.borrow()[at]]),
-             Ty::Channel(at) => ("Channel", vec![self.channel_types.borrow()[at]]),
