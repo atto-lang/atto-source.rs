@@ -577,8 +577,9 @@ struct Joiner<'a> {
     renamed: Vec<(String, String)>,
 }
 
-/// `None` when no file needs another one of its namespace.
-pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &PackageGraph) -> R<Option<Joined>> {
+/// `None` when no file needs another one of its namespace. `failed` is why the
+/// program does not compile as it is.
+pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &PackageGraph, failed: &Diagnostic) -> R<Option<Joined>> {
     let mut files = BTreeMap::new();
     for (path, source) in sources {
         linker::refuse_hidden_names(source, true).map_err(|d| d.in_file(path))?;
@@ -611,17 +612,20 @@ pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &Pack
     members.entry(entry).or_default().push(entry);
     let unit: BTreeMap<&str, &str> = members.iter().flat_map(|(unit, paths)| paths.iter().map(move |path| (*path, *unit))).collect();
     // What others use of the entry's unit loses its qualifier, so a name could
-    // then mean something else. Between packages that is never allowed.
+    // then mean something else. Between packages that is never allowed, and the
+    // program keeps the error that it has without joined files.
     for (path, file) in files.iter().filter(|(path, _)| package_graph::split(path).0.is_some()) {
         let header = &file.header;
-        let imported = header.imports.iter().map(|i| (&i.path, i.pos)).chain(header.extensions.iter().map(|i| (&i.path, i.pos)))
-            .chain(header.selected.iter().map(|(target, _, _, pos)| (target, *pos))).chain(header.braced.iter().map(|(target, _, pos)| (target, *pos)));
-        for (target, pos) in imported {
+        let imported = header.imports.iter().map(|i| &i.path).chain(header.extensions.iter().map(|i| &i.path))
+            .chain(header.selected.iter().map(|(target, ..)| target)).chain(header.braced.iter().map(|(target, ..)| target));
+        for target in imported {
             if unit.get(target.as_str()) == Some(&entry) {
                 let (owner, file) = graph.owner(target);
-                return Err(err(pos, "E_UNSUPPORTED", format!(
-                    "'{}/{file}' shares its namespace with the program's own file '{entry}', so another package cannot import it yet. Give '{entry}' a namespace of its own",
-                    owner.manifest.name)).in_file(path));
+                let mut failed = failed.clone();
+                failed.message = format!(
+                    "{} (names of a namespace need an import in this program, because '{path}' imports '{}/{file}', which shares its namespace with the program's own file '{entry}'. Make the names pub and import them, or give '{entry}' and the files whose names it uses a namespace of their own)",
+                    failed.message, owner.manifest.name);
+                return Err(failed);
             }
         }
     }

@@ -82,11 +82,11 @@ const rootCircle = (lib, more = {}) => ({
 const rootWay = { cycles: [['@acme.bar.app', '@acme.bar.baz', '@acme.bar.app']] };
 // The root's entry uses a file of its namespace without an import, and so does baz.
 // The compiler joins such files. In `shared`, baz imports from the entry's namespace.
-const joinedRoot = (shared, { lib = 'pub fnc one(): int { return 1; }\n', from = 'default as app', call = 'app.one()', more, files = {} }) => {
+const joinedRoot = (shared, { lib = 'pub fnc one(): int { return 1; }\n', from = 'default as app', call = 'app.one()', more, files = {}, needs = '', body = '', mark = '', also = '' }) => {
   const own = `use ${shared ? 'default namespace' : 'namespace program'};\n`;
-  return rootCircle(`use default namespace;\nimport ${from} from pkg '@acme.bar.app';\npub fnc answer(): int { return ${call} * 10 + more(); }\n`, {
-    'app/src/main.atto': `${own}import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.answer() + extra() * 0; }\n`,
-    'app/src/extra.atto': `${own}fnc extra(): int { return 1; }\n`,
+  return rootCircle(`use default namespace;\nimport ${from} from pkg '@acme.bar.app';\n${also}pub fnc answer(): int { return ${call} * 10 + more(); }\n`, {
+    'app/src/main.atto': `${own}import default as baz from pkg '@acme.bar.baz';\n${needs}pub fnc main(): int { return baz.answer() + extra() * 0${body}; }\n`,
+    'app/src/extra.atto': `${own}${mark}fnc extra(): int { return 1; }\n`,
     'app/src/lib.atto': `use default namespace;\n${lib}`,
     'baz/src/more.atto': `use default namespace;\n${more}`,
     ...files,
@@ -103,8 +103,13 @@ for (const [id, parts] of Object.entries({
   'a module, and baz has its own': { lib: ones('pub ', 1), from: 'module Ones as Ob', call: 'Ob.one()', more: 'fnc more(): int { return Ones.one(); }\n', files: { 'baz/src/m.atto': `use default namespace;\n${ones('', 9)}` } },
 })) {
   add(`joined: a dependency imports ${id}`, 19, joinedRoot(false, parts), rootWay);
-  add(`joined with the entry: a dependency imports ${id}`, 'E_UNSUPPORTED', joinedRoot(true, parts), rootWay);
+  add(`joined with the entry: a dependency imports ${id}`, 'need an import in this program', joinedRoot(true, parts), { ...rootWay, contains: true });
 }
+// What the message advises works, and an ordinary mistake keeps its own error and place.
+const fine = { more: 'pub fnc more(): int { return 9; }\n', mark: 'pub ', needs: "import fnc extra from './extra.atto';\n", also: "import fnc more from './more.atto';\n" };
+add('joined with the entry: imports of the names help', 19, joinedRoot(true, fine), rootWay);
+add('joined with the entry: an unknown name keeps its error', "app/src/main.atto: 4:59: E_UNBOUND: unknown name 'oops'", joinedRoot(true, { ...fine, body: ' + oops' }), { ...rootWay, contains: true });
+add('joined with the entry: an unknown name in the dependency keeps its error', "@acme.bar.baz/src/more.atto: 2:30: E_UNBOUND: unknown name 'oops'", joinedRoot(true, { ...fine, more: 'pub fnc more(): int { return oops; }\n' }), { ...rootWay, contains: true });
 add('joined: a dependency uses a name of the root without an import', 'E_UNBOUND', joinedRoot(false, { more: 'fnc more(): int { return one(); }\n' }), rootWay);
 add('joined: a dependency may not reach a private overload of the root', 'E_', joinedRoot(false, { call: 'app.one(5)', more: 'fnc more(): int { return 0; }\n', lib: 'pub fnc one(): int { return 1; }\nfnc one(int n): int { return n + 70; }\n' }), rootWay);
 const fromRoot = (what, call) => `import ${what} from pkg '@acme.bar.app';\npub fnc answer(): int { return ${call} + 41; }\n`;

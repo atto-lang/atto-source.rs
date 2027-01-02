@@ -754,7 +754,7 @@ fn compile_with_namespaces(
     let files = namespace_units::open_package_marks(&loaded.files, entry, graph).map_err(also)?;
     namespace_units::check_names(&files, graph).map_err(also)?;
     namespace_units::check_extension_owners(&files, graph).map_err(also)?;
-    let Some(joined) = namespace_units::join(&files, entry, graph).map_err(also)? else { return Err(first) };
+    let Some(joined) = namespace_units::join(&files, entry, graph, &first).map_err(also)? else { return Err(first) };
     if crate::borrow_export::enabled() {
         return Err(error("E_UNSUPPORTED", "borrow facts are not recorded yet for a program that uses names of its namespace without an import"));
     }
