@@ -483,6 +483,7 @@ pub struct Func {
 
 #[derive(Clone, Debug)]
 pub enum DefaultLiteral {
+    Bool(bool),
     Int(i64),
     Str(String),
     None,

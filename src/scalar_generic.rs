@@ -399,7 +399,10 @@ fn explicit_slots(template: &Template, base: &[Token], cursor: &mut usize) -> Re
 // A single named value is already in declaration order. Validate its
 // spelling before removing the label. Never reorder runtime expressions.
 fn value_start(template: &Template, actual: &[Token]) -> Result<usize, Diagnostic> {
-    if actual.len() < 2 || actual[1].tok != Tok::Colon || word(&actual[0]).is_none() {
+    let pun = matches!(actual, [a, b] if a.tok == Tok::Colon && word(b).is_some()
+        && b.pos.line == a.pos.line && b.pos.col == a.pos.col + 1);
+    if !pun && (actual.len() < 2 || !matches!(actual[1].tok, Tok::Colon | Tok::Assign)
+        || word(&actual[0]).is_none()) {
         return Ok(0);
     }
     let formals = &template.source[template.binder_end + 1..];
@@ -408,10 +411,29 @@ fn value_start(template: &Template, actual: &[Token]) -> Result<usize, Diagnosti
         [name, colon, _, close, ..] if colon.tok == Tok::Colon && close.tok == Tok::RParen => word(name),
         _ => None,
     };
-    if word(&actual[0]) != label || actual.len() == 2 || actual.iter().any(|t| t.tok == Tok::Comma) {
+    if pun && label.is_some() && word(&actual[1]) == label {
+        return Ok(1);
+    }
+    if pun || word(&actual[0]) != label || actual.len() == 2 || actual.iter().any(|t| t.tok == Tok::Comma) {
         return Err(error(actual[0].pos, "E_TYPE", "expected the sole declared runtime parameter name and value"));
     }
     Ok(2)
+}
+
+// The scalar pass runs before ordinary type checking. Only an immutable,
+// directly initialized local in the same basic block supplies a witness.
+// Keep the actual read in the emitted token stream for lexical checking.
+fn local_witness<'a>(prefix: &'a [Token], actual: &[Token]) -> Option<&'a [Token]> {
+    let [token] = actual else { return None };
+    let name = word(token)?;
+    let start = prefix.iter().rposition(|t| matches!(t.tok, Tok::LBrace | Tok::RBrace))?;
+    for w in prefix[start..].windows(5).rev() {
+        if matches!(word(&w[0]), Some("val" | "const")) && word(&w[1]) == Some(name)
+            && w[2].tok == Tok::Assign && w[4].tok == Tok::Semi {
+            return Some(&w[3..4]);
+        }
+    }
+    None
 }
 
 // No general expression or Channel inference: admit only direct scalar witnesses.
@@ -1250,13 +1272,27 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         } else {
             None
         };
-        if base.get(args_at).map(|t| &t.tok) != Some(&Tok::LParen) {
-            return Err(error(base[at].pos, "E_INFER", "generic callable cannot escape as a value"));
-        }
-        let end = pair(&base, args_at, Tok::LParen, Tok::RParen).ok_or_else(|| error(base[at].pos, "E_SYNTAX", "unclosed generic call"))?;
+        let bare = base.get(args_at).map(|t| &t.tok) != Some(&Tok::LParen);
+        let (begin, end) = if bare {
+            let first = base.get(args_at).ok_or_else(|| error(base[at].pos, "E_INFER", "generic callable cannot escape as a value"))?;
+            let len = if first.tok == Tok::Colon { 2 } else { 3 };
+            let end = args_at + len;
+            if explicit.is_some() || first.pos.line != base[at].pos.line
+                || first.pos.col <= base[at].pos.col + templates[tid].name.chars().count() as u32
+                || end > base.len() || base[end - 1].pos.line != first.pos.line
+                || base.get(end).is_some_and(|next| next.pos.line == first.pos.line
+                    && !matches!(next.tok, Tok::Semi | Tok::RParen))
+                || value_start(&templates[tid], &base[args_at..end])? == 0 {
+                return Err(error(base[at].pos, "E_INFER", "generic callable cannot escape as a value"));
+            }
+            (args_at, end)
+        } else {
+            (args_at + 1, pair(&base, args_at, Tok::LParen, Tok::RParen)
+                .ok_or_else(|| error(base[at].pos, "E_SYNTAX", "unclosed generic call"))?)
+        };
         // The first compiler profile must not silently leave nested generic
         // calls in rewritten arguments, which could change overload meaning.
-        if base[args_at + 1..end]
+        if base[begin..end]
             .iter()
             .any(|token| word(token).is_some_and(|name| templates.iter().any(|candidate| candidate.name == name)))
         {
@@ -1266,10 +1302,14 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 "nested generic calls require a scope-aware type solver",
             ));
         }
-        let inferred = context(&base, at, end);
+        let inferred = context(&base, at, if bare { end - 1 } else { end });
         let template = &templates[tid];
-        let first = args_at + 1 + value_start(template, &base[args_at + 1..end])?;
-        let types = bind_types(template, explicit, &base[first..end], inferred, base[at].pos)?;
+        let first = begin + value_start(template, &base[begin..end])?;
+        let mut witness = &base[first..end];
+        if first != begin && template.parameters.len() == 1 {
+            witness = local_witness(&base[..at], witness).unwrap_or(witness);
+        }
+        let types = bind_types(template, explicit, witness, inferred, base[at].pos)?;
         let key = (tid, types.clone());
         if !requested.contains_key(&key) {
             if requested.len() == MAX_INSTANCES {
@@ -1286,9 +1326,18 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             tok: Tok::Ident(generated.clone()),
             pos: base[at].pos,
         });
-        out.push(base[args_at].clone());
-        out.extend_from_slice(&base[first..=end]);
-        at = end + 1;
+        if bare {
+            // Parenthesize only the statically bound single operand. Preserve
+            // the source locations, including the line terminator after it.
+            out.push(Token { tok: Tok::LParen, pos: base[args_at].pos });
+            out.extend_from_slice(&base[first..end]);
+            out.push(Token { tok: Tok::RParen, pos: base[end - 1].pos });
+            at = end;
+        } else {
+            out.push(base[args_at].clone());
+            out.extend_from_slice(&base[first..=end]);
+            at = end + 1;
+        }
     }
     if templates
         .iter()

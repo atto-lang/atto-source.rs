@@ -56,7 +56,43 @@ impl Parser {
         result
     }
 
-    pub(super) fn named_line(&mut self, receiver: String, grouped: bool, mixed: bool) -> R<Expr> {
+    /// Recognize a root call before consuming its head. A leading operand
+    /// is allowed only when a separate label follows it on the same line.
+    pub(super) fn named_tail(&self, head: usize) -> bool {
+        let start = self.i + head;
+        let Some(first) = self.toks.get(start + 1) else { return false; };
+        let pos = self.toks[start].pos;
+        if !self.separated(start + 1) { return false; }
+        if first.pos.line != pos.line {
+            let indent = self.toks[..=start].iter().rev()
+                .take_while(|t| t.pos.line == pos.line).last().unwrap().pos.col;
+            if first.pos.col <= indent { return false; }
+        }
+        if self.named_item_at(head + 1) { return true; }
+        if first.pos.line != pos.line || !matches!(first.tok, Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::LParen) {
+            return false;
+        }
+        // Skip balanced groups and ordinary calls, keeping labels nested in
+        // the positional argument out of this argument list.
+        let mut depth = 0;
+        for (off, token) in self.toks.iter().enumerate().skip(start + 1) {
+            if token.pos.line != pos.line { return false; }
+            if depth == 0 && off > start + 1 && self.named_item_at(off - self.i) && self.separated(off) {
+                return true;
+            }
+            match token.tok {
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket if depth > 0 => depth -= 1,
+                Tok::Semi | Tok::Eof | Tok::LBrace | Tok::RBrace => break,
+                Tok::RParen | Tok::RBracket | Tok::Comma | Tok::Question | Tok::Colon | Tok::Assign if depth == 0 => break,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    pub(super) fn named_line(&mut self, grouped: bool) -> R<Vec<Expr>> {
+        let mixed = !self.named_item_at(1);
         let pos = self.advance().pos;
         let mut args = Vec::new();
         let indent = (self.pos().line > pos.line).then_some(self.pos().col);
@@ -67,6 +103,10 @@ impl Parser {
         loop {
             if args.len() >= MAX_PARAMS {
                 return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many call arguments"));
+            }
+            if !self.named_item_at(0) && !args.is_empty()
+                && matches!(self.peek(), Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_)) {
+                return Err(Diagnostic::new(self.pos(), "E_NAMED_ORDER", "positional argument after named argument"));
             }
             if !self.named_item_at(0) || (comma != Some(true) && !self.separated(self.i)) {
                 return Err(self.expected("a separated named argument"));
@@ -94,9 +134,6 @@ impl Parser {
             }
             comma = Some(sep);
         }
-        Ok(Expr {
-            pos,
-            kind: ExprKind::Call(receiver, args),
-        })
+        Ok(args)
     }
 }
