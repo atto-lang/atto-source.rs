@@ -48,8 +48,12 @@ fn external_senders_are_not_constrained_by_destination_never() {
 fn scalar_only_transport_is_preserved() {
     let bool_source = BASE.replace("receives int", "receives bool").replace("ActorMail<int>", "ActorMail<bool>");
     assert!(compile(&bool_source).unwrap().starts_with(b"\0asm"));
-    let nominal = format!("define enum Msg as Ready end\n{}", BASE.replace("receives int", "receives Msg").replace("ActorMail<int>", "ActorMail<Msg>"));
-    assert!(compile(&nominal).is_err(), "nominal transport is not implemented");
+    // A variant without fields travels as its number. A record would have to be
+    // copied into the memory of the receiver, which is not implemented.
+    let nominal = |variant: &str| compile(&format!("define enum Msg {{ {variant} }}\n{}",
+        BASE.replace("receives int", "receives Msg").replace("ActorMail<int>", "ActorMail<Msg>")));
+    assert!(nominal("Ready, Busy").unwrap().starts_with(b"\0asm"));
+    assert_eq!(nominal("Ready, Busy { by: int }").unwrap_err().code, "E_UNSUPPORTED_TYPE");
     let mut forged = parse(BASE);
     forged.actors[0].receives = Some(Type::Bool);
     assert_eq!(check::check(&forged).unwrap_err().code, "E_ACTOR_RECEIVES");
