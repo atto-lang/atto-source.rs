@@ -148,11 +148,15 @@ fn class_mail_diagnostic_requires_a_proven_local_loan() {
     assert_eq!(compile(&src).unwrap_err().code, "E_ACTOR_LOAN_ESCAPE");
     let direct = src.replace(VIEW, "").replace("view(item)", "borrow! item");
     assert_eq!(compile(&direct).unwrap_err().code, "E_ACTOR_LOAN_ESCAPE");
-    // A fresh owned value still needs a real class-mail ABI.
-    assert_eq!(
-        compile(&direct.replace("send(alias)", "send(item)")).unwrap_err().code,
-        "E_UNSUPPORTED_TYPE"
-    );
+    // The single-public-int class mail ABI accepts an explicit transfer, never
+    // a borrowed alias or an implicit move. Wider records remain unsupported.
+    let implicit = direct.replace("send(alias)", "send(item)");
+    assert_eq!(compile(&implicit).unwrap_err().code, "E_OWNERSHIP");
+    let transferred = implicit.replace("send(item)", "send(take! item)")
+        .replace("return item.value;", "return 42;");
+    compile(&transferred).unwrap();
+    let wider = transferred.replace("value = 21;", "value = 21; pub let int other = 0;");
+    assert_eq!(compile(&wider).unwrap_err().code, "E_UNSUPPORTED_TYPE");
 }
 
 #[test]
@@ -295,6 +299,16 @@ fn forwarded_views_block_writes_and_drops_until_the_last_read() {
             let live = program(&decl, &format!("val v = view(one); {effect} return v.value;"));
             assert_eq!(compile(&live).unwrap_err().code, "E_BORROW", "{live}");
             let ended = program(&decl, &format!("val v = view(one); val before = v.value; {effect} return before + before;"));
+            if effect == "drop! one;" {
+                // The loan has ended. The browser backend still lacks class
+                // destructors, so disposal has a different, precise diagnostic.
+                assert_eq!(compile(&ended).unwrap_err().code, "E_DROP_UNSUPPORTED");
+                let moved = ended.replace("drop! one;", "val moved = take! one;")
+                    .replace("before + before", "before + moved.value");
+                let reference = moved.replace("view(one)", "borrow! one").replace(&decl, "");
+                assert_eq!(compile(&moved).unwrap(), compile(&reference).unwrap());
+                continue;
+            }
             let (wasm, loans) = compile_with_loan_binding_census(&ended).unwrap();
             assert_eq!(loans.len(), 1);
             assert_eq!((loans[0].kind, loans[0].owner, loans[0].end), (Kind::SharedClass, 0, Some(2)));
