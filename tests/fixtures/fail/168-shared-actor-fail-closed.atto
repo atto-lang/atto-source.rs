@@ -1,5 +1,5 @@
 // expect-error: E_UNSUPPORTED
 define shared actor Worker as
-    receive(msg: int): void { return; }
+    receive(ActorMail<int> msg): void { return; }
 end
 pub fnc main(): int { return 0; }

@@ -1,0 +1,4 @@
+use namespace rooms;
+define pub class Hall implements Opens as
+  pub fnc length(): int { return 6; }
+end

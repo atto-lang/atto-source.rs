@@ -1,15 +1,30 @@
 name: Callable metadata focused guest qualification
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
+  push:
+    branches:
+      - test/metadata-isolated-guest-gate-20261205
+    paths:
+      - .github/workflows/callable-metadata-focused-v1.yml
+      - tests/callable_metadata_esm_gate_v1.cjs
+      - tests/callable_metadata_wasm_shape_v1.cjs
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/callable_metadata*'
-      - '.github/workflows/callable-metadata-focused-v1.yml'
-  push:
-    branches: ['test/metadata-isolated-guest-gate-20261205']
+      - tests/callable_metadata*
+      - .github/workflows/callable-metadata-focused-v1.yml
+      - tests/callable_metadata_esm_gate_v1.cjs
+      - tests/callable_metadata_wasm_shape_v1.cjs
+  schedule:
+    - cron: 1 5 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: callable-metadata-focused-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   metadata:
     runs-on: ubuntu-latest

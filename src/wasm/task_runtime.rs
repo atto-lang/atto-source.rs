@@ -20,7 +20,7 @@
 //! 0 DONE, 1 CALL, 2 AWAIT, 3 SPAWN, 4 DETACH, 5 SLEEP, 6 COOPERATE.
 use super::*;
 use crate::check::{TSuspend, TTask, TTaskStep};
-use crate::check::{MAX_TASK_SLOTS, task_slot_offset};
+use crate::check::{task_slot_offset, TASK_FRAME_HEADER_BYTES, TASK_SLOT_BYTES};
 
 pub const PANIC_TASK: i32 = 7;
 fn slot_offset(index: usize) -> u32 {
@@ -42,7 +42,6 @@ fn bitmap_mask(e: &mut Emit, ptr: u32) {
 }
 fn bitmap_load(e: &mut Emit) { e.op(0x2D); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
 fn bitmap_store(e: &mut Emit) { e.op(0x3A); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
-pub(super) const TASK_FRAME_BYTES: i32 = crate::check::TASK_FRAME_BYTES as i32;
 const LIVE: i32 = 1;
 const RUNNING: i32 = 2;
 const DONE: i32 = 3;
@@ -70,15 +69,117 @@ const CHECKED_NAMES: [&str; 9] = [
     "atto_task_resume_checked", "atto_task_request", "atto_task_result", "atto_task_close",
     "atto_task_wake_epoch",
 ];
+/// Added when an actor's receive can suspend, after the names above.
+const RECEIVE_NAMES: [&str; 2] = ["atto_actor_receive", "atto.actor_idle"];
 const LEGACY_EXPORTS: [u32; 5] = [RT_MAIN, RT_RESUME, RT_REQUEST, RT_RESULT, RT_CLOSE];
 const CHECKED_EXPORTS: [u32; 6] = [RT_MAIN, RT_RESUME, RT_REQUEST, RT_RESULT, RT_CLOSE, RT_WAKE_EPOCH];
 
-pub(super) fn exports(checked_wakes: bool) -> &'static [u32] {
-    if checked_wakes { &CHECKED_EXPORTS } else { &LEGACY_EXPORTS }
+fn base_names(checked_wakes: bool) -> &'static [&'static str] {
+    if checked_wakes { &CHECKED_NAMES } else { &LEGACY_NAMES }
 }
 
-pub(super) fn runtime_names(checked_wakes: bool) -> &'static [&'static str] {
-    if checked_wakes { &CHECKED_NAMES } else { &LEGACY_NAMES }
+pub(super) fn exports(p: &TProgram, checked_wakes: bool) -> Vec<u32> {
+    let mut all = if checked_wakes { CHECKED_EXPORTS.to_vec() } else { LEGACY_EXPORTS.to_vec() };
+    if has_suspending_receive(p) { all.push(base_names(checked_wakes).len() as u32); }
+    all
+}
+
+pub(super) fn runtime_names(p: &TProgram, checked_wakes: bool) -> Vec<&'static str> {
+    let mut all = base_names(checked_wakes).to_vec();
+    if has_suspending_receive(p) { all.extend(RECEIVE_NAMES); }
+    all
+}
+
+/// The task type of an actor's receive, if that receive can suspend.
+pub(super) fn receive_task(p: &TProgram, actor: &crate::check::TActor) -> Option<usize> {
+    actor.receive.and_then(|r| p.tasks.iter().position(|t| t.function == r))
+}
+
+pub(super) fn has_suspending_receive(p: &TProgram) -> bool {
+    p.actors.iter().any(|a| receive_task(p, a).is_some())
+}
+
+/// Globals of a module with a suspending receive.
+#[derive(Clone, Copy)]
+pub(super) struct ReceiveCells {
+    /// Generation of the newest frame. It counts every frame of the instance,
+    /// so a handle stays stale after its memory has been reclaimed.
+    pub generation: u32,
+    /// Frames that are not closed yet.
+    pub live: u32,
+    /// Where the memory of the running receives starts; 0 outside a receive.
+    pub mark: u32,
+}
+
+/// `target` = a generation that no earlier frame of this instance had.
+fn next_generation(e: &mut Emit<'_>, cells: ReceiveCells, target: u32) {
+    e.global_get(cells.generation); e.i32c(-1); e.op(0x46);
+    e.open(0x04, 0x40, Frame::Other); task_panic(e); e.close(); // no generation wrap
+    e.global_get(cells.generation); e.i32c(1); e.op(0x6A); e.set(target);
+    e.get(target); e.global_set(cells.generation);
+}
+
+/// atto_actor_receive(type, value, sequence) -> handle of a new receive.
+fn receive_start(e: &mut Emit<'_>, p: &TProgram, heap_global: u32, cells: ReceiveCells,
+    reclaim: bool, text: Option<StateText>) {
+    const PTR: u32 = MARK as u32;
+    e.get(2); e.i64c(0); e.op(0x53); // sequence <s 0
+    e.open(0x04, 0x40, Frame::Other); task_panic(e); e.close();
+    if reclaim {
+        e.global_get(cells.live); e.op(0x45);
+        e.open(0x04, 0x40, Frame::Other);
+        if let Some(text) = text {
+            mark_before_state_text(&mut e.code, heap_global, text);
+        } else {
+            e.global_get(heap_global); e.set(MARK as u32);
+        }
+        e.get(MARK as u32); e.global_set(cells.mark);
+        e.close();
+    }
+    for (ai, a) in p.actors.iter().enumerate() {
+        let Some(task) = receive_task(p, a) else { continue };
+        e.get(0); e.i32c(ai as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        if let Some(values) = a.payload_values {
+            // Only 0 and 1 are bools, as in actor_receive.
+            e.get(1); e.i64c(i64::from(values) - 1); e.op(0x56); // value >u the last one
+            e.open(0x04, 0x40, Frame::Other); task_panic(e); e.close();
+        }
+        e.i32c(task as i32); e.call(rt(e.l, RT_NEW)); e.set(PTR);
+        e.get(PTR); e.get(1); e.store_i64(slot_offset(0));
+        e.get(PTR); e.get(2); e.store_i64(slot_offset(1));
+        e.get(PTR); e.call(rt(e.l, RT_HANDLE)); e.op(0x0F);
+        e.close();
+    }
+    e.op(0x00); // unknown actor type, or one that uses actor_receive
+}
+
+/// Gives back the memory of all receives since `mark`. Called when the last
+/// frame closes, so only the texts of the actor's String fields are in use.
+fn receives_idle(c: &mut Vec<u8>, p: &TProgram, l: &Layout, heap_global: u32, free_base: u32,
+    cells: ReceiveCells, text: Option<StateText>) {
+    let global = |c: &mut Vec<u8>, g: u32| { c.push(0x23); uleb(c, g as u64); };
+    global(c, cells.mark);
+    c.extend_from_slice(&[0x22, MARK, 0x45, 0x04, 0x40, 0x0F, 0x0B]); // mark == 0: main
+    // Clear the allocation bits of the frames in [mark, heap_ptr).
+    c.extend_from_slice(&[0x20, MARK, 0x41, 6, 0x76, 0x41]);
+    sleb(c, TASK_HEAP_LIMIT as i64);
+    c.extend_from_slice(&[0x6A, 0x41, 0]);
+    global(c, heap_global);
+    c.extend_from_slice(&[0x41, 6, 0x76, 0x20, MARK, 0x41, 6, 0x76, 0x6B, 0x41, 1, 0x6A, 0xFC, 0x0B, 0x00]); // memory.fill
+    if let Some(text) = text {
+        // The instance runs one actor type; the fields of others hold no text.
+        let fields: Vec<u32> = p.actors.iter().flat_map(|a| &a.inits)
+            .filter(|(g, _)| p.globals[*g as usize] == Type::Str)
+            .map(|(g, _)| l.state_base + g).collect();
+        keep_state_text(c, &fields, text);
+    }
+    let free = l.gen_free_base.unwrap_or(0);
+    reclaim_receive(c, heap_global, free..free + l.gen_free_count, text);
+    for cell in (free_base..free_base + l.task_free_count).chain([cells.mark]) {
+        c.extend_from_slice(&[0x41, 0, 0x24]);
+        uleb(c, cell as u64);
+    }
 }
 
 fn task_panic(e: &mut Emit) {
@@ -127,6 +228,38 @@ pub(super) fn max_child_args(task: &TTask) -> usize {
         TTaskStep::Suspend(TSuspend::Call { args, .. } | TSuspend::Spawn { args, .. }) => Some(args.len()),
         _ => None,
     }).max().unwrap_or(0)
+}
+
+/// Persistent frame slots of a task type: every parameter and declared local
+/// has one slot. Slot offsets stay `40 + 8*i` for all types.
+fn task_slots(p: &TProgram, task: &TTask) -> u32 {
+    let f = &p.funcs[task.function as usize];
+    (f.params.len() + f.locals.len()) as u32
+}
+
+fn class_frame_bytes(slots: u32) -> i32 {
+    (TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * slots) as i32
+}
+
+/// Deduplicated task frame size classes, keyed by exact slot count. The first
+/// value maps each task type to its class; the second is each class's slots.
+pub(super) fn task_classes(p: &TProgram) -> (Vec<u32>, Vec<u32>) {
+    let mut classes: Vec<u32> = Vec::new();
+    let class_of = p.tasks.iter().map(|task| {
+        let slots = task_slots(p, task);
+        match classes.iter().position(|&c| c == slots) {
+            Some(index) => index as u32,
+            None => {
+                classes.push(slots);
+                (classes.len() - 1) as u32
+            }
+        }
+    }).collect();
+    (class_of, classes)
+}
+
+pub(super) fn task_class_count(p: &TProgram) -> u32 {
+    task_classes(p).1.len() as u32
 }
 
 // All admitted persistent sites are top-level and statically ordered.
@@ -278,7 +411,6 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
     task_panic(e);
 }
 
-/// Runtime functions appended after every other function (see RT_*).
 fn run_turn(e: &mut Emit<'_>, p: &TProgram, ptr: u32, status: u32, frame: u32, wake: u32) {
     e.get(ptr); e.i32c(RUNNING); e.store_i32(8);
     e.get(ptr); e.global_set(frame);
@@ -294,9 +426,19 @@ fn run_turn(e: &mut Emit<'_>, p: &TProgram, ptr: u32, status: u32, frame: u32, w
     task_panic(e); // unknown task type
 }
 
-pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig, Vec<u8>)> {
-    let (frame, wake, free) = l.task_globals.expect("task globals");
-    let mut out = Vec::with_capacity(runtime_names(checked_wakes).len());
+/// Runtime functions appended after every other function (see RT_*).
+pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool, cells: Option<ReceiveCells>,
+    text: Option<StateText>) -> Vec<(Sig, Vec<u8>)> {
+    let heap_global = 1;
+    let reclaim = cells.is_some() && reclaims_after_receive(p);
+    let (frame, wake, free_base) = l.task_globals.expect("task globals");
+    let (class_of, class_slots) = task_classes(p);
+    let classes = class_slots.len();
+    assert_eq!(l.task_free_count as usize, classes);
+    let class_bytes: Vec<i32> = class_slots.iter()
+        .map(|&slots| class_frame_bytes(slots))
+        .collect();
+    let mut out = Vec::with_capacity(runtime_names(p, checked_wakes).len());
     let make = |locals: &[Type]| Emit {
         l,
         code: locals_decl(locals),
@@ -313,61 +455,104 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
         calls: Vec::new(),
         landings: Vec::new(),
     };
-    let clear = |e: &mut Emit, ptr: u32| {
-        e.get(ptr); e.i64c(0); e.store_i64(16);
-        e.get(ptr); e.i64c(0); e.store_i64(24);
-        if checked_wakes { e.get(ptr); e.i32c(0); e.store_i32(WAKE_EPOCH_OFFSET); }
-        for n in 0..MAX_TASK_SLOTS as u32 {
-            e.get(ptr); e.i64c(0); e.store_i64(slot_offset(n as usize));
-        }
-    };
-
-    // RT_NEW(type: i32) -> i32 frame pointer. Locals 1=ptr, 2=generation.
-    let mut e = make(&[Type::Bool, Type::Bool]);
-    e.global_get(free); e.op(0x45);
+    // RT_NEW(type: i32) -> i32 frame pointer.
+    // Locals 1=ptr, 2=generation, 3=class, 4=head/size.
+    let mut e = make(&[Type::Bool, Type::Bool, Type::Bool, Type::Bool]);
+    // class = class_of[type]
+    e.i32c(-1); e.set(3);
+    for (ty, &class) in class_of.iter().enumerate() {
+        e.get(0); e.i32c(ty as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.i32c(class as i32); e.set(3);
+        e.close();
+    }
+    e.get(3); e.i32c(0); e.op(0x48); // unknown class
+    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    // head = free[class]
+    e.i32c(0); e.set(4);
+    for class in 0..classes {
+        e.get(3); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.global_get(free_base + class as u32); e.set(4);
+        e.close();
+    }
+    e.get(4); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other);
     // 8-byte align the shared bump allocator, then take a fresh frame.
     e.global_get(1); e.i32c(7); e.op(0x6A); e.i32c(-8); e.op(0x71); e.global_set(1);
-    e.i32c(TASK_FRAME_BYTES); e.call(l.helper(H_ALLOC)); e.set(1);
+    // Allocate exactly this class's byte size.
+    e.i32c(class_bytes[0]); e.set(4);
+    for (class, &bytes) in class_bytes.iter().enumerate() {
+        e.get(3); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.i32c(bytes); e.set(4);
+        e.close();
+    }
+    e.get(4); e.call(l.helper(H_ALLOC)); e.set(1);
     // Mark an actual fresh allocation. The bit survives close/reuse; state
     // and generation remain separate guards. No scan of prior allocations.
     bitmap_addr(&mut e, 1); bitmap_addr(&mut e, 1); bitmap_load(&mut e);
     bitmap_mask(&mut e, 1); e.op(0x72); bitmap_store(&mut e);
-    e.i32c(1); e.set(2);
-    e.op(0x05);
-    e.global_get(free); e.set(1);
+    if let Some(cells) = cells { next_generation(&mut e, cells, 2); } else { e.i32c(1); e.set(2); }
+    e.op(0x05); // reuse a CLOSED frame from this class's free list
+    e.get(4); e.set(1);
     e.get(1); e.load_i32(8); e.i32c(CLOSED); e.op(0x47);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.load_i32(12); e.set(2);
-    e.get(2); e.i32c(-1); e.op(0x46);
-    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close(); // no generation wrap
-    e.get(1); e.load_i32(32); e.global_set(free);
-    e.get(2); e.i32c(1); e.op(0x6A); e.set(2);
+    if let Some(cells) = cells {
+        next_generation(&mut e, cells, 2);
+    } else {
+        e.get(1); e.load_i32(12); e.set(2);
+        e.get(2); e.i32c(-1); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close(); // no generation wrap
+        e.get(2); e.i32c(1); e.op(0x6A); e.set(2);
+    }
     // Do not unlink a closed frame before all reuse admission checks pass.
     // Generation exhaustion remains a terminal admission failure.
-    e.get(1); e.load_i32(32); e.global_set(free);
+    e.get(1); e.load_i32(32); e.set(4);
+    for class in 0..classes {
+        e.get(3); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.get(4); e.global_set(free_base + class as u32);
+        e.close();
+    }
     e.close();
     e.get(1); e.get(0); e.store_i32(0);
     e.get(1); e.i32c(0); e.store_i32(4);
     e.get(1); e.i32c(LIVE); e.store_i32(8);
     e.get(1); e.get(2); e.store_i32(12);
     e.get(1); e.i32c(0); e.store_i32(32);
-    clear(&mut e, 1);
+    e.get(1); e.i64c(0); e.store_i64(16);
+    e.get(1); e.i64c(0); e.store_i64(24);
+    if checked_wakes { e.get(1); e.i32c(0); e.store_i32(WAKE_EPOCH_OFFSET); }
+    // Clear exactly this class's persistent slots on create and reuse.
+    for (class, &slots) in class_slots.iter().enumerate() {
+        e.get(3); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        for n in 0..slots {
+            e.get(1); e.i64c(0); e.store_i64(slot_offset(n as usize));
+        }
+        e.close();
+    }
+    if let Some(cells) = cells { e.global_get(cells.live); e.i32c(1); e.op(0x6A); e.global_set(cells.live); }
     e.get(1);
     e.op(0x0B);
     out.push((Sig(vec![I32], vec![I32]), e.code));
 
-    // RT_CHECK(handle: i64) -> i32 validated frame pointer. 1=ptr, 2=gen.
+    // RT_CHECK(handle: i64) -> i32 validated frame pointer.
+    // Locals 1=ptr, 2=generation. Every task operation runs this, so it does
+    // the same work however many task types the program has.
     let mut e = make(&[Type::Bool, Type::Bool]);
     e.get(0); e.op(0xA7); e.set(1);
     e.get(1); e.i32c(8); e.op(0x49);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.i32c(TASK_HEAP_LIMIT - TASK_FRAME_BYTES); e.op(0x4B);
-    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
     e.get(1); e.i32c(7); e.op(0x71);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.i32c(TASK_FRAME_BYTES); e.op(0x6A); e.global_get(1); e.op(0x4B);
+    // Keep the bitmap index in range: only allocated bytes can be a frame.
+    e.get(1); e.i32c(TASK_FRAME_HEADER_BYTES as i32); e.op(0x6A);
+    e.global_get(1); e.op(0x4B);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    // The bitmap has a bit only where RT_NEW allocated a whole frame, so the
+    // size of the frame needs no check of its own.
     // Exact allocation-start membership, constant number of instructions.
     // Bounds and alignment above ensure the bitmap byte index is in range.
     bitmap_addr(&mut e, 1); bitmap_load(&mut e);
@@ -437,8 +622,9 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
     e.op(0x0B);
     out.push((Sig(vec![I64], vec![I64]), e.code));
 
-    // RT_CLOSE(handle): LIVE/DONE -> CLOSED, cleared and recycled. 1=ptr.
-    let mut e = make(&[Type::Bool]);
+    // RT_CLOSE(handle): LIVE/DONE -> CLOSED, cleared and recycled.
+    // Local 1=ptr, 2=class.
+    let mut e = make(&[Type::Bool, Type::Bool]);
     e.get(0); e.call(rt(l, RT_CHECK)); e.set(1);
     e.get(1); e.load_i32(8); e.i32c(LIVE); e.op(0x46);
     e.get(1); e.load_i32(8); e.i32c(DONE); e.op(0x46);
@@ -458,11 +644,40 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
         e.call(l.func(task.function)); e.op(0x1A); // close-only branch returns DONE
         e.close();
     }
-    clear(&mut e, 1);
-    e.get(1); e.i32c(0); e.store_i32(4);
-    e.get(1); e.i32c(CLOSED); e.store_i32(8);
-    e.get(1); e.global_get(free); e.store_i32(32);
-    e.get(1); e.global_set(free);
+    // Derive this frame's class from its type word, scrub exactly that
+    // class's slots, then push onto the matching per-class free list.
+    e.i32c(-1); e.set(2);
+    for (ty, &class) in class_of.iter().enumerate() {
+        e.get(1); e.load_i32(0); e.i32c(ty as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.i32c(class as i32); e.set(2);
+        e.close();
+    }
+    e.get(2); e.i32c(0); e.op(0x48); // unknown class
+    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    e.get(1); e.i64c(0); e.store_i64(16);
+    e.get(1); e.i64c(0); e.store_i64(24);
+    if checked_wakes { e.get(1); e.i32c(0); e.store_i32(WAKE_EPOCH_OFFSET); }
+    for (class, &slots) in class_slots.iter().enumerate() {
+        e.get(2); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        for n in 0..slots {
+            e.get(1); e.i64c(0); e.store_i64(slot_offset(n as usize));
+        }
+        e.get(1); e.i32c(0); e.store_i32(4);
+        e.get(1); e.i32c(CLOSED); e.store_i32(8);
+        e.get(1); e.global_get(free_base + class as u32); e.store_i32(32);
+        e.get(1); e.global_set(free_base + class as u32);
+        e.close();
+    }
+    let receive_base = base_names(checked_wakes).len() as u32;
+    if let Some(cells) = cells {
+        e.global_get(cells.live); e.i32c(1); e.op(0x6B); e.global_set(cells.live);
+        if reclaim {
+            e.global_get(cells.live); e.op(0x45);
+            e.open(0x04, 0x40, Frame::Other); e.call(rt(l, receive_base + 1)); e.close();
+        }
+    }
     e.op(0x0B);
     out.push((Sig(vec![I64], vec![]), e.code));
     if checked_wakes {
@@ -471,6 +686,17 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
         e.get(1); e.load_i32(WAKE_EPOCH_OFFSET);
         e.op(0x0B);
         out.push((Sig(vec![I64], vec![I32]), e.code));
+    }
+    if let Some(cells) = cells {
+        // The shared code numbers its locals after actor_receive's three parameters.
+        let mut e = make(&[Type::Bool]);
+        receive_start(&mut e, p, heap_global, cells, reclaim, text);
+        e.op(0x0B);
+        out.push((Sig(vec![I32, I64, I64], vec![I64]), e.code));
+        let mut c = vec![1, 14, I32];
+        if reclaim { receives_idle(&mut c, p, l, heap_global, free_base, cells, text); }
+        c.push(0x0B);
+        out.push((Sig(vec![], vec![]), c));
     }
     out
 }

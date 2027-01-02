@@ -1,0 +1,12 @@
+// expect-error: E_ISOLATION:7
+extension mtd (int self) checked(): int {
+    if self < 0 then throw! new Error("negative"); fi
+    return self;
+}
+define actor Worker as
+    receive(ActorMail<int> mail): void { stdio.println(mail.value.checked()); }
+end
+
+pub fnc main(): int {
+    return 0;
+}

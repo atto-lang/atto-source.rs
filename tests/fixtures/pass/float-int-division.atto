@@ -1,0 +1,17 @@
+// expect-exit: 42
+// '/' is a double, also on two ints. Integer.div_trunc drops the fraction.
+fnc half(float numerator, float denominator): float {
+  return numerator / denominator;
+}
+fnc ratio(int numerator, int denominator): float {
+  return numerator / denominator;
+}
+pub fnc main(): int {
+  val negative = -7 / 2;
+  if half(5.0, 2.0) eq 2.5 and ratio(7, 2) eq 3.5 and negative eq -3.5 then
+    if 1 / 0 > 9223372036854775807 and 6 / 3 eq 2.0 then
+      if Integer.div_trunc(-7, 3) eq -2 then return 42; fi
+    fi
+  fi
+  return 1;
+}

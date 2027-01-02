@@ -20,12 +20,28 @@ pub mod collection_layout_plan;
 #[cfg(not(test))]
 #[path = "../../src/diag_types.rs"]
 pub mod diag;
+/// Stands in for `src/extension_methods.rs`, which needs the whole compiler.
+/// The syntax tree only names this type, and nothing here creates one.
+#[cfg(not(test))]
+mod extension_methods {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct Activation;
+}
 #[cfg(test)]
 #[path = "../src/receive_admission_v1.rs"]
 pub mod dispatcher;
 #[cfg(not(test))]
 #[path = "../../src/lexer.rs"]
 pub mod lexer;
+/// Stands in for `src/project_root_import.rs`, which also needs more of the
+/// compiler. No source with imports is read here.
+#[cfg(not(test))]
+mod project_root_import {
+    use crate::{diag::Diagnostic, lexer::Token};
+    pub(crate) fn normalize(_: &mut Vec<Token>) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod qualification {
     use super::dispatcher;
@@ -66,6 +82,7 @@ mod qualification {
                 mode: FieldMode::ActorState,
                 binding: FieldBinding::ActorState,
                 referent_mutable: false,
+                implicit_binding: false,
                 init: None,
             }],
         };

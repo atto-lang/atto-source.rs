@@ -1,0 +1,13 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_thread.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_thread.rs
+@@ -7,6 +7,6 @@
+ #[derive(Clone)]
+-pub(crate) struct ThreadEntry {
+-    pub(crate) function: usize,
+-    pub(crate) argument: ActorValueLayout,
+-    pub(crate) result: ActorValueLayout,
++pub struct ThreadEntry {
++    pub function: usize,
++    pub argument: ActorValueLayout,
++    pub result: ActorValueLayout,
+ }

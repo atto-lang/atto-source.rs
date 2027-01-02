@@ -30,10 +30,11 @@ fn infix_short_circuit_uses_typed_ternary_and_does_not_break_lambda_pipes() {
     valid("pub fnc main(): int { val f = || -> 42; return f(); }");
 }
 #[test]
-fn invalid_operator_types_and_retired_xor_remain_rejected() {
+fn invalid_operator_types_remain_rejected_and_bool_xor_is_admitted() {
     invalid("pub fnc main(): int { stdio.println(1 && true); return 0; }");
     invalid("pub fnc main(): int { stdio.println(true || 7); return 0; }");
-    invalid("pub fnc main(): int { stdio.println(true ^^ false); return 0; }");
+    invalid("pub fnc main(): int { stdio.println(true ^^ 0); return 0; }");
+    valid("pub fnc main(): int { stdio.println(true ^^ false); stdio.println(true xor false); return 0; }");
     invalid("pub fnc main(): int { stdio.println(And(true)); return 0; }");
     invalid("pub fnc main(): int { stdio.println(And(true, 7)); return 0; }");
     for name in ["And", "Or", "Xor"] {
@@ -44,13 +45,17 @@ fn invalid_operator_types_and_retired_xor_remain_rejected() {
     }
 }
 #[test]
-fn literal_bool_array_packs_cannot_become_general_array_runtime() {
+fn literal_bool_packs_and_bool_arrays_are_checked() {
     valid("pub fnc main(): int { stdio.println(And([true, true, false])); return 0; }");
-    invalid("pub fnc main(): int { val list = [true,false]; return 0; }");
-    invalid(r#"
+    valid("pub fnc main(): int { val list = [true,false]; return list.size; }");
+    invalid("pub fnc main(): int { val list = [true,1]; return 0; }");
+    valid(r#"
         fnc effect(): bool { return true; }
         pub fnc main(): int { stdio.println(And([effect(), false])); return 0; }
     "#);
+    invalid("pub fnc main(): int { stdio.println(And([false, 1 + 2])); return 0; }");
+    invalid("pub fnc main(): int { stdio.println(Or([true, [false]])); return 0; }");
+    invalid("pub fnc main(): int { stdio.println(Xor([true, 7])); return 0; }");
 }
 
 #[test]

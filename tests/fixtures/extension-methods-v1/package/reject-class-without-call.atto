@@ -1,0 +1,8 @@
+// expect-error: E_UNBOUND
+import class Point from "./support/shapes.atto";
+import extension doubled, move_by from "./support/points.atto";
+
+pub fnc main(): int {
+    const p = new Point(5);
+    return p.doubled;
+}

@@ -3,14 +3,12 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore = "merged failing (#2057): guest divides by a parameter validated only through a guard call, which the checker cannot prove nonzero; see the literal-divisor fixtures"]
 fn random_u32_map_shared_guest() {
     execute_guest(include_str!("fixtures/random-u32-map-guest-v1.atto"));
     println!("RANDOM_U32_MAP_GUEST_PASS cases=14");
 }
 
 #[test]
-#[ignore = "merged failing (#2057): guest divides by a parameter validated only through a guard call, which the checker cannot prove nonzero; see the literal-divisor fixtures"]
 fn philox_word_at_shared_guest() {
     execute_guest(include_str!("fixtures/philox-word-at-v1.atto"));
     println!("PHILOX_WORD_AT_GUEST_PASS cases=26");

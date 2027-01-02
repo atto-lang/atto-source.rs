@@ -1,0 +1,6 @@
+// expect-error: E_TYPE:5
+extension mtd (int self) plus(int k): int { return self + k; }
+
+pub fnc main(): int {
+    return 2.plus(true);
+}

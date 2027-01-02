@@ -1,0 +1,68 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_mail.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_mail.rs
+@@ -8,9 +8,9 @@
+ /// Runtime kind of an array in actor state (NativeSourceMailActorsV1.h).
+-pub(crate) const STATE_ARRAY: u64 = 4;
++pub const STATE_ARRAY: u64 = 4;
+ 
+-pub(crate) struct MailActorSignature {
+-    pub(crate) messages: Vec<Ty>,
+-    pub(crate) init_types: Vec<Ty>,
++pub struct MailActorSignature {
++    pub messages: Vec<Ty>,
++    pub init_types: Vec<Ty>,
+     init_names: Vec<String>,
+-    pub(crate) state_kinds: Vec<u64>,
++    pub state_kinds: Vec<u64>,
+     /// Each state field and its first runtime cell; an enum takes several, and an
+@@ -36,3 +36,3 @@
+ /// version of the actor that it has the same messages, arguments and state.
+-pub(crate) struct MailActorContract {
++pub struct MailActorContract {
+     pub messages: String,
+@@ -42,9 +42,9 @@
+ /// One descriptor of the compiled general actor table. Hooks index `tasks`.
+-pub(crate) struct MailActorProgram {
+-    pub(crate) name: String,
+-    pub(crate) serial: bool,
++pub struct MailActorProgram {
++    pub name: String,
++    pub serial: bool,
+     /// Runs on a carrier of its own.
+-    pub(crate) isolated: bool,
+-    pub(crate) messages: Vec<ActorValueLayout>,
+-    pub(crate) init: Vec<ActorValueLayout>,
++    pub isolated: bool,
++    pub messages: Vec<ActorValueLayout>,
++    pub init: Vec<ActorValueLayout>,
+     /// "customer:String,number:int" for an operator who chooses a rollout's
+@@ -52,11 +52,11 @@
+     /// differ only in the names are compatible.
+-    pub(crate) arguments: String,
+-    pub(crate) state_kinds: Vec<u64>,
+-    pub(crate) contract: MailActorContract,
+-    pub(crate) start: usize,
+-    pub(crate) receive: usize,
+-    pub(crate) tear_down: Option<usize>,
++    pub arguments: String,
++    pub state_kinds: Vec<u64>,
++    pub contract: MailActorContract,
++    pub start: usize,
++    pub receive: usize,
++    pub tear_down: Option<usize>,
+     /// State fields and migration blocks, for a version compiled separately.
+-    pub(crate) fields: Vec<MailField>,
+-    pub(crate) migrations: Vec<MailMigration>,
++    pub fields: Vec<MailField>,
++    pub migrations: Vec<MailMigration>,
+ }
+@@ -80,3 +80,3 @@
+ impl MailActorProgram {
+-    pub(crate) fn state_arrays(&self) -> usize {
++    pub fn state_arrays(&self) -> usize {
+         let kinds = self.state_kinds.iter();
+@@ -1563,3 +1563,3 @@
+ }
+-pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
++pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
+ pub(super) const RESULT_OK: i64 = 11;

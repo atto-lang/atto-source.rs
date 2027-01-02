@@ -1,0 +1,12 @@
+define class Grid as
+  pub let mut Array<int> cells = new Array<int>();
+  pub fnc fill(int n): void { for (let mut i = 0; i < n; set i <- i + 1) { self.cells.add(i * i); } }
+  pub fnc sum(): int { let mut int s = 0; for (let mut i = 0; i < self.cells.size; set i <- i + 1) { set s <- s + self.cells[i]; } return s; }
+  pub fnc grow(): int { let mut int s = 0; for (let mut i = 0; i < 6; set i <- i + 1) { self.cells.add(i); set s <- s + self.cells[self.cells.size - 1]; } return s; }
+end
+pub fnc main(): int {
+  let mut Grid g = new Grid(); g.fill(10);
+  stdio.println(to_string(g.sum())); stdio.println(to_string(g.grow())); stdio.println(to_string(g.sum()));
+  let mut int all = 0; for (const x of g.cells) { set all <- all + x; } stdio.println(to_string(all));
+  return 2;
+}

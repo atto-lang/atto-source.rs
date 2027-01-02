@@ -9,8 +9,8 @@ fn compiled(source: &str) {
 }
 
 #[test]
-fn website_account_uses_deferred_final_identity() {
-    let source = include_str!("playground_site_examples/classes.atto");
+fn account_uses_deferred_final_identity() {
+    let source = include_str!("fixtures/pass/deferred-final-account.atto");
     assert!(source.contains("final int id;"));
     assert!(!source.contains("int id: 0"));
     compiled(source);

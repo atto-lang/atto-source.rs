@@ -1,0 +1,7 @@
+// receive takes only ActorMail<T>; a bare message type is refused.
+// expect-error: E_TYPE
+// java: rejects
+define actor Worker as
+    receive(int msg): void { return; }
+end
+pub fnc main(): int { return 0; }

@@ -1,0 +1,6 @@
+// expect-error: E_UNSUPPORTED:2
+import extension is_even from "./ints.atto";
+
+pub fnc main(): int {
+    return 0;
+}

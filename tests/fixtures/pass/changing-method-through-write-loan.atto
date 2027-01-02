@@ -1,0 +1,18 @@
+// expect-exit: 42
+// A write loan is the only way to reach the object while it lives, so it may
+// call methods that change the object.
+define class C as
+  pub let int x = 1;
+  pub fnc sum(int n): int { return self.x + n; }
+  pub fnc grow(int n): int { self.x = self.x + n; return self.x; }
+end
+pub fnc main(): int {
+  let mut C a = new C();
+  val w = borrow! mut a;
+  let int k = w.grow(4);
+  w.x = w.x + 1;
+  set k <- k + w.grow(w.sum(1));
+  a.grow(2);
+  val v = borrow! a;
+  return k + v.sum(0) + v.x - 6;
+}

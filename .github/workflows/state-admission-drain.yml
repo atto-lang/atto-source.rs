@@ -6,6 +6,11 @@ on:
     paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', 'verification/state_admission_packed_refinement_v1.smt2', 'verification/verify_state_admission_packed_refinement.rs', 'docs/STATE_ADMISSION_PACKED_REFINEMENT_V1.md', '.github/workflows/state-admission-drain.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: state-admission-drain-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   drain:
     runs-on: ubuntu-24.04

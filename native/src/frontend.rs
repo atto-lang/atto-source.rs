@@ -1,6 +1,11 @@
 //! A deliberately bounded Oreslang parser for the shared v1 scalar conformance surface.
 //! No implicit support for actors, async, heap ownership, or polymorphic calls.
+// The table shared with the other front ends in this repository.
+#[allow(dead_code)]
+#[path = "../../nominal/frontend/src/primitive_spelling.rs"]
+mod primitive_spelling;
 use logos::Logos;
+use primitive_spelling::canonical;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -44,8 +49,18 @@ pub struct Local {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     Integer(i64),
+    Bool(bool),
+    Equals(Box<Expr>, Box<Expr>),
+    Conditional {
+        condition: Box<Expr>,
+        when_true: Box<Expr>,
+        when_false: Box<Expr>,
+    },
     Name(String),
-    Call { name: String, args: Vec<Expr> },
+    Call {
+        name: String,
+        args: Vec<Expr>,
+    },
     Add(Box<Expr>, Box<Expr>),
     Subtract(Box<Expr>, Box<Expr>),
     Multiply(Box<Expr>, Box<Expr>),
@@ -67,10 +82,12 @@ pub(crate) enum Condition {
     Compare(Compare, Expr, Expr),
     And(Box<Condition>, Box<Condition>),
     Or(Box<Condition>, Box<Condition>),
+    Xor(Box<Condition>, Box<Condition>),
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Guard {
     pub arms: Vec<(Condition, Expr)>,
+    pub invert_first: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
@@ -113,11 +130,17 @@ enum Kind {
     ReturnFirstBullet,
     #[token(".")]
     Dot,
+    #[token("true")]
+    True,
+    #[token("false")]
+    False,
     #[token("const")]
     Const,
     #[token("val")]
     Val,
     #[token("int")]
+    #[token("i64")]
+    #[token("int64")]
     Int,
     #[token("as")]
     As,
@@ -137,8 +160,12 @@ enum Kind {
     Semicolon,
     #[token(":")]
     Colon,
+    #[token("==")]
+    EqualEqual,
     #[token("=")]
     Equals,
+    #[token("?")]
+    Question,
     #[token(",")]
     Comma,
     #[token("+")]
@@ -164,7 +191,7 @@ enum Kind {
     #[token("%")]
     RemovedModulo,
     #[token("^^")]
-    RemovedDoubleCaret,
+    DoubleCaret,
     #[token("^")]
     RemovedCaret,
     #[regex(r"[0-9][0-9_]*")]
@@ -183,6 +210,8 @@ struct Token {
     kind: Kind,
     text: String,
     start: usize,
+    /// End in the source; a type alias is longer than its canonical text.
+    end: usize,
 }
 // Keep source comments aligned with the Logos lexer, which recognizes
 // CR, LF, NEL (U+0085), LINE SEPARATOR and PARAGRAPH SEPARATOR. Offsets stay
@@ -203,7 +232,7 @@ fn line_break_width(bytes: &[u8], at: usize) -> usize {
 
 /// Strip nested block comments without moving token offsets. Unsupported Unicode
 /// inside a comment becomes ASCII whitespace; outside stays byte-identical.
-fn without_block_comments(source: &str) -> Result<String, ParseError> {
+pub(crate) fn without_block_comments(source: &str) -> Result<String, ParseError> {
     let mut bytes = source.as_bytes().to_vec();
     let src = source.as_bytes();
     let mut i = 0;
@@ -285,6 +314,7 @@ pub const MAX_PAREN_NESTING: usize = 64;
 /// Bound recursive primary parsing and left-associated AST depth.
 pub const MAX_PRIMARY_DEPTH: usize = 128;
 pub const MAX_INFIX_OPERATORS: usize = 256;
+pub const MAX_EXPRESSION_DEPTH: usize = 96;
 
 /// Execution-domain words reserved by every Oreslang backend (Java and LLVM
 /// reject them as identifiers too).
@@ -444,26 +474,35 @@ fn is_ownership_bang(source: &str, offset: usize) -> bool {
 }
 
 pub fn parse(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, false, false, false).map(|p| p.0)
+    parse_scalar(source, false, false, false, false, false).map(|p| p.0)
 }
 
 // The unsigned AST is intentionally internal: its integer payloads store exact
 // bits, not signed mathematical values. Only the unsigned MIR path consumes it.
 pub(crate) fn parse_unsigned(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, true, false, false, false).map(|p| p.0)
+    parse_scalar(source, true, false, false, false, false).map(|p| p.0)
 }
 
 pub(crate) fn parse_i32(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, true, false, false).map(|p| p.0)
+    parse_scalar(source, false, true, false, false, false).map(|p| p.0)
 }
 
 pub(crate) fn parse_guarded_i32(source: &str) -> Result<(Program, Option<Guard>), ParseError> {
-    parse_scalar(source, false, true, true, false)
+    parse_scalar(source, false, true, true, false, false)
 }
 
 /// Explicit opt-in scalar mutation profile; no ordinary parser relaxation.
 pub(crate) fn parse_explicit_ssa_i64(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, false, false, true).map(|p| p.0)
+    parse_scalar(source, false, false, false, true, false).map(|p| p.0)
+}
+
+pub(crate) fn parse_modules(source: &str) -> Result<Program, ParseError> {
+    parse_scalar(source, false, false, false, false, true).map(|p| p.0)
+}
+
+pub(crate) fn import_identifier(name: &str) -> bool {
+    let mut lexer = Kind::lexer(name);
+    lexer.next() == Some(Ok(Kind::Identifier)) && lexer.slice() == name
 }
 
 fn parse_scalar(
@@ -472,6 +511,7 @@ fn parse_scalar(
     narrow_i32: bool,
     guarded: bool,
     explicit_ssa: bool,
+    qualified_calls: bool,
 ) -> Result<(Program, Option<Guard>), ParseError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ParseError {
@@ -534,12 +574,14 @@ fn parse_scalar(
             });
         }
         match kind {
-            // Only a contiguous '<-' following the scalar type can pass
-            // the ordinary lexer gate. Parser declaration context rechecks it.
+            // Only a contiguous '<-' after the scalar type or after `set name` can
+            // pass the ordinary lexer gate. The parser checks the context again.
             Kind::Lt
                 if !guarded
                     && prepared.as_bytes().get(range.end) == Some(&b'-')
-                    && tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int) => {}
+                    && (tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int)
+                        || matches!(tokens.as_slice(), [.., set, name]
+                            if set.text == "set" && name.kind == Kind::Identifier)) => {}
             Kind::Lt | Kind::Le | Kind::Gt | Kind::Ge | Kind::And | Kind::Or if !guarded => {
                 // These were formerly lexer errors. Preserve the earlier typed
                 // HTTP actor header denial before the scalar token rejection.
@@ -550,7 +592,10 @@ fn parse_scalar(
                     message: "unsupported token".into(),
                 });
             }
-            Kind::RemovedModulo | Kind::RemovedCaret | Kind::RemovedDoubleCaret => {
+            // Boolean exclusive disjunction between guard comparisons. The
+            // integer form has no lowering here and stays rejected.
+            Kind::DoubleCaret if guarded => {}
+            Kind::RemovedModulo | Kind::RemovedCaret | Kind::DoubleCaret => {
                 return Err(ParseError {
                     offset: range.start,
                     class: "removed_operator",
@@ -574,8 +619,9 @@ fn parse_scalar(
         }
         tokens.push(Token {
             kind,
-            text: prepared[range.clone()].to_owned(),
+            text: canonical(&prepared[range.clone()]).to_owned(),
             start: range.start,
+            end: range.end,
         });
     }
     reject_singleton_declarations(&tokens)?;
@@ -592,7 +638,9 @@ fn parse_scalar(
         narrow_i32,
         guarded,
         explicit_ssa,
+        qualified_calls,
         guard: None,
+        expression_depth: 0,
     };
     let mut functions = Vec::new();
     let mut directives = Vec::new();
@@ -664,7 +712,9 @@ struct Parser {
     narrow_i32: bool,
     guarded: bool,
     explicit_ssa: bool,
+    qualified_calls: bool,
     guard: Option<Guard>,
+    expression_depth: usize,
 }
 impl Parser {
     fn peek(&self) -> Option<Kind> {
@@ -804,7 +854,7 @@ impl Parser {
                 Some(Kind::Lt) => {
                     let less = self.expect(Kind::Lt)?;
                     let minus = self.expect(Kind::Minus)?;
-                    if minus.start != less.start + less.text.len() {
+                    if minus.start != less.end {
                         return Err(ParseError {
                             offset: minus.start,
                             class: "syntax_error",
@@ -859,7 +909,7 @@ impl Parser {
         let header_end = self.expect(Kind::RParen)?;
         let uses_end = if return_first {
             let begin = self.expect(Kind::Begin)?;
-            let gap = &self.source[header_end.start + header_end.text.len()..begin.start];
+            let gap = &self.source[header_end.end..begin.start];
             if !gap
                 .chars()
                 .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
@@ -871,7 +921,7 @@ impl Parser {
                 });
             }
             if let Some(next) = self.tokens.get(self.cursor) {
-                let after = &self.source[begin.start + begin.text.len()..next.start];
+                let after = &self.source[begin.end..next.start];
                 if !after
                     .chars()
                     .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
@@ -970,15 +1020,14 @@ impl Parser {
         }
         // A source-level immutable binding must never silently turn into a
         // write; mutable declarations take the separate SSA path.
-        if let (Some(name), Some(op)) = (
-            self.tokens.get(self.cursor),
-            self.tokens.get(self.cursor + 1),
-        ) {
+        let name_at = self.cursor + usize::from(self.word("set"));
+        if let (Some(name), Some(op)) = (self.tokens.get(name_at), self.tokens.get(name_at + 1)) {
             let is_bound = name.kind == Kind::Identifier
                 && (params.iter().any(|param| param == &name.text)
                     || locals.iter().any(|local| local.name == name.text));
-            let compound_rhs = self.tokens.get(self.cursor + 2).map(|token| token.kind);
+            let compound_rhs = self.tokens.get(name_at + 2).map(|token| token.kind);
             let is_assignment = op.kind == Kind::Equals
+                || self.binding_arrow_at(name_at + 1)
                 || (matches!(op.kind, Kind::Plus | Kind::Minus)
                     && compound_rhs == Some(Kind::Equals));
             if is_bound && is_assignment {
@@ -989,10 +1038,16 @@ impl Parser {
                 });
             }
         }
-        let expression = if self.guarded && (self.word("do") || self.word("if")) {
+        let expression = if self.guarded
+            && (self.word("do") || self.word("if") || self.word("ifnot") || self.word("unless"))
+        {
             self.guarded_chain(false)?
-        } else if self.guarded && self.peek() == Some(Kind::Return)
-            && self.tokens.get(self.cursor + 1).is_some_and(|t| t.text == "if")
+        } else if self.guarded
+            && self.peek() == Some(Kind::Return)
+            && self
+                .tokens
+                .get(self.cursor + 1)
+                .is_some_and(|t| matches!(t.text.as_str(), "if" | "ifnot" | "unless"))
         {
             self.expect(Kind::Return)?;
             let value = self.guarded_chain(true)?;
@@ -1075,7 +1130,11 @@ impl Parser {
                     }
                     _ => None,
                 };
-                self.expect(Kind::Equals)?;
+                if compound.is_none() && self.binding_arrow_at(self.cursor) {
+                    self.cursor += 2;
+                } else {
+                    self.expect(Kind::Equals)?;
+                }
                 let mut value = self.expression()?;
                 Self::ssa_reads(&mut value, &current, target.start)?;
                 value = match compound {
@@ -1183,8 +1242,31 @@ impl Parser {
                 Self::ssa_reads(b, current, offset)?;
             }
             Expr::Negate(a) => Self::ssa_reads(a, current, offset)?,
+            Expr::Bool(_) => {}
+            Expr::Equals(a, b) => {
+                Self::ssa_reads(a, current, offset)?;
+                Self::ssa_reads(b, current, offset)?;
+            }
+            Expr::Conditional {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                Self::ssa_reads(condition, current, offset)?;
+                Self::ssa_reads(when_true, current, offset)?;
+                Self::ssa_reads(when_false, current, offset)?;
+            }
         }
         Ok(())
+    }
+
+    /// `<-`, which the lexer reads as `<` and `-`. A space between them is a comparison.
+    fn binding_arrow_at(&self, at: usize) -> bool {
+        matches!(
+            (self.tokens.get(at), self.tokens.get(at + 1)),
+            (Some(less), Some(minus))
+                if less.kind == Kind::Lt && minus.kind == Kind::Minus && less.end == minus.start
+        )
     }
 
     fn word(&self, word: &str) -> bool {
@@ -1210,7 +1292,12 @@ impl Parser {
         if prefix {
             self.require_word("do")?;
         }
-        self.require_word("if")?;
+        let invert_first = self.word("unless") || self.word("ifnot");
+        if invert_first {
+            self.expect(Kind::Identifier)?;
+        } else {
+            self.require_word("if")?;
+        }
         let mut arms = Vec::new();
         loop {
             if arms.len() == 17 {
@@ -1218,7 +1305,11 @@ impl Parser {
             }
             let condition = self.condition_or()?;
             self.require_word(if prefix || value { "then" } else { "do" })?;
-            let yes = if value { self.expression()? } else { self.terminal_return()? };
+            let yes = if value {
+                self.expression()?
+            } else {
+                self.terminal_return()?
+            };
             arms.push((condition, yes));
             if !self.word("elif") {
                 break;
@@ -1233,7 +1324,7 @@ impl Parser {
         } else if self.word("else") {
             let end = self.pos() + "else".len();
             self.require_word("else")?;
-            if self.word("do") && !self.source[end..self.pos()].contains(['\n', '\r']) {
+            if !prefix && self.word("do") && !self.source[end..self.pos()].contains(['\n', '\r']) {
                 self.require_word("do")?;
             }
             let result = self.terminal_return()?;
@@ -1243,7 +1334,7 @@ impl Parser {
             self.require_word("fi")?;
             self.terminal_return()?
         };
-        self.guard = Some(Guard { arms });
+        self.guard = Some(Guard { arms, invert_first });
         Ok(fallback)
     }
 
@@ -1275,20 +1366,32 @@ impl Parser {
         let b = self.expression()?;
         Ok(Condition::Compare(op, a, b))
     }
-    fn condition_and(&mut self) -> Result<Condition, ParseError> {
+    // Each operator word has the precedence and evaluation of its punctuation.
+    fn take_operator(&mut self, kind: Kind, word: &str) -> Result<bool, ParseError> {
+        if self.peek() != Some(kind) && !self.word(word) {
+            return Ok(false);
+        }
+        self.charge_infix()?;
+        self.cursor += 1;
+        Ok(true)
+    }
+    fn condition_xor(&mut self) -> Result<Condition, ParseError> {
         let mut left = self.condition_atom()?;
-        while self.peek() == Some(Kind::And) {
-            self.charge_infix()?;
-            self.expect(Kind::And)?;
-            left = Condition::And(Box::new(left), Box::new(self.condition_atom()?));
+        while self.take_operator(Kind::DoubleCaret, "xor")? {
+            left = Condition::Xor(Box::new(left), Box::new(self.condition_atom()?));
+        }
+        Ok(left)
+    }
+    fn condition_and(&mut self) -> Result<Condition, ParseError> {
+        let mut left = self.condition_xor()?;
+        while self.take_operator(Kind::And, "and")? {
+            left = Condition::And(Box::new(left), Box::new(self.condition_xor()?));
         }
         Ok(left)
     }
     fn condition_or(&mut self) -> Result<Condition, ParseError> {
         let mut left = self.condition_and()?;
-        while self.peek() == Some(Kind::Or) {
-            self.charge_infix()?;
-            self.expect(Kind::Or)?;
+        while self.take_operator(Kind::Or, "or")? {
             left = Condition::Or(Box::new(left), Box::new(self.condition_and()?));
         }
         Ok(left)
@@ -1305,6 +1408,42 @@ impl Parser {
         Ok(())
     }
     fn expression(&mut self) -> Result<Expr, ParseError> {
+        if self.expression_depth >= MAX_EXPRESSION_DEPTH {
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "resource_limit",
+                message: "nested expression depth exceeds prototype limit".into(),
+            });
+        }
+        self.expression_depth += 1;
+        let result = self.conditional();
+        self.expression_depth -= 1;
+        result
+    }
+    fn conditional(&mut self) -> Result<Expr, ParseError> {
+        let condition = self.equality()?;
+        if self.peek() != Some(Kind::Question) {
+            return Ok(condition);
+        }
+        self.expect(Kind::Question)?;
+        let when_true = self.expression()?;
+        self.expect(Kind::Colon)?;
+        let when_false = self.expression()?;
+        Ok(Expr::Conditional {
+            condition: Box::new(condition),
+            when_true: Box::new(when_true),
+            when_false: Box::new(when_false),
+        })
+    }
+    fn equality(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.sum()?;
+        while self.peek() == Some(Kind::EqualEqual) {
+            self.expect(Kind::EqualEqual)?;
+            lhs = Expr::Equals(Box::new(lhs), Box::new(self.sum()?));
+        }
+        Ok(lhs)
+    }
+    fn sum(&mut self) -> Result<Expr, ParseError> {
         let mut lhs = self.product()?;
         loop {
             lhs = match self.peek() {
@@ -1333,11 +1472,6 @@ impl Parser {
         Ok(lhs)
     }
     fn primary(&mut self) -> Result<Expr, ParseError> {
-        // Consume a run of identity prefixes iteratively. The existing
-        // token budget bounds work without introducing recursive stack use.
-        while self.peek() == Some(Kind::Plus) {
-            self.expect(Kind::Plus)?;
-        }
         if self.primary_depth >= MAX_PRIMARY_DEPTH {
             return Err(ParseError {
                 offset: self.pos(),
@@ -1351,10 +1485,17 @@ impl Parser {
         result
     }
     fn primary_inner(&mut self) -> Result<Expr, ParseError> {
+        while self.peek() == Some(Kind::Plus) {
+            self.expect(Kind::Plus)?;
+        }
         match self.peek() {
-            Some(Kind::Plus) => {
-                self.expect(Kind::Plus)?;
-                self.primary()
+            Some(Kind::True) => {
+                self.expect(Kind::True)?;
+                Ok(Expr::Bool(true))
+            }
+            Some(Kind::False) => {
+                self.expect(Kind::False)?;
+                Ok(Expr::Bool(false))
             }
             Some(Kind::Number) => {
                 let t = self.expect(Kind::Number)?;
@@ -1387,8 +1528,12 @@ impl Parser {
                 Ok(Expr::Integer(integer))
             }
             Some(Kind::Identifier) => {
-                let name = self.expect(Kind::Identifier)?.text;
-                if self.peek() != Some(Kind::LParen) {
+                let mut name = self.expect(Kind::Identifier)?.text;
+                if self.qualified_calls && self.peek() == Some(Kind::Dot) {
+                    self.expect(Kind::Dot)?;
+                    name.push('.');
+                    name.push_str(&self.expect(Kind::Identifier)?.text);
+                } else if self.peek() != Some(Kind::LParen) {
                     return Ok(Expr::Name(name));
                 }
                 self.expect(Kind::LParen)?;
@@ -1463,6 +1608,23 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ternary_lexer_unicode_line_comments_do_not_hide_block_comments() {
+        for sep in ["\u{0085}", "\u{2028}", "\u{2029}"] {
+            let valid = format!(
+                "// inert{sep}/* false ? bad : bad */\n\
+                 fnc main():int{{return true ? 42 : 7;}}"
+            );
+            let parsed = parse(&valid).expect("comment boundary is lexically inert");
+            assert!(matches!(
+                parsed.functions[0].expression,
+                Expr::Conditional { .. }
+            ));
+            let unclosed = format!("// inert{sep}/* unclosed");
+            assert_eq!(parse(&unclosed).unwrap_err().class, "unterminated_comment");
+        }
+    }
     #[test]
     fn rejects_excessive_parenthesis_nesting_before_recursive_descent() {
         let expression = format!(
@@ -1560,6 +1722,6 @@ mod tests {
     }
 }
 
-pub mod actor_receive;
 pub mod actor_application;
+pub mod actor_receive;
 pub mod checkpoint;

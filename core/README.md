@@ -1,40 +1,18 @@
-# Rust browser Atto core slice/iter/cmp admission
+# core
 
-The source-owned modules `core/slice.atto`, `core/iter.atto`, and
-`core/cmp.atto` are **scalar-only** for this backend: range checks,
-forward/reverse cursor movement, `Option<int>` checked operations,
-integer/boolean ordering, min/max and clamping. They use the existing
-`define pub module` and project-root `+core/name.atto` package linker.
-This is a path-local package import, **not** a trusted `atto.core/name`
-virtual module or an externally authenticated package registry.
+`error.atto`, `option.atto`, `result.atto` and `types.atto` belong to this compiler.
 
-Compiler admission is defined in `tests/core_slice_iter_cmp_package.rs`,
-which compiles the real sources and checks deterministic Wasm bytes; it
-does not by itself execute a guest. The scalar source fixture is
-`core/tests/slice_iter_cmp_smoke.atto`.
+Shared modules are in `stdlib/core`. They are pinned copies from
+[atto-common-source](https://github.com/atto-lang/atto-common-source); change them there.
+`vendor/atto-stdlib/lock.json` names the version. Programs import them by name:
 
-The original array/callback algorithms are staged in
-`core/experimental/{slice,iter,cmp}_array.atto` and the extra fixtures
-`core/tests/slice_iter_cmp_edge_cases.atto` and
-`core/tests/iter_callbacks_smoke.atto` are **not executable on this
-browser backend yet**. In particular, no generic owned Array<T> guest
-lowering, borrow-lifetime enforcement, Slice<T>/SliceMut<T>, Iterator<T>
-or Ord trait dispatch is being claimed.
+```atto
+import module slice from "atto.core/slice";
+```
 
-A general slice API must be compiler-owned borrower/owner checked and
-reject escapes, invalidation by owner mutations, aliasing mutable views,
-use-after-take, retained loans crossing await, and actor crossing.
-No runtime allocator or host imports may be used to bypass these gates.
+`tests/atto_libraries` runs the shared test programs of `slice`, `perf_policy`, `sync`
+and `tcp_policy`. The shared `iter` takes functions as parameters, which this import
+path cannot compile yet, so it is not copied here.
 
-## Namespace-only source (Rust compiler)
-
-Library sources declare `use namespace atto.core.slice;` (or iter/cmp)
-followed by public functions. Consumers use explicit
-`import namespace slice from "+core/slice.atto";`. This is a
-**source-graph package path import**, not an ambient `atto.core/*`
-virtual source lookup. The verified source graph's namespace is lowered
-internally through a private module compatibility bridge before typed Wasm.
-Unknown paths, mismatched namespace leaves, private functions, cycles and
-duplicate file owners fail closed. This first Rust backend profile is
-intentionally namespace-first; other compiler backends may keep modules until
-they implement equivalent typed namespace source linking.
+The small `slice`, `iter` and `cmp` files in `tests/fixtures/core-namespace` are only
+input for the tests of `import namespace ... from "+core/..."`.

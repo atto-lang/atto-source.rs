@@ -1,0 +1,21 @@
+// expect-exit: 42
+// The later use of a loan is not reached from a body that always returns.
+define class C as
+  pub let int x = 1;
+end
+fnc early(int n): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  if n > 1 then c.x = 5; return c.x; fi
+  if n == 1 then
+    if v.x == 1 then set c <- new C(); c.x = 7; return c.x; else c.x = 9; return c.x; fi
+  fi
+  return v.x;
+}
+fnc once(int n): int {
+  let mut C c = new C();
+  val w = borrow! mut c;
+  while n > 0 { w.x = w.x + 1; return c.x + 20; }
+  return w.x;
+}
+pub fnc main(): int { return early(2) + early(1) + early(0) + once(1) + once(0) + 6; }

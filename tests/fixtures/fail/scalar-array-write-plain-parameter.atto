@@ -1,0 +1,3 @@
+// expect-error: E_IMMUTABLE
+fnc f(Array<int> v): void { v[0] = 1; }
+pub fnc main(): int { let a = [1, 2]; f(a); return a[0]; }

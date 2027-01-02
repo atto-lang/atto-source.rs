@@ -122,6 +122,84 @@ zero destinations approved; do not use cross-org Git-tree mirroring
 without a separately authenticated, reviewed authorization and active
 export guard.
 
+## Package-root import paths
+
+Linked imports accept these forms as well as `./` and `../` paths:
+
+```atto
+import ns math from "+src/math.atto";
+import tools from "+src/tools";
+```
+
+- `"+src/math.atto"` starts at the package root, the folder with `.atto.pkg.toml`. `attoc` refuses it when there is no manifest.
+- `ns` means `namespace`. An import of a `+` path without a kind is a namespace import.
+- A path may leave out `.atto`.
+
+## Names of one namespace
+
+In a build with `--package` or `--package-root`, files of one folder share a namespace. They use each other's top-level declarations without an import:
+
+```atto
+// src/limits.atto
+fnc max_header(): int { return 8192; }          // every file of this folder
+internal fnc rounded(int n): int { return n; }  // this file only
+
+// src/main.atto
+pub fnc main(): int { return max_header(); }
+```
+
+| First line of the file | Shares names with |
+| --- | --- |
+| none, or `use folder namespace;` | files of this folder |
+| `use namespace a.b;` | files of that namespace, in any folder. `a/b` and `a.b` are folders of it too |
+| `use default namespace;` | files of the package's top folder |
+| `use file namespace;` | nothing |
+
+- `internal` works on functions, types and modules. An import cannot reach it either.
+- A namespace holds a name once. Two functions may share one when their parameter types differ.
+- Folders above and below are other namespaces: import from them, and only what is `pub`.
+- `attoc` looks for other files only when the program does not compile without them. An error then lists the files it read.
+- The rules are in atto-spec `decisions/2026-12-31-folder-namespaces.md` and `decisions/2026-12-31-same-namespace-access.md`.
+
+Limits: outside the program's own namespace, shared files can hold only functions, classes and modules, as for any import. A file that holds only a module must import what it uses from such a namespace. The browser project API cannot list a folder, so there only files that are imported share names.
+
+## Library files
+
+The library comes from [atto-common-source](https://github.com/atto-lang/atto-common-source). `vendor/atto-stdlib/lock.json` pins the exact files. A program imports one by its name there:
+
+```atto
+import module dag from "atto.core/dag";
+import fnc tcp_local_port_valid from core.net.tcp_policy;
+```
+
+This compiler embeds the files it can compile; `src/shared_units.rs` lists them. `tests/shared_library_import.rs` lists the others, mostly files with classes, which the compiler in `nominal/` takes. Write new library code in atto-common-source, not here.
+
+## Packages that use other packages
+
+`attoc --package app/src/main.atto -o out.wasm` follows the `[dependencies]` of the nearest `.atto.pkg.toml`:
+
+```toml
+[package]
+name = "@acme.bar.app"
+version = "1.0.0"
+
+[dependencies]
+"@acme.bar.baz" = { path = "../baz" }
+```
+
+```atto
+import default as baz from pkg '@acme.bar.baz';       // its default namespace
+import http as web from pkg '@acme.bar.baz';          // a namespace it publishes
+import fnc http.connect from pkg '@acme.bar.baz';
+import class http.Client from pkg '@acme.bar.baz';
+import module http.pool as pool from pkg '@acme.bar.baz';
+```
+
+- The rules are in atto-spec `language/package-dependencies-v1.md`. The whole graph is checked before any source is read.
+- A package can import only what its own manifest lists, and only from namespaces that the other package publishes under `[namespaces]`.
+- `"@acme.net.http" = "1.4.2"` is found through the `.atto.lock` beside the root manifest: a copy in the project (`vendor:`) or a link in `~/.atto/deps` (`deps:`). `ATTO_HOME` moves `~/.atto`. Every file of a locked package is checked against its `tree_sha256` first, and nothing is ever downloaded.
+- A build without `--package`, a locked source snapshot and the browser project API refuse packages with dependencies.
+
 ## Named callable return annotations (strict target)
 
 Under the new strict named-callable rule, every function, routine, class/actor method (including static and out-of-line methods) and actor `receive` handler must explicitly specify a result. Write `-> int`, `-> void`, or opt into `-> infer`. The `: T` / `: infer` spelling is also legal; concrete types are preferred. Missing annotations produce `E_RETURN_ANNOTATION`, never a silently inferred `void`. Constructors and contextual lambdas are separate grammar categories.
@@ -137,6 +215,22 @@ constant struct field literals, checked constant-index row `+=` mutation,
 and checked column reads; it does **not** admit general-purpose indexing,
 borrow escaping, copy/transfer, actor messaging, dynamic sizes or SIMD.
 Unsupported syntax fails closed; this is not the general production Array type.
+
+### Layout arrays in ordinary functions
+
+A source outside that grammar can use the same arrays as locals of any function:
+
+```atto
+let ps: Array<Particle, layout=soa> = [Particle{x: 10, velocity: 2}, Particle{x: 22, velocity: 4}];
+for (let i = 0; i < ps.length; i++) { ps[i].x += ps[i].velocity; }
+stdio.println(ps.columns.x[1]);
+```
+
+- `a[i].f`, `a.columns.f[i]` and `a.length` work with any `int` index. `=`, `+=`, `++` and `set a[i].f <- v` change an element of a `let` array.
+- The elements are stored in the requested order, and the generated code computes the address. The layout never changes a result.
+- A literal index outside the array is `E_LAYOUT_BOUNDS`. Any other bad index is a contained trap with panic code 10, as for plain arrays: `finally` runs and `catch` does not.
+- Limits: `int` fields, up to 8 per struct, and 1024 cells per array, counting empty lanes in the last `aosoa` block.
+- Refused for now: passing, returning, renaming or capturing an array, and reading or replacing a whole row.
 
 To verify the first executable milestone with a real native compiler:
 
@@ -237,7 +331,7 @@ The browser compiler admits `declare class Name;` followed by exactly one local 
 Protected `define state on class` is recognized as a bounded nominal attachment but fails closed with `E_UNSUPPORTED`, because no per-instance guard runtime has been proven for this construct. Struct receiver methods/custom constructors are also rejected before the scalar-shape preview could represent them as identity-bearing classes. `declare struct` is a nominal forward marker, not an executable value layout. Actor constructors remain forbidden; this change does not introduce synchronous `ActorRef` method dispatch. No Java/LLVM/.NET/Forge parity is claimed.
 ## Collection indexing, slicing and spread (syntax-only candidate)
 
-The parser now recognizes `arr[index]`, `arr[start:end]`, `arr[::step]`, `arr[::-1]` and contextual `...` expansion inside array/list literals and call argument lists. It produces separate AST nodes and specific malformed-slice errors; literal zero strides are rejected. **The browser checker still returns `E_UNSUPPORTED` for collection indexing, slicing and spread**, and array literals themselves remain unlowered on this main-derived branch. Do not treat a parsing test as a guest execution test or a claim of cross-backend parity. See `atto-lang/atto-spec/language/collection-slice-spread-v1.md` for the candidate contract and conformance repository for planned vectors. The open array implementation PRs #111 and #112 require separate reconciliation.
+The parser now recognizes `arr[index]`, `arr[start:end]`, `arr[::step]`, `arr[::-1]` and contextual `...` expansion inside array/list literals and call argument lists. It produces separate AST nodes and specific malformed-slice errors; literal zero strides are rejected. Arrays of `int`, `float`, `bool` and `string` run: literals, indexing, element writes, loops, and passing them to and from functions. **The browser checker still returns `E_UNSUPPORTED` for arrays of objects, slicing and spread**. Do not treat a parsing test as a guest execution test or a claim of cross-backend parity. See `atto-lang/atto-spec/language/collection-slice-spread-v1.md` for the candidate contract and conformance repository for planned vectors. The open array implementation PRs #111 and #112 require separate reconciliation.
 
 A Rust compiler from `.atto` source to WebAssembly. It is built for `wasm32-unknown-unknown`, so the [atto-playground](https://github.com/atto-lang/atto-playground) compiles and runs programs entirely in the browser. No server sees user source.
 
@@ -314,11 +408,11 @@ and at most one `yield* child()` or `yield* child(limit)` per
 function. Delegation targets are statically checked and acyclic; their
 arguments may be a signed-i64-compatible nonnegative literal or their
 parent's immutable parameter. Computed delegate arguments remain gated.
-Generator creation is lazy: it allocates a uniform 184-byte arena-owned
-continuation frame (immutable i64 parameter, legacy counter, one child handle,
-and up to 16 isolated i64 live-local slots). Every generator uses the same
-frame size to make recycling safe across generator types. Only a consumer
-pull advances
+Generator creation is lazy: it allocates an arena-owned continuation frame of
+56 to 184 bytes (immutable i64 parameter, legacy counter, one child handle,
+and one i64 slot for each local that lives across a yield, at most 16).
+Generators with equally large frames share a free list, so a recycled frame
+always has the right size. Only a consumer pull advances
 its resume PC and yields one item. The typed `for value in values() do ...
 done` loop owns a **fresh** iterator and automatically calls the guest
 close operation on completion, `break`, and early function `return`.
@@ -326,7 +420,7 @@ Closed frames are recycled with incremented generations, detecting stale
 handles and forbidding a double insertion into the free list. Before
 entering the free list, close transitions through CLOSING, detaches and closes
 an active child, then wipes the last yielded value, captured scalar parameter,
-counter and all 16 local slots. Header generation survives closure solely
+counter and all local slots. Header generation survives closure solely
 for stale-handle fencing. The checked handle verifier also checks the actual
 allocated arena high-water mark, not only the fixed Wasm memory limit.
 
@@ -398,9 +492,7 @@ returning `int` or a different ADT cannot use it. The source is evaluated
 once, the failure path reuses its original tagged allocation, and the
 compiler does not convert `Err` or `None` into a panic. Ternary `? :`
 remains a distinct expression operator. This does not yet support
-generic ADTs, conversions, or `trap` exception capture: no throwable
-function effects are executable in this browser subset, so caller-side
-`trap checked_id(5)` still rejects instead of being simulated.
+generic ADTs or conversions.
 
 Constructors are contextual: a typed function return, local binding,
 assignment, or argument supplies the exact declared ADT type. For example,
@@ -428,45 +520,35 @@ and executed by both native and wasm32 compiler paths in CI. This work
 does not update the pinned public playground compiler or lift the
 syntax-preview labels.
 
-### First executable caller-side `trap expr` and ordinary guest throws
+### `trap!` and `trap` give a `Result<T, Error>`
 
-The Rust/Wasm browser subset admits synchronous `trap expr` for the two
-**concrete** operand profiles `int` and `Result<int,string>`. The result
-is `Option<int>` or `Option<Result<int,string>>` respectively, without
-flattening `Some(Err(...))`. The operand is evaluated once, before the
-Some allocation. The only ordinary throwable currently admitted is a
-source-level `throw Error(message)` statement in a **top-level free
-function**, where `message: string` can be computed dynamically.
-A raw `throw "text"`, forged `Error` constructor, or non-string Error
-payload fails static checking.
+`trap! expr` runs the operand once. A value or `Some(value)` becomes
+`Ok(value)`, `None` becomes `Err` with the message "value is None", and a
+thrown `Error` becomes `Err` with that same `Error`. An existing
+`Result<T, Error>` passes through. `raise` and panics are not caught.
+`T` is `int`, `bool`, `float`, `string` or `void`. `trap!?` and
+`trap!` of a `Result<int, string>` are refused.
 
-The compiler emits one **private WebAssembly exception tag** whose sole
-payload is the guest Error's i64 string view. It neither imports nor
-exports that tag. The `trap` catch handles only that tag and materializes
-`None`; throws automatically unwind through ordinary Wasm function calls.
-Host exceptions, unknown tags, checked-arithmetic panic, heap exhaustion,
-forced cancellation, and fatal engine traps **bypass** this catch.
+Plain `trap` means the same (atto-spec chapter 07). It gave an `Option` in
+older versions, so a program with `val Option<int> r = trap f();` needs
+`Result<int, Error>` now. New code writes `trap!`.
 
-This is deliberately **not full language exception parity**: arbitrary
-Error subclasses, first-class Error values, `try/catch`, `recover`,
-`defer` cleanup, async/resumable traps, actor/supervisor exception routing,
-`Option<void>`, `Option<Option<T>>`, and general `Option<T>` remain gated
-by explicit unsupported diagnostics. No existing guest imports/exports or
-`panic_code` meanings change; modules without throws/traps emit no EH
-section. The generated guest needs an engine with WebAssembly exception
-handling enabled.
+The compiler emits one private WebAssembly exception tag for ordinary throws.
+The module neither imports nor exports it, and `trap` catches only that tag.
+Exceptions of the host, unknown tags, memory exhaustion, cancellation and fatal
+engine traps pass through. A module without throws or traps has no exception
+section. Running a guest that has one needs an engine with WebAssembly
+exception handling.
 
-The checked-in `tests/fixtures/pass/107-playground-trap-expression.atto`
-compiles the actual public playground preview body under the candidate
-compiler and executes it in Wasm CI. The **public playground binary** is
-pinned separately and has not been replaced or relabeled by this change.
+`tests/fixtures/pass/107-playground-trap-expression.atto` is the `trap` example
+of the public playground. CI compiles and runs it.
 
 ## Where the syntax comes from
 
 The compiler does not define any syntax of its own:
 
 - **Syntax** follows the current AttoLang language specification and checked-in parser grammar. That includes binding forms, the `const mut` / `let mut` referent qualifier, statement terminators with implicit newline termination, condition `,` / `|`, and arity overloading.
-- **`int`** is a signed 64-bit integer with checked arithmetic. Overflow is a panic, never a silent wrap. This matches the LLVM backend's trap and spec chapter 17 (TARGET, decided).
+- **`int`** is a signed 64-bit integer with checked arithmetic. Overflow, a zero divisor and a shift count outside 0..63 are ordinary errors that `catch`, `trap` and `recover` can handle, never a silent wrap (atto-spec `decisions/2026-12-22-arithmetic.md`). If nothing handles one, the module traps with its `panic_code`.
 - **Spec:** normative language decisions are maintained in the current [atto-spec](https://github.com/atto-lang/atto-spec), including versioned feature contracts. The table here reports only this compiler profile, not a frozen cross-backend specification.
 
 ## Admitted subset
@@ -485,7 +567,8 @@ The compiler does not define any syntax of its own:
 | Match | legacy `match [first] x  P -> { } … end` with `else`, and canonical `match x over on P -> { } … end` / `do match x over …` / `over { on P { } }`. Patterns: `_`, int and bool literals, a lower-case binding, `Enum.Variant` (LLVM design spelling); `when` guards on literals and `_`, evaluated only after the pattern matched. Unreachable arms and non-exhaustive matches are `E_MATCH`; a match whose arms all return is a definite return |
 | Output | `stdio.print(x)` / `stdio.println(x)` for `int`, `bool`, `float` (Java `Double.toString`: `3.5`, `1.0E7`, `1.0E-4`, `NaN`, `Infinity`, `-0.0`), strings and objects (`P{a=1, b=true}`) |
 | Classes | `[pub] define class Name as … end`. Fields of type int, bool, float, string or an enum: `T name: e`, `mut T name = e`, `let T name = e` (assignable in the constructor) and `name: T = e`, `final …`, `val`/`const` (fixed). One `constructor(…)`; instance methods `[pub] [fnc] name(…)`; `[pub] static fnc name(…)`, always called qualified as `Name.f(…)`. Construction is `new Name(…)` |
-| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. `val r = spawn Name();` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
+| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable; `T` is `int`, `bool`, `float` or `string`) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence` (`susp receive` may `await`, see [TASK_ABI_V1](docs/TASK_ABI_V1.md#receives-that-wait)), and helper methods called as `self.f(…)`. Every actor, `define serial actor` included, reads and writes its state with `self.handle_state(critical-read \|s\| -> s.f)` and `self.handle_state(critical-write \|s\| -> { s.f = e; })`; a direct `self.field` is `E_SEALED`. A receive or method may declare `using state.read, state.write` after its return type; then each guard needs its effect (`E_EFFECT`). The specification requires the clause; leaving it out is still accepted here. `val r = spawn Name();` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail. A spawn may name its supervisor, `spawn Name() under workers` or `spawn Name() with { supervisor = workers; }`; `workers` is the only one, and also what a plain spawn uses (`E_SUPERVISOR_SELECTION`). `spawn [serial] actor receives int as … end` spawns an actor without a name: the body is that of a named actor, it cannot use the variables of the function around it, and its reference cannot be passed on, because its type has no name |
+| Structs, records | `define struct Name as T name; … end`, `define record …`, written `Name{field: value, …}`. Up to 8 fields of type int, bool, float, string, or an enum whose fields are plain values. Computed values stand in the order of the declaration. |
 | Enums | `define enum Name as A B C end` and `Name.A` values compared with `eq`/`neq`. This spelling comes from an earlier LLVM design contract (`contracts/v1/design/enum_pattern_cases.json`). The Java parser does not admit it yet, and the fixtures record that |
 
 ### Confirmed callable body syntax (accepted by atto-spec #19)
@@ -529,22 +612,22 @@ be backed by actual Rust/Wasm guest tests rather than syntax acceptance.
 - Members are private by default. A private field, method or static function is visible only to code inside its own class, which includes other instances of that class.
 - Instance methods see a read-only `self`. Only the constructor assigns fields (`E_OWNERSHIP`), and fixed fields reject even that (`E_IMMUTABLE`).
 - Objects move. `val b = a`, passing `a` as an argument and `return a` all transfer ownership. Using `a` afterwards is `E_MOVED`, and so is moving an outer object inside a loop. Field reads, method calls on `a` and printing `a` do not move it.
-- Explicit prefix `borrow! owner` and `borrow! mut owner` admit lexical class loans with simultaneous immutable readers or one exclusive mutable writer; `copy! value` and `share! value` accept only verified immutable scalars; `take! owner` invalidates named locals. Parenthesized operands (e.g. `borrow!(owner)`) remain accepted for compatibility, but the formatter's canonical syntax omits grouping around a bare name. Owned class loans cannot escape by return, argument, assignment or take. Moves from loop-external locals are checked in every repeated position, including `while` conditions and `for` condition/update expressions; a `for` initializer executes once and may transfer ownership. This is a bounded native/browser Wasm subset, **not** generalized inter-actor sharing, mutable scalar loans, Arc, suspension, or callable lifetime inference.
-- Actors are isolated. Their bodies cannot reach file-level functions, sibling classes or enums (`E_ISOLATION`). Actor state is private and changes only through mail.
-- `spawn` takes no arguments and actors have no constructor (`E_ACTOR`). `receive` is actor-local: it cannot be `pub`, takes exactly one `ActorMail<T>` and returns `void`.
+- Explicit prefix `borrow! owner` and `borrow! mut owner` admit lexical class loans with simultaneous immutable readers or one exclusive mutable writer; `copy! value` and `share! value` accept only verified immutable scalars; `take! owner` invalidates named locals. Parenthesized operands (e.g. `borrow!(owner)`) remain accepted for compatibility, but the formatter's canonical syntax omits grouping around a bare name. Owned class loans cannot escape by return, argument, assignment or take. A shared loan can be copied with `copy!!`, and a method called on a loan may return an object when every `return` in it provably gives a new one. Moves from loop-external locals are checked in every repeated position, including `while` conditions and `for` condition/update expressions; a `for` initializer executes once and may transfer ownership. This is a bounded native/browser Wasm subset, **not** generalized inter-actor sharing, mutable scalar loans, Arc, suspension, or callable lifetime inference.
+- Actors are isolated. Their bodies cannot reach classes of their file, or enums that can hold an object or an array (`E_ISOLATION`). They can call its functions, and those it imports, if nothing such a function reaches throws or handles an error, has cleanup to run, waits, starts an actor or sends to one. Parameters and results are plain values, text, such an enum, `Option<int>` and the like, or arrays. Actor state is private and changes only through mail.
+- `spawn` takes no positional arguments and actors have no constructor (`E_ACTOR`). One actor per module may declare `init { int seed; }` with 1 to 32 `int` fields. Its `on_start()` begins with `const data = self.take_init();` and sets its one `int` field in a critical write. Each `spawn Name() with { init { seed = 1; } }` in `main` evaluates its values once, in source order. Such a module imports `actor_spawn_init(type, values…)` instead of `actor_spawn`, and `actor_init` takes the same values. A host keeps them to restart the actor. The playground host does not provide this import yet, so it refuses the module. `receive` is actor-local: it cannot be `pub`, takes exactly one `ActorMail<T>` and returns `void`.
 
 The following are rejected, with the code shown:
 
 - Removed `%`, `^` and `^^` give `E_UNSUPPORTED` with no artifact emitted.
 - Condition `,` / `|` evaluate **both** boolean operands left-to-right (eager), including observable side effects.
-- `int / int` gives `E_UNSUPPORTED` here. Consult atto-spec for the current language contract, without assuming other compiler behavior.
+- `int / int` is a double: `7 / 2` is `3.5`, `1 / 0` is infinity. Whole-number division is `Integer.div_trunc(a, b)`. Profiles without floating point reject `/` on two ints with `E_INT_DIVISION`.
 - `|>` is functional composition only: receiver stages, actor pipelines and computed callees remain `E_UNSUPPORTED`; stage call arity and types are checked normally. `|` outside a condition gives `E_UNSUPPORTED`. Other backends must follow the current bitwise and stream operator specification.
-- `int / int` stays `E_UNSUPPORTED` (S-25, below); write a float operand.
 - `f32`, sized integers, unsupported generic ADT instantiations, arrays and collections give `E_UNSUPPORTED_TYPE`. Admitted profiles are `Option<int>`, `Result<int,string>`, and `Option<Result<int,string>>`.
 - `string + int` is `E_TYPE`, as in Java (no implicit conversion). `string.replace_literal`, `split_literal`, `is_identifier` and `is_route_segment` give `E_UNSUPPORTED`; unknown string members are `E_UNBOUND`.
 - `maybe ... else ... end` remains reserved and rejected with `E_UNSUPPORTED` until typed matching and `defer` unwind semantics are compiled. A failed `?=` must not become `throw`, and `else` must not become `catch`.
+- Enums can have fields: `define enum Level { Low, High { by: int, note: String } }`. A field is an `int`, `bool`, `float`, `string` or another enum. `Level.High { by: 1, note: "a" }` builds a value, `on High { by } -> …` reads it, and `eq` compares all fields. Such an enum is a value, like a string. An enum can have type parameters, `define enum Poll<T> { Pending, Ready { value: T } }`: write `Poll<int>.Pending` or `Poll.Pending with <T=int>`, or let the expected type or the fields decide. A field can also be an object, an array or the enum itself, as in `define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }`. The enum then owns its fields: building a variant takes them (`take! x` for a named object), `match x` lends them to the arm, and `match take! x` moves them into the arm. Such an enum moves like an object; `eq`, `copy!` and printing refuse it, and a class field, a suspending function or a ternary cannot hold or choose one yet. Methods in an enum give an error. An actor can use an enum without objects and arrays in its code; one without fields can also be its mail and its state.
 - Match patterns other than the admitted scalar/enum patterns and v1 ADT constructor variants (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) give `E_UNSUPPORTED`. Tuple and type patterns remain unsupported; wrong-family or non-exhaustive ADT patterns fail with typed diagnostics. Negative literal patterns, `1 | 4` alternatives and `name when …` remain `E_SYNTAX`.
-- `switch`, value `match<T>`, imports, lambdas, non-v1 generic ADT instantiations, `for … of`, `try`, `defer`, abstract classes, inheritance, generic classes, static fields, enum payloads and values, `spawn` inside actors, and calling actor methods directly all give `E_UNSUPPORTED`.
+- `switch`, value `match<T>`, imports, lambdas, non-v1 generic ADT instantiations, `for … of`, `try`, `defer`, abstract classes, inheritance, generic classes, static fields, enum variants with parentheses or explicit values, `spawn` inside actors, and calling actor methods directly all give `E_UNSUPPORTED`.
 - Comparing object or actor references, a `self` value (`return self`), ternaries choosing between objects, and class-typed fields give `E_UNSUPPORTED`. Fields need an initializer, and field initializers must be constant expressions.
 
 ### Known divergences from the Java reference
@@ -555,16 +638,16 @@ These are recorded in fixtures and checked by the differential run:
 - Conditions. `,` and `|` are eager here (PR #4); Java short-circuits. Fixtures pin Java's output with `// java: diverges` and `// java-stdout:` lines.
 - An `int` where a `float` is required (`val f: float = 3;`, a float parameter). Java keeps the int and prints `3`; here it is `E_TYPE`.
 - `let s = "";` then `s = s + "x"`. Java infers the singleton literal type `""` and rejects the assignment; here the binding has type `string`.
-- Integer overflow. This subset panics on overflow; verify other backend behavior through executed parity tests.
+- Integer overflow. This subset throws an ordinary error on overflow; verify other backend behavior through executed parity tests.
 - Object references. Java compares them by identity, but here comparison is not admitted yet.
-- Object heap. Java has a garbage collector. Here objects come from a fixed 1 MiB bump heap that is never freed, and exhausting it panics with code 3.
+- Object heap. Java has a garbage collector. Here objects come from a fixed 1 MiB bump heap, and exhausting it panics with code 3. An actor's heap is zeroed and reused after each receive; `main` never frees.
 - Cross-actor output order. Different actors run concurrently in both runtimes, so lines from different actors may interleave in any order. Within one actor, mail is processed in FIFO order.
 
 ## Guest contract `atto.browser.guest.v2`
 
 v2 extends v1. Every v1 guest is still a valid v2 guest.
 
-- **Exports:** `main: () -> i64` (a `void` main returns 0) and `panic_code: mut i32` (1 = checked integer overflow; 2 reserved; 3 = heap exhausted; 4 = invalid generator handle/state; 5 = generator dispatch budget; 6 = logical stack exhausted: a call on a recursive cycle would exceed 1024 live recursive frames per `main` or receive invocation, the same quota as the Java backend. Only calls on a recursive cycle of the call graph are counted, so modules without recursion are byte-identical to before). `memory` is exported when strings, classes, **or actors** exist. Scalar-only actor modules export one bounded 64 KiB Wasm32 memory per instance; allocating classes or concatenating strings uses the existing fixed 16-page (1 MiB) memory. This is guest linear memory, not a suspended Wasm execution stack. A string value is an `i64` `offset << 32 | len` into that memory.
+- **Exports:** `main: () -> i64` (a `void` main returns 0) and `panic_code: mut i32` (1 = unhandled integer overflow; 2 = unhandled zero divisor; 8 = unhandled shift count error; 3 = heap exhausted; 4 = invalid generator handle/state; 5 = generator dispatch budget; 6 = logical stack exhausted: a call on a recursive cycle would exceed 1024 live recursive frames per `main` or receive invocation, the same quota as the Java backend. Only calls on a recursive cycle of the call graph are counted, so modules without recursion are byte-identical to before). `memory` is exported when strings, classes, **or actors** exist. Scalar-only actor modules export one bounded 64 KiB Wasm32 memory per instance; allocating classes or concatenating strings uses the existing fixed 16-page (1 MiB) memory. This is guest linear memory, not a suspended Wasm execution stack. A string value is an `i64` `offset << 32 | len` into that memory.
 - **Imports:** only the ones used, from module `atto`: `print_i64(i64)`, `print_bool(i32)`, `print_str(i32, i32)`, `print_newline()` and `print_f64(f64)` (the host renders Java `Double.toString`; `tests/java-double.mjs`), plus, when the program spawns actors, `actor_spawn(i32 type) -> i32 ref` and `actor_send(i32 ref, i64 value)`. Scoped telemetry adds `trace_span_begin(i32 offset, i32 length) -> i64` and `trace_span_end(i64 token)` for compiled scope sites.
 - **Actors:** a program with actors also exports `actor_init(i32 type)` and `actor_receive(i32 type, i64 value, i64 sequence)`, and carries a custom section `atto.actors` listing actor type names in type order. The host runs each spawned actor in its own instance of the same compiled module. Worker topology is a separate host concern; an upgraded tenant host can schedule multiple actor instances within one Worker. It calls `actor_init` once and then `actor_receive` once per message, in FIFO order with sequence numbers from 0. Actor state lives in that instance's globals, so actors share no memory. Bool mail is passed as 0 or 1.
 - **Determinism:** output is a pure function of the source. The native and wasm32 hosts emit byte-identical modules.
@@ -830,3 +913,28 @@ Pinned at atto-common-source `f3a44e2a`: 41 shared units, 57.2% of library code 
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->
+## Browser tenant worker artifact (experimental)
+
+`atto_compiler::browser_worker::compile_browser_tenant(source)` compiles the existing AttoLang subset to real Wasm and reads the compiler-produced `atto.actors` custom section into a bounded actor-name list. It exposes `atto.browser.guest.v2` plus the `atto.browser.tenants.v1` worker envelope contract for bundlers targeting [atto-browser](https://github.com/atto-lang/atto-browser). The original `compile` ABI remains unchanged.
+
+The browser host runs one Web Worker per tenant and may instantiate several actor-specific Wasm instances within it. This helper does not bundle workers or provide a security boundary; actual Wasm admission, capability grants, worker termination, and runtime conformance remain responsibilities of the host. Run `cargo test` for the manifest tests; no Rust execution proof is claimed until CI verifies the branch.
+
+### Cross-tenant browser route v1 ABI
+
+The browser host can deliver a tenant-authorized signed `i64` message to a live compiled actor. The **external** route payload is 8 little-endian bytes, decoded in the destination Web Worker and passed to the compiler-emitted `actor_receive(i32 type, i64 value, i64 sequence)` export. The broker, not the Wasm guest, controls target actor ID, generation, and capability validation. The Rust contract test `tests/browser_route_wire.rs` verifies the actual emitted Wasm receiver signature and signed wire representation.
+
+This is **not yet compiler lowering for cross-tenant AttoLang `actor.send` expressions**: routing is initiated via the application-controlled `BrowserTenantClient.grant_route/send_route` API in `atto-browser`. `rt take` and `rt copy` in the host are `ArrayBuffer` transfer/copy modes and do not yet extend the compiler's ownership analysis across Web Worker boundaries.
+
+### Native AttoLang source-level remote actor sending (experimental browser profile)
+
+A narrow, typed `remote_actor(ActorType, slot)` expression yields an `ActorRef<ActorType>` without embedding any tenant token or browser route capability into Wasm. The actor type must be declared with a `receive(ActorMail<int>)` handler, and the slot must be a literal integer 1–16. Normal `.send(int)` compiles through the existing `atto.actor_send(i32 ref, i64 value)` guest import. The browser host interprets negative actor references as opaque, supervisor-bound remote slots; positive actor references remain local actors.
+
+`tests/fixtures/browser/remote-actor-source-send.atto` defines a real `Sender` actor whose receive method calls `remote_actor(Counter, 1).send(mail.value)`. The application must explicitly grant and bind slot 1 using `BrowserTenantClient.grant_route()` and `bind_route()` before invoking the sender guest. `tests/fixtures/browser/remote-actor-receiver.atto` supplies an isolated receiver.
+
+This v1 integration **does not yet provide per-send `Result<T,E>`, guest suspension, guaranteed delivery after crash, dynamic route acquisition, or compiler-checked cross-worker `rt take`/`rt copy`**. The supervisor returns a batch-level completion acknowledgement only after the destination handler finishes each send; failures restart the source tenant. This is an intentional, limited bridge, not full remote actor semantics.
+
+### Typed host send receipts (not guest async yet)
+
+`browser_worker::SEND_RECEIPT_PROTOCOL` identifies `atto.browser.send-receipt.v1`. `RemoteReceiptOutcome`, `RemoteReceiptCode`, and `RemoteReceiptHeader` give the Rust compiler/build tools typed metadata matching the JS host and Wasm admission contracts. `BrowserTenantArtifact.send_receipt_protocol` advertises the version. `processed` means handler completion; `rejected` means no delivery was dispatched; `unknown` indicates uncertain processing after dispatch. The final case must never be treated as a safe implicit retry.
+
+**The emitted `actor_send` guest ABI still returns `void`, and `await remote.send_async(...)` is intentionally rejected.** Compiler-owned suspension frames, guest-visible `Result<int,string>`, per-send completion propagation and ownership checking across `await` are separate next milestones. The new tests enforce this limitation rather than pretending the feature exists.

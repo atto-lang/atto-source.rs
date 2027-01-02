@@ -1,0 +1,12 @@
+// expect-exit: 1
+// ints.atto keeps its own private half(); this file has a different one.
+import extension is_even from "./support/ints.atto";
+
+extension mtd (int self) half(): int {
+    return 99;
+}
+
+pub fnc main(): int {
+    if 4.is_even() { return 100 - 4.half(); }
+    return 0;
+}

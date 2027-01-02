@@ -1,0 +1,19 @@
+// expect-error: E_BORROW
+// The code after the loop still reads through the loan.
+define class C as
+  pub let int x = 1;
+end
+pub fnc main(): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  let int k = 0;
+  let int n = 0;
+  while n < 5 {
+    set n <- n + 1;
+    if n == 3 then
+      c.x = 10;
+      break;
+    fi
+  }
+  return v.x;
+}

@@ -1,0 +1,5 @@
+// expect: E_CONST
+
+define const int value = number();
+fnc number(): int { return 5; }
+pub fnc main(): int { return value; }

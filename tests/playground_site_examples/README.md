@@ -19,8 +19,10 @@ Example classification remains owned by the public site's
 become runnable simply because a private compiler branch accepts them.
 
 **Limit:** This corpus proves only the browser guest-v2 subset. The
-actor example is intentionally a legacy direct-state compatibility
-profile; enums use a design spelling from LLVM. It does not establish
+actor example uses `handle_state`, as every actor must. The site's copy
+still names `self.total`, because the compiler it ships accepts nothing
+else there, so the manifest pins both blobs (`site_blob`,
+`compiler_blob`) until the site ships this compiler; enums use a design spelling from LLVM. It does not establish
 equivalent Java/GraalVM, LLVM, Forge, .NET, independent Rust/Cranelift,
 or LLVM-to-Wasm bridge behavior. Those require matched exact-source
 executed guests, negative cases, and trace contracts per target.

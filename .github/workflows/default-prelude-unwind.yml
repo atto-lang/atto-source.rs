@@ -1,9 +1,21 @@
 name: Default prelude unwind guest
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
-    paths: ['src/**','tests/default-prelude-unwind-guest.mjs','.github/workflows/default-prelude-unwind.yml']
+    paths:
+      - tests/default-prelude-unwind-guest.mjs
+      - .github/workflows/default-prelude-unwind.yml
+  schedule:
+    - cron: 57 5 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: default-prelude-unwind-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -11,11 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           git log -1 --format='%H %T'
           cargo build --locked --bin attoc
           node tests/default-prelude-unwind-guest.mjs

@@ -1,14 +1,14 @@
 // expect-exit: 42
 // expect-stdout: called
-// A successful trap evaluates the operand once, then wraps it in Some.
+// A successful trap evaluates the operand once, then gives Ok.
 fnc value(): int {
   stdio.println("called");
   return 42;
 }
 pub fnc main(): int {
-  val Option<int> answer = trap value();
+  val Result<int, Error> answer = trap value();
   match answer over
-    on Some(value) -> { return value; }
-    on None -> { return 0; }
+    on Ok(value) -> { return value; }
+    on Err(problem) -> { return 0; }
   end
 }

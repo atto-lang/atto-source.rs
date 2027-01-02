@@ -1,0 +1,7 @@
+// expect-exit: 42
+// Rule C5: a namespace import calls an extension without activating it.
+import namespace ints from "./support/ints.atto";
+
+pub fnc main(): int {
+    return ints.add_twice(20, 11);
+}

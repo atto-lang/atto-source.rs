@@ -1,0 +1,9 @@
+// expect-exit: 16
+import class Point from "./support/shapes.atto";
+import namespace points from "./support/points.atto";
+
+pub fnc main(): int {
+    let mut p = new Point(5);
+    points.move_by(borrow! p, 3);
+    return points.doubled(p);
+}

@@ -1,0 +1,17 @@
+// expect-error: E_BORROW
+// java: rejects
+// One return that is not provably a new object is enough to refuse the call.
+define class Parcel as
+  pub let int value = 42;
+  pub make(): Parcel { return new Parcel(); }
+  pub pick(bool fresh): Parcel {
+    if fresh do return new Parcel(); fi
+    val made = self.make();
+    return made;
+  }
+end
+pub fnc main(): int {
+  let parcel = new Parcel();
+  val reader = borrow! parcel;
+  return reader.pick(true).value;
+}

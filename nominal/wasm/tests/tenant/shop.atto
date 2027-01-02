@@ -1,0 +1,28 @@
+define class Add implements UnaryRequest<Total> as
+  pub val String item;
+  pub val int count;
+end
+define class Total as
+  pub val int kinds;
+  pub val int count;
+  pub val String last;
+end
+define serial actor Cart receives Add sends Total as
+  state { let int count = 0; let String last = ""; let Array<int> counts; }
+  init(int start): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { set s.count <- start; set s.counts <- Array.of(start); });
+    return;
+  }
+  receive(ActorMail<Add> mail): void using state.read, state.write {
+    val int n = mail.value.count;
+    val String item = mail.value.item;
+    self.handle_state(critical-write |s| -> { set s.count <- s.count + n; set s.last <- s.last + item; s.counts.add(n); });
+    val total = self.handle_state(critical-read |s| -> s.count);
+    val last = self.handle_state(critical-read |s| -> s.last);
+    val kinds = self.handle_state(critical-read |s| -> s.counts.size);
+    if n < 0 do panic! new Error("negative"); fi
+    mail.respond_with(new Total(kinds, total, last));
+    return;
+  }
+end
+pub fnc main(): int { return 42; }

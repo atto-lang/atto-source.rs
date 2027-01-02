@@ -1,16 +1,25 @@
 name: May-suspend real Wasm guest candidate (exact head)
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/susp-may/**'
-      - 'tests/susp_may_guest.mjs'
-      - 'tests/immediate_await_guest.mjs'
-      - 'tests/nos_color_guest.mjs'
-      - 'tests/nos_color_pilot.rs'
-      - '.github/workflows/susp-may-exact-head.yml'
+      - tests/susp-may/**
+      - tests/susp_may_guest.mjs
+      - tests/immediate_await_guest.mjs
+      - tests/nos_color_guest.mjs
+      - tests/nos_color_pilot.rs
+      - .github/workflows/susp-may-exact-head.yml
+  schedule:
+    - cron: 13 9 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: susp-may-exact-head-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -18,11 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify exact source identity
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

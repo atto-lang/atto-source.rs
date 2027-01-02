@@ -11,7 +11,25 @@ const here = new URL('.', import.meta.url).pathname;
 const attoc = resolve(process.argv[2] || join(here, '../target/release/attoc'));
 const dir = join(here, 'atto_libraries');
 const BACKEND = 'rs';
-const REQUIRED_CASES = ["core_num.atto","core_cmp.atto","core_option_result.atto","core_mem.atto","core_mem_align_edges.atto","alloc_arena.atto","std_io.atto","std_path_posix.atto","std_path_windows.atto","aliases.atto","neg_unknown_core.atto","neg_unknown_std.atto","neg_traversal.atto","neg_nested.atto","neg_private.atto","neg_dotted_selector.atto","neg_ores_selector.atto"];
+const REQUIRED_CASES = ["core_num.atto","core_cmp.atto","core_option_result.atto","core_mem.atto","core_mem_align_edges.atto","alloc_arena.atto","std_io.atto","std_path_posix.atto","std_path_windows.atto","aliases.atto","neg_unknown_core.atto","neg_unknown_std.atto","neg_traversal.atto","neg_nested.atto","neg_private.atto","dotted_selector.atto","neg_unknown_dotted.atto","neg_ores_selector.atto"];
+REQUIRED_CASES.push(
+  "rs_shared_atomic_order_policy.atto",
+  "rs_shared_arena_policy.atto",
+  "rs_shared_borrow_ranges.atto",
+  "rs_shared_borrow_ranges_2.atto",
+  "rs_shared_borrow_ranges_3.atto",
+  "rs_shared_borrow_ranges_4.atto",
+  "rs_shared_byte_budget.atto",
+  "rs_shared_slice.atto",
+  "rs_shared_perf_policy.atto",
+  "rs_shared_sync.atto",
+  "rs_shared_tcp_policy.atto",
+  "rs_shared_fs_text_policy.atto",
+  "rs_shared_stream_watermarks.atto",
+  "rs_std_fs_api_policy.atto",
+  "rs_std_fs_io_policy.atto",
+  "rs_std_hosted_policy_vectors.atto",
+);
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 

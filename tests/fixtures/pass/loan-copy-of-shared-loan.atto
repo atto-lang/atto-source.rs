@@ -1,0 +1,13 @@
+// expect-exit: 42
+// java: rejects
+// A shared loan can be read, so it can be copied. The copy is independent.
+define class Parcel as
+  pub let int value = 20;
+end
+pub fnc main(): int {
+  let original = new Parcel();
+  val reader = borrow! original;
+  let twin = copy!! reader;
+  twin.value = 22;
+  return reader.value + twin.value;
+}

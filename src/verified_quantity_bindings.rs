@@ -349,6 +349,10 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
         let public = p.word("pub");
         p.expect_word("fnc")?;
         let name = identifier(p)?;
+        if let Some(bounds) = &mut p.bounds {
+            bounds.active = bounds.selected == name;
+            bounds.found |= bounds.active;
+        }
         if public&&name!="main"{return Err(p.err("E_REFINEMENT_EXPORT","private refinement helper required"));}
         if (name == "main") != public || signatures.contains_key(&name) ||
             aliases.contains_key(&name) || p.units.contains_key(&name) || p.dimensions.contains_key(&name) {
@@ -389,8 +393,10 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
         let mut body = Vec::new();
         let mut slots = Vec::new();
         let strict_entry = p.strict;
-        if strict_entry || ((!aliases.is_empty() || p.scalar_contract_profile) && needs_flow(p)) {
-            p.strict = true;
+        if strict_entry || p.checked_arrays ||
+            ((!aliases.is_empty() || p.scalar_contract_profile) && needs_flow(p)) {
+            // Fixed arrays keep runtime-checked arithmetic outside strict mode.
+            p.strict = strict_entry || !p.checked_arrays;
             let proof = ReturnProof { result: &result, params: &params, checks: &checks };
             let mut mutable = Aliases::new();
             let (stmts, returns) = strict_block(p, &aliases, &signatures, &proof,
@@ -444,7 +450,7 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
             p.expect(Tok::Eof)?;
             return Ok(TProgram { funcs, generators: vec![], tasks: vec![], task_main: false, main: index, imports: vec![], data: vec![],
                 heap: false, globals: vec![], actors: vec![], strings: false, guest_eh: false,
-                raise_tag: false, catch_depth: false });
+                raise_tag: false, catch_depth: false, arith_errors: None });
         }
         signatures.insert(name, Signature { index, params, result, ensures:checks });
     }
@@ -612,8 +618,8 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
                 if p.token().tok==Tok::Semi {return Err(p.err("E_MISSING_INITIALIZER","explicit initializer required"));}
                 p.expect(Tok::Assign)?;
                 if matches!(&p.token().tok,Tok::Ident(n) if n=="Array") {
-                    if !is_val || wanted.is_some() || depth!=0 {
-                        return Err(p.err("E_VERIFY_UNSUPPORTED","fixed array requires a function-local inferred val outside control flow"));
+                    if !is_val || wanted.is_some() || (depth != 0 && !p.checked_arrays) {
+                        return Err(p.err("E_VERIFY_UNSUPPORTED","fixed array requires an inferred lexical val"));
                     }
                     p.at+=1;p.expect(Tok::Dot)?;p.expect_word("of")?;p.expect(Tok::LParen)?;
                     let mut values=Vec::new();
@@ -654,12 +660,15 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
                 locals.insert(name, (slot, Refined { unit: v.unit, range: v.range, width }));
                 body.push(TStmt::Set(slot, v.ir));
             } else {
-                let name = identifier(p)?;
+                let mut name = identifier(p)?;
+                // `set a <- b;` says the same as the older `a = b;`.
+                let set = name == "set" && p.token().tok != Tok::Assign;
+                if set { name = identifier(p)?; }
                 let want = mutable.get(&name).ok_or_else(|| error(pos,"E_VERIFY_UNSUPPORTED",
                     "strict statement requires an existing mutable scalar binding"))?;
                 let slot = locals.get(&name).ok_or_else(|| error(pos,"E_VERIFY_UNSUPPORTED",
                     "assignment outside local scope"))?.0;
-                p.expect(Tok::Assign)?;
+                p.expect(if set { Tok::LeftArrow } else { Tok::Assign })?;
                 let v = expr(p, aliases, locals, funcs, 0, 0)?;
                 boundary(want, &v, pos, "E_REFINEMENT_BINDING")?;
                 p.expect(Tok::Semi)?;
@@ -876,6 +885,9 @@ fn atom_base(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Fun
     if matches!(p.token().tok, Tok::Int(_)) { return literal(p,false); }
     let pos = p.token().pos;
     let name = identifier(p)?;
+    if name == "Integer" && p.token().tok == Tok::Dot && !locals.contains_key(&name) && !aliases.contains_key(&name) && !funcs.contains_key(&name) {
+        return div_trunc(p, aliases, locals, funcs, pos, depth);
+    }
     if p.take(Tok::LParen) {
         let sig = funcs.get(&name).ok_or_else(|| error(pos,"E_REFINEMENT_CALL","unknown, recursive or forward quantity call"))?;
         let mut args = Vec::new();
@@ -896,21 +908,58 @@ fn atom_base(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Fun
         p.expect(Tok::RBracket)?;
         compatible(&Unit::scalar(),&index.unit,pos)?;
         let count=length.range.lo;
-        if index.range.lo<0 || index.range.hi>=count{
+        let site = crate::BoundsSite {
+            pos, receiver: name.clone(), index_lo: index.range.lo, index_hi: index.range.hi, length: count,
+        };
+        if !p.checked_arrays && !site.proved() {
             return Err(error(pos,"E_VERIFY_UNPROVEN","index not proved within receiver bounds"));
         }
         if !matches!(&index.ir.e,TExpr::Local(_)|TExpr::I64(_)){
             return Err(error(pos,"E_VERIFY_UNSUPPORTED","fixed array index requires scalar local or literal"));
         }
         let load=|i:i64|int(TExpr::Local(*base+i as u32));
-        let mut ir=load(index.range.hi);
-        for i in (index.range.lo..index.range.hi).rev(){
+        if let Some(bounds) = &mut p.bounds {
+            if bounds.active { bounds.sites.push(site); }
+        }
+        let (lo, hi) = if p.checked_arrays {
+            (0, count - 1)
+        } else {
+            (index.range.lo, index.range.hi)
+        };
+        let mut ir=load(hi);
+        for i in (lo..hi).rev(){
             let test=bool_ir(TExpr::Bin(BinOp::Eq,Box::new(index.ir.clone()),Box::new(int(TExpr::I64(i)))));
             ir=int(TExpr::Ternary(Box::new(test),Box::new(load(i)),Box::new(ir)));
+        }
+        if p.checked_arrays {
+            // The index is a local or literal, so the dispatch can reread it
+            // after the guard without repeating effects or changing identity.
+            let check = int(TExpr::RefinementCheck(Box::new(index.ir), lo, hi, 7));
+            let in_bounds = bool_ir(TExpr::Bin(BinOp::Ge, Box::new(check), Box::new(int(TExpr::I64(lo)))));
+            ir = int(TExpr::Ternary(Box::new(in_bounds), Box::new(ir), Box::new(load(lo))));
         }
         return Ok(Checked{unit:Unit::scalar(),range:unit.range,ir,width:64});
     }
     Ok(Checked { width:unit.width,unit:unit.unit.clone(), range: unit.range, ir:int(TExpr::Local(*slot)) })
+}
+/// `Integer.div_trunc(a, b)` on two plain ints. A strict program must prove
+/// that the divisor is not zero and that the quotient fits.
+fn div_trunc(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Functions, pos: Pos, depth: usize) -> R<Checked> {
+    p.expect(Tok::Dot)?;
+    if p.name()? != "div_trunc" { return Err(error(pos,"E_UNSUPPORTED","this profile has Integer.div_trunc only")); }
+    p.expect(Tok::LParen)?;
+    let left = expr(p,aliases,locals,funcs,0,depth+1)?;
+    p.expect(Tok::Comma)?;
+    let right = expr(p,aliases,locals,funcs,0,depth+1)?;
+    p.expect(Tok::RParen)?;
+    if left.width == 32 || right.width == 32 || left.unit != Unit::scalar() || right.unit != Unit::scalar() {
+        return Err(error(pos,"E_TYPE","Integer.div_trunc requires exact int operands"));
+    }
+    if p.strict && !left.range.proves_binary(right.range,BinOp::Div) {
+        return Err(error(pos,"E_VERIFY_UNPROVEN","signed arithmetic may overflow or divide by zero"));
+    }
+    let range = left.range.binary(right.range,BinOp::Div);
+    Ok(Checked { width: 64, unit: Unit::scalar(), range, ir: int(TExpr::Bin(BinOp::Div,Box::new(left.ir),Box::new(right.ir))) })
 }
 fn expr(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Functions, precedence: u8, depth: usize) -> R<Checked> {
     let mut left = atom(p,aliases,locals,funcs,depth)?;
@@ -927,8 +976,9 @@ fn expr(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Function
             BinOp::Add | BinOp::Sub => { compatible(&left.unit,&right.unit,pos)?; left.unit.clone() }
             BinOp::Mul => left.unit.combine(&right.unit,false,pos)?,
             BinOp::Div => {
-                if !p.strict && aliases.is_empty() && !p.scalar_contract_profile && left.unit == Unit::scalar() && right.unit == Unit::scalar() {
-                    return Err(error(pos,"E_UNIT_SCALAR_DIVISION","ordinary int division remains outside quantity profile"));
+                // Quantities with units keep their own division; plain integers of any width do not.
+                if left.unit == Unit::scalar() && right.unit == Unit::scalar() {
+                    return Err(error(pos,"E_INT_DIVISION","'/' on two integers gives a double, which this profile does not have; whole-number division is Integer.div_trunc(a, b)"));
                 }
                 left.unit.combine(&right.unit,true,pos)?
             }

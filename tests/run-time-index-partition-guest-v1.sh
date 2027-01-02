@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-test "$(git hash-object --no-filters tests/fixtures/time-index-partition-guest-v1/kernels.atto)" = "415451eaf15409a43d06e7150385ae6737ce6477"
+test "$(git hash-object --no-filters tests/fixtures/time-index-partition-guest-v1/kernels.atto)" = "712f895bf56d3c72fc7d46c0245ee2f707820c9f"
 test "$(git hash-object --no-filters tests/fixtures/time-index-partition-guest-v1/main-suffix.atto)" = "f773220ffc17dadf50eaffee23b32efb51a82471"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT

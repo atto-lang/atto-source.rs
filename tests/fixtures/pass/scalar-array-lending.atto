@@ -1,0 +1,31 @@
+// expect-exit: 75
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 2
+// expect-stdout: 5
+// expect-stdout: 9
+// A plain parameter reads the array of its caller; a `mut` one changes it.
+fnc fill(mut Array<int> v, int n): void {
+  for (let int i = 0; i < n; set i <- i + 1) { v.add(i); }
+  v[0] = 7;
+}
+fnc fill_through(mut Array<int> v): void { fill(borrow! v, 5); }
+fnc sort(mut Array<int> v): void {
+  for (let int i = 1; i < v.size; set i <- i + 1) {
+    let int j = i;
+    while (j > 0 && v[j - 1] > v[j]) {
+      let int t = v[j];
+      v[j] = v[j - 1];
+      v[j - 1] = t;
+      set j <- j - 1;
+    }
+  }
+}
+pub fnc main(): int {
+  let a = [5, 2, 9, 1, 2];
+  sort(borrow! a);
+  for x in a { stdio.println(x); }
+  let mut Array<int> b = [];
+  fill_through(borrow! b);
+  return b[0] * 10 + b.size;
+}

@@ -1,12 +1,31 @@
 name: Transitive direct-function project ABI
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths: ['src/**','tests/browser_project_v1.rs','tests/browser_project_v1_wasm.test.mjs','.github/workflows/browser-transitive-project.yml']
   push:
-    branches: [main]
-    paths: ['src/**','tests/browser_project_v1.rs','tests/browser_project_v1_wasm.test.mjs','.github/workflows/browser-transitive-project.yml']
+    branches:
+      - main
+    paths:
+      - tests/browser_project_v1.rs
+      - tests/browser_project_v1_wasm.test.mjs
+      - tests/fixtures/enum-imports-v1/**
+      - .github/workflows/browser-transitive-project.yml
+  pull_request:
+    paths:
+      - tests/browser_project_v1.rs
+      - tests/browser_project_v1_wasm.test.mjs
+      - tests/fixtures/enum-imports-v1/**
+      - .github/workflows/browser-transitive-project.yml
+  schedule:
+    - cron: 57 4 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: browser-transitive-project-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   compiler:
     runs-on: ubuntu-24.04
@@ -30,8 +49,8 @@ jobs:
           export ATTO_RUST_WASM_COMPILER="$PWD/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
           sha256sum "$ATTO_RUST_WASM_COMPILER"
           node --test --test-reporter=tap tests/browser_project_v1_wasm.test.mjs | tee "$RUNNER_TEMP/raw.tap"
-          grep -Fx '# tests 16' "$RUNNER_TEMP/raw.tap"
-          grep -Fx '# pass 16' "$RUNNER_TEMP/raw.tap"
+          grep -Fx '# tests 29' "$RUNNER_TEMP/raw.tap"
+          grep -Fx '# pass 29' "$RUNNER_TEMP/raw.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/raw.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/raw.tap"
           git diff --exit-code HEAD

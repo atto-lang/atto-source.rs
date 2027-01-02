@@ -1,0 +1,5 @@
+// expect: E_DUPLICATE
+
+import const max from "./support/limits.atto";
+define const int max = 2;
+pub fnc main(): int { return max; }

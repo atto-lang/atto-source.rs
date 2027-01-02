@@ -1,0 +1,12 @@
+// expect-exit: 14
+import class Point from "./support/shapes.atto";
+import extension doubled, move_by from "./support/points.atto";
+
+fnc push(mut p: Point): void { p.move_by(5); }
+fnc show(Point p): int { return p.doubled(); }
+
+pub fnc main(): int {
+    let mut p = new Point(2);
+    push(borrow! p);
+    return show(p);
+}

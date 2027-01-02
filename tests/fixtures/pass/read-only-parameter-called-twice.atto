@@ -1,0 +1,7 @@
+// expect-exit: 42
+// A class parameter without a marker only reads its value, so the caller keeps it.
+define class P as
+    pub int x: 21
+end
+fnc read(P p): int { return p.x; }
+pub fnc main(): int { val p = new P(); return read(p) + read(p); }

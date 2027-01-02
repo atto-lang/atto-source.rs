@@ -22,7 +22,7 @@ pub(super) fn reject(p: &Program, actor: &str, payload: &str) -> R<()> {
                     }
                     let origin = match &init.kind {
                         ExprKind::New(class, args) if class == payload && args.is_empty() => Origin::Owner,
-                        ExprKind::Spawn(class) if class == actor => Origin::Receiver,
+                        ExprKind::Spawn(class, _) if class == actor => Origin::Receiver,
                         ExprKind::Ownership(OwnershipOp::Borrow, _, value) => match &value.kind {
                             ExprKind::Var(root) if roots.get(root) == Some(&Origin::Owner) => Origin::Loan,
                             _ => Origin::Other,

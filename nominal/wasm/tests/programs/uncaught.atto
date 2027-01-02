@@ -1,0 +1,2 @@
+fnc f(int n): int { if (n > 2) { throw! Error("big"); } return n; }
+pub fnc main(): int { return f(3); }

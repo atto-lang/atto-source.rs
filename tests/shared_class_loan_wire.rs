@@ -17,7 +17,7 @@ fn current_checked_guest_and_wire(){
 }
 #[test]
 fn unsupported_division_and_scalar_snapshot_fail_closed(){
- for source in [SOURCE.replace("a.value + a.value","a.value / 1"),"pub fnc main(): int { val x = 42; val a = borrow! x; return a; }".into()]{
+ for source in [SOURCE.replace("a.value + a.value","Integer.div_trunc(a.value, 1)"),"pub fnc main(): int { val x = 42; val a = borrow! x; return a; }".into()]{
   assert!(compile(&source).is_ok());
   assert!(compile_with_shared_class_loan_wire(&source).is_err());
  }

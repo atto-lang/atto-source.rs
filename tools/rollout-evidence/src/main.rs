@@ -5,28 +5,22 @@ use std::io::Read;
 const REPOSITORY: &str = "ores-truffle-oreslang/oreslang-source.rs";
 const CASES: &str = include_str!("../cases.tsv");
 const LIMIT: u64 = 1024 * 1024;
-const HEADER: &str = "repository\tsuite\tbackend\tphase\toutcome\tcommit\ttree\tcorpus_sha256\trun_id\tjob_id\tsteps\ttests\texit_code\tartifact_sha256";
+const HEADER: &str =
+    "repository\tsuite\tbackend\tphase\toutcome\tcommit\ttree\tcorpus_sha256\trun_id\tjob_id\tsteps\ttests\texit_code\tartifact_sha256";
 
 fn digest(s: &str, size: usize) -> bool {
-    s.len() == size
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        && s.bytes().any(|b| b != b'0')
+    s.len() == size && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) && s.bytes().any(|b| b != b'0')
 }
 
 fn canonical_tsv(text: &str) -> bool {
     !text.is_empty()
         && (text.len() as u64) <= LIMIT
         && text.ends_with('\n')
-        && text
-            .bytes()
-            .all(|b| b == b'\t' || b == b'\n' || (b' '..=b'~').contains(&b))
+        && text.bytes().all(|b| b == b'\t' || b == b'\n' || (b' '..=b'~').contains(&b))
 }
 
 fn positive(s: &str) -> bool {
-    s.bytes().all(|b| b.is_ascii_digit())
-        && !s.starts_with('0')
-        && s.parse::<u64>().is_ok_and(|n| n > 0)
+    s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0') && s.parse::<u64>().is_ok_and(|n| n > 0)
 }
 
 fn manifest(text: &str) -> Result<BTreeSet<(String, String, String)>, String> {
@@ -52,14 +46,7 @@ fn manifest(text: &str) -> Result<BTreeSet<(String, String, String)>, String> {
     Ok(result)
 }
 
-fn inspect(
-    text: &str,
-    cases: &str,
-    repository: &str,
-    commit: &str,
-    tree: &str,
-    corpus: &str,
-) -> Result<usize, String> {
+fn inspect(text: &str, cases: &str, repository: &str, commit: &str, tree: &str, corpus: &str) -> Result<usize, String> {
     if !digest(commit, 40) || !digest(tree, 40) || !digest(corpus, 64) {
         return Err("expected pins must be nonzero lowercase full digests".into());
     }
@@ -89,10 +76,7 @@ fn inspect(
             return Err(invalid());
         }
         if !c[8..12].iter().all(|s| positive(s)) {
-            return Err(format!(
-                "missing executed-run/test metadata at row {}",
-                i + 2
-            ));
+            return Err(format!("missing executed-run/test metadata at row {}", i + 2));
         }
     }
     if seen != expected {
@@ -108,15 +92,11 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if args.len() != 4 {
-        return Err(
-            "usage: ores-rollout-evidence RECEIPT.tsv COMMIT TREE CORPUS_SHA256; or --cases".into(),
-        );
+        return Err("usage: ores-rollout-evidence RECEIPT.tsv COMMIT TREE CORPUS_SHA256; or --cases".into());
     }
     let file = std::fs::File::open(&args[0]).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > LIMIT {
         return Err("receipt exceeds 1 MiB".into());
     }
@@ -144,7 +124,10 @@ mod tests {
         let (commit, tree, corpus) = pins();
         let mut rows = vec![HEADER.to_owned()];
         for (suite, backend, phase) in manifest(cases).unwrap() {
-            rows.push(format!("{REPOSITORY}\t{suite}\t{backend}\t{phase}\tpass\t{commit}\t{tree}\t{corpus}\t1\t2\t3\t4\t0\t{}", "4".repeat(64)));
+            rows.push(format!(
+                "{REPOSITORY}\t{suite}\t{backend}\t{phase}\tpass\t{commit}\t{tree}\t{corpus}\t1\t2\t3\t4\t0\t{}",
+                "4".repeat(64)
+            ));
         }
         rows.join("\n") + "\n"
     }
@@ -164,19 +147,13 @@ mod tests {
             let bad_cases = cases.replace("sample", &bad_name);
             let bad_receipt = valid.replace("sample", &bad_name);
             assert!(manifest(&bad_cases).is_err(), "control {code:?} in manifest");
-            assert!(
-                check(&bad_receipt, &bad_cases).is_err(),
-                "control {code:?} in receipt"
-            );
+            assert!(check(&bad_receipt, &bad_cases).is_err(), "control {code:?} in receipt");
         }
     }
 
     #[test]
     fn complete_local_profile_is_consistent_only() {
-        assert_eq!(
-            check(&receipt(CASES), CASES).unwrap(),
-            manifest(CASES).unwrap().len()
-        );
+        assert_eq!(check(&receipt(CASES), CASES).unwrap(), manifest(CASES).unwrap().len());
     }
     #[test]
     fn order_does_not_change_coverage() {
@@ -187,14 +164,7 @@ mod tests {
     }
     #[test]
     fn malformed_or_empty_manifest_fails() {
-        for cases in [
-            "",
-            "a\tb",
-            "a\tb\tparity",
-            "a\tb\thost\na\tb\thost",
-            "a\t b\thost",
-            "\n",
-        ] {
+        for cases in ["", "a\tb", "a\tb\tparity", "a\tb\thost\na\tb\thost", "a\t b\thost", "\n"] {
             assert!(manifest(cases).is_err(), "{cases:?}");
         }
     }
@@ -229,22 +199,14 @@ mod tests {
             "intentional_capability_reject",
             "model_pass",
         ] {
-            assert!(check(
-                &receipt(cases).replace("\tpass\t", &format!("\t{status}\t")),
-                cases
-            )
-            .is_err());
+            assert!(check(&receipt(cases).replace("\tpass\t", &format!("\t{status}\t")), cases).is_err());
         }
     }
     #[test]
     fn rejection_host_and_model_cannot_replace_execution() {
         let cases = "sample\tjava\texecution\n";
         for phase in ["rejection", "host", "model"] {
-            assert!(check(
-                &receipt(cases).replace("\texecution\t", &format!("\t{phase}\t")),
-                cases
-            )
-            .is_err());
+            assert!(check(&receipt(cases).replace("\texecution\t", &format!("\t{phase}\t")), cases).is_err());
         }
     }
     #[test]
@@ -333,13 +295,7 @@ mod tests {
         let cases = "sample\trust\texecution\n";
         let valid = receipt(cases);
         let fields: Vec<_> = valid.lines().nth(1).unwrap().split('\t').collect();
-        for invalid in [
-            "0".repeat(64),
-            "A".repeat(64),
-            "g".repeat(64),
-            "4".repeat(63),
-            "4".repeat(65),
-        ] {
+        for invalid in ["0".repeat(64), "A".repeat(64), "g".repeat(64), "4".repeat(63), "4".repeat(65)] {
             let mut row = fields.clone();
             row[13] = &invalid;
             assert!(

@@ -1,0 +1,18 @@
+[package]
+name = "atto-nominal-attoassembly"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Compiles Atto actors to AttoAssembly for a tenant VM"
+
+[dependencies]
+atto-nominal-source = { path = "../frontend/nominal_shared" }
+
+[profile.release]
+overflow-checks = true
+
+[dev-dependencies]
+atto-assembly-validator = { git = "https://github.com/atto-lang/atto-assembly-validator.rs", rev = "c52bcd5a6e31cf408ee082a87d5385dddbed311d" }
+atto-assembly-cranelift = { git = "https://github.com/atto-lang/atto-assembly-aot.cranelift", rev = "a2725a57aaa8fbcb0ae6540b624d039cc8dc3eb4" }
+atto-assembly-llvm = { git = "https://github.com/atto-lang/atto-assembly-aot.llvm", rev = "80e4a400ce8f9ba9372018b21d34ccf0008c1489" }

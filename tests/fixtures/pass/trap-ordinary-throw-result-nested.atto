@@ -1,0 +1,23 @@
+// expect-exit: 7
+// expect-stdout: ordinary throw
+// expect-stdout: soft failure
+// A thrown Error and a returned Err both arrive as Err with their own message.
+fnc maybe_throw(int id): Result<int, Error> {
+  if id < 0 then
+    throw Error("ordinary throw");
+  fi
+  return Err(new Error("soft failure"));
+}
+
+fnc show(Result<int, Error> outcome): int {
+  match outcome over
+    on Ok(id) -> { return 1; }
+    on Err(problem) -> { stdio.println(problem.message); return 0; }
+  end
+}
+
+pub fnc main(): int {
+  val Result<int, Error> thrown = trap maybe_throw(-1);
+  val Result<int, Error> returned = trap maybe_throw(1);
+  return 7 + show(thrown) + show(returned);
+}

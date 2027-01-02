@@ -96,13 +96,44 @@ Example: `val double = |n| : int -> n * 2; return double(21);`
 executes with result `42`. An explicitly terminated lambda return must
 be parenthesized, as in `val double = (|n| -> return n * 2;);`.
 
-The local lambda is a compile-time declaration, not a runtime handle.
-Only direct calls are supported: callable values, aliases, escaped closures,
-captures, reassignments, multiple lambdas per source function, contextual
-inference from nonliteral first arguments, and Rx pipelines still fail closed.
-This milestone uses ordinary typed Wasm direct calls, not indirect-call tables
-or a general first-class function type. Positive/negative guest fixtures and
-native-vs-Wasm byte parity protect the admitted subset.
+A lambda that is only called is a compile-time declaration, not a runtime
+handle. It uses ordinary typed Wasm direct calls. Positive/negative guest
+fixtures and native-vs-Wasm byte parity protect this subset. A lambda that is
+used as a value is described in the next section.
+
+## Function values
+
+A named function or a lambda can be a local, a parameter or a result:
+
+```atto
+fnc inc(int x): int { return x + 1; }
+fnc apply(fnc(int) => int f, int x): int { return f(x); }
+pub fnc main(): int { return apply(inc, 1) + apply(|x| -> x * 2, 20); }
+```
+
+Every spelling of a function type in the spec is accepted and names the same
+type: `fnc(A) => R`, `(A) => R`, `(A) -> R`, `(A). => R`, `|A|. => R` and
+`Fnc<R, (A)>`. `function_type_spelling` turns them into one token form.
+
+`check::function_values` gives each function type a private enum with one variant
+for each function that the program uses as a value. A call through a value
+calls a generated function that matches on the variant and then calls the target
+directly. There is no function table and no allocation, and a program cannot
+make a value that names anything else. Coverage and index output show the
+generated function as `$call_N` and a lambda as `$fn_N`.
+
+Limits:
+
+- Parameters are `int`, `bool`, `float` or `string`; a result may also be `void`.
+- A lambda that is used as a value cannot use the locals around it (`E_CAPTURE`).
+  Its parameter types must be written or given by the place where it is used.
+- A function value cannot be a field, a message or a type argument.
+- The function cannot suspend, be a generator or have a `mut` or `rebind` parameter.
+- A lambda that calls a function or a method needs a result type when nothing else
+  gives it one: `val f = |int x|: int -> inc(x)`.
+- An imported function can only be called. Pass it as `|int x| -> inc(x)`. Inside an
+  imported file, its own functions have the same limit.
+- The result of a call cannot be called directly: write `val g = f(1); g(2)`.
 
 ## Direct-call scope audit
 
@@ -113,8 +144,7 @@ binding in an earlier *nested* block remains independent. Shadowing the
 callable after declaration remains unsupported. Forged direct ASTs cannot
 claim generated private function names, and recursive AST rewrite walks have
 independent expression and statement nesting limits. These protections apply
-to the direct-call-only subset; callable values and capture semantics remain
-separate milestones.
+to the direct-call-only subset.
 
 ## Typed callable-signature IR (pre-indirect dispatch)
 
@@ -130,11 +160,10 @@ function indexing or the existing direct-call contract.
 The `CallableTarget::Indirect` variant is a **reserved IR intent**, not an
 implemented feature: construction fails with `E_UNSUPPORTED` until a
 per-instance Wasm table ABI, stale handle checks, ownership and type-index
-validation are implemented. Callable parameters/returns in source syntax,
-first-class local function values, closure captures and Rx callbacks are
-still unsupported. The types cannot be interpreted as runtime handles.
+validation are implemented. Function values do not need it. Closure captures in
+function values and Rx callbacks are still unsupported.
 
-## Source callable types: parsed, validated, and gated
+## Source callable types
 
 The browser frontend now recognizes scalar callable type syntax such as
 `fnc(int) -> int`, `fnc(int, bool) -> string`, and `fnc() -> void`.
@@ -146,23 +175,15 @@ shape (including aliases such as `boolean` / `bool` and
 
 The parse/check boundary enforces parameter count and scalar-only types,
 resolves canonical signatures into `CallableSignature`, and rejects
-forged or malformed signature metadata. **Executable callable parameters,
-values, returns and indirect dispatch remain unsupported:** a program
-that needs those runtime features fails with `E_UNSUPPORTED` and produces
-no guest Wasm. `fnc(int) -> int` describes a callable contract; it
-does not yet allocate a function table or make lambdas first-class.
+forged or malformed signature metadata.
 
 The earlier direct-lambda profile (private, noncapturing direct Wasm calls)
-continues to work unchanged. The next milestone is verified per-instance
-Wasm table entries and a typed indirect-call ABI with ownership checks.
+continues to work unchanged.
 
 When a lambda is explicitly annotated with a callable type, the
-compiler performs contextual arity, return-type, and capture analysis
-before returning the runtime `E_UNSUPPORTED` gate. For example, an
-annotated `fnc(int)->bool` lambda returning an integer produces
+compiler performs contextual arity, return-type, and capture analysis.
+For example, an annotated `fnc(int)->bool` lambda returning an integer produces
 `E_TYPE`, while referring to an outer variable produces `E_CAPTURE`.
-A correctly typed annotation still cannot execute or escape without the
-indirect-table ABI.
 
 ### Bounded factory-result scalar replacement (current-main forward-port of #146)
 

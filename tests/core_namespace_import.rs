@@ -14,9 +14,9 @@ pub fnc main(): int {
   if cmp.compare_int(40, 39) != 1 then return 3; fi
   return 42;
 }"#;
-const SLICE: &str = include_str!("../core/slice.atto");
-const ITER: &str = include_str!("../core/iter.atto");
-const CMP: &str = include_str!("../core/cmp.atto");
+const SLICE: &str = include_str!("fixtures/core-namespace/slice.atto");
+const ITER: &str = include_str!("fixtures/core-namespace/iter.atto");
+const CMP: &str = include_str!("fixtures/core-namespace/cmp.atto");
 fn graph<'a>(main: &'a str, slice: &'a str, iter: &'a str, cmp: &'a str) -> [LinkUnit<'a>; 4] {
     [
         LinkUnit {path:"src/main.atto",package:"app@1.0.0",source:main},

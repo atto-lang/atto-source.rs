@@ -1,0 +1,11 @@
+// expect-error: E_MOVED
+define class C as
+  pub let int x = 1;
+end
+pub fnc main(): int {
+  let mut C a = new C();
+  let mut C b = take! a;
+  let mut C c = take! b;
+  b.x = 3;
+  return c.x;
+}

@@ -1,13 +1,29 @@
 name: Actual compiled cleanup emission mutations
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/task_cleanup_interleavings.rs', 'verification/task_cleanup_emission_mutations.py', '.github/workflows/task-cleanup-emission-mutations.yml']
   push:
-    branches: [main]
-    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/task_cleanup_interleavings.rs', 'verification/task_cleanup_emission_mutations.py', '.github/workflows/task-cleanup-emission-mutations.yml']
+    branches:
+      - main
+    paths:
+      - tests/task_cleanup_interleavings.rs
+      - verification/task_cleanup_emission_mutations.py
+      - .github/workflows/task-cleanup-emission-mutations.yml
+  pull_request:
+    paths:
+      - tests/task_cleanup_interleavings.rs
+      - verification/task_cleanup_emission_mutations.py
+      - .github/workflows/task-cleanup-emission-mutations.yml
+  schedule:
+    - cron: 17 9 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: task-cleanup-emission-mutations-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   mutants:
     runs-on: ubuntu-24.04

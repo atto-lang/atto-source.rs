@@ -1,8 +1,8 @@
 // Actual Chromium + web workers + Rust-compiled compiler + guest Wasm.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
-import {createHash} from 'node:crypto';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -14,6 +14,8 @@ const files=new Map([
   ['/state-runtime.mjs',[new URL('./browser/state-runtime.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/state-turn.mjs',[new URL('./browser/state-turn.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/atto_compiler.wasm',[new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm',import.meta.url),'application/wasm']],
+  ['/m9-supervisor-host.mjs',[new URL('../runtime/m9-supervisor-host.mjs',import.meta.url),'text/javascript; charset=utf-8']],
+  ['/m9-actor-worker.mjs',[new URL('../runtime/m9-actor-worker.mjs',import.meta.url),'text/javascript; charset=utf-8']],
 ]);
 const server=createServer(async(req,res)=>{
   requests.push({method:req.method,path:req.url});
@@ -119,7 +121,7 @@ try{
 
 
 
-  assert.match(await run('pub fnc main(): int {\n  val x = 7;\n  x = 8;\n  return x;\n}','E_IMMUTABLE'),/E_IMMUTABLE/);
+  assert.match(await run('pub fnc main(): int {\n  val x = 7;\n  set x <- 8;\n  return x;\n}','E_IMMUTABLE'),/E_IMMUTABLE/);
   console.log('PASS browser: val reassignment fails closed');
   assert.match(await run('pub fnc main(): int { return 6 * 8; }','main() -> 48'),/48/);
   console.log('PASS browser: different source produces independent Wasm guest result 48');
@@ -131,45 +133,56 @@ try{
   // Real Chromium: compiler-produced Wasm guest tag catches only ordinary
   // Error(message), preserving all successful Result values and fatal traps.
   const callerTrap =
-    'fnc checked_id(int id): Result<int,string> {\n' +
-    '  if id < 0 then return Err("bad id"); fi\n' +
+    'fnc checked_id(int id): Result<int, Error> {\n' +
+    '  if id < 0 then return Err(new Error("bad id")); fi\n' +
     '  return Ok(id);\n' +
     '}\n' +
     'pub fnc main(): int {\n' +
-    '  val Option<Result<int,string>> x = trap checked_id(-1);\n' +
+    '  val Result<int, Error> x = trap checked_id(-1);\n' +
     '  match x over\n' +
-    '    on Some(result) -> { match result over\n' +
-    '      on Ok(n) -> { return n; }\n' +
-    '      on Err(msg) -> { stdio.println(msg); return 7; }\n' +
-    '    end }\n' +
-    '    on None -> { return 0; }\n' +
+    '    on Ok(n) -> { return n; }\n' +
+    '    on Err(problem) -> { stdio.println(problem.message); return 7; }\n' +
     '  end\n' +
     '}';
   assert.match(await run(callerTrap, 'main() -> 7'), /^bad id\nmain\(\) -> 7$/);
-  console.log('PASS browser: trap Some(Err) remains Result data');
+  console.log('PASS browser: trap passes a returned Err through');
+
+  // Execute the *exact* playground PR #128 program in a real browser Worker.
+  // Only conformance metadata (// expect-...) is removed from the fixture.
+  const playgroundFixture = await readFile(new URL('./fixtures/pass/107-playground-trap-expression.atto', import.meta.url), 'utf8');
+  const previewStart = playgroundFixture.indexOf('// LANGUAGE PREVIEW');
+  assert.ok(previewStart > 0, 'missing exact public playground source');
+  const playgroundSource = playgroundFixture.slice(previewStart);
+  const gitBlob = createHash('sha1')
+    .update('blob ' + Buffer.byteLength(playgroundSource, 'utf8') + '\0')
+    .update(playgroundSource).digest('hex');
+  assert.equal(gitBlob, '7f75b2769b2e94b22b1ba1892a67b737297b6a80', 'public trap example source mismatch');
+  assert.match(await run(playgroundSource, 'main() -> 3'),
+    /^5\nid must not be negative\nid 13 is reserved\n8\nno ids left\nmain\(\) -> 3$/);
+  console.log('PASS browser: exact public trap preview with Ok, a returned Err and a thrown Err');
 
   const ordinaryThrow =
     'fnc leaf(): int { throw Error("failure"); }\n' +
     'fnc wrapper(): int { return leaf(); }\n' +
     'pub fnc main(): int {\n' +
     '  match trap wrapper() over\n' +
-    '    on Some(v) -> { return v; }\n' +
-    '    on None -> { return 9; }\n' +
+    '    on Ok(v) -> { return v; }\n' +
+    '    on Err(problem) -> { return 9; }\n' +
     '  end\n' +
     '}';
   assert.match(await run(ordinaryThrow, 'main() -> 9'), /main\(\) -> 9$/);
-  console.log('PASS browser: private guest Error unwinds across calls to None');
+  console.log('PASS browser: private guest Error unwinds across calls to Err');
 
-  const trappedPanic =
+  const trappedOverflow =
     'pub fnc main(): int {\n' +
     '  val n: int = 9223372036854775807;\n' +
     '  match trap (n + 1) over\n' +
-    '    on Some(v) -> { return v; }\n' +
-    '    on None -> { return 0; }\n' +
+    '    on Ok(v) -> { return v; }\n' +
+    '    on Err(problem) -> { return 0; }\n' +
     '  end\n' +
     '}';
-  assert.match(await run(trappedPanic, 'E_PANIC'), /E_PANIC: integer overflow/);
-  console.log('PASS browser: trap never catches checked arithmetic panic');
+  assert.match(await run(trappedOverflow, 'main() -> 0'), /main\(\) -> 0$/);
+  console.log('PASS browser: trap turns checked arithmetic overflow into Err');
 
   assert.match(await run('pub fnc main(): int { return 6 * 7; }','main() -> 42'),/42/);
   console.log('PASS browser: error recovery restores valid execution');
@@ -261,6 +274,40 @@ try{
   assert.ok(requests.some(x=>x.path==='/state-runtime.mjs'),
     'the browser Worker must load the protected-state host admission module');
   assert.ok(requests.some(x=>x.path==='/state-turn.mjs'), 'the browser Worker must load the synchronous turn cleanup boundary');
+  // M9: actual Chromium Worker executes the Rust compiler-emitted .atto actor.
+  const m9Source=await readFile(new URL('./fixtures/m8/cooperative_sum.atto',import.meta.url),'utf8');
+  const m9Lines=[
+    '(async()=>{',
+    'const {M9SupervisorHost}=await import("/m9-supervisor-host.mjs");',
+    'const wasm=await (await fetch("/atto_compiler.wasm")).arrayBuffer();',
+    'const c=new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports;',
+    'const source='+JSON.stringify(m9Source)+';',
+    'function compile(s){const b=new TextEncoder().encode(s);new Uint8Array(c.memory.buffer,c.input_ptr(),b.length).set(b);',
+    'if(c.compile(b.length)!==0)throw new Error("M9 source compile failed");',
+    'return new Uint8Array(c.memory.buffer,c.result_ptr(),c.result_length()).slice();}',
+    'const valid=compile(source);',
+    'const invalid=compile(source.replace("let total: int = 0;","let total: int = 9223372036854775807;").replace("let i: int = 0;","let i: int = 1;"));',
+    'const notices=[];const host=new M9SupervisorHost({maxActors:3,mailboxCapacity:3,reductionBudget:4,onControl:x=>notices.push(x)});',
+    'try {',
+    'const a=host.spawn(new Worker("/m9-actor-worker.mjs",{type:"module"}),valid,11);',
+    'const b=host.spawn(new Worker("/m9-actor-worker.mjs",{type:"module"}),invalid,11);',
+    'for(const n of [1000,12,3])if(host.try_send(a,n)!=="ACCEPTED")throw new Error("healthy admission");',
+    'for(const n of [3,3,3])if(host.try_send(b,n)!=="ACCEPTED")throw new Error("fault admission");',
+    'if(host.try_send(b,3)!=="FULL")throw new Error("bounded DATA gate");',
+    'host.request_stop(b);host.request_stop(a);',
+    'if(!(await host.await_terminal(a,15000))||!(await host.await_terminal(b,15000)))throw new Error("worker terminal deadline");',
+    'const sa=host.check_conservation(a),sb=host.check_conservation(b);',
+    'return {accepted:sa.accepted,completed:sa.completed,sum:String(sa.resultSum),yielded:sa.yielded,',
+    'failed:sb.failed,abandoned:sb.abandoned,controls:notices.filter(n=>n.actor_id===b.actor_id).map(n=>n.kind),',
+    'fault:notices.find(n=>n.actor_id===b.actor_id&&n.kind==="PANIC")?.fault_code};',
+    '} finally{await host.close()}',
+    '})()'
+  ];
+  const m9Result=await evaluate(m9Lines.join('\n'));
+  assert.deepEqual(m9Result, {accepted:3,completed:3,sum:'499569',yielded:251,
+    failed:1,abandoned:2,controls:['STOP','PANIC'],fault:1});
+  assert.ok(requests.some(x=>x.path==='/m9-actor-worker.mjs'));
+  console.log('M9_REAL_CHROMIUM_COMPILER_WORKER_SUPERVISOR=PASS');
   assert.ok(requests.some(x=>x.path==='/atto_compiler.wasm'));
   assert.ok(requests.every(x=>x.method==='GET'));
   console.log('PASS browser: no source POST or server-side compilation');

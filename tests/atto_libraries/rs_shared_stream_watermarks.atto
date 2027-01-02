@@ -1,0 +1,16 @@
+// expect-exit: 42
+import module stream_watermarks from "atto.std/stream_watermarks";
+
+pub fnc main(): int {
+  val int maximum = 9223372036854775807;
+  if !stream_watermarks.stream_should_pause(16, 16) do return 1; fi
+  if stream_watermarks.stream_should_pause(15, 16) do return 2; fi
+  if !stream_watermarks.stream_should_pause(0, 0) do return 3; fi
+  if !stream_watermarks.stream_may_resume(8, 8, 16) do return 4; fi
+  if stream_watermarks.stream_may_resume(9, 8, 16) do return 5; fi
+  if stream_watermarks.stream_may_resume(0, 16, 16) do return 6; fi
+  if !stream_watermarks.stream_can_accept(maximum - 1, 1, maximum) do return 7; fi
+  if stream_watermarks.stream_can_accept(maximum, 1, maximum) do return 8; fi
+  if stream_watermarks.stream_can_accept(0, -1, maximum) do return 9; fi
+  return 42;
+}

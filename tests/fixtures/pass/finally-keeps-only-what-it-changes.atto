@@ -1,0 +1,49 @@
+// expect-exit: 42
+// Loans end inside finally and on a returning path in a try. A move on a path
+// that returns does not reach the code after the try, whatever finally does.
+define class C as
+  pub let int x = 1;
+end
+fnc eat(rebind C c): int { return c.x; }
+fnc ends_in_finally(): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  let int k = 0;
+  try {
+  } catch (Error e) {
+  } finally {
+    set k <- k + v.x;
+    val w = borrow! mut c;
+    w.x = 9;
+  }
+  return k + c.x;
+}
+fnc returns(int n): int {
+  let mut C c = new C();
+  val w = borrow! mut c;
+  try {
+    if n > 1 then
+      return c.x + 4;
+    fi
+    w.x = 6;
+  } catch (Error e) {
+  }
+  return c.x;
+}
+fnc moves(int n): int {
+  let mut C c = new C();
+  let mut C d = new C();
+  try {
+    if n > 1 then
+      return eat(take! c) + 9;
+    fi
+  } catch (Error e) {
+    return 3;
+  } finally {
+    let mut C f = take! d;
+    set d <- new C();
+    d.x = f.x + 9;
+  }
+  return c.x + d.x - 1;
+}
+pub fnc main(): int { return ends_in_finally() + returns(0) + returns(2) + moves(0) + moves(2) + 1; }

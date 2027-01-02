@@ -1,9 +1,27 @@
 name: Bounded sequence and recovery combined gate
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
-    paths: ['src/**','tests/**','formal/BoundedTupleIndex.smt2','.github/workflows/sequence-recovery-combined.yml']
+    paths:
+      - formal/BoundedTupleIndex.smt2
+      - .github/workflows/sequence-recovery-combined.yml
+      - tests/bounded-scalar-array-dynamic.mjs
+      - tests/bounded-scalar-array-recovery.mjs
+      - tests/bounded-scalar-array-static.mjs
+      - tests/bounded-sequence-guest.mjs
+      - tests/bounded-sequence-runtime-input.mjs
+      - tests/shared-sequence-write-recovery.mjs
+  schedule:
+    - cron: 37 8 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: sequence-recovery-combined-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -11,11 +29,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify exact source and exercise both compiler lanes
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-test "$(git hash-object --no-filters tests/fixtures/time-index-rank4-v1/kernels.atto)" = "ac647b29a84f60d2214ee0a51124b74013bb5f96"
+test "$(git hash-object --no-filters tests/fixtures/time-index-rank4-v1/kernels.atto)" = "7768d5abc080dbe0ba563c7ef5deac3e249b8113"
 test "$(git hash-object --no-filters tests/fixtures/time-index-rank4-v1/main-suffix.atto)" = "771d38c64ac3d959065bcb5b353d516371c51940"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
@@ -41,7 +41,7 @@ reject_arrow() {
   test ! -s "$work/negative.wasm"
 }
 reject_arrow E_IMMUTABLE 'const int x = 1; set x <- x + 1; return x;'
-reject_arrow E_OWNERSHIP 'let mut int x = 1; set x <- "bad"; return x;'
+reject_arrow E_TYPE 'let mut int x = 1; set x <- "bad"; return x;'
 reject_arrow E_TYPE 'let mut int x = 1; set x <- true; return x;'
 reject_arrow E_UNBOUND 'let mut int x = 1; set x <- missing; return x;'
 target/debug/attoc "$work/guest.atto" -o "$work/guest.wasm"

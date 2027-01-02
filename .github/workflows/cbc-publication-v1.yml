@@ -1,13 +1,21 @@
 name: Browser constructor publication
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.*'
-      - 'tests/cbc-publication-v1.mjs'
-      - '.github/workflows/cbc-publication-v1.yml'
+      - tests/cbc-publication-v1.mjs
+      - .github/workflows/cbc-publication-v1.yml
+  schedule:
+    - cron: 21 5 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: cbc-publication-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   browser:
     runs-on: ubuntu-latest
@@ -16,7 +24,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: |
           git rev-parse HEAD
           rustup target add wasm32-unknown-unknown
@@ -31,7 +39,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: controls
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

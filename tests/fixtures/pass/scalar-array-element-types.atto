@@ -1,0 +1,17 @@
+// expect-exit: 3
+// expect-stdout: 3.5
+// expect-stdout: false
+// expect-stdout: b
+// expect-stdout: cd
+// Each element type keeps its own representation.
+pub fnc main(): int {
+  let Array<float> f = [1.0, 2.5];
+  let b = [true, false];
+  let Array<string> s = ["b"];
+  s.add("cd");
+  stdio.println(f[0] + f[1]);
+  stdio.println(b[1]);
+  for word in s { stdio.println(word); }
+  let Array<bool> none = [];
+  return s.size + 1 + none.size;
+}

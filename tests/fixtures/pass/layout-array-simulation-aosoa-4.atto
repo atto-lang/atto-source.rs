@@ -1,0 +1,47 @@
+// expect-exit: 126
+// expect-stdout: 5
+// expect-stdout: 73
+// expect-stdout: 92
+// expect-stdout: 111
+// expect-stdout: 3
+// expect-stdout: 33
+// The same program in every layout must print the same lines.
+define struct Particle {
+  x: int;
+  y: int;
+  velocity: int;
+}
+
+fnc speed(int base, int extra): int { return base + extra; }
+
+pub fnc main(): int {
+  let boost = 1;
+  let ps: Array<Particle, layout=aosoa(4)> = [
+    Particle{x: 10, y: 1, velocity: speed(1, boost)},
+    Particle{x: 22, y: 3, velocity: 4},
+    Particle(y=7, x=5, velocity=6),
+    Particle{velocity: 7, x: 12, y: 0},
+    Particle{x: 5, y: 9, velocity: 0}
+  ];
+  stdio.println(ps.length);
+  for (let step = 1; step <= 3; step++) {
+    let sum = 0;
+    for (let i = 0; i < ps.length; i++) {
+      ps[i].x += ps[i].velocity;
+      set sum <- sum + ps.columns.x[i];
+    }
+    stdio.println(sum);
+  }
+  let best = 0;
+  for (let i = 1; i < ps.columns.velocity.length; i++) {
+    if ps[i].velocity > ps[best].velocity do
+      set best <- i;
+    fi
+  }
+  stdio.println(best);
+  stdio.println(ps[best].x);
+  ps[best - 3].y = 15;
+  set ps[1].y <- ps[0].y - 15;
+  ps.columns.x[1]++;
+  return ps.columns.x[0] + ps[1].x + ps[2].x + ps[3].x + ps[4].x - ps[1].y + ps[0].y - 1;
+}

@@ -1,0 +1,4 @@
+use namespace rooms;
+define trait Opens as
+  pub fnc width(): int { return 7; }
+end

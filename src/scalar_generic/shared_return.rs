@@ -1,4 +1,4 @@
-//! Whole-unit lowering for a private, pure shared-return function. Only
+//! Whole-unit lowering for private, pure shared-return functions. Only
 //! direct-new owners and scalar field reads are admitted. Unsupported shapes
 //! fall through intact to normal diagnostics. Never erase an unproved body.
 use super::{scalar, word, Pos, Tok, Token, MAX_TOKENS};
@@ -6,8 +6,6 @@ use crate::lifetime_regions_v1::{instantiate_shared_return, InputLoanRegion, Sha
 use std::collections::{BTreeMap, BTreeSet};
 
 mod nested;
-pub(super) mod conflict;
-pub(super) mod update;
 
 struct Cursor<'a> {
     tokens: &'a [Token],
@@ -68,10 +66,14 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn parse(c: &mut Cursor<'a>, classes: &BTreeMap<&str, &str>) -> Option<Self> {
+    fn parse(
+        c: &mut Cursor<'a>,
+        classes: &BTreeMap<&str, &str>,
+        checked: &BTreeMap<&str, Self>,
+    ) -> Option<Self> {
         c.keyword("fnc")?;
         let name = c.id()?;
-        if name == "main" || classes.contains_key(name) {
+        if name == "main" || classes.contains_key(name) || checked.contains_key(name) {
             return None;
         }
         let mut generic = None;
@@ -136,7 +138,8 @@ impl<'a> Plan<'a> {
             }
             pointee = Some(ty);
             let param = c.id()?;
-            if params.contains(&param) || flag == Some(param) || param == name || generic == Some(param) {
+            if params.contains(&param) || flag == Some(param) || param == name || generic == Some(param)
+                || checked.contains_key(param) {
                 return None;
             }
             params.push(param);
@@ -168,18 +171,43 @@ impl<'a> Plan<'a> {
             }
             c.keyword("if")?;
             c.keyword(flag)?;
-            c.eat(Tok::LBrace)?;
+            let block = c.keyword("do").is_some();
+            if !block { c.eat(Tok::LBrace)?; }
             c.ret()?;
             c.keyword(params[0])?;
             c.eat(Tok::Semi)?;
-            c.eat(Tok::RBrace)?;
+            if block { c.keyword("fi")?; } else { c.eat(Tok::RBrace)?; }
             c.ret()?;
             c.keyword(params[1])?;
             vec![0, 1]
         } else {
             c.ret()?;
-            let origin = c.id()?;
-            if ty == "int" {
+            let head = c.id()?;
+            let origin = if c.eat(Tok::LParen).is_some() {
+                // A callee proof establishes which actual argument the returned
+                // loan came from. Substitute that argument, then prove the
+                // caller's own lifetime relationship independently. Only look
+                // backwards, so a recursive cycle cannot justify itself.
+                let callee = checked.get(head)?;
+                if callee.concrete.is_some() && callee.concrete != concrete
+                    || callee.origins.len() != 1
+                    || callee.field.is_some() != (ty == "int")
+                    || generic == Some(head)
+                {
+                    return None;
+                }
+                let mut selected = None;
+                for i in 0..callee.inputs.len() {
+                    if i > 0 { c.eat(Tok::Comma)?; }
+                    let arg = c.id()?;
+                    if !params.contains(&arg) { return None; }
+                    if i == callee.origins[0] { selected = Some(arg); }
+                }
+                c.eat(Tok::RParen)?;
+                field = callee.field;
+                selected?
+            } else { head };
+            if ty == "int" && field.is_none() {
                 c.eat(Tok::Dot)?;
                 let member = c.id()?;
                 if classes.get(input_ty).copied() != Some(member) {
@@ -312,9 +340,16 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
         }
     }
     let mut out = tokens[..c.i].to_vec();
-    let plan = Plan::parse(&mut c, &classes)?;
-    // Validate even an uncalled template before omitting it from Wasm.
-    plan.prove()?;
+    let mut checked = BTreeMap::new();
+    let plan = loop {
+        if checked.len() == 16 { return None; }
+        let next = Plan::parse(&mut c, &classes, &checked)?;
+        // Check every body, including unused helpers, before removing it.
+        next.prove()?;
+        if actors.contains(next.name) { return None; }
+        if c.peek() != Some("fnc") { break next; }
+        checked.insert(next.name, next);
+    };
     let main = c.i;
     c.keyword("pub")?;
     if matches!(c.peek(), Some("susp" | "suspends")) {
@@ -381,11 +416,12 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
             out.extend_from_slice(&tokens[start..c.i]);
             continue;
         }
+        let set = c.keyword("set").is_some();
         if (calls == 0 || plan.inputs.len() == 1) && c.peek().is_some_and(|id| owners.contains_key(id)) {
             let owner = c.id()?;
             c.eat(Tok::Dot)?;
             c.keyword(classes.get(owners.get(owner)?)?)?;
-            c.eat(Tok::Assign)?;
+            c.eat(if set { Tok::LeftArrow } else { Tok::Assign })?;
             if !matches!(tokens.get(c.i)?.tok, Tok::Int(Some(_))) {
                 return None;
             }
@@ -394,6 +430,7 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
             out.extend_from_slice(&tokens[start..c.i]);
             continue;
         }
+        if set { return None; }
         if !matches!(c.peek(), Some("val" | "let")) {
             break;
         }
@@ -406,7 +443,7 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
             None
         };
         let local = c.id()?;
-        if local == plan.name || classes.contains_key(local) || !locals.insert(local) || locals.len() > 64 {
+        if local == plan.name || checked.contains_key(local) || classes.contains_key(local) || !locals.insert(local) || locals.len() > 64 {
             return None;
         }
         c.eat(Tok::Assign)?;

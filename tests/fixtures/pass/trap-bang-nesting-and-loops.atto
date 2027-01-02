@@ -1,0 +1,25 @@
+// expect-exit: 42
+// expect-stdout: cleanup
+// expect-stdout: cleanup
+// Each trap! catches only its own operand, also in a loop and around cleanup.
+fnc odd(int n): int {
+  defer || -> { stdio.println("cleanup"); };
+  if Integer.mod(n, 2) eq 0 do throw! new Error("even"); fi
+  return n;
+}
+fnc inner(int n): int {
+  val Result<int, Error> r = trap! odd(n);
+  return r.unwrap_or(100);
+}
+pub fnc main(): int {
+  val Result<int, Error> total = trap! (inner(1) + inner(2));
+  guard total.unwrap() eq 101 { return 1; }
+  let int sum = 0;
+  let int i = 0;
+  while i < 4 do
+    val Result<int, Error> r = trap! (i eq 2 ? Integer.div_trunc(1, 0) : i);
+    set sum <- sum + r.unwrap_or(38);
+    set i <- i + 1;
+  done
+  return sum;
+}

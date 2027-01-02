@@ -1,0 +1,2 @@
+// expect-error: E_ASSIGN_TARGET
+pub fnc main(): int { let int a = 1; a[0] = 2; return a; }

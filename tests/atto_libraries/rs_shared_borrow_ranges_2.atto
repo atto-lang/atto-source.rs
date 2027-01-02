@@ -1,0 +1,23 @@
+// expect-exit: 42
+// Vectors 17-32 from contracts/atto-core-borrow-ranges-v1.json.
+import module borrow_ranges from "atto.core/borrow_ranges";
+
+pub fnc main(): int {
+  if borrow_ranges.ranges_overlap(10, 0, 0, 0, 10) then return 117; fi // CBR-017
+  if borrow_ranges.ranges_overlap(10, 0, 10, 10, 0) then return 118; fi // CBR-018
+  if !borrow_ranges.ranges_overlap(10, 2, 2, 2, 2) then return 119; fi // CBR-019
+  if !borrow_ranges.ranges_overlap(10, 0, 11, 2, 2) then return 120; fi // CBR-020
+  if !borrow_ranges.ranges_overlap(10, 0, 2, 10, 1) then return 121; fi // CBR-021
+  if borrow_ranges.ranges_overlap(0, 0, 0, 0, 0) then return 122; fi // CBR-022
+  if !borrow_ranges.ranges_overlap(-1, 0, 0, 0, 0) then return 123; fi // CBR-023
+  if borrow_ranges.ranges_overlap(2147483647, 2147483646, 1, 2147483647, 0) then return 124; fi // CBR-024
+  if !borrow_ranges.mutable_split_admissible(10, 0, 5, 5, 5) then return 125; fi // CBR-025
+  if borrow_ranges.mutable_split_admissible(10, 0, 5, 4, 6) then return 126; fi // CBR-026
+  if !borrow_ranges.mutable_split_admissible(10, 4, 4, 0, 4) then return 127; fi // CBR-027
+  if borrow_ranges.mutable_split_admissible(10, 4, 4, 0, 5) then return 128; fi // CBR-028
+  if !borrow_ranges.mutable_split_admissible(10, 0, 0, 0, 10) then return 129; fi // CBR-029
+  if !borrow_ranges.mutable_split_admissible(10, 0, 10, 10, 0) then return 130; fi // CBR-030
+  if borrow_ranges.mutable_split_admissible(10, 2, 2, 2, 2) then return 131; fi // CBR-031
+  if borrow_ranges.mutable_split_admissible(10, 0, 11, 2, 2) then return 132; fi // CBR-032
+  return 42;
+}

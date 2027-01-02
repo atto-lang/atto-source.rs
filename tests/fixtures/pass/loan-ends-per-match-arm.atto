@@ -1,0 +1,20 @@
+// expect-exit: 42
+// Each arm is its own path: a loan ends in an arm that does not use it again.
+define class C as
+  pub let int x = 1;
+end
+fnc pick(int n): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  val w = borrow! c;
+  let int k = 0;
+  match n over
+    on 0 -> { c.x = 10; set k <- c.x; }
+    on 1 -> { set k <- v.x + 1; c.x = 5; set k <- k + c.x; }
+    on m when m > v.x + 4 -> { set c <- new C(); set k <- c.x + 20; }
+    on _ -> { set k <- w.x + v.x; }
+  end
+  c.x = c.x + 1;
+  return k;
+}
+pub fnc main(): int { return pick(0) + pick(1) + pick(7) + pick(3) + 2; }

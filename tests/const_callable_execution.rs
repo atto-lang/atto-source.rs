@@ -132,16 +132,15 @@ fn global_const_identity_conflicts_fail_closed_regardless_of_arity_and_order() {
 }
 
 #[test]
-fn cannot_rebind_escape_or_create_mutable_callable_storage() {
-    rejects(
-        "type F=(int)=>int; pub fnc main():int { let F f = |x:int| :int -> x; return 0; }",
-        "E_UNSUPPORTED",
-    );
-    rejects("type F=(int)=>int; pub fnc main():int { const F f=|x:int| :int -> x; f=|y:int| :int -> y; return 0; }", "E_IMMUTABLE");
-    rejects("type F=(int)=>int; pub fnc main():int { const F f=|x:int| :int -> x; val alias = f; return 0; }", "E_UNSUPPORTED");
+fn a_let_callable_can_change_and_a_const_cannot() {
+    for body in ["let F f = |x:int| :int -> x; f = |y:int| :int -> y+1; return f(41);", "const F f=|x:int| :int -> x; val alias = f; return alias(42);"] {
+        let source = format!("type F=(int)=>int; pub fnc main():int {{ {body} }}");
+        atto_compiler::compile(&source).unwrap_or_else(|d| panic!("{source}: {d}"));
+    }
+    rejects("type F=(int)=>int; pub fnc main():int { const F f=|x:int| :int -> x; set f <- |y:int| :int -> y; return 0; }", "E_IMMUTABLE");
     rejects(
         "type F=(int)=>int; pub fnc main():int { const F f=|x:int| :int -> x; return f; }",
-        "E_UNSUPPORTED",
+        "E_TYPE",
     );
 }
 
@@ -221,10 +220,8 @@ fn local_const_lambda_rejections_match_four_style_conformance() {
         "pub fnc main(): int { const int secret = 7; const v = |foo: int| : int -> { return secret; }; v(5); return 42; }",
         "E_CAPTURE",
     );
-    rejects(
-        "pub fnc main(): int { const v = |foo: int| : void -> { return; }; val escaped = v; return 42; }",
-        "E_UNSUPPORTED",
-    );
+    // A lambda with known types is also a value (see function_values).
+    assert!(atto_compiler::compile("pub fnc main(): int { const v = |foo: int| : void -> { return; }; val escaped = v; return 42; }").is_ok());
     rejects(
         "pub fnc main(): int { const v = |foo: int| : void -> { return; }; v(\"wrong\"); return 42; }",
         "E_TYPE",

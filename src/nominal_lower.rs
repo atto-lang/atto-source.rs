@@ -7,6 +7,7 @@
 //! constructors, parent casts, owned fields and actor state fail closed.
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::ast::ReceiverRule;
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
@@ -20,7 +21,11 @@ enum Kind { Class, Trait, Interface }
 #[derive(Clone)]
 struct Method {
     name: String,
+    /// Parameters and result, without the receiver: how a receiver is written
+    /// is not part of a signature.
     sig: Vec<Tok>,
+    /// The written receiver, if any, and whether it is `mut`.
+    receiver: Option<bool>,
     tokens: Vec<Token>,
     origin: String,
     public: bool,
@@ -52,7 +57,7 @@ fn is(t: &[Token], i: usize, value: &str) -> bool {
 }
 fn name(t: &[Token], i: usize) -> R<String> {
     match t.get(i) {
-        Some(Token { tok: Tok::Ident(s), .. }) if s.len() <= 96 &&
+        Some(Token { tok: Tok::Ident(s), .. }) if (s.len() <= 96 || crate::module_lower::member_owner(s).is_some()) &&
             !matches!(s.as_str(), "as" | "end" | "define" | "pub" | "class" | "trait" | "interface" | "extends" | "implements") =>
             Ok(s.clone()),
         Some(t) => Err(Diagnostic::new(t.pos, "E_SYNTAX", "expected a bounded nominal identifier")),
@@ -166,7 +171,7 @@ fn members(t: &[Token], kind: Kind, owner: &str, has_parent: bool) -> R<(BTreeMa
             end += 1;
         }
         if end == t.len() { return Err(diag(t[start].pos, "E_EOF", "unterminated member signature")); }
-        let signature = t[i + 1..end].iter().map(|t| t.tok.clone()).collect();
+        let (receiver, signature) = split_receiver(t[i + 1..end].iter().map(|t| t.tok.clone()).collect());
         let header_end = end;
         let has_body = t[end].tok == Tok::LBrace;
         if kind == Kind::Interface && has_body {
@@ -187,7 +192,7 @@ fn members(t: &[Token], kind: Kind, owner: &str, has_parent: bool) -> R<(BTreeMa
             copied.insert(0, Token { pos: t[start].pos, tok: Tok::Ident("pub".into()) });
         }
         let m = Method {
-            name: member_name.clone(), sig: signature,
+            name: member_name.clone(), sig: signature, receiver,
             tokens: copied, origin: format!("{owner}::{member_name}"),
             public, overriding: override_at.is_some(),
             concrete: has_body,
@@ -200,6 +205,42 @@ fn members(t: &[Token], kind: Kind, owner: &str, has_parent: bool) -> R<(BTreeMa
         if has_body { i = end + 1; } else { i += 1; }
     }
     Ok((out, fields))
+}
+/// Takes a written receiver out of a signature that starts with `(`. The parser
+/// reads the same forms again and reports a malformed one.
+fn split_receiver(mut sig: Vec<Tok>) -> (Option<bool>, Vec<Tok>) {
+    let word = |at: usize| match sig.get(at) { Some(Tok::Ident(s)) => Some(s.as_str()), _ => None };
+    let mutable = word(1) == Some("mut");
+    let at = 1 + usize::from(mutable);
+    let own_list = sig.get(at + 1) == Some(&Tok::RParen) && sig.get(at + 2) == Some(&Tok::LParen);
+    let drop = match (word(at), sig.get(at + 1)) {
+        (Some(_), _) if own_list => 0..at + 2,
+        (Some("self"), Some(Tok::Comma)) => 1..at + 2,
+        (Some("self"), Some(Tok::RParen)) => 1..at + 1,
+        _ => return (None, sig),
+    };
+    sig.drain(drop);
+    (Some(mutable), sig)
+}
+/// What the interfaces and direct bases of `d` require of its receivers.
+fn receiver_rules(d: &Decl, all: &BTreeMap<String, Decl>, resolved: &BTreeMap<String, Method>, out: &mut Vec<ReceiverRule>) {
+    for contract in d.contracts.iter().filter_map(|c| all.get(c)) {
+        for m in contract.methods.values().filter(|m| !m.concrete && resolved.contains_key(&m.name)) {
+            out.push(ReceiverRule { class: d.name.clone(), method: m.name.clone(), origin: contract.name.clone(),
+                interface: true, mutable: m.receiver == Some(true) });
+        }
+    }
+    let mut todo: Vec<&String> = d.parents.iter().chain(&d.contracts).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(base) = todo.pop() {
+        let Some(base) = all.get(base).filter(|b| seen.insert(b.name.clone())) else { continue };
+        todo.extend(base.parents.iter().chain(&base.contracts));
+        for m in base.methods.values().filter(|m| m.concrete && m.receiver == Some(false)
+            && d.methods.get(&m.name).is_some_and(|own| own.overriding)) {
+            out.push(ReceiverRule { class: d.name.clone(), method: m.name.clone(), origin: base.name.clone(),
+                interface: false, mutable: false });
+        }
+    }
 }
 fn decls(t: &[Token]) -> R<BTreeMap<String, Decl>> {
     let (mut i, mut out, mut braces) = (0usize, BTreeMap::new(), 0usize);
@@ -680,11 +721,23 @@ fn resolve(
 /// Desugar supported nominal composition into ordinary class methods while
 /// preserving each source token's original file position.
 pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
+    lower_with_receiver_rules(t).map(|lowered| lowered.tokens)
+}
+pub struct Lowered {
+    pub tokens: Vec<Token>,
+    /// Rules about receivers that need method bodies to check.
+    pub receiver_rules: Vec<ReceiverRule>,
+    /// See `Program::inherited`.
+    pub inherited: Vec<(Pos, String)>,
+}
+/// `lower`, plus what the checker has to know about the methods.
+pub fn lower_with_receiver_rules(t: Vec<Token>) -> R<Lowered> {
+    let (mut rules, mut inherited) = (Vec::new(), Vec::new());
     if !t.iter().any(|x| matches!(&x.tok, Tok::Ident(s) if s == "trait" || s == "interface" || s == "extends" || s == "implements" || s == "use")) {
-        return Ok(t);
+        return Ok(Lowered { tokens: t, receiver_rules: rules, inherited });
     }
     let all = decls(&t)?;
-    if !all.values().any(|d| d.requires_lowering) { return Ok(t); }
+    if !all.values().any(|d| d.requires_lowering) { return Ok(Lowered { tokens: t, receiver_rules: rules, inherited }); }
     let mut cache = BTreeMap::new();
     let mut visiting = BTreeSet::new();
     let mut replace = BTreeMap::<usize, (usize, Vec<Token>)>::new();
@@ -697,6 +750,7 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
         let aliases = alias_declarations(d)?;
         let physical_fields = checked_scalar_aliases(d, &all, &aliases)?;
         let resolved = resolve(&d.name, &all, &mut cache, &mut visiting)?;
+        receiver_rules(d, &all, &resolved, &mut rules);
         let mut additions = Vec::new();
         for (name, method) in resolved {
             if !d.methods.contains_key(&name) {
@@ -704,6 +758,11 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
                 // state via self. Inherited fields/constructors are also gated.
                 if method.tokens.iter().any(|t| is(std::slice::from_ref(t), 0, "super")) {
                     return Err(diag(method.pos, "E_UNSUPPORTED", "super receiver lowering is not implemented"));
+                }
+                let from = method.origin.split("::").next().unwrap_or_default();
+                if crate::module_lower::member_owner(from) != crate::module_lower::member_owner(&d.name) {
+                    let named = method.tokens.windows(2).find(|t| is(t, 0, &method.name) && t[1].tok == Tok::LParen);
+                    inherited.extend(named.map(|t| (t[0].pos, from.to_owned())));
                 }
                 additions.extend(method.tokens);
             }
@@ -753,7 +812,7 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
         return Err(diag(t.first().map(|x| x.pos).unwrap_or_default(), "E_SOURCE_LIMIT",
             "expanded nominal methods exceed compiler token budget"));
     }
-    Ok(out)
+    Ok(Lowered { tokens: out, receiver_rules: rules, inherited })
 }
 
 #[cfg(test)]

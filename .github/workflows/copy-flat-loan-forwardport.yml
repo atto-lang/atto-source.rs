@@ -1,12 +1,31 @@
 name: Flat copy exclusive-loan actual guest forward-port
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/copy_flat_loan_forwardport.rs', 'tests/fixtures/**', '.github/workflows/copy-flat-loan-forwardport.yml']
   push:
-    branches: [main]
-    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/copy_flat_loan_forwardport.rs', 'tests/fixtures/**', '.github/workflows/copy-flat-loan-forwardport.yml']
+    branches:
+      - main
+    paths:
+      - tests/copy_flat_loan_forwardport.rs
+      - .github/workflows/copy-flat-loan-forwardport.yml
+      - tests/fixtures/fail/998-copy-shallow-exclusive-loan.atto
+      - tests/fixtures/pass/copy-flat-exclusive-loan-roundtrip.atto
+  pull_request:
+    paths:
+      - tests/copy_flat_loan_forwardport.rs
+      - .github/workflows/copy-flat-loan-forwardport.yml
+      - tests/fixtures/fail/998-copy-shallow-exclusive-loan.atto
+      - tests/fixtures/pass/copy-flat-exclusive-loan-roundtrip.atto
+  schedule:
+    - cron: 49 5 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: copy-flat-loan-forwardport-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   flat-copy:
     runs-on: ubuntu-24.04

@@ -1,0 +1,2 @@
+fnc at(Array<int> a, int i): int { return a[i]; }
+pub fnc main(): int { let a: Array<int> = [1, 2, 3]; return at(a, -1); }

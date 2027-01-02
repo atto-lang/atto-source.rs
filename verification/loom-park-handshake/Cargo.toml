@@ -6,3 +6,6 @@ publish = false
 
 [dev-dependencies]
 loom = "=0.7.2"
+# Loom needs this crate. From some later version (seen with 0.8.17) a failed
+# model aborts the process, so tests that expect a failure cannot pass.
+generator = "=0.8.8"

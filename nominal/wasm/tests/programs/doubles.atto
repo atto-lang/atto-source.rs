@@ -1,0 +1,33 @@
+// A double is not printed here: this backend does not write one as text.
+define class Point as
+  pub let double x;
+  pub val double y;
+end
+fnc mean(Array<double> values): double {
+  let double sum = 0.0;
+  for (val value of values) { set sum <- sum + value; }
+  return sum / values.size;
+}
+fnc show(String what, bool answer): void { stdio.println(what + ": " + to_string(answer)); return; }
+pub fnc main(): int {
+  val third = 1 / 3;
+  show("a third", third > 0.333 && third < 0.334);
+  show("halves", 7 / 2 == 3.5);
+  show("sums", 0.1 + 0.2 == 0.3);
+  show("near", 0.1 + 0.2 - 0.3 < 0.000001);
+  val nothing = 0.0 / 0.0;
+  show("nan equals itself", nothing == nothing);
+  show("nan differs from itself", nothing != nothing);
+  show("nan is smaller", nothing < 1.0);
+  show("infinite", 1.0 / 0.0 > 1.0e300);
+  show("minus zero", -0.0 == 0.0);
+  show("below zero", 1.0 / -0.0 < 0.0);
+  show("int beside double", 2 * 1.25 == 2.5);
+  show("at most", 2.5 <= 2.5);
+  show("at least", 2.5 >= 2.6);
+  show("mean", mean([1.5, 2.5, 5.0]) == 3.0);
+  val point = new Point(1.5, -2.5);
+  set point.x <- point.x * 2;
+  show("field", point.x == 3.0 && point.y == -2.5);
+  return 0;
+}

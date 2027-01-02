@@ -1,7 +1,7 @@
 //! Contextual type checker for noncapturing scalar lambdas.
 //! Signature checking only: no closure lowering or callback execution.
 
-use crate::ast::{BinOp, BindKind, Expr, ExprKind, LambdaBody, Stmt, Type, UnOp};
+use crate::ast::{BinOp, BindKind, Expr, ExprKind, LambdaBody, OwnershipOp, Stmt, Type, UnOp};
 use crate::diag::{Diagnostic, Pos};
 
 type R<T> = Result<T, Diagnostic>;
@@ -111,7 +111,7 @@ pub(super) fn declared_parameter_types(lambda: &Expr) -> R<Vec<Option<Type>>> {
 fn scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Void)
 }
-fn annotation(s: &str, p: Pos) -> R<Type> {
+pub(super) fn annotation(s: &str, p: Pos) -> R<Type> {
     match s {
         "int" => Ok(Type::Int), "bool" | "boolean" => Ok(Type::Bool),
         "float" | "f64" => Ok(Type::Float), "string" | "String" => Ok(Type::Str),
@@ -206,7 +206,7 @@ impl Context {
                 if got == Type::Void {
                     return Err(err(init.pos, "E_TYPE", "void cannot initialize a lambda local"));
                 }
-                self.bind(name, got, *kind == BindKind::Let, *pos)?;
+                self.bind(name, got, kind.can_rebind(), *pos)?;
                 Ok(false)
             }
             Stmt::Assign { name, value, pos } => {
@@ -276,9 +276,7 @@ impl Context {
                     BinOp::Add if left == Type::Str && right == Type::Str => Ok(Type::Str),
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
                         if num(left) && num(right) => {
-                        if *op == BinOp::Div && left == Type::Int && right == Type::Int {
-                            Err(err(e.pos, "E_UNSUPPORTED", "int / int semantics unresolved"))
-                        } else if left == Type::Float || right == Type::Float {
+                        if *op == BinOp::Div || left == Type::Float || right == Type::Float {
                             Ok(Type::Float)
                         } else {
                             Ok(Type::Int)
@@ -288,7 +286,7 @@ impl Context {
                         if (num(left) && num(right))
                             || (left == Type::Str && right == Type::Str) => Ok(Type::Bool),
                     BinOp::Eq | BinOp::Ne if left == right => Ok(Type::Bool),
-                    BinOp::And | BinOp::Or
+                    BinOp::And | BinOp::Or | BinOp::Xor | BinOp::BitXor
                         if left == Type::Bool && right == Type::Bool => Ok(Type::Bool),
                     _ => Err(err(e.pos, "E_TYPE", format!(
                         "operator '{}' cannot combine {} and {}",
@@ -321,6 +319,8 @@ impl Context {
                 else if *cast { Err(err(e.pos, "E_UNSUPPORTED_CAST", "lambda explicit conversion is not yet lowered")) }
                 else { Err(err(e.pos, "E_TYPE", "lambda expression type ascription mismatch")) }
             }
+            // `set a <- b`: every value in this subset is a scalar, so the arrow copies it.
+            ExprKind::Ownership(OwnershipOp::BindingTransfer, false, inner) => self.expression(inner),
             ExprKind::SelfRef => Err(err(e.pos, "E_CAPTURE", "noncapturing lambda cannot access self")),
             _ => Err(err(e.pos, "E_UNSUPPORTED",
                 "lambda expression needs unsupported effect, capture or callable lowering")),

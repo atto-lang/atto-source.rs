@@ -24,7 +24,7 @@ fn four_node_graphs_match_independent_permutation_oracle() {
     let mut orders = Vec::new();
     permutations(&mut Vec::new(), &nodes, &mut orders);
     assert_eq!(orders.len(), 24);
-    let identity = |n: usize| format!("pkg{n}@1.0.0");
+    let identity = |n: usize| format!("@acme.test.pkg{n}@1.0.0");
     let mut acyclic = 0;
     let mut cyclic = 0;
     for mask in 0usize..(1usize << edges.len()) {
@@ -32,10 +32,11 @@ fn four_node_graphs_match_independent_permutation_oracle() {
             .filter(|(i, _)| mask & (1 << i) != 0)
             .map(|(_, &e)| e).collect();
         let lock = Lock {
-            root: "root@1.0.0".into(),
+            root: "@acme.test.root@1.0.0".into(),
             offline: true,
+            uses_sha256: None,
             packages: nodes.iter().map(|&a| LockedPackage {
-                name: format!("pkg{a}"),
+                name: format!("@acme.test.pkg{a}"),
                 version: "1.0.0".into(),
                 source: Source::Vendor(format!("vendor/pkg{a}")),
                 tree_sha256: "0".repeat(64),

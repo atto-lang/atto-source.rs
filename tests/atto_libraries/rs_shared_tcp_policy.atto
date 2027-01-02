@@ -1,0 +1,42 @@
+// expect-exit: 42
+// The guest program of stdlib/core/net/tcp_policy.atto in atto-common-source.
+import module tcp_policy from "atto.core/tcp_policy";
+
+pub fnc main(): int {
+  if !tcp_policy.tcp_local_port_valid(0) || !tcp_policy.tcp_local_port_valid(65535) do return 2; fi
+  if tcp_policy.tcp_local_port_valid(-1) || tcp_policy.tcp_local_port_valid(65536) do return 3; fi
+  if tcp_policy.tcp_remote_port_valid(0) || !tcp_policy.tcp_remote_port_valid(1) do return 4; fi
+  if !tcp_policy.tcp_remote_port_valid(65535) || tcp_policy.tcp_remote_port_valid(65536) do return 5; fi
+  if tcp_policy.tcp_io_request_valid(0) || !tcp_policy.tcp_io_request_valid(65536) do return 6; fi
+  if tcp_policy.tcp_io_request_valid(65537) do return 7; fi
+
+  // Each of the three limits in turn is the smallest.
+  if tcp_policy.tcp_next_chunk(5, 9, 7) != 5 || tcp_policy.tcp_next_chunk(9, 5, 7) != 5 do return 8; fi
+  if tcp_policy.tcp_next_chunk(9, 7, 5) != 5 || tcp_policy.tcp_next_chunk(6, 6, 6) != 6 do return 9; fi
+  if tcp_policy.tcp_next_chunk(0, 9, 7) != 0 || tcp_policy.tcp_next_chunk(9, 0, 7) != 0 do return 10; fi
+  if tcp_policy.tcp_next_chunk(9, 9, 0) != 0 || tcp_policy.tcp_next_chunk(9, 9, 65537) != 0 do return 11; fi
+  if tcp_policy.tcp_next_chunk(-1, 9, 7) != 0 do return 12; fi
+
+  if !tcp_policy.tcp_can_enqueue_write(4, 6, 10) || tcp_policy.tcp_can_enqueue_write(5, 6, 10) do return 13; fi
+  if tcp_policy.tcp_can_enqueue_write(1, 11, 10) || tcp_policy.tcp_can_enqueue_write(1, -1, 10) do return 14; fi
+  if !tcp_policy.tcp_can_enqueue_write(65536, 0, 16777216) do return 15; fi
+  if tcp_policy.tcp_can_enqueue_write(1, 0, 16777217) || tcp_policy.tcp_can_enqueue_write(0, 0, 10) do return 16; fi
+
+  if !tcp_policy.tcp_accept_can_admit(0, 0, 1, 1) || tcp_policy.tcp_accept_can_admit(1, 0, 1, 1) do return 17; fi
+  if tcp_policy.tcp_accept_can_admit(0, 1, 1, 1) || tcp_policy.tcp_accept_can_admit(-1, 0, 1, 1) do return 18; fi
+  if tcp_policy.tcp_accept_can_admit(0, -1, 1, 1) || tcp_policy.tcp_accept_can_admit(0, 0, 65537, 1) do return 19; fi
+  if tcp_policy.tcp_accept_can_admit(0, 0, 1, 0) do return 20; fi
+
+  if tcp_policy.tcp_read_state(0, false, false) != 0 || tcp_policy.tcp_read_state(9, false, false) != 1 do return 21; fi
+  if tcp_policy.tcp_read_state(0, true, false) != 2 || tcp_policy.tcp_read_state(0, false, true) != 3 do return 22; fi
+  if tcp_policy.tcp_read_state(0, true, true) != -1 || tcp_policy.tcp_read_state(9, true, false) != -1 do return 23; fi
+  if tcp_policy.tcp_read_state(9, false, true) != -1 || tcp_policy.tcp_read_state(-1, false, false) != -1 do return 24; fi
+  if tcp_policy.tcp_read_state(65537, false, false) != -1 do return 25; fi
+
+  if !tcp_policy.tcp_write_progress_valid(8, 0) || !tcp_policy.tcp_write_progress_valid(8, 8) do return 26; fi
+  if tcp_policy.tcp_write_progress_valid(8, 9) || tcp_policy.tcp_write_progress_valid(8, -1) do return 27; fi
+  if tcp_policy.tcp_write_progress_valid(65537, 1) do return 28; fi
+  if !tcp_policy.tcp_write_half_close_allowed(true, false) do return 29; fi
+  if tcp_policy.tcp_write_half_close_allowed(true, true) || tcp_policy.tcp_write_half_close_allowed(false, false) do return 30; fi
+  return 42;
+}

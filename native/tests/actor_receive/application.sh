@@ -7,11 +7,14 @@ trap 'rm -rf "$work"' EXIT
 cargo build --locked --bin oresc
 compiler="${CARGO_TARGET_DIR:-target}/debug/oresc"
 rustc --edition 2021 -D warnings --crate-type staticlib runtime/one_message.rs -o "$work/libone.a"
+rustc --edition 2021 -D warnings tests/actor_receive/observe.rs -o "$work/observe"
+ldflags=(-o "$work/run")
+if [[ $(uname -s) == Linux ]]; then ldflags+=(-Wl,-z,text); fi
 run() {
     "$compiler" --check "$1"
     "$compiler" "$1" "$work/guest.o"
-    cc -Wl,-z,text "$work/guest.o" "$work/libone.a" -ldl -lpthread -lm -o "$work/run"
-    ATTO_TRACE_ONE=1 timeout 10 "$work/run" >"$work/output" 2>"$work/events"
+    cc "${ldflags[@]}" "$work/guest.o" "$work/libone.a" -ldl -lpthread -lm
+    timeout 10 "$work/observe" "$work/run" >"$work/output" 2>"$work/events"
     printf '%s' "$2" | cmp - "$work/output"
     if [[ ${4:-1} == 2 ]]; then
         printf 'ready %s\nready %s\nsent\nsent\noutput\ndone\ndone\n' "$3" "$3" | cmp - "$work/events"
@@ -20,21 +23,23 @@ run() {
     fi
 }
 run tests/fixtures/siblings-lifecycle.atto 42 Concurrent 2
+for mode in full-output full-trace blocking-output blocking-trace \
+    writable-blocking-output writable-blocking-trace closed-output closed-trace unsupported; do
+    timeout 10 "$work/observe" "$work/run" "$mode"
+done
+echo "PASS full and blocking socket refusal, trace loss and sibling retirement"
 sed 's/define actor/define serial actor/;s/+ 7/+ 9/' tests/fixtures/siblings-lifecycle.atto > "$work/pair.atto"
 run "$work/pair.atto" 46 Serial 2
 base=tests/fixtures/ordinary-lifecycle.atto
 run "$base" 42 Concurrent
 run tests/fixtures/serial-lifecycle.atto 42 Serial
-sed -e 's/A1/Echo/g;s/\<worker\>/channel_a/g;s/reply/result_a/g;s/mail/msg/g' \
+sed -e 's/A1/Echo/g;s/worker\([^s]\)/channel_a\1/g;s/reply/result_a/g;s/mail/msg/g' \
     -e 's/send(41)/send(3)/;s/+ 1/- 10/' "$base" >"$work/renamed.atto"
 run "$work/renamed.atto" -7 Concurrent
 sed 's/send(41)/send(0)/;s/ + 1//' "$base" >"$work/zero.atto"
 run "$work/zero.atto" 0 Concurrent
 if [[ -c /dev/full ]]; then
-    status=0
-    ATTO_TRACE_ONE=1 timeout 10 "$work/run" >/dev/full 2>"$work/events" || status=$?
-    test "$status" = 1
-    printf 'ready Concurrent\nsent\nfailed\n' | cmp - "$work/events"
+    timeout 10 "$work/observe" "$work/run" inherit-output >/dev/full
 fi
 for mutation in 's/ under workers//' 's/under workers/under unknown/' 's/under workers/under workers under workers/' \
     's/under workers/with { supervisor = workers; supervisor = workers; }/' 's/ActorMail<int>/ActorMail<bool>/' 's/mail.value/missing.value/' \
@@ -42,7 +47,7 @@ for mutation in 's/ under workers//' 's/under workers/under unknown/' 's/under w
     's/self.end();//' 's/await worker.get_done();//' 's/val reply/val worker/' \
     's/send(41)/send(9223372036854775807)/' 's/send(41)/send(9223372036854775808)/' \
     's/worker.send(41);/worker.send(41); worker.send(42);/' 's/reply.value/worker.value/' \
-    's/worker.outputs/unknown.outputs/' 's/worker/self/g' '$a garbage'; do
+    's/worker.outputs/unknown.outputs/' 's/worker/self/g' '$s/$/ garbage/'; do
     sed "$mutation" "$base" >"$work/invalid.atto"
     ! cmp -s "$base" "$work/invalid.atto"
     for mode in check object; do
@@ -99,30 +104,35 @@ echo 'PASS bounded supervised siblings and late overflow'
 # Reuse each compiled object across budgets. Denial must precede readiness.
 for source in tests/fixtures/siblings-lifecycle.atto "$work/pair.atto" "$work/eight.atto"; do
     "$compiler" "$source" "$work/limited.o"
-    cc -Wl,-z,text "$work/limited.o" "$work/libone.a" -ldl -lpthread -lm -o "$work/limited"
+    cc "${ldflags[@]}" "$work/limited.o" "$work/libone.a" -ldl -lpthread -lm
     limit=2
     if [[ $source == "$work/eight.atto" ]]; then limit=8; fi
     for cap in "$((limit-1))" 0 9 bad ''; do
         status=0
-        ATTO_TRACE_ONE=1 ATTO_WORKERS_MAX_CHILDREN="$cap" timeout 10 "$work/limited" >"$work/out" 2>"$work/events" || status=$?
+        ATTO_WORKERS_MAX_CHILDREN="$cap" timeout 10 "$work/observe" "$work/run" >"$work/out" 2>"$work/events" || status=$?
         test "$status" = 1
         test ! -s "$work/out"
         expected=E_SPAWN_POLICY
         if [[ $cap == "$((limit-1))" ]]; then expected=E_SPAWN_QUOTA; fi
         printf '%s\n' "$expected" | cmp - "$work/events"
     done
-    ATTO_TRACE_ONE=1 ATTO_WORKERS_MAX_CHILDREN="$limit" timeout 10 "$work/limited" >"$work/out" 2>"$work/events"
+    for cap in "$((limit-1))" bad; do
+        for mode in full-trace blocking-trace writable-blocking-trace closed-trace; do
+            ATTO_WORKERS_MAX_CHILDREN="$cap" timeout 10 "$work/observe" "$work/run" "deny-$mode"
+        done
+    done
+    ATTO_WORKERS_MAX_CHILDREN="$limit" timeout 10 "$work/observe" "$work/run" >"$work/out" 2>"$work/events"
     test "$(grep -c '^done$' "$work/events")" = "$limit"
 done
-echo 'PASS compiled quota boundaries and malformed host policy'
+echo 'PASS compiled quota boundaries, malformed host policy and stalled diagnostics'
 
 # The checked counter retains one reservation while reusing the frame slot.
 counter=tests/fixtures/counter-lifecycle.atto
 run_counter() {
     "$compiler" --check "$1"
     "$compiler" "$1" "$work/counter.o"
-    cc -Wl,-z,text "$work/counter.o" "$work/libone.a" -ldl -lpthread -lm -o "$work/counter"
-    ATTO_WORKERS_MAX_CHILDREN=1 ATTO_TRACE_ONE=1 timeout 10 "$work/counter" >"$work/out" 2>"$work/events"
+    cc "${ldflags[@]}" "$work/counter.o" "$work/libone.a" -ldl -lpthread -lm
+    ATTO_WORKERS_MAX_CHILDREN=1 timeout 10 "$work/observe" "$work/run" >"$work/out" 2>"$work/events"
     printf '%s' "$2" | cmp - "$work/out"
     {
         echo 'ready Serial'
@@ -131,18 +141,16 @@ run_counter() {
     } | cmp - "$work/events"
 }
 run_counter "$counter" 742 2
-if [[ -c /dev/full ]]; then
-    status=0
-    ATTO_TRACE_ONE=1 timeout 10 "$work/counter" >/dev/full 2>"$work/events" || status=$?
-    test "$status" = 1
-    printf 'ready Serial\nsent\n' | cmp - "$work/events"
-fi
+for mode in full-output full-trace blocking-output blocking-trace \
+    writable-blocking-output writable-blocking-trace closed-output closed-trace; do
+    timeout 10 "$work/observe" "$work/run" "counter-$mode"
+done
 counter_source() {
     sed '/worker.send(4)/,$d;s/under workers/with { supervisor = workers; }/' "$counter"
     for ((i=1;i<=$1;i++)); do
         echo "worker.send(1); val r$i = (await worker.outputs.next()).value.unwrap(); stdio.stdout.write(r$i.value);"
     done
-    echo 'stop worker; await worker.get_done(); return; }'
+    echo 'stop! worker; await worker.get_done(); return; }'
 }
 counter_source 64 >"$work/64.atto"
 run_counter "$work/64.atto" "$(seq 4 67 | tr -d '\n')" 64
@@ -152,4 +160,15 @@ status=0
 test "$status" = 1
 grep -q E_TURN_LIMIT "$work/error"
 test ! -e "$work/no.o"
-echo 'PASS serial counter, sink failure, 64 turns and 65-turn rejection'
+echo 'PASS serial counter, stalled and closed sockets, 64 turns and 65-turn rejection'
+
+sed 's/val worker /val stop /;s/worker[.]/stop./g;s/stop! worker/stop! stop/' "$counter" >"$work/named.atto"
+run_counter "$work/named.atto" 742 2
+for bad in 'stop worker' 'stop!worker' 'stop ! worker'; do
+    sed "s/stop! worker/$bad/" "$counter" >"$work/bad-stop.atto"
+    status=0
+    "$compiler" "$work/bad-stop.atto" "$work/bad-stop.o" 2>"$work/error" || status=$?
+    test "$status" = 1
+    test ! -e "$work/bad-stop.o"
+    grep -q E_ACTOR_APP "$work/error"
+done

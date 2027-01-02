@@ -21,7 +21,7 @@ const cases = [
   [main('let (a, b, c) = (5, 6, true); return c ? a * b + 12 : 0;'), 42n],
   ['fnc add(int a, int b): int { return a + b; }\n' + main('return add((5 + 6), (30 + 1));'), 42n],
 ];
-const poison = 'fnc poison(int n): bool { return (n + 1) eq 0; }\n';
+const poison = 'pure fnc poison(int n): bool { return (n + 1) eq 0; }\n';
 cases.push(
   [main('return (1 + 2) <<< 3;'), 24n],
   [main('return 1 + (2 <<< 3);'), 17n],

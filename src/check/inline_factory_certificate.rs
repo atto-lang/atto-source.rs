@@ -56,7 +56,7 @@ fn walk(e: &TE, mode: &mut Mode<'_>, depth: usize, fuel: &mut usize) -> Option<(
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge =>
                     l.ty == Type::Int && r.ty == Type::Int && e.ty == Type::Bool,
                 BinOp::Eq | BinOp::Ne => l.ty == r.ty && e.ty == Type::Bool,
-                BinOp::And | BinOp::Or =>
+                BinOp::And | BinOp::Or | BinOp::Xor =>
                     l.ty == Type::Bool && r.ty == Type::Bool && e.ty == Type::Bool,
             };
             if !valid { return None; }

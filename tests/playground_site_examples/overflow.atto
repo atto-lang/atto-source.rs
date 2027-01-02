@@ -4,7 +4,7 @@ pub fnc main(): int {
   let x: int = 1;
   for (let i = 0; i < 70; i++) do
     stdio.println(x);
-    x = x * 2;
+    set x <- x * 2;
   done
   return 0;
 }

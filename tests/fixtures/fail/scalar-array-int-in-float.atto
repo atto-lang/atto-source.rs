@@ -1,0 +1,2 @@
+// expect-error: E_TYPE
+pub fnc main(): int { let Array<float> a = [1.5, 2]; return a.size; }

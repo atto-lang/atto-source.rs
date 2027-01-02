@@ -3,9 +3,9 @@
 define class Parcel as
   pub let int value = 42;
 end
-fnc observe(Parcel p): int { return p.value; }
+fnc keep(rebind Parcel p): int { val kept = take! p; return kept.value; }
 pub fnc main(): int {
  let parcel = new Parcel();
  val reader = borrow! parcel;
- return observe(reader);
+ return keep(take! reader);
 }

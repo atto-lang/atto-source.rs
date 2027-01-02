@@ -3,6 +3,6 @@
 // java: rejects
 pub fnc main(): int {
   val x = 7;
-  x = 8;
+  set x <- 8;
   return x;
 }

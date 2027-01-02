@@ -64,6 +64,8 @@ fn value(expr: &Expr, bindings: &BTreeMap<String, Binding>) -> R<TE> {
                     format!("uninitialized or unknown generator local '{name}'")))?;
             TE { e: TExpr::Local(binding.local), ty: Type::Int }
         }
+        // `set a <- b`: every value here is a number or a bool, so the arrow copies it.
+        ExprKind::Ownership(OwnershipOp::BindingTransfer, _, inner) => return value(inner, bindings),
         ExprKind::Unary(UnOp::Neg, inner) => {
             if matches!(&inner.kind, ExprKind::Int(None)) {
                 TE { e: TExpr::I64(i64::MIN), ty: Type::Int }
@@ -92,12 +94,16 @@ fn value(expr: &Expr, bindings: &BTreeMap<String, Binding>) -> R<TE> {
         ExprKind::Binary(op, a, b) => {
             let left = value(a, bindings)?;
             let right = value(b, bindings)?;
+            // `^^` on two bools is the Boolean operator, as in ordinary functions.
+            let op = if *op == BinOp::BitXor && left.ty == Type::Bool && right.ty == Type::Bool {
+                &BinOp::Xor
+            } else { op };
             let (operand, result) = match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul =>
                     (Type::Int, Type::Int),
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le |
                 BinOp::Gt | BinOp::Ge => (Type::Int, Type::Bool),
-                BinOp::And | BinOp::Or => (Type::Bool, Type::Bool),
+                BinOp::And | BinOp::Or | BinOp::Xor => (Type::Bool, Type::Bool),
                 // This continuation path emits a restricted typed-CFG profile.
                 // Refuse bitwise operations here until that distinct generator
                 // guest-emission path is explicitly verified; ordinary scalar
@@ -187,7 +193,7 @@ pub(super) fn lower(f: &Func) -> R<Option<TGenerator>> {
                 locals += 1;
                 bindings.insert(name, Binding {
                     local: FIRST_LOCAL_WASM_SLOT + local,
-                    mutable: kind == BindKind::Let,
+                    mutable: kind.can_rebind(),
                 });
                 TGenStep::Set { local, value: assigned }
             }

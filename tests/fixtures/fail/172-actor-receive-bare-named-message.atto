@@ -1,0 +1,7 @@
+// The name-first spelling of a bare message is refused too.
+// expect-error: E_TYPE
+// java: rejects
+define actor Worker as
+    receive(msg: int): void { return; }
+end
+pub fnc main(): int { return 0; }

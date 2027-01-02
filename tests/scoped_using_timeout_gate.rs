@@ -50,7 +50,6 @@ fn scoped_profile_preserves_exact_imports_only() {
         PREVIEW.replace("import span", "import foo"),
         PREVIEW.replace("core.telemetry", "core.num"),
         PREVIEW.replace("import sleep", "import span"),
-        PREVIEW.replace("import span", "import span as renamed"),
         PREVIEW.replace("pub suspends", "import other from pkg \"external.test\";\npub suspends"),
         PREVIEW.replace("with timeout(2000)", "with another(2000)"),
         PREVIEW.replace("pub suspends", "pub"),
@@ -58,6 +57,19 @@ fn scoped_profile_preserves_exact_imports_only() {
     ] {
         assert!(atto_compiler::compile(&source).is_err(), "{source}");
         assert!(atto_compiler::library::expand(&source).is_err(), "{source}");
+    }
+    let aliases = PREVIEW.replace("import span from", "import span as start_span from")
+        .replace("import sleep from", "import sleep as delay from")
+        .replace("using span(", "using start_span(")
+        .replace("await sleep(", "await delay(");
+    assert_eq!(atto_compiler::library::expand(&aliases).unwrap(), aliases);
+    assert!(atto_compiler::compile(&aliases).unwrap().starts_with(b"\0asm\x01\0\0\0"));
+    let unbound = PREVIEW.replace("import span from", "import span as renamed from");
+    assert!(atto_compiler::compile(&unbound).is_err());
+    for alias in ["stdio", "Some", "__sleep", "main", "task"] {
+        let source = PREVIEW.replace("import span from", &format!("import span as {alias} from"))
+            .replace("using span(", &format!("using {alias}("));
+        assert!(atto_compiler::compile(&source).is_err(), "{source}");
     }
     assert!(atto_compiler::compile_js(PREVIEW).is_err());
     assert!(atto_compiler::compile_function_coverage(PREVIEW).is_err());

@@ -1,0 +1,15 @@
+// expect-panic: 10
+// expect-stdout: 3
+// expect-stdout: 4
+// A bad write changes nothing, and `catch` does not run.
+define struct Cell {
+  n: int;
+  m: int;
+}
+pub fnc main(): int {
+  let a: Array<Cell, layout=soa> = [Cell{n: 3, m: 4}];
+  try { a[0 - 1].m = 9; }
+  catch (Error err) { stdio.println("caught"); }
+  finally { stdio.println(a[0].n); stdio.println(a[0].m); }
+  return 0;
+}

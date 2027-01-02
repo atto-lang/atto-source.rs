@@ -7,6 +7,11 @@ on:
     paths: ['src/continuation_backing_v1.rs','verification/continuation_backing_v1.rs','src/multi_pool_scoped_allocation_v1.rs','src/multi_pool_reservation_ledger_v1.rs','.github/workflows/continuation-owned-backing.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: continuation-owned-backing-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   backing:
     runs-on: ubuntu-24.04

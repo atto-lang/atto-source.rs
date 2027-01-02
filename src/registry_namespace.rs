@@ -224,7 +224,7 @@ impl FrozenRegistry {
                 let mut body=normalized[end..].to_vec();
                 if pub_before{body.remove(0);}else if pub_after{body.remove(1);}
                 let ast=crate::parser::Parser::new(body).parse_program()?;
-                if ast.enums.len()!=1 || !ast.classes.is_empty() || !ast.funcs.is_empty()
+                if ast.enums.len()!=1 || !ast.enums[0].params.is_empty() || ast.enums[0].fields.iter().any(|f| !f.is_empty()) || !ast.classes.is_empty() || !ast.funcs.is_empty()
                     || !ast.actors.is_empty() || ast.actor_interface.is_some(){
                     return Err(err("E_UNSUPPORTED","registry enum metadata requires exactly one payload-free enum per source file"));
                 }
@@ -790,6 +790,8 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
                     && class.fields.iter().any(|f|f.name==*n && f.ty==Type::Int),
                 ExprKind::Binary(BinOp::Add|BinOp::Sub|BinOp::Mul|BinOp::Div,a,b)=>
                     read_expr(a,class,method)&&read_expr(b,class,method),
+                ExprKind::MethodCall(..)=>e.integer_operation().is_some_and(|(a,b)|
+                    read_expr(a,class,method)&&read_expr(b,class,method)),
                 _=>false,
             }
         }
@@ -926,13 +928,8 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
             let (p,target)=resolve(&annotation)?;
             let key=load(p,&target,&mut units)?;
             if locals.insert(local.clone(),key.clone()).is_some(){return Err(err("E_DUPLICATE","duplicate external class local"));}
-            // A fixed name can hold a writable direct owner. Const never
-            // grants that authority in the local-permissions profile.
-            if explicit_mut && word(root.get(j),"const") && cfg!(feature = "local-owner-permissions") {
-                return Err(err("E_IMMUTABLE","use val mut for a writable class owner"));
-            }
             caller.extend_from_slice(&root[j..type_at]);
-            if explicit_mut {mutable_owners.insert(local.clone());}
+            if explicit_mut || word(root.get(j),"val") {mutable_owners.insert(local.clone());}
             caller.push(id(&units[&key].generated,root[type_at].pos));
             caller.push(root[eq].clone());
             if word(root.get(eq+1),"new"){

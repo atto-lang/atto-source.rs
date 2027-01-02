@@ -28,7 +28,7 @@ function invoke(args) {
   assert.equal(r.signal, null);
   return r;
 }
-function execute(bytes) {
+function execute(bytes, panic = 0) {
   assert.ok(WebAssembly.validate(bytes), 'invalid emitted Wasm');
   const mod = new WebAssembly.Module(bytes);
   const allowed = ['print_i64','print_bool','print_f64','print_str','print_newline'];
@@ -47,8 +47,10 @@ function execute(bytes) {
   } });
   memory = instance.exports.memory;
   assert.equal(typeof instance.exports.main, 'function');
-  const value = instance.exports.main();
-  if (instance.exports.panic_code) assert.equal(instance.exports.panic_code.value, 0);
+  let value;
+  if (panic) assert.throws(() => instance.exports.main(), WebAssembly.RuntimeError);
+  else value = instance.exports.main();
+  if (panic || instance.exports.panic_code) assert.equal(instance.exports.panic_code.value, panic);
   return { value, stdout };
 }
 const temp = await mkdtemp(join(tmpdir(), 'atto-recovery-'));
@@ -66,7 +68,10 @@ try {
   assert.ok(rejected.stderr.trim());
   console.log('RUST_RECOVERY_CONTROLS_PASS 2');
   let passed = 0, admission = 0, compile = 0, runtime = 0;
-  for (const [name] of rows) {
+  for (const [name, index] of rows) {
+    // The corpus expects a bad index to be caught. The specification makes it a
+    // contained trap, so only `finally` runs (see the README).
+    const trap = BigInt(index) < 0n || BigInt(index) >= 3n;
     const source = join(root, name + '.atto');
     const output = join(temp, name + '.wasm');
     const checked = invoke(['--check', source]);
@@ -84,9 +89,9 @@ try {
       continue;
     }
     try {
-      const actual = execute(await readFile(output));
-      const expected = await readFile(join(root, name + '.stdout'), 'utf8');
-      assert.equal(actual.value, 0n, 'void main status must be zero');
+      const actual = execute(await readFile(output), trap ? 10 : 0);
+      const expected = trap ? 'finally\n' : await readFile(join(root, name + '.stdout'), 'utf8');
+      if (!trap) assert.equal(actual.value, 0n, 'void main status must be zero');
       assert.equal(actual.stdout, expected);
       passed++;
       console.log(JSON.stringify({ name, status: 'PASS' }));
@@ -98,7 +103,7 @@ try {
   assert.equal(passed + admission + compile + runtime, 6);
   console.log('RUST_RECOVERY_RESULT total=6 pass=' + passed + ' admission_rejected=' + admission + ' codegen_failure=' + compile + ' runtime_failure=' + runtime);
   // Strict conformance gate: a successful probe cannot masquerade as parity.
-  assert.equal(passed, 6, 'unchanged guest corpus parity incomplete');
+  assert.equal(passed, 6, 'every corpus source must run as specified');
 } finally {
   await rm(temp, { recursive: true, force: true });
 }

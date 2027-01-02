@@ -39,15 +39,19 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
     c.keyword("as")?;
     out.extend_from_slice(&tokens[parent_start..c.i]);
     out.extend_from_slice(&tokens[fields..parent_start]);
-    for kw in ["pub", "let", leaf] {
+    for kw in ["pub", "let"] {
         c.keyword(kw)?;
     }
-    let member = c.id()?;
-    c.eat(Tok::Assign)?;
-    c.keyword("new")?;
+    let writable = c.keyword("mut").is_some();
     c.keyword(leaf)?;
-    c.eat(Tok::LParen)?;
-    c.eat(Tok::RParen)?;
+    let member = c.id()?;
+    let initialized = c.eat(Tok::Assign).is_some();
+    if initialized {
+        c.keyword("new")?;
+        c.keyword(leaf)?;
+        c.eat(Tok::LParen)?;
+        c.eat(Tok::RParen)?;
+    }
     c.eat(Tok::Semi)?;
     let method = c.keyword("pub").is_some();
     if !method {
@@ -94,16 +98,23 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
         c.eat(Tok::Colon).or_else(|| c.eat(Tok::Arrow))?;
         c.keyword("void")?;
         c.eat(Tok::LBrace)?;
+        if !writable { return None; }
+        c.keyword("set")?;
         path(&mut c, arg, member)?;
         c.eat(Tok::Dot)?;
         c.keyword(scalar)?;
-        c.eat(Tok::PlusAssign)?;
+        c.eat(Tok::LeftArrow)?;
+        path(&mut c, arg, member)?;
+        c.eat(Tok::Dot)?;
+        c.keyword(scalar)?;
+        c.eat(Tok::Plus)?;
         let delta = tokens.get(c.i)?;
         if !matches!(delta.tok, Tok::Int(Some(_))) {
             return None;
         }
         c.i += 1;
         c.eat(Tok::Semi)?;
+        if c.keyword("return").is_some() { c.eat(Tok::Semi)?; }
         c.eat(Tok::RBrace)?;
         Some((name, delta))
     } else {
@@ -128,7 +139,8 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
         if let Some((name, delta)) = update {
             if c.keyword(name).is_some() {
                 c.eat(Tok::LParen)?;
-                c.keyword("mut")?;
+                c.keyword("borrow")?;
+                c.eat(Tok::Bang)?;
                 let root = tokens.get(c.i)?.clone();
                 if !*owners.get(c.id()?)? {
                     return None;
@@ -144,8 +156,9 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
                         pos,
                     },
                 ];
+                out.push(Token { tok: Tok::Ident("set".into()), pos });
                 out.extend_from_slice(&access);
-                out.push(Token { tok: Tok::Assign, pos });
+                out.push(Token { tok: Tok::LeftArrow, pos });
                 out.extend(access);
                 out.push(Token { tok: Tok::Plus, pos });
                 out.push(delta.clone());
@@ -172,10 +185,20 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
         if c.keyword("new").is_some() {
             c.keyword(parent)?;
             c.eat(Tok::LParen)?;
+            out.extend_from_slice(&tokens[start..c.i]);
+            if !initialized {
+                // A fresh, default-constructed child has exactly the same
+                // scalar initializer as the reduced parent layout.
+                c.keyword("new")?;
+                c.keyword(leaf)?;
+                c.eat(Tok::LParen)?;
+                c.eat(Tok::RParen)?;
+            }
+            let tail = c.i;
             c.eat(Tok::RParen)?;
             c.eat(Tok::Semi)?;
-            owners.insert(local, mutable);
-            out.extend_from_slice(&tokens[start..c.i]);
+            owners.insert(local, mutable || fixed);
+            out.extend_from_slice(&tokens[tail..c.i]);
             continue;
         }
         if !fixed || annotated || mutable {

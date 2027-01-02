@@ -14,6 +14,13 @@ fn checked(value: Option<i64>) -> Result<Option<i64>, String> {
         .ok_or_else(|| "checked_overflow: statically proven signed i64 overflow".into())
 }
 
+fn not_run(arm: Result<Option<i64>, String>) -> Result<Option<i64>, String> {
+    match arm {
+        Err(error) if error.starts_with("checked_overflow:") => Ok(None),
+        other => other,
+    }
+}
+
 fn eval(
     expr: &Expr,
     env: &HashMap<&str, Option<i64>>,
@@ -26,6 +33,31 @@ fn eval(
     *fuel -= 1;
     match expr {
         Expr::Integer(v) => Ok(Some(*v)),
+        Expr::Bool(v) => Ok(Some(i64::from(*v))),
+        Expr::Equals(a, b) => {
+            let left = eval(a, env, depth + 1, fuel)?;
+            let right = eval(b, env, depth + 1, fuel)?;
+            Ok(left.zip(right).map(|(x, y)| i64::from(x == y)))
+        }
+        Expr::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            let test = eval(condition, env, depth + 1, fuel)?;
+            let yes = eval(when_true, env, depth + 1, fuel);
+            let no = eval(when_false, env, depth + 1, fuel);
+            // Only the selected arm runs. An overflow in the other arm, or in
+            // either arm of an unknown condition, is not a definite overflow.
+            match test {
+                Some(0) => not_run(yes).and(no),
+                Some(_) => not_run(no).and(yes),
+                None => {
+                    let (yes, no) = (not_run(yes)?, not_run(no)?);
+                    Ok(yes.filter(|_| yes == no))
+                }
+            }
+        }
         Expr::Name(name) => env
             .get(name.as_str())
             .copied()
@@ -85,6 +117,42 @@ mod regression {
         let env = HashMap::from([("unknown", None), ("known", Some(i64::MAX))]);
         let mut fuel = MAX_NODES;
         eval(expr, &env, 0, &mut fuel)
+    }
+
+    #[test]
+    fn only_an_overflow_that_must_run_is_rejected() {
+        let overflow = || {
+            Box::new(Expr::Add(
+                Box::new(Expr::Integer(i64::MAX)),
+                Box::new(Expr::Integer(1)),
+            ))
+        };
+        let pick = |condition: Expr, when_true: Box<Expr>, when_false: Box<Expr>| {
+            evaluate(&Expr::Conditional {
+                condition: Box::new(condition),
+                when_true,
+                when_false,
+            })
+        };
+        let seven = || Box::new(Expr::Integer(7));
+        let is_zero = || {
+            Expr::Equals(
+                Box::new(Expr::Name("unknown".into())),
+                Box::new(Expr::Integer(0)),
+            )
+        };
+        assert_eq!(pick(Expr::Bool(true), seven(), overflow()), Ok(Some(7)));
+        assert_eq!(pick(Expr::Bool(false), overflow(), seven()), Ok(Some(7)));
+        assert!(pick(Expr::Bool(true), overflow(), seven()).is_err());
+        assert!(pick(Expr::Bool(false), seven(), overflow()).is_err());
+        assert_eq!(pick(is_zero(), overflow(), seven()), Ok(None));
+        assert_eq!(pick(is_zero(), seven(), seven()), Ok(Some(7)));
+        assert_eq!(
+            pick(is_zero(), seven(), Box::new(Expr::Integer(8))),
+            Ok(None)
+        );
+        let missing = Box::new(Expr::Name("missing".into()));
+        assert!(pick(Expr::Bool(true), seven(), missing).is_err());
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod zed;
 use oreslang_source_rs::{
     cfg, codegen, effects, flow, frontend, mir,
     profile::{self, BuildProfile},
@@ -78,16 +79,217 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     Err("unable to allocate unique compiler artifact staging file".into())
 }
 
-#[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    feature = "native-session-v1",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod native_session;
 
+fn bounded_read(path: &str) -> Result<String, String> {
+    String::from_utf8(bounded_bytes(path, MAX_SOURCE_BYTES)?).map_err(|e| e.to_string())
+}
+
+fn bounded_bytes(path: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !before.is_file() {
+        return Err("compiler input must be a regular non-symlink file".into());
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let opened = file.metadata().map_err(|e| e.to_string())?;
+    if !opened.is_file() {
+        return Err("compiler input changed to a nonregular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != before.dev() || opened.ino() != before.ino() {
+            return Err("compiler input changed before opening".into());
+        }
+    }
+    let mut data = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > limit {
+        return Err(format!("input exceeds {limit} byte admission budget"));
+    }
+    Ok(data)
+}
+
+fn new_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = fs::File::create_new(path).map_err(|e| e.to_string())?;
+    if let Err(err) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+// Driver-generated native artifact selection. Never interpret paths from the lock.
+fn compile_locked(args: &[String]) -> Result<(), String> {
+    let [source, out, lock, cache] = args else {
+        return Err("expected SOURCE OUT LOCK CACHE".into());
+    };
+    let manifest = bounded_read(lock)?;
+    let mut lines = manifest.lines();
+    if lines.next() != Some("atto-native-lock-v1") {
+        return Err("unknown native lock format".into());
+    }
+    let mut expanded = vec![source.clone(), out.clone()];
+    let mut previous = "";
+    for (index, pin) in lines.enumerate() {
+        if index >= oreslang_source_rs::separate::MAX_PACKAGES
+            || pin <= previous
+            || pin.len() != 64
+            || !pin
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err("invalid or unsorted native lock pin".into());
+        }
+        previous = pin;
+        expanded.push(pin.to_owned());
+        for suffix in ["atto.h", "o"] {
+            let path = Path::new(cache).join(format!("{pin}.{suffix}"));
+            expanded.push(path.to_str().ok_or("invalid cache path")?.to_owned());
+        }
+    }
+    compile_packages(&expanded)
+}
+
+fn compile_packages(args: &[String]) -> Result<(), String> {
+    let [source, out, triples @ ..] = args else {
+        return Err("missing package inputs".into());
+    };
+    if triples.is_empty() {
+        return Err("missing package inputs".into());
+    }
+    with_inputs(triples, |inputs| publish_packages(source, out, inputs))
+}
+
+fn publish_packages(
+    source: &str,
+    out: &str,
+    inputs: &[oreslang_source_rs::separate::PackageInput<'_>],
+) -> Result<(), String> {
+    use oreslang_source_rs::separate;
+    let app = separate::packages(inputs, &bounded_read(source)?)?;
+    let dir = Path::new(out);
+    fs::create_dir(dir).map_err(|e| e.to_string())?;
+    let mut published = Vec::new();
+    for (name, bytes) in inputs
+        .iter()
+        .map(|s| (format!("dep-{}.o", s.pin), s.object))
+        .chain(std::iter::once(("app.o".to_string(), app.as_slice())))
+    {
+        let path = dir.join(name);
+        if let Err(e) = new_output(&path, bytes) {
+            for old in published {
+                let _ = fs::remove_file(old);
+            }
+            let _ = fs::remove_dir(dir);
+            return Err(e);
+        }
+        published.push(path);
+    }
+    Ok(())
+}
+
+fn separate(args: &[String]) -> Result<(), String> {
+    use oreslang_source_rs::separate;
+    let [mode, selector, package, rest @ ..] = args else {
+        return Err("missing scalar package identity".into());
+    };
+    let provider = if selector == "pkg" {
+        "zed"
+    } else {
+        selector
+            .strip_prefix("pkg:")
+            .ok_or("expected pkg or pkg:provider")?
+    };
+    match (mode.as_str(), rest) {
+        ("--emit-library", [source, out, triples @ ..]) => {
+            let (header, bytes) = with_inputs(triples, |inputs| {
+                separate::library_with_inputs(provider, package, &bounded_read(source)?, inputs)
+            })?;
+            let dir = Path::new(out);
+            fs::create_dir(dir).map_err(|e| e.to_string())?;
+            let obj = dir.join("library.o");
+            // Publish header last in a fresh build directory.
+            if let Err(e) = new_output(&obj, &bytes) {
+                let _ = fs::remove_dir(dir);
+                return Err(e);
+            }
+            if let Err(e) = new_output(&dir.join("library.atto.h"), header.as_bytes()) {
+                let _ = fs::remove_file(obj);
+                let _ = fs::remove_dir(dir);
+                return Err(e);
+            }
+            println!("{}", separate::artifact_pin(&header, &bytes));
+            Ok(())
+        }
+        ("--use-pinned", [expected, header, object, source, out]) => {
+            let object = bounded_bytes(object, separate::MAX_OBJECT_BYTES)?;
+            let app = separate::pinned_consumer(
+                provider,
+                package,
+                expected,
+                &bounded_read(header)?,
+                &object,
+                &bounded_read(source)?,
+            )?;
+            let dir = Path::new(out);
+            fs::create_dir(dir).map_err(|e| e.to_string())?;
+            let dep = dir.join("library.o");
+            if let Err(e) = new_output(&dep, &object) {
+                let _ = fs::remove_dir(dir);
+                return Err(e);
+            }
+            if let Err(e) = new_output(&dir.join("app.o"), &app) {
+                let _ = fs::remove_file(dep);
+                let _ = fs::remove_dir(dir);
+                return Err(e);
+            }
+            Ok(())
+        }
+        ("--use-header", [header, source, out]) => {
+            let bytes = separate::consumer(
+                provider,
+                package,
+                &bounded_read(header)?,
+                &bounded_read(source)?,
+            )?;
+            new_output(Path::new(out), &bytes)
+        }
+        _ => Err("invalid separate compilation arguments".into()),
+    }
+}
+
 fn main() -> ExitCode {
-    #[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
-    if env::args_os().nth(1).is_some_and(|s| s == "--native-session-v1") {
+    #[cfg(all(
+        feature = "native-session-v1",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--native-session-v1")
+    {
         let args: Vec<_> = env::args_os().skip(1).collect();
         return match native_session::emit(&args).and_then(|bytes| {
             let mut out = std::io::stdout().lock();
-            out.write_all(&bytes).and_then(|_| out.flush()).map_err(|e| e.to_string())
+            out.write_all(&bytes)
+                .and_then(|_| out.flush())
+                .map_err(|e| e.to_string())
         }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -98,6 +300,52 @@ fn main() -> ExitCode {
     }
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
+        match &raw_args[1..] {
+            #[cfg(feature = "struct-values")]
+            [mode, input, output] if mode == "--struct-values" => {
+                let source = bounded_read(input)?;
+                if canonical_destination(output)? == fs::canonicalize(input).map_err(|e| e.to_string())? {
+                    return Err("refusing to overwrite source with compiler output".into());
+                }
+                let bytes = oreslang_source_rs::compile_struct_values(&source)?;
+                return publish_artifact(output, &bytes);
+            }
+            [mode, path] if mode == "--describe-header" => {
+                println!(
+                    "{}",
+                    oreslang_source_rs::separate::describe_header(&bounded_read(path)?)?
+                );
+                return Ok(());
+            }
+            [mode, old, new] if mode == "--compare-headers" => {
+                println!(
+                    "{}",
+                    oreslang_source_rs::separate::compare_headers(
+                        &bounded_read(old)?,
+                        &bounded_read(new)?
+                    )?
+                );
+                return Ok(());
+            }
+            _ => {}
+        }
+        if let Some(mode @ ("--use-zed-lock" | "--use-zed-signed" | "--use-zed-registry")) =
+            raw_args.get(1).map(String::as_str)
+        {
+            return zed::compile(mode, &raw_args[2..]);
+        }
+        if raw_args.get(1).is_some_and(|s| s == "--use-locked") {
+            return compile_locked(&raw_args[2..]);
+        }
+        if raw_args.get(1).is_some_and(|s| s == "--use-packages") {
+            return compile_packages(&raw_args[2..]);
+        }
+        if matches!(
+            raw_args.get(1).map(String::as_str),
+            Some("--emit-library" | "--use-header" | "--use-pinned")
+        ) {
+            return separate(&raw_args[1..]);
+        }
         let mut profile = BuildProfile::Dev;
         let mut profile_seen = false;
         let mut freestanding = false;
@@ -140,41 +388,6 @@ fn main() -> ExitCode {
                             .into(),
                     );
                 }
-                // Only real regular source/registry files can enter this mode;
-                // neither FIFOs nor symlink leaf substitutions may park the compiler.
-                let bounded_read = |path: &str| -> Result<String, String> {
-                    let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-                    if !before.is_file() {
-                        return Err("source-ID input must be a regular non-symlink file".into());
-                    }
-                    let mut opts = fs::OpenOptions::new();
-                    opts.read(true);
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::OpenOptionsExt;
-                        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
-                    }
-                    let file = opts.open(path).map_err(|e| e.to_string())?;
-                    let opened = file.metadata().map_err(|e| e.to_string())?;
-                    if !opened.is_file() {
-                        return Err("source-ID input changed to a nonregular file".into());
-                    }
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        if opened.dev() != before.dev() || opened.ino() != before.ino() {
-                            return Err("source-ID input changed before opening".into());
-                        }
-                    }
-                    let mut data = String::new();
-                    file.take(MAX_SOURCE_BYTES as u64 + 1)
-                        .read_to_string(&mut data)
-                        .map_err(|e| e.to_string())?;
-                    if data.len() > MAX_SOURCE_BYTES {
-                        return Err("source/registry exceeds 1 MiB admission budget".into());
-                    }
-                    Ok(data)
-                };
                 let input_id = fs::canonicalize(input).map_err(|e| e.to_string())?;
                 let registry_id = fs::canonicalize(registry).map_err(|e| e.to_string())?;
                 let package_root = fs::canonicalize(".").map_err(|e| e.to_string())?;
@@ -281,25 +494,41 @@ fn main() -> ExitCode {
             }
         }
         // Bound both ordinary and paired compiler invocations before tokenization.
-        let mut source = String::new();
+        let mut bytes = Vec::new();
         fs::File::open(input)
             .map_err(|e| e.to_string())?
             .take(MAX_SOURCE_BYTES as u64 + 1)
-            .read_to_string(&mut source)
+            .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
-        if source.len() > MAX_SOURCE_BYTES {
+        if bytes.len() > MAX_SOURCE_BYTES {
             return Err(format!(
                 "source too large: exceeds {MAX_SOURCE_BYTES}-byte admission budget"
             ));
         }
-        if matches!(mode, "actor" | "--checkpoint-v1" | "--checkpoint-llvm-v1" | "--actor-counter-v3" | "--actor-counter-llvm-v3" | "--actor-receive-v2" | "--actor-receive-llvm-v2") {
+        // Decide the byte budget before UTF-8 decoding, even when the bounded
+        // read ends inside a multibyte character.
+        let source = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+        if matches!(
+            mode,
+            "actor"
+                | "--checkpoint-v1"
+                | "--checkpoint-llvm-v1"
+                | "--actor-counter-v3"
+                | "--actor-counter-llvm-v3"
+                | "--actor-receive-v2"
+                | "--actor-receive-llvm-v2"
+        ) {
             if profile_seen || freestanding || checked_i64 {
                 return Err("actor receive has a dedicated checked profile".into());
             }
             let object = match mode {
-                "--checkpoint-v1" | "--checkpoint-llvm-v1" => frontend::checkpoint::compile(&source, mode == "--checkpoint-llvm-v1")?,
+                "--checkpoint-v1" | "--checkpoint-llvm-v1" => {
+                    frontend::checkpoint::compile(&source, mode == "--checkpoint-llvm-v1")?
+                }
                 "--actor-counter-v3" => frontend::actor_receive::compile_counter(&source, false)?,
-                "--actor-counter-llvm-v3" => frontend::actor_receive::compile_counter(&source, true)?,
+                "--actor-counter-llvm-v3" => {
+                    frontend::actor_receive::compile_counter(&source, true)?
+                }
                 "--actor-receive-v2" => frontend::actor_receive::compile_v2(&source)?,
                 "--actor-receive-llvm-v2" => frontend::actor_receive::emit_llvm_v2(&source)?,
                 _ => frontend::actor_receive::compile(&source)?,
@@ -322,6 +551,13 @@ fn main() -> ExitCode {
         let checked = mir::lower(parsed).map_err(|e| e.to_string())?;
         let _freestanding = freestanding;
         let checked = profile::apply(checked, profile)?;
+        // Parser/type checking can admit ternaries, but legacy analysis modes
+        // have no branch-sensitive CFG or effect semantics. Do not certify them.
+        if mir::uses_typed_conditionals(&checked) && mode != "object" && mode != "--check" {
+            return Err(
+                "typed conditional branch effects are not modeled; refusing analyzer export".into(),
+            );
+        }
         if mode == "--compile-with-effects" {
             let object = codegen::emit_object(&checked)?;
             let facts = effects::export_effect_ir_checked(&checked)?;
@@ -371,13 +607,15 @@ fn main() -> ExitCode {
                         .map_err(|e| e.to_string())?
                 ),
                 _ => {
+                    // Structural recursion/resource budget gate, not a
+                    // branch-sensitive effect or exception certificate.
+                    effects::check_tree_budget(&checked)?;
                     let bytes = if checked_i64 {
-                        // Structural recursion/resource budget gate, not a
-                        // checked-arithmetic effect or exception certificate.
-                        let _ = effects::export_effect_ir_checked(&checked)?;
                         codegen::emit_object_checked_i64(&checked)?
                     } else {
-                        effects::export_effect_ir_checked(&checked)?;
+                        if !mir::uses_typed_conditionals(&checked) {
+                            effects::export_effect_ir_checked(&checked)?;
+                        }
                         codegen::emit_object(&checked)?
                     };
                     publish_artifact(output.ok_or("missing output path")?, &bytes)?;
@@ -393,4 +631,33 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn with_inputs<T>(
+    triples: &[String],
+    f: impl FnOnce(&[oreslang_source_rs::separate::PackageInput<'_>]) -> Result<T, String>,
+) -> Result<T, String> {
+    use oreslang_source_rs::separate::{self, PackageInput};
+    let (triples, remainder) = triples.as_chunks::<3>();
+    if triples.len() > separate::MAX_PACKAGES || !remainder.is_empty() {
+        return Err("expected 1..16 sets of PIN HEADER OBJECT".into());
+    }
+    let mut remaining = separate::TOTAL_OBJECT_BYTES;
+    let mut snapshots = Vec::new();
+    for triple in triples {
+        let header = bounded_read(&triple[1])?;
+        let object = bounded_bytes(&triple[2], remaining.min(separate::MAX_OBJECT_BYTES))?;
+        remaining -= object.len();
+        snapshots.push((triple[0].as_str(), header, object));
+    }
+    snapshots.sort_by_key(|s| s.0);
+    let inputs: Vec<_> = snapshots
+        .iter()
+        .map(|(pin, header, object)| PackageInput {
+            pin,
+            header,
+            object,
+        })
+        .collect();
+    f(&inputs)
 }

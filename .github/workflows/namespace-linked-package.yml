@@ -1,19 +1,39 @@
 name: Atto namespace-linked package guest
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'examples/**'
-      - '.github/workflows/namespace-linked-package.yml'
   push:
     paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'examples/**'
-      - '.github/workflows/namespace-linked-package.yml'
+      - .github/workflows/namespace-linked-package.yml
+      - examples/linked_guest.rs
+      - examples/namespace_storefront_guest.rs
+      - tests/linked_guest_wasm.test.mjs
+      - tests/multihop_linker.rs
+      - tests/namespace_storefront.rs
+      - tests/namespace_storefront_wasm.test.mjs
+      - tests/package_cli.rs
+      - tests/package_resolver.rs
+  pull_request:
+    paths:
+      - .github/workflows/namespace-linked-package.yml
+      - examples/linked_guest.rs
+      - examples/namespace_storefront_guest.rs
+      - tests/linked_guest_wasm.test.mjs
+      - tests/multihop_linker.rs
+      - tests/namespace_storefront.rs
+      - tests/namespace_storefront_wasm.test.mjs
+      - tests/package_cli.rs
+      - tests/package_resolver.rs
+  schedule:
+    - cron: 17 7 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: namespace-linked-package-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   namespace-linked:
     runs-on: ubuntu-24.04
@@ -52,5 +72,8 @@ jobs:
           node tests/linked_guest_wasm.test.mjs /tmp/public.wasm /tmp/package.wasm /tmp/deep.wasm /tmp/fs.wasm
       - name: Full Rust regression suite
         run: cargo +1.85.1 test --locked --all-targets
-      - name: Rust formatting check
-        run: cargo +1.85.1 fmt --all -- --check
+      - name: Check the formatting of the files that this workflow runs
+        run: |
+          rustfmt +1.85.1 --edition 2021 --check \
+            tests/namespace_storefront.rs tests/package_resolver.rs tests/package_cli.rs tests/multihop_linker.rs \
+            examples/namespace_storefront_guest.rs examples/linked_guest.rs

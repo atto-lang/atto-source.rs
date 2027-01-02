@@ -4,7 +4,7 @@ pub fnc fixtures(): Tuple<int,int,int> {
 
 pub fnc main(): int {
     let (a, r, mut j) as foo = fixtures();
-    j = 8;
-    foo = fixtures();
+    set j <- 8;
+    set foo <- fixtures();
     return a+r+j;
 }

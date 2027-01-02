@@ -1,0 +1,6 @@
+// expect-error: E_SYNTAX
+pub fnc main(): int {
+    return match 7 over
+        on _ (: int) -> 42 as <int>,
+    end;
+}

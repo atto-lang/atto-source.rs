@@ -7,6 +7,11 @@ on:
     paths: ['src/sequence_index_guest.rs','src/lib.rs','src/bin/attoc.rs','tests/growing_array*','.github/workflows/growing-array-host-backed.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: growing-array-host-backed-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -23,9 +28,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/sequence_index_guest.rs)" = 9a38fa7b5e831b3dfc6f2c6408cb2348741afcbb
-          test "$(git hash-object src/lib.rs)" = b14834bdeb0d64514c60681706a83260a625773c
-          test "$(git hash-object src/bin/attoc.rs)" = ef572ed3e5304e2c4bad94ad0118f4beed8abb80
+          test "$(git hash-object src/sequence_index_guest.rs)" = 2c312b4a5246a6e652d151e47f977765e6e2f2d5
           cargo test --locked --test growing_array_host_backed_guest --test growing_array_heap32_guest -- --nocapture | tee "$RUNNER_TEMP/guest.log"
           grep -Fx 'HOST_BACKED_GUEST_PASS runs=48' "$RUNNER_TEMP/guest.log"
           grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/guest.log"

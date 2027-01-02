@@ -32,7 +32,7 @@ try{
    const args=filter?['--exact',filter,'--test-threads=1','--nocapture']:['--test-threads=1','--nocapture'];
    const r=run('./suite',args,dest),out=r.stdout+r.stderr;
    if(name==='baseline'){
-    assert.equal(r.status,0,out);assert.match(out,/5 passed; 0 failed; 0 ignored/);
+    assert.equal(r.status,0,out);assert.match(out,/6 passed; 0 failed; 0 ignored/);
     assert.match(out,/CALLBACK_DEBT_RACE_PASS rounds=128/);assert.match(out,/LAST_RECEIPT_RACE_PASS rounds=256/);
    }else{
     assert.equal(r.status,101,out);assert.ok(out.includes(filter),out); assert.match(out,/failures:/); assert.match(out,/FAILED/);

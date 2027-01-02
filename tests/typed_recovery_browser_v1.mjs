@@ -50,9 +50,9 @@ for(const line of rows){
 const invalid=[
   readFileSync(join(fixture,'nested.atto'),'utf8'),
   'pub fnc main():int{throw 42;}',
-  'pub fnc main():int{try{return 1/0;}catch(e){if e is type Error{return 73;}else{throw e;}}finally{}}',
-  'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}',
-  'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}}finally{}}',
+  'pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type Error{return 73;}else{throw e;}}finally{}}',
+  'pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}',
+  'pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}}finally{}}',
 ];
 for(const source of invalid){assert.match(compile(source).error,/^E_TYPED_OVERFLOW_V1:/);const normal=compile('pub fnc main(): int { return 42; }','compile');assert.equal(normal.guest.main(),42n);}
 assert.deepEqual([count,values,zero],[30,24,6]);

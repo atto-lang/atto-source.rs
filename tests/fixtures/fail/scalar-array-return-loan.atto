@@ -1,0 +1,3 @@
+// expect-error: E_BORROW
+fnc same(Array<int> v): Array<int> { return v; }
+pub fnc main(): int { let a = [1]; let b = same(a); return b.size; }

@@ -18,7 +18,7 @@ test('typed runtime assertions are retained as source', () => {
     'pub fnc not_equal<T: Eq>(T expected, T actual): void',
     'pub fnc fail(String message): void'
   ]) assert.ok(code.includes(signature), signature);
-  assert.equal(code.split('throw new AssertionError(').length - 1, 5);
+  assert.equal(code.split('throw! new AssertionError(').length - 1, 5);
   for (const forbidden of ['rt fail(', 'abort(', 'panic(', 'raise(']) {
     assert.equal(code.includes(forbidden), false, forbidden);
   }

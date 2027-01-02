@@ -20,6 +20,9 @@ pub struct Diagnostic {
     pub detail: Option<Box<DiagnosticDetail>>,
     /// Checker input coordinate only; never an original-source edit span.
     pub checked_move_origin: Option<Pos>,
+    /// The file that `pos` is in, when a package linker knows it: a path inside
+    /// the package, or `@org.project.package/path` in a dependency.
+    pub file: Option<Box<str>>,
 }
 
 /// Typed metadata supplied only at actual checker decision sites.
@@ -38,6 +41,7 @@ impl Diagnostic {
             unresolved_identifier: None,
             detail: None,
             checked_move_origin: None,
+            file: None,
         }
     }
 
@@ -61,6 +65,12 @@ impl Diagnostic {
 
     pub(crate) fn with_checked_move_origin(mut self, origin: Option<Pos>) -> Self {
         self.checked_move_origin = origin;
+        self
+    }
+
+    /// Name the file of the position, unless a closer step already did.
+    pub(crate) fn in_file(mut self, file: &str) -> Self {
+        self.file.get_or_insert_with(|| file.into());
         self
     }
 

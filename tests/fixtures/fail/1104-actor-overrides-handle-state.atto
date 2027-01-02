@@ -1,0 +1,7 @@
+// expect-error: E_STATE
+define serial actor Counter as
+    let int total = 0;
+    handle_state(): int { return 1; }
+    receive(ActorMail<int> mail): void { return; }
+end
+pub fnc main(): int { return 0; }

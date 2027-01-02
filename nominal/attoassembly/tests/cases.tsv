@@ -1,0 +1,23 @@
+# Columns are separated by one tab. guest: a file in actors. kind: position of the actor in it. messages: integers of
+# eight bytes, `t` and `f` of four bytes, `empty`, or `bytes:N`. answers: one for each message. end: good turns and
+# restarts of the whole tenant after a shutdown, `-` if not checked. The first rows come from tests/tenant-vm/atto-suite/cases.tsv
+# in atto-source.llvm, with the same answers.
+#name	guest	kind	deadline_ms	messages	answers	end
+state-survives-turns	counter	0	2000	5 7 -2 0	5 12 10 10	4 0
+wrong-message-shape	counter	0	2000	4 bytes:3 empty 4	4 GuestError GuestError 8	2 0
+another-program	doubler	0	2000	0 0 0 0	2 4 8 16	4 0
+helper-function	work	0	2000	10 1000 100000	55 500500 5000050000	3 0
+two-fields-together	pair	0	2000	1 50 1000	0 0 0	3 0
+second-actor-type	fleet	1	2000	100 200 300	100 300 600	3 0
+restart-keeps-state	fleet	0	2000	1 2 9 3 4	1 2 ActorRestarted 3 4	4 1
+worker-fails-program-goes-on	misordered	1	2000	2	0	1 1
+endless-turn	spin	0	100	1 1 1 1 1	ActorRestarted ActorRestarted ActorRestarted ActorTerminated ActorTerminated	-
+messages-arrive-in-order	fleet	3	2000	10 3 0	0 0 0	29 0
+failed-turn-sends-nothing	fleet	3	2000	13 2 13	ActorRestarted 0 ActorRestarted	5 2
+overflow-restarts	counter	0	2000	9223372036854775807 1 -1	9223372036854775807 ActorRestarted 9223372036854775806	2 1
+bools	gate	0	2000	t f f t f	0 1 0 ActorRestarted 1	4 1
+cleanups	cleanup	0	2000	0 2 9 8 5 0	0 31 ActorRestarted -52 -93 94	5 1
+enums	signal	0	2000	1 0 1 1 2	ActorRestarted 1 2 ActorRestarted 0	3 2
+catch	caught	0	2000	0 1 2 3 4 0	99885 201000 ActorRestarted 302000 403000 502885	5 1
+missing-values-and-results	maybe	1	2000	4 30 3 9 -1 9223372036854775807	10025 21181 20005 22001 -1 22001	8 0
+an-error-from-finally	late	0	2000	0 1 5 2 7	-99 ActorRestarted 502 -97 704	4 1

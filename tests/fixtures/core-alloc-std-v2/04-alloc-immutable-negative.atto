@@ -1,0 +1,7 @@
+import namespace byte_region from alloc.byte_region;
+
+pub fnc main(): int throws Error {
+  const bytes = byte_region.ByteRegion.allocate_zeroed(2);
+  bytes.write_byte(0, 1);
+  return 0;
+}

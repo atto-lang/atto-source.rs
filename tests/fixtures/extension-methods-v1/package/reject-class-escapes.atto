@@ -1,0 +1,5 @@
+// expect-error: E_BORROW
+import class Point from "./support/shapes.atto";
+
+extension mtd (Point self) leak(): Point { return self; }
+pub fnc main(): int { return 1; }

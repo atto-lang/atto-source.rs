@@ -1,16 +1,23 @@
 name: Rust shared sequence write recovery corpus
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/shared-sequence-write-recovery-v1/**'
-      - 'tests/shared-sequence-write-recovery.mjs'
-      - 'tests/sequence-index-capability-census.mjs'
-      - '.github/workflows/shared-sequence-write-recovery.yml'
+      - tests/shared-sequence-write-recovery-v1/**
+      - tests/shared-sequence-write-recovery.mjs
+      - tests/sequence-index-capability-census.mjs
+      - .github/workflows/shared-sequence-write-recovery.yml
+  schedule:
+    - cron: 1 9 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: shared-sequence-write-recovery-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   probe:
     runs-on: ubuntu-24.04
@@ -18,12 +25,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Build actual compiler and run unchanged corpus
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rustup toolchain install 1.85.1 --profile minimal
           cargo +1.85.1 build --locked --bin attoc
@@ -34,5 +41,5 @@ jobs:
         if: ${{ always() }}
         run: |
           git diff --exit-code HEAD
-          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

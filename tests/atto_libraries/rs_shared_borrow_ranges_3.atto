@@ -1,0 +1,23 @@
+// expect-exit: 42
+// Vectors 33-48 from contracts/atto-core-borrow-ranges-v1.json.
+import module borrow_ranges from "atto.core/borrow_ranges";
+
+pub fnc main(): int {
+  if borrow_ranges.mutable_split_admissible(10, 0, 2, 10, 1) then return 133; fi // CBR-033
+  if !borrow_ranges.mutable_split_admissible(0, 0, 0, 0, 0) then return 134; fi // CBR-034
+  if borrow_ranges.mutable_split_admissible(-1, 0, 0, 0, 0) then return 135; fi // CBR-035
+  if !borrow_ranges.mutable_split_admissible(2147483647, 2147483646, 1, 2147483647, 0) then return 136; fi // CBR-036
+  if !borrow_ranges.read_loan_slot_admissible(0, 1, false, 0) then return 137; fi // CBR-037
+  if borrow_ranges.read_loan_slot_admissible(1, 1, false, 0) then return 138; fi // CBR-038
+  if borrow_ranges.read_loan_slot_admissible(0, 0, false, 0) then return 139; fi // CBR-039
+  if borrow_ranges.read_loan_slot_admissible(0, 1025, false, 0) then return 140; fi // CBR-040
+  if !borrow_ranges.read_loan_slot_admissible(0, 1024, false, 0) then return 141; fi // CBR-041
+  if !borrow_ranges.read_loan_slot_admissible(1023, 1024, false, 0) then return 142; fi // CBR-042
+  if borrow_ranges.read_loan_slot_admissible(1024, 1024, false, 0) then return 143; fi // CBR-043
+  if borrow_ranges.read_loan_slot_admissible(1, 4, true, 0) then return 144; fi // CBR-044
+  if borrow_ranges.read_loan_slot_admissible(1, 4, false, 1) then return 145; fi // CBR-045
+  if borrow_ranges.read_loan_slot_admissible(1, 4, false, -1) then return 146; fi // CBR-046
+  if borrow_ranges.read_loan_slot_admissible(-1, 4, false, 0) then return 147; fi // CBR-047
+  if !borrow_ranges.read_loan_slot_admissible(0, 4, false, 0) then return 148; fi // CBR-048
+  return 42;
+}

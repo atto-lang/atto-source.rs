@@ -4,11 +4,11 @@
 // expect-exit: 0
 // expect-stdout: 1
 // expect-stdout: 2
-define actor A as
+define serial actor A as
     let int base = 0;
     receive(ActorMail<int> mail): void {
-        self.base = self.base + mail.value;
-        stdio.println(self.base);
+        self.handle_state(critical-write |s| -> { s.base = s.base + mail.value; });
+        stdio.println(self.handle_state(critical-read |s| -> s.base));
         return;
     }
 end

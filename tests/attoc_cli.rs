@@ -101,7 +101,7 @@ fn implicit_local_profile_keeps_legacy_and_rejects_scope_escape() {
 fn implicit_local_profile_scoped_scalar_update_and_lexical_fences() {
     let class = "define class Cell as pub let int number = 21; end\n";
     let make = |body:&str| format!("{class}pub fnc main(): int {{ {body} }}");
-    let good=make("const Cell v = new Cell(); let int n = 0; block { const Cell y = v; set n = y.number; } const Cell w = take! v; return n+w.number;");
+    let good=make("const Cell v = new Cell(); let int n = 0; block { const Cell y = v; set n <- y.number; } const Cell w = take! v; return n+w.number;");
     assert!(atto_compiler::compile_implicit_local_loans_v1(&good).unwrap().starts_with(b"\0asm"));
     for (body,code) in [
         ("const Cell v = new Cell(); const Cell y = v; const Cell w = take! v; return w.number;", "E_BORROW"),
@@ -114,4 +114,57 @@ fn implicit_local_profile_scoped_scalar_update_and_lexical_fences() {
         let err=atto_compiler::compile_implicit_local_loans_v1(&make(body)).unwrap_err();
         assert_eq!(err.code,code,"{body}: {err:?}");
     }
+}
+#[test]
+fn portable_jsonl_preserves_typed_unresolved_value() {
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = std::env::temp_dir().join(format!(
+        "attoc-portable-provenance-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).expect("fresh test directory");
+    let _cleanup = Cleanup(root.clone());
+    let cases = [
+        ("valid.atto", "pub fnc main(): int { return 7; }\n", 0),
+        ("invalid.atto", "pub fnc main(): int { return missing_name; }\n", 1),
+        ("unicode.atto", "// café\npub fnc main(): int { return missing_name; }\n", 1),
+        ("unsupported.atto", "pub fnc main(): int { return 1+2; }\n", 2),
+    ];
+    for (file, source, expected) in cases {
+        fs::write(root.join(file), source).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_attoc"))
+            .current_dir(&root)
+            .args(["--diagnostic-format=jsonl", "--check", file])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(expected), "{file}: {out:?}");
+        assert!(out.stdout.is_empty(), "{file}: emitted an artifact");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        match expected {
+            0 => assert!(stderr.is_empty()),
+            1 => {
+                let start = source.find("missing_name").unwrap();
+                let end = start + "missing_name".len();
+                assert_eq!(stderr, format!(
+                    "{{\"schemaVersion\":1,\"code\":\"ATTO-E-NAME-UNRESOLVED\",\"severity\":\"error\",\"phase\":\"resolve\",\"message\":\"Cannot resolve name 'missing_name'.\",\"subject\":\"missing_name\",\"primary\":{{\"file\":\"{file}\",\"startByte\":{start},\"endByte\":{end}}},\"related\":[],\"fixes\":[]}}\n"
+                ));
+            }
+            2 => {
+                assert!(stderr.contains("\"code\":\"ATTO-E-CAPABILITY-UNSUPPORTED\""));
+                assert!(stderr.contains("\"subject\":null,\"primary\":null"));
+                assert_eq!(stderr.lines().count(), 1);
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(fs::read_to_string(root.join(file)).unwrap(), source);
+    }
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
 }

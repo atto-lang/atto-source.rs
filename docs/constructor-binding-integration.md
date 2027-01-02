@@ -1,0 +1,3 @@
+# Constructor/binding integration candidate
+
+Parents: #923 at 81a49dfe7d205af92252ea5cfa771a88c3f05f46 and #920 at a374234589d5e9c97a905fcb93ebe3e8c1f2c88e. The only overlapping file was src/check.rs. Both full parent checker files reconstructed from the common ancestor's exact diff; applying the two patch sets in either order produced identical combined checker bytes. Both source branches remain unchanged. This integration preserves legacy binding behavior and tests that constructor provenance cannot bypass readonly bindings, final fields, moves or live loans. No val mut admission or full compiler execution is claimed. Requires exact-head compiler and dual-emitter guest tests before promotion.

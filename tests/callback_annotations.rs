@@ -1069,3 +1069,108 @@ fn scalar_work_traps_are_observable_even_with_unused_values() {
         assert!(child.wait().unwrap().success(), "{src}");
     }
 }
+
+fn milestone_run(src: &str, expected: i32) {
+    run(src, expected);
+    let js = atto_compiler::compile_js(src).unwrap();
+    let mut child = Command::new("node")
+        .args(["--input-type=module", "-"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(),"{js}\nimport assert from 'node:assert/strict'; assert.equal(instantiate().exports.main(),{expected}n);").unwrap();
+    assert!(child.wait().unwrap().success(), "{src}");
+}
+fn milestone_reject(src: &str, code: &str) {
+    reject(src, code);
+    assert_eq!(
+        atto_compiler::compile_js(src).unwrap_err().code,
+        code,
+        "{src}"
+    );
+}
+
+#[test]
+fn milestone_requires_completed_outer_val() {
+    let program = |body| single("@once @after_init(prepared)", body);
+    milestone_run(
+        &program("val prepared = x - 1; return callback(prepared) + 2;"),
+        42,
+    );
+    for body in [
+        "val prepared = callback(x); return prepared;",
+        "val f = callback::ref; val prepared = f(x); return prepared;",
+        "if x < 2 { return callback(x); } val prepared = x; return callback(prepared);",
+    ] {
+        milestone_reject(&program(body), "E_CALLBACK_ORDER");
+    }
+    for body in [
+        "return callback(x);",
+        "let prepared = x; return callback(prepared);",
+        "if x < 2 { val prepared = x; } return callback(x);",
+        "val prepared = x; val prepared = x; return callback(prepared);",
+    ] {
+        milestone_reject(&program(body), "E_CALLBACK_ANNOTATION");
+    }
+    milestone_reject(
+        &single("@never @after_init(absent)", "return x;"),
+        "E_CALLBACK_ANNOTATION",
+    );
+}
+
+#[test]
+fn milestone_composes_with_other_edges_and_forwarding() {
+    let attrs = "@once Fnc a, @once @after(a) @after_init(prepared) Fnc b";
+    milestone_run(
+        &pair("", attrs, "val prepared = a(x); return b(prepared);"),
+        42,
+    );
+    milestone_reject(
+        &pair("", attrs, "val prepared = b(a(x)); return prepared;"),
+        "E_CALLBACK_ORDER",
+    );
+    milestone_reject(
+        &pair("", attrs, "val prepared = x; return a(b(prepared));"),
+        "E_CALLBACK_ORDER",
+    );
+    let chain = staged_relay()
+        .replace("relay(@once", "relay(@once @after_init(prepared)")
+        .replace("apply(@once", "apply(@once @after_init(inner_value)")
+        .replace(
+            "return callback(x);",
+            "val inner_value = x; return callback(inner_value);",
+        );
+    milestone_run(&chain, 42);
+    milestone_reject(
+        &chain.replace("after_init(prepared)", "after_init(inner_value)"),
+        "E_CALLBACK_ANNOTATION",
+    );
+    milestone_reject(
+        &chain.replace(
+            "val inner_value = x; return callback(inner_value);",
+            "val inner_value = callback(x); return inner_value;",
+        ),
+        "E_CALLBACK_ORDER",
+    );
+}
+
+#[test]
+fn milestone_gates_conditional_and_repeated_calls() {
+    let src = single(
+        "@optional @after_init(prepared)",
+        "if x < 1 { return 0; } val prepared = x; return callback(prepared);",
+    );
+    milestone_run(&src, 42);
+    milestone_run(&src.replace("twice,21", "twice,0"), 0);
+    let looped = single(
+        "@exactly(2) @after_init(prepared)",
+        "val prepared = x; for (let i = 0; i < 2; i++) { val y = callback(prepared); } return x;",
+    );
+    milestone_run(&looped, 21);
+    milestone_reject(
+        &looped
+            .replace("val prepared = x; ", "")
+            .replace("callback(prepared); }", "callback(x); } val prepared = x;"),
+        "E_CALLBACK_ORDER",
+    );
+}

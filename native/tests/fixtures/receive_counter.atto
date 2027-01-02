@@ -4,7 +4,7 @@ define actor Counter as
         await time.sleep(3ms);
         await time.sleep(1ms);
         self.handle_state(critical-write |s| -> {
-            self.total = self.total + mail.value;
+            s.total = s.total + mail.value;
         });
         return;
     }

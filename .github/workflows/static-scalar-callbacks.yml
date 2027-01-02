@@ -1,0 +1,35 @@
+name: Static scalar callback guest parity
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
+on:
+  pull_request:
+    paths:
+      - tests/static_callback.mjs
+      - .github/workflows/static-scalar-callbacks.yml
+  schedule:
+    - cron: 9 9 * * *
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  callbacks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: rustup toolchain install 1.85.1 --profile minimal --target wasm32-unknown-unknown
+      - name: Compile, compare and execute both guest paths
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cargo +1.85.1 test --locked --offline --lib --test source_callable_types --test callback_contract --test callback_annotations
+          cargo +1.85.1 build --locked --offline --bin attoc
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864
+          node tests/static_callback.mjs

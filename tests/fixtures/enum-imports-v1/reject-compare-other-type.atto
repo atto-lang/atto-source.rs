@@ -1,0 +1,4 @@
+// expect-error: E_TYPE
+import namespace paint from "./support/paint.atto";
+import namespace other from "./support/other.atto";
+pub fnc main(): int { return paint.Color.Green eq other.Color.Green ? 1 : 0; }

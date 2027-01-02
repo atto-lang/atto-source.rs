@@ -1,0 +1,11 @@
+// PROPOSED AttoLang source for candidate fixture par-reduce-checked-sum.
+// NOT PARSEABLE by any current compiler; NOT EXECUTED.
+// Target: associative checked reduction with identity 0. main() = 42.
+pub fnc total(Sequence<int> xs): int {
+  return par reduce 0 over xs with
+    |a: int, b: int| : int -> Integer.checked_add(a, b);
+}
+
+pub fnc main(): int {
+  return total([10, 20, 12]);
+}

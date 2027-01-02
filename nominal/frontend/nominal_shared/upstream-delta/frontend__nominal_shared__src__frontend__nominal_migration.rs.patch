@@ -1,0 +1,30 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_migration.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_migration.rs
+@@ -63,3 +63,3 @@
+ #[derive(Clone, Debug, PartialEq)]
+-pub(crate) enum MailDefault {
++pub enum MailDefault {
+     Word(i64),
+@@ -74,13 +74,13 @@
+ /// One field as another image can compare it: `name:type`.
+-pub(crate) struct MailField {
+-    pub(crate) text: String,
+-    pub(crate) cells: usize,
+-    pub(crate) default: Option<MailDefault>,
+-}
+-pub(crate) struct MailMigration {
+-    pub(crate) reverse: bool,
++pub struct MailField {
++    pub text: String,
++    pub cells: usize,
++    pub default: Option<MailDefault>,
++}
++pub struct MailMigration {
++    pub reverse: bool,
+     /// The other version's fields, in the order the hook reads or writes them.
+-    pub(crate) fields: Vec<MailField>,
++    pub fields: Vec<MailField>,
+     /// Index into `tasks`.
+-    pub(crate) task: usize,
++    pub task: usize,
+ }

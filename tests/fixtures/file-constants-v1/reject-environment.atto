@@ -1,0 +1,4 @@
+// expect: E_UNSUPPORTED
+
+define const string home = std.env.read_env("HOME");
+pub fnc main(): int { return home eq "" ? 1 : 0; }

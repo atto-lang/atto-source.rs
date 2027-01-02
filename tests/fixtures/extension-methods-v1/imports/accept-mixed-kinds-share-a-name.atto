@@ -1,0 +1,8 @@
+// expect-exit: 9
+// Rule I5: a function and an extension may share a local name.
+import fnc double as is_even, extension is_even from "./support/ints.atto";
+
+pub fnc main(): int {
+    if 4.is_even() { return is_even(4) + 1; }
+    return 0;
+}

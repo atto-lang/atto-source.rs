@@ -1,0 +1,13 @@
+// expect-error: E_MOVED
+// The loop may run zero times, and then c is still gone.
+define class C as
+    pub let int x = 1;
+    pub let int y = 2;
+end
+fnc eat(rebind C c): int { return c.x; }
+pub fnc main(): int {
+    let mut C c = new C();
+    let int k = eat(take! c);
+    while k > 5 { set c <- new C(); set k <- 0; }
+    return c.x;
+}

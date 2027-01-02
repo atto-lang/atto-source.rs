@@ -11,12 +11,17 @@
 //! required before adversarial concurrently mutable trees are supported.
 use crate::diag::{Diagnostic, Pos};
 use crate::linker::{self, LinkUnit};
+use crate::namespace_units;
+use crate::dependency_lock::{self, LockedPackage};
+use crate::package_graph::{self, Dependency, PackageGraph, Place};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 type R<T> = Result<T, Diagnostic>;
 const MAX_FILES: usize = 64;
+/// Files and folders looked at to find the files of a namespace.
+const MAX_PACKAGE_ENTRIES: usize = 20_000;
 pub const MAX_MANIFEST: usize = 8 * 1024;
 /// Ancestor directories searched for the nearest `.atto.pkg.toml`.
 pub const MAX_MANIFEST_ANCESTORS: usize = 64;
@@ -49,10 +54,15 @@ pub struct PackageManifest {
     pub version: String,
     namespaces: BTreeMap<String, String>,
     exports: BTreeMap<String, String>,
+    pub dependencies: BTreeMap<String, Dependency>,
+    /// The names in `[sources]`. Only those of the root package count.
+    pub(crate) sources: BTreeSet<String>,
     project_v1: bool,
 }
 
 fn package_name_ok(name: &str) -> bool {
+    if package_graph::name_ok(name) { return true; }
+    // The older `@org/project/package` spelling, until its users have moved.
     if let Some(scoped) = name.strip_prefix('@') {
         let parts: Vec<_> = scoped.split('/').collect();
         parts.len() == 3 && parts.iter().all(|p| package_segment(p))
@@ -98,6 +108,11 @@ fn manifest_string(value: &str) -> R<&str> {
 }
 
 impl PackageManifest {
+    /// For callers that hold one package's files and cannot reach another's.
+    pub(crate) fn refuse_dependencies(&self) -> R<()> {
+        if self.dependencies.is_empty() { return Ok(()); }
+        Err(error("E_UNSUPPORTED", "this build mode takes one package, without [dependencies]"))
+    }
     // The bounded project profile grants no import authority outside src/.
     fn check_project_source(&self, path: &str) -> R<()> {
         if self.project_v1 && (!linker::path_ok(path) || !path.starts_with("src/")) {
@@ -105,11 +120,16 @@ impl PackageManifest {
         }
         Ok(())
     }
+    pub(crate) fn is_project_v1(&self) -> bool { self.project_v1 }
     fn check_project_entry(&self, entry: &str) -> R<()> {
         if self.project_v1 && entry != "src/main.atto" {
             return Err(error("E_MANIFEST", "project v1 entry must match declared main"));
         }
         self.check_project_source(entry)
+    }
+    /// Exported namespaces with their entry files, relative to the manifest.
+    pub fn namespace_entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.namespaces.iter().map(|(name, path)| (name.as_str(), path.as_str()))
     }
     pub fn identity(&self) -> String { format!("{}@{}", self.name, self.version) }
     /// Exact export lookup; no basename, folder, or case-fold fallback.
@@ -152,6 +172,14 @@ impl PackageManifest {
     }
     fn check_provider(&self, path: &str, source: &str) -> R<()> {
         let Some((name, _)) = self.namespaces.iter().find(|(_, entry)| entry.as_str() == path) else { return Ok(()); };
+        if name == "default" {
+            let tokens = crate::lexer::lex(source)?;
+            let word = |i: usize, text: &str| matches!(tokens.get(i).map(|t| &t.tok), Some(crate::lexer::Tok::Ident(s)) if s == text);
+            if word(0, "use") && !(word(1, "default") && word(2, "namespace")) {
+                return Err(error("E_MANIFEST", format!("'{path}' is the default namespace, so its header is 'use default namespace;' or none")));
+            }
+            return Ok(());
+        }
         let declared = linker::declared_namespace(source, path)?;
         if declared.as_deref() != Some(name.as_str()) {
             return Err(error("E_MANIFEST", format!("namespace '{name}' provider '{path}' has a different or absent namespace header")));
@@ -214,7 +242,7 @@ fn parse_project_v1(manifest: &str) -> R<PackageManifest> {
         return Err(error("E_MANIFEST", "invalid package name, version or identity length"));
     }
     Ok(PackageManifest {
-        name, version, namespaces: BTreeMap::new(), exports: BTreeMap::new(), project_v1: true,
+        name, version, namespaces: BTreeMap::new(), exports: BTreeMap::new(), dependencies: BTreeMap::new(), sources: BTreeSet::new(), project_v1: true,
     })
 }
 
@@ -238,12 +266,15 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
     let (mut name, mut version): (Option<String>, Option<String>) = (None, None);
     let mut namespaces = BTreeMap::new();
     let mut exports = BTreeMap::new();
+    let mut dependencies = BTreeMap::new();
+    let mut sources = BTreeSet::new();
     for (i, raw) in manifest.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') { continue; }
         if line.starts_with('[') {
             section = match line {
                 "[package]" => "package", "[namespaces]" => "namespaces", "[exports]" => "exports",
+                "[dependencies]" => "dependencies", "[sources]" => "sources",
                 _ => return Err(error("E_MANIFEST", format!("unsupported table at line {}", i + 1))),
             };
             if !tables.insert(section) { return Err(error("E_MANIFEST", "duplicate manifest table")); }
@@ -252,20 +283,34 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
         let (key, value) = line.split_once('=')
             .ok_or_else(|| error("E_MANIFEST", format!("expected key=value at line {}", i + 1)))?;
         let key = key.trim();
-        let value = manifest_string(value)?;
         let quoted = key.starts_with('"');
         let key = if quoted {
             key.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
                 .ok_or_else(|| error("E_MANIFEST", "malformed quoted manifest key"))?
         } else { key };
+        if section == "dependencies" {
+            // An unquoted key cannot hold a package name.
+            let entry = package_graph::parse_dependency(key, value)?;
+            if dependencies.len() >= package_graph::MAX_PACKAGES || dependencies.insert(key.to_string(), entry).is_some() {
+                return Err(error("E_PACKAGE_MANIFEST", format!("dependency '{key}' is listed twice, or there are too many")));
+            }
+            continue;
+        }
+        let value = manifest_string(value)?;
         match section {
+            "sources" => {
+                package_graph::check_source(key, value)?;
+                if sources.len() >= package_graph::MAX_PACKAGES || !sources.insert(key.to_string()) {
+                    return Err(error("E_PACKAGE_MANIFEST", format!("source '{key}' is listed twice, or there are too many")));
+                }
+            },
             "package" => match key {
                 "name" if name.is_none() => name = Some(value.to_string()),
                 "version" if version.is_none() => version = Some(value.to_string()),
                 _ => return Err(error("E_MANIFEST", "unknown or duplicate package key")),
             },
             "namespaces" => {
-                if !namespace_name_ok(key) || (!quoted && key.contains('.')) {
+                if (key != "default" && !namespace_name_ok(key)) || (!quoted && key.contains('.')) {
                     return Err(error("E_MANIFEST", "invalid namespace export name; quote dotted keys"));
                 }
                 let path = namespace_entry(value)?;
@@ -292,11 +337,126 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
     if exports.values().any(|name| !namespaces.contains_key(name)) {
         return Err(error("E_MANIFEST", "public subpath must reference a declared namespace"));
     }
-    Ok(PackageManifest { name, version, namespaces, exports, project_v1: false })
+    Ok(PackageManifest { name, version, namespaces, exports, dependencies, sources, project_v1: false })
 }
 
 pub fn parse_package_identity(manifest: &str) -> R<String> {
     Ok(parse_package_manifest(manifest)?.identity())
+}
+
+/// One package's folder. Linux reads through directory handles, so no file is
+/// opened again by path after it was checked. Other systems check the path and
+/// then open it, which does not hold against someone replacing files meanwhile.
+struct PackageFolder {
+    path: PathBuf,
+    /// SHA-256 of every file of a locked package, which its lock entry covers.
+    locked: Option<BTreeMap<String, [u8; 32]>>,
+    #[cfg(target_os = "linux")]
+    handle: crate::secure_fs::LockedRoot,
+}
+
+impl PackageFolder {
+    fn open(root: &Path) -> R<Self> {
+        #[cfg(target_os = "linux")]
+        return Ok(Self { handle: crate::secure_fs::LockedRoot::open(root)?, path: root.to_path_buf(), locked: None });
+        #[cfg(not(target_os = "linux"))]
+        {
+            let meta = fs::symlink_metadata(root).map_err(|e| io_error("cannot inspect package root", e))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(error("E_IMPORT_PATH", "package root must be a directory, not a symlink"));
+            }
+            let path = fs::canonicalize(root).map_err(|e| io_error("cannot canonicalize package root", e))?;
+            Ok(Self { path, locked: None })
+        }
+    }
+
+    fn manifest(&self) -> R<String> {
+        let text = self.read_manifest()?;
+        self.check_digest(".atto.pkg.toml", &text)?;
+        Ok(text)
+    }
+
+    /// What is compiled must be what the lock's digest was checked against.
+    fn check_digest(&self, relative: &str, text: &str) -> R<()> {
+        match &self.locked {
+            Some(files) if files.get(relative) != Some(&crate::sha256::sha256(text.as_bytes())) =>
+                Err(error("E_PACKAGE_DIGEST", format!("'{relative}' of the locked package in '{}' changed during the build", self.path.display()))),
+            _ => Ok(()),
+        }
+    }
+
+    fn read_manifest(&self) -> R<String> {
+        #[cfg(target_os = "linux")]
+        return self.handle.read(".atto.pkg.toml", MAX_MANIFEST, "E_MANIFEST");
+        #[cfg(not(target_os = "linux"))]
+        {
+            let path = self.path.join(".atto.pkg.toml");
+            let meta = fs::symlink_metadata(&path).map_err(|e| io_error("missing .atto.pkg.toml", e))?;
+            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() as usize > MAX_MANIFEST {
+                return Err(error("E_MANIFEST", "manifest must be a bounded, regular non-symlink file"));
+            }
+            fs::read_to_string(&path).map_err(|e| io_error("cannot read .atto.pkg.toml", e))
+        }
+    }
+
+    /// The package's source files, without those of a package inside it.
+    fn sources(&self) -> R<Vec<String>> {
+        let (mut out, mut folders, mut seen) = (Vec::new(), vec![String::new()], 0);
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(self.path.join(&folder)).map_err(|e| io_error("cannot list a package folder", e))? {
+                let entry = entry.map_err(|e| io_error("cannot list a package folder", e))?;
+                seen += 1;
+                if seen > MAX_PACKAGE_ENTRIES {
+                    return Err(error("E_SOURCE_LIMIT", format!(
+                        "the package has more than {MAX_PACKAGE_ENTRIES} files and folders. Import the file that declares the name")));
+                }
+                let name = entry.file_name();
+                // No import can name these, and a link is not followed.
+                let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else { continue };
+                let kind = entry.file_type().map_err(|e| io_error("cannot inspect a package file", e))?;
+                let path = format!("{folder}{name}");
+                if kind.is_dir() {
+                    if !entry.path().join(".atto.pkg.toml").exists() { folders.push(path + "/"); }
+                } else if kind.is_file() && linker::path_ok(&path) {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    fn source(&self, relative: &str) -> R<String> {
+        let text = self.read_source(relative)?;
+        self.check_digest(relative, &text)?;
+        Ok(text)
+    }
+
+    fn read_source(&self, relative: &str) -> R<String> {
+        if let Some(nested) = crate::project_root_import::nested_package(&self.path, Path::new(relative)) {
+            return Err(error("E_IMPORT_PATH", format!(
+                "'{relative}' is in the package '{}'. List it in [dependencies] and import it with pkg", nested.display())));
+        }
+        #[cfg(target_os = "linux")]
+        return self.handle.read(relative, crate::SOURCE_CAP, "E_IMPORT_PATH");
+        #[cfg(not(target_os = "linux"))]
+        {
+            let physical = checked_path(&self.path, relative)?;
+            crate::project_root_import::require_exact_spelling(&self.path, Path::new(relative))
+                .map_err(|e| error("E_IMPORT_PATH", e.to_string()))?;
+            let size = fs::metadata(&physical)
+                .map_err(|e| io_error("cannot inspect package source", e))?
+                .len();
+            if size > crate::SOURCE_CAP as u64 {
+                return Err(error("E_SOURCE_LIMIT", "source file exceeds browser compiler limit"));
+            }
+            let src = fs::read_to_string(&physical).map_err(|e| io_error("cannot read package source file", e))?;
+            if src.len() > crate::SOURCE_CAP {
+                return Err(error("E_SOURCE_LIMIT", "package source file is too large"));
+            }
+            Ok(src)
+        }
+    }
 }
 
 /// Verify every physical path component and containment, not just string
@@ -321,68 +481,178 @@ fn checked_path(root: &Path, relative: &str) -> R<PathBuf> {
     Ok(physical)
 }
 
+const MAX_LOCKED_BYTES: u64 = 256 * 1024 * 1024;
+
+/// SHA-256 of every file below a locked package's folder. A symlink, a special
+/// file or a name that a lock cannot hold is an error, and nothing is skipped.
+fn file_digests(folder: &Path, prefix: &str, files: &mut BTreeMap<String, [u8; 32]>, bytes: &mut u64) -> R<()> {
+    let bad = |why: String| error("E_PACKAGE_DIGEST", why);
+    for entry in fs::read_dir(folder).map_err(|e| io_error("cannot list a locked package", e))? {
+        let entry = entry.map_err(|e| io_error("cannot list a locked package", e))?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or_else(|| bad(format!("a file name below '{}' is not UTF-8", folder.display())))?;
+        let path = format!("{prefix}{name}");
+        let meta = fs::symlink_metadata(entry.path()).map_err(|e| io_error("cannot inspect a locked package", e))?;
+        if meta.is_dir() {
+            file_digests(&entry.path(), &format!("{path}/"), files, bytes)?;
+        } else if meta.is_file() {
+            *bytes += meta.len();
+            if files.len() >= dependency_lock::MAX_TREE_FILES || *bytes > MAX_LOCKED_BYTES {
+                return Err(bad(format!("the locked package in '{}' is too large to verify", folder.display())));
+            }
+            let content = fs::read(entry.path()).map_err(|e| io_error("cannot read a locked package", e))?;
+            files.insert(path, crate::sha256::sha256(&content));
+        } else {
+            return Err(bad(format!("'{path}' of a locked package is a symlink or a special file")));
+        }
+    }
+    Ok(())
+}
+
+/// Check a locked package's files before any of them is parsed.
+fn verify_locked(found: &mut PackageFolder, pin: &LockedPackage) -> R<()> {
+    let mut files = BTreeMap::new();
+    file_digests(&found.path, "", &mut files, &mut 0)?;
+    let digest = dependency_lock::tree_digest_of(&files).map_err(|d| error("E_PACKAGE_DIGEST", d.message))?;
+    if digest != pin.tree_sha256 {
+        return Err(error("E_PACKAGE_DIGEST", format!("the files of {} in '{}' differ from .atto.lock", pin.id(), found.path.display())));
+    }
+    found.locked = Some(files);
+    Ok(())
+}
+
+/// The lock beside the root manifest, checked against the `.zpkg.lock` it names.
+fn read_dependency_lock(root: &Path) -> R<Option<dependency_lock::Lock>> {
+    let bad = |why: &str| error("E_PACKAGE_LOCK", format!(".atto.lock {why}"));
+    let read = |name: &str| -> R<Option<Vec<u8>>> {
+        let path = root.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && meta.len() <= dependency_lock::MAX_LOCK_BYTES as u64 =>
+                fs::read(&path).map(Some).map_err(|e| io_error("cannot read a lock", e)),
+            Ok(_) => Err(error("E_PACKAGE_LOCK", format!("{name} must be a regular file of at most 256 KiB"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error("cannot inspect a lock", e)),
+        }
+    };
+    let Some(bytes) = read(".atto.lock")? else { return Ok(None) };
+    let text = String::from_utf8(bytes).map_err(|_| bad("is not UTF-8"))?;
+    let lock = dependency_lock::parse(&text).map_err(|d| bad(&format!("is not valid: {}", d.message)))?;
+    match (&lock.uses_sha256, read(".zpkg.lock")?) {
+        (None, None) => Ok(Some(lock)),
+        (None, Some(_)) => Err(bad("is out of date: it does not name the .zpkg.lock beside it")),
+        (Some(_), None) => Err(bad("names a .zpkg.lock that does not exist")),
+        (Some(want), Some(bytes)) if *want == crate::sha256::hex_digest(&bytes) => Ok(Some(lock)),
+        (Some(_), Some(_)) => Err(bad("is out of date: .zpkg.lock changed after it was made")),
+    }
+}
+
+/// Follow one link of the user's dependency folder, `$ATTO_HOME/deps` or
+/// `~/.atto/deps`. Only the last component may be a link, and the folder is
+/// never searched for another version. The lock's digest decides what is used.
+fn installed_folder(link: &str) -> R<Option<PackageFolder>> {
+    let bad = |why: &str| error("E_PACKAGE_LOCK", format!("cannot find the dependency folder: {why}"));
+    let home = match std::env::var_os("ATTO_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+            .ok_or_else(|| bad("neither ATTO_HOME nor HOME is set"))?).join(".atto"),
+    };
+    if !home.is_absolute() { return Err(bad("ATTO_HOME is not an absolute path")); }
+    let mut at = home.join("deps");
+    let mut parts = link.split('/').peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if parts.peek().is_some() && !meta.is_dir() =>
+                return Err(error("E_PACKAGE_LOCK", format!("'{}' must be a real folder", at.display()))),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error("cannot inspect the dependency folder", e)),
+        }
+    }
+    match fs::canonicalize(&at) {
+        Ok(folder) => PackageFolder::open(&folder).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_error("cannot follow a link in the dependency folder", e)),
+    }
+}
+
+/// The folder of a dependency, or `None` when it holds no package. None of the
+/// components that the manifest or lock named may be a symlink, and each must
+/// have the letter case that is on disk.
+fn dependency_folder(folder: &str, named: usize) -> R<Option<PackageFolder>> {
+    let path = Path::new(folder);
+    let mut above = path;
+    for _ in 0..named { above = above.parent().unwrap_or(above); }
+    let below = path.strip_prefix(above).unwrap_or(path);
+    let mut at = above.to_path_buf();
+    for part in below.components() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() =>
+                return Err(error("E_PACKAGE_MANIFEST", format!("the dependency folder '{}' is a symlink", at.display()))),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
+            Err(e) => return Err(io_error("cannot inspect a dependency folder", e)),
+        }
+    }
+    crate::project_root_import::require_exact_spelling(above, below)
+        .map_err(|e| error("E_PACKAGE_MISSING", format!("dependency folder '{folder}': {e}")))?;
+    match fs::symlink_metadata(path.join(".atto.pkg.toml")) {
+        Ok(_) => PackageFolder::open(path).map(Some),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(io_error("cannot inspect a dependency's manifest", e)),
+    }
+}
+
 /// Read only the entry and reachable import graph, never scan unrelated
-/// directories. Every path is validated against the canonical package root.
-/// Cross-package dependencies require an authenticated dependency lock and
-/// are deliberately not supported by this first host resolver.
+/// directories. Every path is checked against the root of the package that
+/// contains it. `[dependencies]` may name other folders; the whole graph is
+/// checked before any source is read.
 pub fn compile_package(root: &Path, entry: &str) -> R<Vec<u8>> {
-    compile_package_impl(root, entry, None)
+    compile_package_impl(root, entry, None).map_err(package_graph::readable)
 }
 
 fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) -> R<Vec<u8>> {
     if !linker::path_ok(entry) {
         return Err(error("E_IMPORT_PATH", "entry path must be canonical and package-relative"));
     }
-    // Linux: pin and traverse directory *handles*, and read from opened file
-    // descriptors. No second by-path read after a path-only validation.
-    #[cfg(target_os = "linux")]
-    let root_reader = crate::secure_fs::LockedRoot::open(root)?;
-    #[cfg(target_os = "linux")]
-    let manifest = root_reader.read(".atto.pkg.toml", MAX_MANIFEST, "E_MANIFEST")?;
-    // Other platforms temporarily retain the conservative stable-tree path
-    // profile and MUST NOT advertise adversarial concurrency resistance.
-    #[cfg(not(target_os = "linux"))]
-    let canonical = {
-        let root_meta = fs::symlink_metadata(root).map_err(|e| io_error("cannot inspect package root", e))?;
-        if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
-            return Err(error("E_IMPORT_PATH", "package root must be a directory, not a symlink"));
-        }
-        fs::canonicalize(root).map_err(|e| io_error("cannot canonicalize package root", e))?
-    };
-    #[cfg(not(target_os = "linux"))]
-    let manifest = {
-        let manifest_path = canonical.join(".atto.pkg.toml");
-        let meta = fs::symlink_metadata(&manifest_path).map_err(|e| io_error("missing .atto.pkg.toml", e))?;
-        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() as usize > MAX_MANIFEST {
-            return Err(error("E_MANIFEST", "manifest must be a bounded, regular non-symlink file"));
-        }
-        fs::read_to_string(&manifest_path).map_err(|e| io_error("cannot read .atto.pkg.toml", e))?
-    };
+    let own = PackageFolder::open(root)?;
+    let manifest = own.manifest()?;
     if let Some(pins) = pins {
         if crate::sha256::hex_digest(manifest.as_bytes()) != pins.manifest_sha256 {
             return Err(error("E_LOCK_HASH", "package manifest does not match authenticated lock digest"));
         }
     }
     let metadata = parse_package_manifest(&manifest)?;
+    // The pins cover this package's files only.
+    if pins.is_some() { metadata.refuse_dependencies()?; }
     metadata.check_project_entry(entry)?;
-    let (loaded, digests) = load_package_graph(&metadata, entry, |relative| {
-        #[cfg(target_os = "linux")]
-        let src = root_reader.read(relative, crate::SOURCE_CAP, "E_IMPORT_PATH")?;
-        #[cfg(not(target_os = "linux"))]
-        let src = {
-            let physical = checked_path(&canonical, relative)?;
-            let size = fs::metadata(&physical)
-                .map_err(|e| io_error("cannot inspect package source", e))?
-                .len();
-            if size > crate::SOURCE_CAP as u64 {
-                return Err(error("E_SOURCE_LIMIT", "source file exceeds browser compiler limit"));
-            }
-            let src = fs::read_to_string(&physical).map_err(|e| io_error("cannot read package source file", e))?;
-            if src.len() > crate::SOURCE_CAP {
-                return Err(error("E_SOURCE_LIMIT", "package source file is too large"));
-            }
-            src
+    let name = metadata.name.clone();
+    // A locked source snapshot has its own lock and no dependencies.
+    let lock = if pins.is_some() { None } else { read_dependency_lock(&own.path)? };
+    let folder = if metadata.dependencies.is_empty() { String::new() } else {
+        fs::canonicalize(&own.path).map_err(|e| io_error("cannot canonicalize package root", e))?
+            .to_str().ok_or_else(|| error("E_IMPORT_PATH", "non-UTF8 package folder"))?
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    };
+    let mut folders = BTreeMap::from([(name, own)]);
+    let graph = PackageGraph::resolve(&folder, metadata, lock.as_ref(), &mut |Place { folder: at, named, locked }| {
+        let found = match at.strip_prefix("deps:") {
+            Some(link) => installed_folder(link)?,
+            None => dependency_folder(at, named)?,
         };
+        let Some(mut found) = found else { return Ok(None) };
+        if let Some(pin) = locked { verify_locked(&mut found, pin)?; }
+        let manifest = parse_package_manifest(&found.manifest()?)
+            .map_err(|d| error(d.code, format!("{at}/.atto.pkg.toml: {}", d.message)))?;
+        folders.insert(manifest.name.clone(), found);
+        Ok(Some(manifest))
+    }).map_err(|d| d.in_file(".atto.pkg.toml"))?;
+    let load = |linked: &str| {
+        let (owner, relative) = graph.owner(linked);
+        let src = folders.get(&owner.manifest.name)
+            .ok_or_else(|| error("E_INTERNAL", "a checked package has no folder"))?
+            .source(relative)?;
         if let Some(pins) = pins {
             let want = pins
                 .files
@@ -396,13 +666,19 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
             }
         }
         Ok(src)
-    })?;
-    if let Some(pins) = pins {
-        if pins.files.len() != loaded.len() {
-            return Err(error("E_LOCK_HASH", "trusted lockfile contains unexpected/unreachable source pins"));
+    };
+    // Only the pinned files exist for a locked build.
+    let list = |package: &str| -> R<Vec<String>> {
+        match pins {
+            Some(pins) => Ok(pins.files.keys().cloned().collect()),
+            None => folders.get(package).ok_or_else(|| error("E_INTERNAL", "a checked package has no folder"))?.sources(),
         }
-    }
-    compile_package_graph(&metadata, entry, &loaded, &digests)
+    };
+    compile_with_namespaces(&graph, entry, load, list, |loaded| match pins {
+        Some(pins) if pins.files.len() != loaded.len() =>
+            Err(error("E_LOCK_HASH", "trusted lockfile contains unexpected/unreachable source pins")),
+        _ => Ok(()),
+    })
 }
 
 /// Compile an editable, unpinned local project snapshot. The manifest names
@@ -412,26 +688,120 @@ pub(crate) fn compile_local_snapshot(
     entry: &str,
     mut load: impl FnMut(&str) -> R<String>,
 ) -> R<Vec<u8>> {
+    metadata.refuse_dependencies()?;
     metadata.check_project_entry(entry)?;
     let source = load(entry)?;
-    // Preserve the exact entry snapshot; never load it twice or reinterpret
-    // a failed class import as a different source-domain request.
-    let (loaded, digests) = load_package_graph(metadata, entry, |path| {
-        if path == entry { Ok(source.clone()) } else { load(path) }
-    })?;
-    compile_package_graph(metadata, entry, &loaded, &digests)
+    // Resolve the entry's compiler-owned imports against the registry.
+    // Provider source must not gain access to the entry's builtin modules
+    // after the linker combines the graph.
+    let (source, builtin_modules) = crate::library::expand_project_entry(&source)?;
+    let graph = PackageGraph::resolve("", metadata.clone(), None, &mut |_| Ok(None))?;
+    // No folder can be listed here, so only imported files share their names.
+    compile_with_namespaces(&graph, entry, |path| {
+        if path == entry {
+            return Ok(source.clone());
+        }
+        let provider = load(path)?;
+        if !builtin_modules.is_empty() {
+            for token in crate::lexer::lex(&provider)? {
+                if matches!(&token.tok, crate::lexer::Tok::Ident(name) if builtin_modules.contains(name)) {
+                    return Err(Diagnostic::new(token.pos, "E_VISIBILITY",
+                        "provider cannot access a builtin imported by the entry"));
+                }
+            }
+        }
+        Ok(provider)
+    }, |_| Ok(Vec::new()), |_| Ok(()))
 }
 
-fn load_package_graph(
-    metadata: &PackageManifest,
+/// Files that a program was compiled from, and the digests of their bytes.
+#[derive(Default)]
+struct Loaded { files: BTreeMap<String, String>, digests: BTreeMap<String, String> }
+
+/// Compile what the entry reaches by imports. If that fails, look for files of
+/// the same namespaces that declare what is missing (atto-spec
+/// 2026-12-31-same-namespace-access) and compile the larger program.
+/// `load` gets linked paths, `list` a package name; `accept` sees the files
+/// that are about to be compiled.
+fn compile_with_namespaces(
+    graph: &PackageGraph,
     entry: &str,
     mut load: impl FnMut(&str) -> R<String>,
-) -> R<(BTreeMap<String, String>, BTreeMap<String, String>)> {
-    let mut pending = vec![entry.to_string()];
-    let mut loaded = BTreeMap::new();
-    let mut digests = BTreeMap::new();
+    mut list: impl FnMut(&str) -> R<Vec<String>>,
+    accept: impl Fn(&BTreeMap<String, String>) -> R<()>,
+) -> R<Vec<u8>> {
+    let mut loaded = Loaded::default();
+    load_package_graph(graph, vec![entry.to_owned()], &mut loaded, &mut load)?;
+    let files = namespace_units::open_package_marks(&loaded.files, entry, graph)?;
+    namespace_units::check_names(&files, graph)?;
+    namespace_units::check_extension_owners(&files, graph)?;
+    let first = match accept(&loaded.files).and_then(|()| compile_package_graph(graph, entry, &files, &loaded.digests, None)) {
+        Ok(guest) => return Ok(guest),
+        Err(first) => first,
+    };
+    let siblings = load_siblings(graph, &mut loaded, &mut load, &mut list)?;
+    let also = |mut d: Diagnostic| {
+        if !siblings.is_empty() { d.message = format!("{} (also read for the namespace: {})", d.message, siblings.join(", ")); }
+        d
+    };
+    let files = namespace_units::open_package_marks(&loaded.files, entry, graph).map_err(also)?;
+    namespace_units::check_names(&files, graph).map_err(also)?;
+    namespace_units::check_extension_owners(&files, graph).map_err(also)?;
+    let Some(joined) = namespace_units::join(&files, entry, graph).map_err(also)? else { return Err(first) };
+    if crate::borrow_export::enabled() {
+        return Err(error("E_UNSUPPORTED", "borrow facts are not recorded yet for a program that uses names of its namespace without an import"));
+    }
+    accept(&loaded.files)?;
+    compile_package_graph(graph, entry, &joined.files, &loaded.digests, Some(&joined.entry_names))
+        .map_err(|d| also(joined.original(d)))
+}
+
+/// Add the files whose declarations the loaded ones use without an import, and
+/// what those need. Returns their paths.
+fn load_siblings(
+    graph: &PackageGraph,
+    loaded: &mut Loaded,
+    load: &mut impl FnMut(&str) -> R<String>,
+    list: &mut impl FnMut(&str) -> R<Vec<String>>,
+) -> R<Vec<String>> {
+    let mut candidates: BTreeMap<String, Vec<(String, namespace_units::Names)>> = BTreeMap::new();
+    let mut pending: Vec<String> = loaded.files.keys().cloned().collect();
+    let mut added = Vec::new();
+    while let Some(user) = pending.pop() {
+        let package = graph.owner(&user).0.manifest.name.clone();
+        if !candidates.contains_key(&package) {
+            // A file that cannot be read has no known names, and an import of
+            // it reports why.
+            let files = list(&package)?.into_iter().filter_map(|file| {
+                let path = graph.linked_path(&package, &file);
+                let names = load(&path).and_then(|source| namespace_units::Names::read(&path, &source, graph)).ok()?;
+                Some((path, names))
+            }).collect();
+            candidates.insert(package.clone(), files);
+        }
+        let names = namespace_units::Names::read(&user, &loaded.files[&user], graph)?;
+        for (path, other) in &candidates[&package] {
+            if loaded.files.contains_key(path) || !names.need(other) { continue; }
+            let before: BTreeSet<String> = loaded.files.keys().cloned().collect();
+            load_package_graph(graph, vec![path.clone()], loaded, load)?;
+            pending.extend(loaded.files.keys().filter(|file| !before.contains(*file)).cloned());
+            added.push(path.clone());
+        }
+    }
+    Ok(added)
+}
+
+/// `load` gets linked paths: see `PackageGraph::linked_path`.
+fn load_package_graph(
+    graph: &PackageGraph,
+    mut pending: Vec<String>,
+    Loaded { files: loaded, digests }: &mut Loaded,
+    load: &mut impl FnMut(&str) -> R<String>,
+) -> R<()> {
     while let Some(relative) = pending.pop() {
-        metadata.check_project_source(&relative)?;
+        let (owner, own_path) = graph.owner(&relative);
+        let metadata = &owner.manifest;
+        metadata.check_project_source(own_path)?;
         if loaded.contains_key(&relative) {
             continue;
         }
@@ -442,9 +812,11 @@ fn load_package_graph(
         if crate::borrow_export::enabled() {
             digests.insert(relative.clone(), crate::sha256::hex_digest(original.as_bytes()));
         }
-        let src = linker::resolve_manifest_imports(&original, &relative, metadata)?;
-        metadata.check_provider(&relative, &src)?;
-        for child in linker::import_paths(&src, &relative)? {
+        let here = |d: Diagnostic| d.in_file(&relative);
+        let src = crate::package_imports::lower(&original, &relative, graph).map_err(here)?;
+        let src = linker::resolve_manifest_imports(&src, &relative, metadata).map_err(here)?;
+        metadata.check_provider(own_path, &src).map_err(here)?;
+        for child in linker::import_paths(&src, &relative).map_err(here)? {
             // Compiler-embedded allocation libraries never live in the
             // caller's writable package tree or authenticated lockfile.
             if child.starts_with("__atto_builtin/alloc/") { continue; }
@@ -452,25 +824,30 @@ fn load_package_graph(
         }
         loaded.insert(relative, src);
     }
-    Ok((loaded, digests))
+    Ok(())
 }
 
 fn compile_package_graph(
-    metadata: &PackageManifest,
+    graph: &PackageGraph,
     entry: &str,
     loaded: &BTreeMap<String, String>,
     digests: &BTreeMap<String, String>,
+    joined: Option<&BTreeMap<String, BTreeSet<String>>>,
 ) -> R<Vec<u8>> {
-    let identity = metadata.identity();
+    let identities: BTreeMap<&str, String> = graph.packages.iter()
+        .map(|(name, package)| (name.as_str(), package.manifest.identity())).collect();
     let units: Vec<LinkUnit<'_>> = loaded
         .iter()
         .map(|(path, source)| LinkUnit {
             path,
             source,
-            package: &identity,
+            package: &identities[graph.owner(path).0.manifest.name.as_str()],
         })
         .collect();
-    linker::compile_linked_with_digests(entry, &units, digests)
+    match joined {
+        Some(names) => linker::compile_joined(entry, &units, digests, names),
+        None => linker::compile_linked_with_digests(entry, &units, digests),
+    }
 }
 
 /// Discover the *nearest* package manifest above an entry file and return its
@@ -672,6 +1049,7 @@ pub fn compile_locked_snapshot(
         return Err(error("E_LOCK_HASH", "snapshot manifest content mismatch"));
     }
     let metadata = parse_package_manifest(manifest)?;
+    metadata.refuse_dependencies()?;
     metadata.check_project_entry(entry)?;
     let identity = metadata.identity();
     if inputs.is_empty() || inputs.len() > MAX_FILES || inputs.len() != pins.files.len() {

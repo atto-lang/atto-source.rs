@@ -1,0 +1,34 @@
+// Errors inside an actor. A caught one does not end the turn, whether it is thrown or a fault of arithmetic, here or in
+// a function that is called. A panic is never caught.
+define class N implements UnaryRequest<Seen> as
+  pub val int n;
+end
+define class Seen as
+  pub val int seen;
+end
+fnc risky(int n): int {
+  if n == 1 do throw! new Error("one"); fi
+  if n == 2 do panic! new Error("two"); fi
+  return Integer.div_trunc(600, n - 3);
+}
+fnc twice(int n): int {
+  try { return risky(n) + risky(n + 10); } finally { val int unused = n; }
+}
+define serial actor Careful receives N sends Seen as
+  state { let int caught = 0; let int cleaned = 0; }
+  // 1000 for each caught error so far, 100000 for each cleanup, and the result.
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    val int n = mail.value.n;
+    let int got = 0;
+    try {
+      set got <- twice(n) + (n * 4611686018427387904 - n * 4611686018427387904);
+    } catch (e) {
+      self.handle_state(critical-write |s| -> { s.caught += 1; });
+    } finally {
+      self.handle_state(critical-write |s| -> { s.cleaned += 1; });
+    }
+    mail.respond_with(new Seen(got + self.handle_state(critical-read |s| -> s.caught * 1000 + s.cleaned * 100000)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }

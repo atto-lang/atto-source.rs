@@ -1,0 +1,7 @@
+// expect-exit: 42
+type Binary = (int, int) => int;
+pub fnc main(): int {
+    const Binary add = |a: int, b: int| :int -> a + b;
+    val escaped = add;
+    return escaped(20, 22);
+}

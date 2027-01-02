@@ -128,7 +128,7 @@ pub(crate) fn proves_body_error(original: &Func, checked: &Func, d: &Diagnostic,
         || original.body.len() != checked.body.len() { return false; }
     if !original.params.iter().zip(&checked.params).all(|(a,b)|
         a.name == b.name && a.pos == b.pos && a.ty == b.ty && scalar(a.ty)
-        && a.mutable == b.mutable && !a.omittable && !b.omittable
+        && a.mutable == b.mutable && a.receives == b.receives && !a.omittable && !b.omittable
         && a.none_default.is_none() && b.none_default.is_none()
         && a.omission_default.is_none() && b.omission_default.is_none()) { return false; }
     let mut fuel = 32768;

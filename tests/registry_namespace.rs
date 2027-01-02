@@ -298,7 +298,7 @@ fn frozen_registry_literals_link_with_functions_and_aliases(){
     }
     for (source,code) in [
         ("import pkg '@org/project/package' as p; pub fnc main(): int { return p.limits.SECRET; }","E_PRIVATE"),
-        ("import const limits.MAX as cap from pkg '@org/project/package'; pub fnc main(): int { cap = 42; return cap; }","E_ASSIGN_CONST"),
+        ("import const limits.MAX as cap from pkg '@org/project/package'; pub fnc main(): int { set cap <- 42; return cap; }","E_ASSIGN_CONST"),
         ("import const limits.MAX as cap from pkg '@org/project/package'; pub fnc main(): int { return cap(); }","E_IMPORT_KIND"),
         ("import const limits.MAX as cap from pkg '@org/project/package'; pub fnc main(): int { let int cap = 42; return cap; }","E_ASSIGN_CONST"),
         ("import pkg '@org/project/package' as p; define alias p.limits.MAX as a; pub fnc main(): int { return 42; }","E_IMPORT_KIND"),
@@ -334,7 +334,7 @@ fn mixed_registry_provider_uses_private_literals_without_exporting_them() {
     assert_eq!(compile_registry_guest("import pkg '@org/project/package' as p; pub fnc main(): int { return p.http.OFFSET; }",&[&p]).unwrap_err().code,"E_PRIVATE");
     for bad in [
         "use namespace http; define const int OFFSET = 1; pub fnc get(int OFFSET): int { return OFFSET; }",
-        "use namespace http; define const int OFFSET = 1; pub fnc get(int x): int { OFFSET = x; return OFFSET; }",
+        "use namespace http; define const int OFFSET = 1; pub fnc get(int x): int { set OFFSET <- x; return OFFSET; }",
         "use namespace http; define const int OFFSET = 1; pub fnc get(int x): int { return OFFSET(); }",
         "use namespace http; define const int OFFSET = 1; pub fnc OFFSET(): int { return 42; }",
         "use namespace http; pub fnc get(int x): int { return x; } define const int OFFSET = std.env.read_env('X');",
@@ -816,8 +816,9 @@ fn exclusive_external_loan_never_confers_transfer_or_binding_authority() {
     }
     let fixed=format!("{prefix}pub fnc main(): int {{ val mut a: Data = new Data(); val b: Data = borrow! mut a; return b.answer(); }}");
     assert!(compile_registry_guest(&fixed,&[&p]).is_ok());
-    #[cfg(feature = "local-owner-permissions")]
-    assert_eq!(compile_registry_guest(&fixed.replace("val mut a", "const mut a"), &[&p]).unwrap_err().code,"E_IMMUTABLE");
+    for name in ["val a", "const mut a"] {
+        assert!(compile_registry_guest(&fixed.replace("val mut a", name), &[&p]).is_ok());
+    }
 }
 
 #[test]

@@ -1,0 +1,16 @@
+// expect-error: E_BORROW
+// The code after the try still reads through the loan.
+define class C as
+  pub let int x = 1;
+end
+pub fnc main(): int {
+  let mut C c = new C();
+  let int k = 2;
+  val v = borrow! c;
+  try {
+    c.x = 5;
+  } catch (Error e) {
+    set k <- 1;
+  }
+  return k + v.x;
+}

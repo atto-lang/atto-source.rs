@@ -1,0 +1,16 @@
+a third: true
+halves: true
+sums: false
+near: true
+nan equals itself: false
+nan differs from itself: true
+nan is smaller: false
+infinite: true
+minus zero: true
+below zero: true
+int beside double: true
+at most: true
+at least: false
+mean: true
+field: true
+0

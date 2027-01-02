@@ -6,6 +6,6 @@ fnc update(mut Counter p): void { p.value = 42; }
 pub fnc main(): int {
   let counter = new Counter();
   val view = borrow! counter;
-  update(mut counter);
+  update(borrow! counter);
   return view.value;
 }

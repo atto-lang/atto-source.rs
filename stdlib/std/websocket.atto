@@ -101,11 +101,11 @@ pub fnc websocket_mask_octet(int octet, int mask_octet): int {
   let b: int = mask_octet;
   let factor: int = 1;
   let result: int = 0;
-  for (let int i = 0; i < 8; i = i + 1) {
-    if (a - (a / 2) * 2) != (b - (b / 2) * 2) then result = result + factor; fi
-    a = a / 2;
-    b = b / 2;
-    factor = factor * 2;
+  for (let int i = 0; i < 8; set i <- i + 1) {
+    if (a - Integer.div_trunc(a, 2) * 2) != (b - Integer.div_trunc(b, 2) * 2) then set result <- result + factor; fi
+    set a <- Integer.div_trunc(a, 2);
+    set b <- Integer.div_trunc(b, 2);
+    set factor <- factor * 2;
   }
   return result;
 }

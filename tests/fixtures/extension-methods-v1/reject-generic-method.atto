@@ -1,0 +1,6 @@
+// expect-error: E_UNSUPPORTED:2
+extension mtd (int self) pick<T>(T other): int { return self; }
+
+pub fnc main(): int {
+    return 0;
+}

@@ -158,24 +158,24 @@ fn class_mail_diagnostic_requires_a_proven_local_loan() {
 #[test]
 fn embedded_child_loan_is_rooted_in_exactly_one_parent() {
     let src = "define class Leaf as pub let int n = 21; end
-        define class Tree as pub let Leaf branch = new Leaf(); end
+        define class Tree as pub let mut Leaf branch = new Leaf(); end
         fnc get(Tree t): Borrow<Leaf> { return t.branch; }
-        fnc bump(mut Tree t): void { t.branch.n += 1; }
+        fnc bump(mut Tree t): void { set t.branch.n <- t.branch.n + 1; return; }
         pub fnc main(): int { let mut a = new Tree(); let mut b = new Tree();
-          val v = get(a); bump(mut b); return v.n + b.branch.n - 1; }";
+          val v = get(a); bump(borrow! b); return v.n + b.branch.n - 1; }";
     let (_, loans) = compile_with_loan_binding_census(src).unwrap();
     assert_eq!(loans.len(), 1);
     assert_eq!(loans[0].owner, 0);
     assert_eq!(loans[0].kind, Kind::SharedClass);
-    assert_eq!(compile(&src.replace("bump(mut b)", "bump(mut a)")).unwrap_err().code, "E_BORROW");
+    assert_eq!(compile(&src.replace("bump(borrow! b)", "bump(borrow! a)")).unwrap_err().code, "E_BORROW");
     for invalid in [
         src.replace("mut Tree t", "Tree t"),
         src.replace("get(a)", "get(v)"),
-        src.replace("bump(mut b)", "bump(b)"),
+        src.replace("bump(borrow! b)", "bump(b)"),
         src.replace("b.branch.n", "b.n"),
         src.replace("return t.branch", "return t.missing"),
         src.replace("new Leaf()", "new Tree()"),
-        src.replace("let mut b", "val b"),
+        src.replace("let mut b", "const b"),
         src.replace("v.n + b.branch.n - 1", "v"),
     ] {
         assert!(compile(&invalid).is_err(), "{invalid}");
@@ -186,7 +186,7 @@ fn embedded_child_loan_is_rooted_in_exactly_one_parent() {
 #[test]
 fn lowered_selector_does_not_grant_implicit_mutation() {
     let src = program(VIEW, "one.value = 42; return view(one).value;");
-    for binding in ["val", "let"] {
+    for binding in ["const", "let"] {
         assert_eq!(
             compile(&src.replace("let mut one", &format!("{binding} one"))).unwrap_err().code,
             "E_IMMUTABLE"
@@ -212,8 +212,8 @@ fn projection_readers_require_available_named_roots() {
 #[test]
 fn forwarded_shared_arguments_retain_one_proven_root() {
     let src = format!("{CLASS}
-        fnc sum(borrow! Item a, borrow! Item b): int {{ return a.value + b.value; }}
-        fnc forward(borrow! Item x): int {{ return sum(x, borrow! x); }}
+        fnc sum(Item a, Item b): int {{ return a.value + b.value; }}
+        fnc forward(Item x): int {{ return sum(x, borrow! x); }}
         pub fnc main(): int {{ val root = new Item(); return forward(borrow! root); }}");
     let (_, loans) = compile_with_loan_binding_census(&src).unwrap();
     assert_eq!(loans.len(), 1);
@@ -239,23 +239,23 @@ fn method_projection_preserves_its_argument() {
 
 #[test]
 fn checked_increment_needs_exclusive_permission_at_both_ends() {
-    let src = program("fnc bump(mut Item p): void { p.value += 21; }",
-                      "bump(mut one); return one.value;");
+    let src = program("fnc bump(mut Item p): void { set p.value <- p.value + 21; return; }",
+                      "bump(borrow! one); return one.value;");
     let (_, loans) = compile_with_loan_binding_census(&src).unwrap();
     assert_eq!(loans.len(), 1);
     assert!(compile(&src.replace("mut Item", "Item")).is_err());
-    assert_eq!(compile(&src.replace("mut one)", "one)")).unwrap_err().code, "E_BORROW_MUT_REQUIRED");
-    assert_eq!(compile(&src.replace("let mut one", "val one")).unwrap_err().code, "E_BORROW");
-    let overlap = src.replace("bump(mut one); return one", "val v = borrow! one; bump(mut one); return v");
+    assert_eq!(compile(&src.replace("borrow! one)", "one)")).unwrap_err().code, "E_BORROW_MUT_REQUIRED");
+    assert_eq!(compile(&src.replace("let mut one", "const one")).unwrap_err().code, "E_BORROW");
+    let overlap = src.replace("bump(borrow! one); return one", "val v = borrow! one; bump(borrow! one); return v");
     assert_eq!(compile(&overlap).unwrap_err().code, "E_BORROW");
 }
 
 #[test]
 fn same_call_conflicts_follow_argument_evaluation_order() {
     for (params, args, expected) in [
-        ("Item a, take! Item b", "one, take! one", "E_BORROW"),
-        ("take! Item a, Item b", "take! one, one", "E_MOVED"),
-        ("Item a, Item b", "b: take! one, a: one", "E_BORROW"),
+        ("Item a, rebind Item b", "one, take! one", "E_BORROW"),
+        ("rebind Item a, Item b", "take! one, one", "E_MOVED"),
+        ("Item a, rebind Item b", "b: take! one, a: one", "E_MOVED"),
     ] {
         let decl = format!("fnc combine({params}): int {{ return a.value + b.value; }}");
         let body = format!("return combine({args});");
@@ -266,10 +266,10 @@ fn same_call_conflicts_follow_argument_evaluation_order() {
 #[test]
 fn forwarding_cannot_upgrade_or_overlap_a_read() {
     for (params, input, args) in [
-        ("borrow! mut Item a", "borrow! Item x", "borrow! mut x"),
-        ("borrow! Item a, borrow! mut Item b", "borrow! mut Item x", "x, borrow! mut x"),
+        ("mut Item a", "Item x", "borrow! x"),
+        ("Item b, mut Item a", "mut Item x", "x, borrow! x"),
     ] {
-        let decl = format!("fnc read({params}): int {{ return a.value; }}
+        let decl = format!("fnc read({params}): int {{ set a.value <- 22; return a.value; }}
             fnc forward({input}): int {{ return read({args}); }}");
         assert_eq!(compile(&program(&decl, "return 42;")).unwrap_err().code, "E_BORROW");
     }
@@ -280,4 +280,46 @@ fn apostrophe_binder_is_not_a_string_literal() {
     let bad = "fnc get<T, 'a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }";
     assert_eq!(compile(&program(bad, "return 42;")).unwrap_err().code, "E_SYNTAX");
     assert_eq!(compile(&program("", "val x = 'oops; return 42;")).unwrap_err().code, "E_STRING");
+}
+
+#[test]
+fn forwarded_views_block_writes_and_drops_until_the_last_read() {
+    let first = "fnc read_view(Item x): Borrow<Item> { return x; }";
+    for next in [
+        "fnc view(Item y): Borrow<Item> { return read_view(y); }",
+        "fnc view<lt! b>(Borrow<Item, lt=b> y): Borrow<Item, lt=b> { return read_view(y); }",
+        "fnc middle(Item z): Borrow<Item> { return read_view(z); }
+         fnc view<lifetime! b>(Borrow<Item, lt=b> y): Borrow<Item, lt=b> { return middle(y); }",
+    ] {
+        let decl = format!("{first} {next}");
+        for effect in ["set one.value <- 22;", "drop! one;"] {
+            let live = program(&decl, &format!("val v = view(one); {effect} return v.value;"));
+            assert_eq!(compile(&live).unwrap_err().code, "E_BORROW", "{live}");
+            let ended = program(&decl, &format!("val v = view(one); val before = v.value; {effect} return before + before;"));
+            let (wasm, loans) = compile_with_loan_binding_census(&ended).unwrap();
+            assert_eq!(loans.len(), 1);
+            assert_eq!((loans[0].kind, loans[0].owner, loans[0].end), (Kind::SharedClass, 0, Some(2)));
+            assert_eq!(wasm, compile(&ended.replace("view(one)", "borrow! one").replace(&decl, "")).unwrap());
+        }
+    }
+}
+
+#[test]
+fn forwarding_proves_actual_argument_order_and_rejects_invalid_helpers() {
+    let pick = "fnc pick<lt! a, lt! b>(Borrow<Item, lt=a> x, Borrow<Item, lt=b> y): Borrow<Item, lt=b> { return y; }";
+    let forward = "fnc view<lt! a, lt! b>(Borrow<Item, lt=a> x, Borrow<Item, lt=b> y): Borrow<Item, lt=a> { return pick(y, x); }";
+    let source = program(&format!("{pick} {forward}"), "val two = new Item(); return view(one, two).value;");
+    let (_, loans) = compile_with_loan_binding_census(&source).unwrap();
+    assert_eq!(loans[0].owner, 0);
+    for bad in ["pick(x, y)", "view(x, y)", "pick(y)", "pick(y, other)", "pick(y, x, x)", "pick(y, take! x)"] {
+        assert!(compile(&source.replace("pick(y, x)", bad)).is_err(), "{bad}");
+    }
+    for bad in [
+        source.replace("return y;", "return x;"),
+        source.replace("return y;", "drop! x; return y;"),
+        source.replace("fnc view", "fnc pick"),
+        source.replace("Item, lt=b> y", "Other, lt=b> y"),
+    ] {
+        assert!(compile(&bad).is_err(), "{bad}");
+    }
 }

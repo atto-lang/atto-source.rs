@@ -1,0 +1,12 @@
+--- a/src/nominal_http_native.rs
++++ b/src/nominal_http_native.rs
+@@ -130,3 +130,3 @@
+     pub(super) fn declare(
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         used: &BTreeSet<HttpOp>,
+@@ -236,3 +236,3 @@
+         &self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         ctx: &mut cranelift_codegen::Context,

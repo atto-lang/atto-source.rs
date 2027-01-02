@@ -1,0 +1,51 @@
+name: Conditional core library guests
+on:
+  pull_request:
+    paths:
+      - 'src/library.rs'
+      - 'stdlib/core/**'
+      - 'tests/conditional_library.rs'
+      - 'tests/fixtures/core-alloc-std-v2/**'
+      - '.github/workflows/conditional-library.yml'
+permissions:
+  contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: conditional-library-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  guests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 62e56dff9f4d93e5fc30b145763f19939f8624b7
+          repository: atto-lang/atto-common-source
+          path: common
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: a15b07089fee8e3bf6689a2f6b0d013b92dffaa1
+          repository: atto-lang/atto-platform-conformance
+          path: conformance
+      - name: Compare exact library and fixture bytes and execute guests
+        env:
+          COMMON: common
+          CONFORMANCE: conformance
+        run: |
+          set -euo pipefail
+          for name in size_math byte_bounds; do
+            cmp "stdlib/core/$name.atto" "$COMMON/stdlib/core/$name.atto"
+          done
+          for name in 01-core-size-boundaries 02-core-overflow-guards 03-alloc-zeroed-write 04-alloc-immutable-negative 05-alloc-bounds-negative 06-std-bytes-equal 07-std-bytes-not-equal 08-direct-ownedbytes-negative 09-alloc-hidden-effect 10-std-hidden-effect 11-core-byte-bounds; do
+            cmp "tests/fixtures/core-alloc-std-v2/$name.atto" "$CONFORMANCE/fixtures/core-alloc-std-v2/$name.atto"
+          done
+          cargo +stable test --locked --test conditional_library --test static_imports_v2 --test conditional_cleanup_guest_trace --test conditional_effect_guest_trace
+          cargo +stable build --locked --bin attoc
+          node tests/pure-conditionals.mjs target/debug/attoc

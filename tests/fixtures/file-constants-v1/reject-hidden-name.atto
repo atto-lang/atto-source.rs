@@ -1,0 +1,5 @@
+// expect: E_RESERVED
+
+define const AttoConstImport x = y;
+define const int y = 1;
+pub fnc main(): int { return x; }

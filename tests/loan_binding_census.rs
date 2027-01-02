@@ -9,7 +9,7 @@ fn actual_shared_loan_repeated_typed_reads_and_end(){
 }
 #[test]
 fn scalar_snapshot_does_not_claim_live_loan(){
- let s="pub fnc main(): int { let n = 21; val v = borrow! n; n = 7; return v+v; }";
+ let s="pub fnc main(): int { let n = 21; val v = borrow! n; set n <- 7; return v+v; }";
  let (bytes,r)=compile_with_loan_binding_census(s).unwrap();
  assert_eq!(bytes,compile(s).unwrap());assert_eq!(r.len(),1);
  assert_eq!(r[0].kind,Kind::ScalarSnapshot);assert_eq!(r[0].end,None);assert_eq!(r[0].reads,vec![3,3]);

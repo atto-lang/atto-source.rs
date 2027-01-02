@@ -1,0 +1,15 @@
+// expect-error: E_BORROW
+// The call in the branch can throw, and then the handler still uses the loan.
+define class C as
+  pub let int x = 1;
+end
+fnc check(int n): int { if n > 1 then throw new Error("large"); fi return n; }
+pub fnc main(): int {
+  let mut C c = new C();
+  let int k = 2;
+  val v = borrow! c;
+  try {
+    if k > 1 then c.x = 5; return check(k); fi
+  } catch (Error e) { set k <- v.x; }
+  return k;
+}

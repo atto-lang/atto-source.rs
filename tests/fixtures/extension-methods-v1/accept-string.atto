@@ -1,0 +1,17 @@
+// expect-exit: 42
+// expect-stdout: *yes*
+extension mtd (string self) is_yes(): bool {
+    return self == "yes";
+}
+
+extension mtd (self: String) wrap(string mark): string {
+    return mark + self + mark;
+}
+
+pub fnc main(): int {
+    val word = "yes";
+    if "no".is_yes() || !word.is_yes() { return 1; }
+    if !word.wrap("*").starts_with("*y") { return 2; }
+    stdio.println(word.wrap("*"));
+    return 42;
+}

@@ -1,0 +1,9 @@
+// expect-exit: 36
+extension mtd (int self) squared() -> int :: self * self end
+extension mtd (boolean self) flipped() -> bool { return !self; }
+
+pub fnc main(): int {
+    val off = false;
+    if off.flipped() { return 6.squared(); }
+    return 0;
+}

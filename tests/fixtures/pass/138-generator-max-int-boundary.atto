@@ -8,7 +8,7 @@ fnc *gen last(int limit): Generator<int> {
 pub fnc main(): int {
   let result = 0;
   for value in last(9223372036854775807) do
-    if value eq 9223372036854775807 then result = 42; fi
+    if value eq 9223372036854775807 then set result <- 42; fi
   done
   return result;
 }

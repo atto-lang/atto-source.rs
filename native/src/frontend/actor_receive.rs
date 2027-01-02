@@ -15,7 +15,11 @@ fn parse_component(source: &str, max_waits: usize) -> Result<(Program, Vec<i64>)
     parse_profile(source, max_waits, false)
 }
 
-fn parse_profile(source: &str, max_waits: usize, counter: bool) -> Result<(Program, Vec<i64>), String> {
+fn parse_profile(
+    source: &str,
+    max_waits: usize,
+    counter: bool,
+) -> Result<(Program, Vec<i64>), String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(invalid(MAX_SOURCE_BYTES));
     }
@@ -25,9 +29,10 @@ fn parse_profile(source: &str, max_waits: usize, counter: bool) -> Result<(Progr
     let text = without_block_comments(source).map_err(|e| e.to_string())?;
     let mut words = Vec::new();
     for (kind, span) in Kind::lexer(&text).spanned() {
-        let word = &text[span.clone()];
+        let word = canonical(&text[span.clone()]);
         // Dot is a member separator only in this component grammar.
-        if (kind.is_err() && word != "." && !(counter && word == "|")) || words.len() >= MAX_TOKENS {
+        if (kind.is_err() && word != "." && !(counter && word == "|")) || words.len() >= MAX_TOKENS
+        {
             return Err(invalid(span.start));
         }
         words.push((word, span.start, kind.ok()));
@@ -50,10 +55,7 @@ fn parse_profile(source: &str, max_waits: usize, counter: bool) -> Result<(Progr
     take!("actor");
     match tokens.next() {
         Some((name, _, Some(Kind::Identifier)))
-            if name.as_bytes()[0].is_ascii_uppercase() && name != "ActorMail" =>
-        {
-            ()
-        }
+            if name.as_bytes()[0].is_ascii_uppercase() && name != "ActorMail" => {}
         Some((_, at, _)) => return Err(invalid(at)),
         None => return Err(invalid(source.len())),
     }
@@ -118,14 +120,49 @@ fn parse_profile(source: &str, max_waits: usize, counter: bool) -> Result<(Progr
     let (symbol, params, result) = if counter {
         // The only state operation is the final synchronous critical scope.
         // No pre-wait snapshot or borrowed reference is stored in the frame.
-        for w in ["self", ".", "handle_state", "(", "critical", "-", "write",
-                  "|", "s", "|", "->", "{", "self", ".", "total", "=", "self",
-                  ".", "total", "+", "mail", ".", "value", ";", "}", ")", ";",
-                  "return", ";", "}", "end"] {
+        for w in [
+            "self",
+            ".",
+            "handle_state",
+            "(",
+            "critical",
+            "-",
+            "write",
+            "|",
+            "s",
+            "|",
+            "->",
+            "{",
+            "s",
+            ".",
+            "total",
+            "=",
+            "s",
+            ".",
+            "total",
+            "+",
+            "mail",
+            ".",
+            "value",
+            ";",
+            "}",
+            ")",
+            ";",
+            "return",
+            ";",
+            "}",
+            "end",
+        ] {
             take!(w);
         }
-        ("atto_counter_update_v3", vec!["total".into(), "payload".into()],
-            Expr::Add(Box::new(Expr::Name("total".into())), Box::new(Expr::Name("payload".into()))))
+        (
+            "atto_counter_update_v3",
+            vec!["total".into(), "payload".into()],
+            Expr::Add(
+                Box::new(Expr::Name("total".into())),
+                Box::new(Expr::Name("payload".into())),
+            ),
+        )
     } else {
         for w in ["self", ".", "send", "(", "mail", ".", "value"] {
             take!(w);
@@ -205,7 +242,11 @@ pub fn compile_counter(source: &str, llvm: bool) -> Result<Vec<u8>, String> {
         .map_err(|e| e.replacen("E_ACTOR_RECEIVE_V1", "E_ACTOR_COUNTER_V3", 1))?;
     let module = mir::lower(program).map_err(|e| e.to_string())?;
     let plan = Plan::counter(&module, delays)?;
-    if llvm { Ok(plan.llvm().into_bytes()) } else { plan.object() }
+    if llvm {
+        Ok(plan.llvm().into_bytes())
+    } else {
+        plan.object()
+    }
 }
 
 #[cfg(test)]
@@ -215,15 +256,22 @@ mod tests {
     fn counter_profile_requires_exclusive_scoped_update() {
         let source = include_str!("../../tests/fixtures/receive_counter.atto");
         assert!(compile_v2(source).is_err());
+        for llvm in [false, true] {
+            assert!(compile_counter(source, llvm).is_ok());
+        }
         for bad in [
             source.replace("critical-write", "critical-read"),
-            source.replace("self.total =", "self.other ="),
-            source.replace("self.total +", "self.other +"),
+            source.replace("s.total =", "s.other ="),
+            source.replace("s.total +", "s.other +"),
+            // State is reached through the guard's own name, never through self.
+            source.replace("s.total =", "self.total ="),
+            source.replace("s.total +", "self.total +"),
             source.replace("0;", "1;"),
             source.replace("|s| -> {", "|s| -> { await time.sleep(1ms);"),
             source.replace("return;", "self.send(self.total); return;"),
             source.replace("return;", "self.total = 1; return;"),
         ] {
+            assert_ne!(bad, source);
             for llvm in [false, true] {
                 assert!(compile_counter(&bad, llvm).is_err(), "accepted {bad}");
             }

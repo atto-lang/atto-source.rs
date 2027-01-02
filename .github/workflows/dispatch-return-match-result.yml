@@ -1,10 +1,19 @@
-name: Rust return-match result completeness
+name: Rust exact-head match and integer proof gate
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/parser.rs'
-      - 'tests/dispatch_return_match_result.rs'
-      - '.github/workflows/dispatch-return-match-result.yml'
+      - tests/dispatch_return_match_result.rs
+      - tests/quorum_guard_semantic_forwardport.rs
+      - tests/typed-braced-return-match-guest.mjs
+      - formal/quorum-majority-i64.smt2
+      - formal/checked-i32-interval-restrict-soundness.smt2
+      - formal/checked-i32-lazy-join.smt2
+      - .github/workflows/dispatch-return-match-result.yml
+  schedule:
+    - cron: 1 6 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:
@@ -12,22 +21,43 @@ concurrency:
   cancel-in-progress: true
 jobs:
   exact-head:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Bind exact source and toolchain
+      - name: Bind exact source and environment
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
-          git rev-parse 'HEAD^{tree}'
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
           rustc --version
           cargo --version
-      - name: Actual compiler emission and rejection tests
-        run: cargo test --locked --test dispatch_return_match_result
+          node --version
+      - name: Run exact compiler regression and actual guest execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --test dispatch_return_match_result --test quorum_guard_semantic_forwardport -- --nocapture
+          cargo build --locked --bin attoc
+          ATTOC="$PWD/target/debug/attoc" node tests/typed-braced-return-match-guest.mjs
+      - name: Execute exact SMT obligations and mutation controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 -smt2 formal/quorum-majority-i64.smt2 > "$RUNNER_TEMP/quorum.log"
+          z3 -smt2 formal/checked-i32-interval-restrict-soundness.smt2 > "$RUNNER_TEMP/interval.log"
+          diff -u <(printf 'unsat\nunsat\nunsat\nsat\nsat\n') "$RUNNER_TEMP/quorum.log"
+          diff -u <(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n') "$RUNNER_TEMP/interval.log"
+          z3 -smt2 formal/checked-i32-lazy-join.smt2 > "$RUNNER_TEMP/lazy-join.log"
+          diff -u <(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n') "$RUNNER_TEMP/lazy-join.log"
+          git diff --exit-code HEAD --

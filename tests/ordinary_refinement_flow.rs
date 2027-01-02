@@ -16,9 +16,9 @@ fn file(s: &str) -> Result<Vec<u8>, atto_compiler::diag::Diagnostic> {
 #[test]
 fn ordinary_and_file_targets_match_strict_control_flow() {
     for body in [
-        "if 0 < x { return 42 / x; } return 0;",
-        "if limit < x { return 42 / x; } return 0;",
-        "let int d = x; while d < limit { d = d + 1; } return 42 / d;",
+        "if 0 < x { return Integer.div_trunc(42, x); } return 0;",
+        "if limit < x { return Integer.div_trunc(42, x); } return 0;",
+        "let int d = x; while d < limit { set d <- d + 1; } return Integer.div_trunc(42, d);",
     ] {
         let s = program(body, "", 0);
         let strict = compile_verified_strict(&s).unwrap();
@@ -38,11 +38,11 @@ fn every_reachable_return_must_satisfy_ensures() {
     for (body, clause) in [
         ("if x > 0 { return x; } return 0;", "ensures result > 0"),
         (
-            "let int y = x; if x > 0 { y = 42; } return y;",
+            "let int y = x; if x > 0 { set y <- 42; } return y;",
             "ensures result <= x",
         ),
         (
-            "let int y = 1; while y > 0 { y = 0; break; } return y;",
+            "let int y = 1; while y > 0 { set y <- 0; break; } return y;",
             "ensures result > 0",
         ),
     ] {
@@ -56,9 +56,9 @@ fn every_reachable_return_must_satisfy_ensures() {
 #[test]
 fn no_fallback_or_fact_leak_after_mutation_or_break() {
     for body in [
-        "if x > limit { val n = x; } return 42 / x;",
-        "let int d = x; if d > limit { d = 0; return 42 / d; } return 0;",
-        "let int d = x; while d < limit { break; } return 42 / d;",
+        "if x > limit { val n = x; } return Integer.div_trunc(42, x);",
+        "let int d = x; if d > limit { set d <- 0; return Integer.div_trunc(42, d); } return 0;",
+        "let int d = x; while d < limit { break; } return Integer.div_trunc(42, d);",
     ] {
         let s = program(body, "", 0);
         assert_eq!(compile(&s).unwrap_err().code, "E_VERIFY_UNPROVEN");
@@ -72,7 +72,7 @@ fn no_fallback_or_fact_leak_after_mutation_or_break() {
 fn flow_mode_is_local_to_the_callable() {
     let s = "type Small = int where self > 0;
         fnc checked(int x) -> int { if x > 0 { return x; } return 1; }
-        fnc runtime(int x) -> int { return 42 / x; }
+        fnc runtime(int x) -> int { return Integer.div_trunc(42, x); }
         pub fnc main() -> int { return runtime(checked(1)); }";
     assert_eq!(file(s).unwrap(), compile(s).unwrap());
     assert_eq!(
@@ -80,7 +80,7 @@ fn flow_mode_is_local_to_the_callable() {
         "E_VERIFY_UNPROVEN"
     );
     let bad = s.replace(
-        "-> int { return 42 / x;",
+        "-> int { return Integer.div_trunc(42, x);",
         "-> int ensures result > 0 { return 0;",
     );
     assert_eq!(

@@ -324,6 +324,9 @@ fn native_guest_executes_explicit_mutable_scalar_rebindings() {
     for (body, expected) in [
         ("let int x = 7; x = x * 6; return x;", 42),
         ("mut int x = 7; x += 35; return x;", 42),
+        ("let int x = 42; return x;", 42),
+        ("mut int x = 40; set x += 2; return x;", 42),
+        ("let x = 7; set x = x * 6; return x;", 42),
         ("let x: int = 43; x -= 1; return x;", 42),
         ("let x = 2; x = x * 2; x = x * 10; x += 2; return x;", 42),
         ("let x = 7; let y = x; x = 35; return x + y;", 42),
@@ -394,7 +397,7 @@ fn native_abi_preserves_full_signed_i64_after_mutable_rebind() {
          i64::MIN + 1),
         ("pub fnc scalar_value(): int { let x = 9007199254740993; let old = x; x -= 1; return old - x; }",
          1),
-        ("pub fnc scalar_value(): int { mut x = -42; x = -x; return x; }", 42),
+        ("pub fnc scalar_value(): int { mut x = -42; set x <- -x; return x; }", 42),
     ] {
         run_full_width_scalar_guest(source, expected);
     }
@@ -417,7 +420,7 @@ fn mutable_locals_preserve_immutable_and_version_boundaries() {
         );
     }
     assert!(oreslang_source_rs::compile_explicit_ssa_i64(
-        "pub fnc main(): int { mut int x = 1; x = 2; return x; }"
+        "pub fnc main(): int { mut int x = 1; set x <- 2; return x; }"
     )
     .is_err());
 }

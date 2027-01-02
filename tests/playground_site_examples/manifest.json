@@ -1,7 +1,7 @@
 {
   "schema": "atto.compiler.playground-exact-source.v1",
   "site_repository": "atto-lang/atto-lang.github.io",
-  "site_commit": "f6cd896aa9cf6b0932dd3fb7fb9c04172c509799",
+  "site_commit": "ce38ce6a0d140e4355dda798995810f44d9f2968",
   "compiler_scope": "browser guest v2 subset, not Java/LLVM semantic parity",
   "cases": [
     {
@@ -15,7 +15,7 @@
     {
       "name": "fib",
       "path": "fib.atto",
-      "site_blob": "c92d095feb60c480590dd181dc182f53ce6032eb",
+      "site_blob": "9a595155f2a81223953288237037f4f2f94aa20c",
       "kind": "execute",
       "exit": "144",
       "stdout": "0 1 1 2 3 5 8 13 21 34 \n"
@@ -23,7 +23,7 @@
     {
       "name": "primes",
       "path": "primes.atto",
-      "site_blob": "44feefd86acc13039d0536b473e8bef9e67a9ef2",
+      "site_blob": "3bd54dab3ac64d453cb41cf92c5e99e1e2382099",
       "kind": "execute",
       "exit": "10",
       "stdout": "2\n3\n5\n7\n11\n13\n17\n19\n23\n29\n"
@@ -31,7 +31,7 @@
     {
       "name": "conditions",
       "path": "conditions.atto",
-      "site_blob": "955ba34f565ca762bb1e47ca57f6a09a25681013",
+      "site_blob": "5a086e96405e26bda63a0588fb537466499ace9a",
       "kind": "execute",
       "exit": "11",
       "stdout": "both positive\nat least one even\n"
@@ -39,7 +39,7 @@
     {
       "name": "classes",
       "path": "classes.atto",
-      "site_blob": "077eb223fdb35255e274be88fc7ad41ee0ea02ba",
+      "site_blob": "bfe87cd97e6b5d1354ccf2d5253e1ecd75c37623",
       "kind": "execute",
       "exit": "42",
       "stdout": "Account{id=7, balance=100}\n125\n"
@@ -47,7 +47,8 @@
     {
       "name": "actors",
       "path": "actors.atto",
-      "site_blob": "141e1c42f4d37bfe8bb4a78b99a7ff718f0d9675",
+      "site_blob": "3776c58044dc6fa8c9a6b67ab6f2eda3f3d3cfce",
+      "compiler_blob": "cf7486a25f267c0899b53a17b0292b28758a410f",
       "kind": "execute",
       "exit": "0",
       "stdout": "main sent 5 messages\n1\n3\n6\n10\n15\n",
@@ -58,7 +59,7 @@
     {
       "name": "enums",
       "path": "enums.atto",
-      "site_blob": "2beb5f850fde538d9e634e3a4f4d25dd755344db",
+      "site_blob": "7d93a1cc6d2987dfe6c8f5af082671f8f2441539",
       "kind": "execute",
       "exit": "7",
       "stdout": "green after 7 changes\n",
@@ -67,7 +68,7 @@
     {
       "name": "overflow",
       "path": "overflow.atto",
-      "site_blob": "e2ec3bb25ed02e47645946c1db221eed05579ee3",
+      "site_blob": "21cff64c7f1d9b11f43e3b80e47bc1cd456ae771",
       "kind": "panic",
       "panic_code": 1,
       "stdout_suffix": "4611686018427387904\n"
@@ -75,7 +76,7 @@
     {
       "name": "error",
       "path": "error.atto",
-      "site_blob": "7c7f1673024e607cb4d0599048c346324854d2e5",
+      "site_blob": "3243a48c3d407403b12a785a12ef9e87d1e63bc2",
       "kind": "reject",
       "error_code": "E_IMMUTABLE"
     }

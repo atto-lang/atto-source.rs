@@ -1,0 +1,10 @@
+// expect: 3 9 actors: Worker
+import fnc total from "./support/tools.atto";
+define actor Worker as
+  receive(ActorMail<int> mail): void {
+    val int n = mail.value;
+    val a = [n, n, 1]; stdio.println(total(a));
+    return;
+  }
+end
+pub fnc main(): int { val w = spawn Worker(); w.send(1); w.send(4); return 0; }

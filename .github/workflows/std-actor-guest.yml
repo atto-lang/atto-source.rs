@@ -9,6 +9,8 @@ on:
       - "contracts/std-actor-v1/**"
       - "tests/actor_std_native_guest.rs"
       - "tests/namespace_relative_function_imports.rs"
+      - "src/check.rs"
+      - "tests/fixtures/actor-mail/**"
       - "src/import_link.rs"
       - "src/lib.rs"
       - "src/core_future_ownership.rs"
@@ -20,6 +22,11 @@ on:
 
 permissions:
   contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: std-actor-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   compile-and-execute:
@@ -56,7 +63,7 @@ jobs:
       - name: Build exact-head production Atto compiler
         run: cargo +1.85.1 build --locked --release --bin attoc
       - name: Execute source contracts and compiled Wasm actor policy guests
-        run: node --test tests/actor-stdlib-source.test.mjs tests/actor-future-source.test.mjs tests/actor-namespace-source-contract.test.mjs tests/actor-stdlib-guest.test.mjs
+        run: node --test tests/actor-stdlib-source.test.mjs tests/actor-future-source.test.mjs tests/actor-namespace-source-contract.test.mjs tests/actor-stdlib-guest.test.mjs tests/actor-stdlib-parcel.test.mjs
       - name: Assert exact-head Rust source tree remained unchanged
         shell: bash
         env:

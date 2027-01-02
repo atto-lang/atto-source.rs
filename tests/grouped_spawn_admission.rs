@@ -116,5 +116,10 @@ fn empty_placement_clauses_preserve_legacy_parser_admission() {
         let source = format!("pub susp fnc main(): int {{ {stmt} return 0; }}");
         assert!(parse(&source).is_err(), "{stmt}");
     }
-    assert!(parse("pub fnc main(): int { do task with {} {}; return 0; }").is_err());
+    // An ordinary fnc may start a task, so the checker refuses this, not the
+    // parser: main needs susp.
+    for stmt in ["do task with {} {};", "do task {};"] {
+        let source = format!("pub fnc main(): int {{ {stmt} return 0; }}");
+        assert_eq!(atto_compiler::compile(&source).unwrap_err().code, "E_SUSPEND", "{stmt}");
+    }
 }

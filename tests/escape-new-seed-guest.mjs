@@ -53,5 +53,29 @@ try{
   const actual=readFileSync(guest);
   assert.equal(graph.guest_sha256,hash(actual));
   assert.equal(new WebAssembly.Instance(new WebAssembly.Module(actual),{}).exports.main(),42n);
+  // Preserve independent JSON-parser assertions from the duplicate Rust tests
+  // without adding Cargo dependencies to the browser compiler.
+  const scalarClass='define class C as pub let int x = 21; end pub fnc main(): int { val a = new C(); return a.x; }';
+  writeFileSync(input,scalarClass);
+  const partial=JSON.parse(run('src/main.atto'));
+  assert.equal(partial.schema,'atto-checked-new-seed-v1');
+  assert.equal(partial.producer,'atto-source.rs');
+  assert.equal(partial.unit,'src/main.atto');
+  assert.equal(partial.coverage,'partial');
+  assert.equal(partial.placement_authorized,false);
+  assert.ok(partial.gap.includes('original allocation provenance'));
+  assert.equal(partial.source_sha256,hash(Buffer.from(scalarClass)));
+  assert.ok(Array.isArray(partial.sites));
+  assert.equal(partial.sites.length,1);
+  assert.equal(partial.sites[0].class,'C');
+  assert.equal(partial.sites[0].boundary_mask,32);
+  assert.deepEqual(partial.retains,[]);
+  rmSync(guest);
+  execFileSync(bin,[input,'-o',guest],{timeout:30000});
+  const scalarBytes=readFileSync(guest);
+  assert.equal(partial.guest_sha256,hash(scalarBytes));
+  assert.equal(new WebAssembly.Instance(new WebAssembly.Module(scalarBytes),{}).exports.main(),21n);
+  // The original real-return fixture above independently checks mask 33,
+  // partial coverage, no placement authority and one allocation site.
   console.log('ESCAPE_NEW_SEED_GUEST_PASS return=1 unknown=1 guest=42 denials=2 retain=1');
 }finally{rmSync(dir,{recursive:true,force:true});}

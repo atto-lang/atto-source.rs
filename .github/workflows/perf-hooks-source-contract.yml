@@ -3,7 +3,7 @@ on:
   pull_request:
     paths:
       - 'stdlib/perf.atto'
-      - 'core/perf_policy.atto'
+      - 'stdlib/core/perf_policy.atto'
       - 'src/perf_probe_registry.rs'
       - 'src/lib.rs'
       - 'tests/perf_policy_source.test.mjs'
@@ -17,7 +17,7 @@ on:
   push:
     paths:
       - 'stdlib/perf.atto'
-      - 'core/perf_policy.atto'
+      - 'stdlib/core/perf_policy.atto'
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
       - 'stdlib/perf_ids.atto'
@@ -28,6 +28,11 @@ on:
       - '.github/workflows/perf-hooks-source-contract.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: perf-hooks-source-contract-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   static-perf-contract:
     name: static-perf-contract-NOT-guest-execution

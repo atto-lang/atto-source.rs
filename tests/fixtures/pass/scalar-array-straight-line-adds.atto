@@ -1,0 +1,12 @@
+// expect-exit: 42
+// Straight-line adds may pass the 16 elements that the closed profile reserves.
+pub fnc main(): int {
+  val Array<int> values = new Array<int>();
+  values.add(1); values.add(1); values.add(1); values.add(1);
+  values.add(1); values.add(1); values.add(1); values.add(1);
+  values.add(1); values.add(1); values.add(1); values.add(1);
+  values.add(1); values.add(1); values.add(1); values.add(1);
+  values.add(1); values.add(1); values.add(1); values.add(1);
+  if values.size == 20 then values.add(22); fi
+  return values.size + values[20] - 1;
+}

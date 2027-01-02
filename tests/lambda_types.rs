@@ -70,14 +70,14 @@ fn captures_unsafe_effects_and_assignments_fail_closed() {
         let code = check(src, p, None).unwrap_err().code;
         assert!(matches!(code, "E_CAPTURE" | "E_UNSUPPORTED"), "{src}: {code}");
     }
-    assert_eq!(check("|n| -> { val x = n; x = 3; return x; }", p, None).unwrap_err().code, "E_IMMUTABLE");
-    assert_eq!(check("|n| -> { let x = n; x = 3; return x; }", p, None), Ok(Type::Int));
-    assert_eq!(check("|n| -> { let x = n; x = true; return x; }", p, None).unwrap_err().code, "E_TYPE");
+    assert_eq!(check("|n| -> { val x = n; set x <- 3; return x; }", p, None).unwrap_err().code, "E_IMMUTABLE");
+    assert_eq!(check("|n| -> { let x = n; set x <- 3; return x; }", p, None), Ok(Type::Int));
+    assert_eq!(check("|n| -> { let x = n; set x <- true; return x; }", p, None).unwrap_err().code, "E_TYPE");
 }
 
 #[test]
 fn scalar_operators_have_native_checker_semantics() {
-    assert_eq!(check("|n| -> n / 2", Some(&[Type::Int]), None).unwrap_err().code, "E_UNSUPPORTED");
+    assert_eq!(check("|n| -> n / 2", Some(&[Type::Int]), None), Ok(Type::Float));
     assert_eq!(check("|n| -> n + 0.5", Some(&[Type::Int]), None), Ok(Type::Float));
     assert_eq!(check("|n| -> n < 2.5", Some(&[Type::Float]), None), Ok(Type::Bool));
     assert_eq!(check("|n| -> n + true", Some(&[Type::Int]), None).unwrap_err().code, "E_TYPE");

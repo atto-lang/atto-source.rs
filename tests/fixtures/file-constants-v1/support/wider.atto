@@ -1,0 +1,4 @@
+use namespace wider;
+import const max, min as lowest from "./limits.atto";
+define pub const int wide = max + 100;
+pub fnc low(): int { return lowest; }

@@ -1,0 +1,8 @@
+fnc r(int a, int b): int { return Integer.rem(a, b); }
+fnc m(int a, int b): int { return Integer.mod(a, b); }
+pub fnc main(): int {
+  let int least = -9223372036854775807 - 1;
+  stdio.println(r(least, -1)); stdio.println(m(least, -1)); stdio.println(m(-7, 3)); stdio.println(m(7, -3));
+  stdio.println(m(-7, -3)); stdio.println(m(least, 10)); stdio.println(m(-5, least)); stdio.println(r(least, least));
+  return m(6, 3);
+}

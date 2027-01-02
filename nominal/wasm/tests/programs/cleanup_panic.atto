@@ -1,0 +1,7 @@
+fnc at(Array<int> xs, int i): int { try { return xs[i]; } finally { stdio.println("index " + to_string(i)); } }
+pub fnc main(): int {
+  val xs = new Array<int>(); xs.add(5);
+  stdio.println(to_string(at(xs, 0)));
+  try { stdio.println(to_string(at(xs, 1))); } catch (e) { stdio.println("not caught"); } finally { stdio.println("main"); }
+  return 1;
+}

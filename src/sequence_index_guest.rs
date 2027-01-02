@@ -243,7 +243,7 @@ fn build(c:Closed)->R<TProgram> {
         generators:vec![],tasks:vec![],task_main:false,main:1,
         imports:if prints{vec![if boolean_cells {Import::PrintBool}else{Import::PrintI64},Import::PrintNewline]}else{vec![]},
         data:vec![],heap:false,globals:vec![],actors:vec![],
-        strings:false,guest_eh:false,raise_tag:false,catch_depth:false
+        strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None
     })
 }
 

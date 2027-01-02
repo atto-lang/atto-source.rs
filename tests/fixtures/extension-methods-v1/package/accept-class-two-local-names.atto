@@ -1,0 +1,10 @@
+// expect-exit: 14
+import class Point from "./support/shapes.atto";
+
+import extension doubled from "./support/points.atto";
+import extension doubled as again from "./support/points.atto";
+
+pub fnc main(): int {
+    const p = new Point(3);
+    return p.doubled() + p.again() + 2;
+}

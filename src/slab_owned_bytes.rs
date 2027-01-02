@@ -168,3 +168,142 @@ mod tests {
         assert_eq!(b.allocate(A,4),Err(Fault::Slots));
     }
 }
+
+impl SlabOwnedBytes {
+    /// Synchronous relocation of a complete byte region between two live,
+    /// exclusively borrowed heaps in the same tenant epoch. The trusted
+    /// caller holds lifecycle admission for both endpoints through return.
+    /// Numeric domains alone cannot grant that authority. No object graphs,
+    /// cross-VM pointers, queue admission or outstanding native views.
+    pub(crate) fn move_bytes_to(
+        &mut self,
+        caller: Domain,
+        key: RegionKey,
+        destination: Domain,
+        receiver: &mut Self,
+    ) -> Result<RegionKey, Fault> {
+        self.move_bytes_inner(caller, key, destination, receiver, false)
+    }
+
+    fn move_bytes_inner(
+        &mut self,
+        caller: Domain,
+        key: RegionKey,
+        destination: Domain,
+        receiver: &mut Self,
+        fail_before_commit: bool,
+    ) -> Result<RegionKey, Fault> {
+        let (_, entry) = self.entry(caller, key)?;
+        receiver.owner(destination)?;
+        if caller.tenant != destination.tenant
+            || caller.epoch != destination.epoch
+            || caller.actor == destination.actor
+        {
+            return Err(Fault::Owner);
+        }
+        // Keep source charged and accessible until destination storage has
+        // been reserved and initialized. No handle is published early.
+        let source = self.view(caller, key, entry.capacity)?;
+        let next = receiver.allocate(destination, entry.capacity)?;
+        let result = (|| {
+            let target = receiver.heap.resolve_handle(next.handle).map_err(Fault::Heap)?;
+            receiver.heap.bytes_mut(target, entry.capacity)
+                .map_err(Fault::Heap)?
+                .copy_from_slice(source);
+            if fail_before_commit {
+                return Err(Fault::Injected);
+            }
+            Ok(())
+        })();
+        // Retiring the old generation commits the handoff. After this
+        // succeeds the only remaining operation is returning the new key.
+        if let Err(error) = result.and_then(|()| self.retire(caller, key)) {
+            receiver.retire(destination, next)?;
+            return Err(error);
+        }
+        Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    const FROM: Domain = Domain { tenant: 1, actor: 10, incarnation: 2, epoch: 3 };
+    const TO: Domain = Domain { actor: 11, ..FROM };
+
+    fn heap(domain: Domain, limit: usize) -> SlabOwnedBytes {
+        let mut config = Config::new(65536, 65536);
+        config.handle_capacity = 8;
+        config.commit_granule = 4096;
+        SlabOwnedBytes::new(domain, config, limit).unwrap()
+    }
+
+    #[test]
+    fn bytes_survive_sender_heap_teardown_and_retire_once() {
+        let mut sender = heap(FROM, 1024);
+        let mut receiver = heap(TO, 1024);
+        let old = sender.allocate(FROM, 513).unwrap();
+        for i in 0..513 {
+            sender.write(FROM, old, i, (i % 251) as u8).unwrap();
+        }
+        let new = sender.move_bytes_to(FROM, old, TO, &mut receiver).unwrap();
+        assert_eq!(sender.charged, 0);
+        assert_eq!(sender.stats().live_block_bytes, 0);
+        assert_eq!(sender.view(FROM, old, 1), Err(Fault::Stale));
+        assert_eq!(sender.retire(FROM, old), Err(Fault::Stale));
+        assert_eq!(receiver.view(TO, old, 1), Err(Fault::Stale));
+        sender.heap.retire();
+        drop(sender);
+        assert_eq!(receiver.charged, 513);
+        for (i, byte) in receiver.view(TO, new, 513).unwrap().iter().enumerate() {
+            assert_eq!(*byte, (i % 251) as u8);
+        }
+        receiver.retire(TO, new).unwrap();
+        assert_eq!(receiver.retire(TO, new), Err(Fault::Stale));
+        assert_eq!(receiver.charged, 0);
+        assert_eq!(receiver.stats().live_block_bytes, 0);
+    }
+
+    #[test]
+    fn quota_and_precommit_failure_preserve_sender_and_unrelated_bytes() {
+        let mut sender = heap(FROM, 64);
+        let mut receiver = heap(TO, 16);
+        let old = sender.allocate(FROM, 16).unwrap();
+        sender.write(FROM, old, 15, 42).unwrap();
+        let other = receiver.allocate(TO, 1).unwrap();
+        receiver.write(TO, other, 0, 7).unwrap();
+        assert_eq!(sender.move_bytes_to(FROM, old, TO, &mut receiver), Err(Fault::Quota));
+        assert_eq!(receiver.view(TO, other, 1).unwrap(), &[7]);
+        receiver.retire(TO, other).unwrap();
+        assert_eq!(sender.move_bytes_inner(FROM, old, TO, &mut receiver, true), Err(Fault::Injected));
+        assert_eq!(receiver.charged, 0);
+        assert_eq!(receiver.stats().live_block_bytes, 0);
+        assert_eq!(sender.charged, 16);
+        assert_eq!(sender.view(FROM, old, 16).unwrap()[15], 42);
+        let new = sender.move_bytes_to(FROM, old, TO, &mut receiver).unwrap();
+        assert_eq!(receiver.view(TO, new, 16).unwrap()[15], 42);
+        receiver.retire(TO, new).unwrap();
+    }
+
+    #[test]
+    fn unauthorized_or_restarted_destination_never_receives_bytes() {
+        let mut sender = heap(FROM, 16);
+        let old = sender.allocate(FROM, 16).unwrap();
+        for destination in [
+            Domain { tenant: 2, ..TO },
+            Domain { epoch: 4, ..TO },
+            Domain { incarnation: 3, ..FROM },
+            FROM,
+        ] {
+            let mut receiver = heap(destination, 16);
+            assert_eq!(sender.move_bytes_to(FROM, old, destination, &mut receiver), Err(Fault::Owner));
+            assert_eq!(receiver.charged, 0);
+        }
+        let mut restarted = heap(Domain { incarnation: 3, ..TO }, 16);
+        assert_eq!(sender.move_bytes_to(FROM, old, TO, &mut restarted), Err(Fault::Owner));
+        assert_eq!(restarted.charged, 0);
+        assert_eq!(sender.view(FROM, old, 16).unwrap(), &[0; 16]);
+        sender.retire(FROM, old).unwrap();
+    }
+}

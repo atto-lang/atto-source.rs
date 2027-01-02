@@ -1,0 +1,10 @@
+// expect-error: E_PURE:6
+extension mtd (int self) show(): int {
+    stdio.println(self);
+    return self;
+}
+pure fnc quiet(int x): int { return x.show(); }
+
+pub fnc main(): int {
+    return 0;
+}

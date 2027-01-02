@@ -34,6 +34,42 @@ pub(super) fn has_future_use(
     false
 }
 
+/// How the paths through a body leave it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Ways {
+    pub(super) returns: bool,
+    /// `break` out of the loop around the body.
+    pub(super) breaks: bool,
+    /// `throw` or `raise`. An error inside a nested `try` counts too.
+    pub(super) throws: bool,
+}
+
+/// The ways out of a body that no path reaches the end of. `None` when a path
+/// does, or when one starts the next pass of the loop around the body.
+pub(super) fn ways_out(body: &[Stmt]) -> Option<Ways> {
+    fn ends(body: &[Stmt]) -> bool {
+        match body.last() {
+            Some(Stmt::Return(..) | Stmt::Break(_) | Stmt::Throw(..) | Stmt::Raise(..)) => true,
+            Some(Stmt::If { arms, otherwise: Some(other), .. }) => arms.iter().all(|(_, b)| ends(b)) && ends(other),
+            Some(Stmt::Match { arms, .. }) => arms.iter().all(|arm| ends(&arm.body)),
+            Some(Stmt::Block(body)) => ends(body),
+            _ => false,
+        }
+    }
+    if !ends(body) { return None; }
+    let mut ways = Ways::default();
+    let mut repeats = false;
+    // Jumps of loops inside the body count as well: that only keeps loans longer.
+    super::task_desugar::visit_stmts(body, &mut |stmt| match stmt {
+        Stmt::Return(..) => ways.returns = true,
+        Stmt::Break(_) => ways.breaks = true,
+        Stmt::Throw(..) | Stmt::Raise(..) => ways.throws = true,
+        Stmt::Continue(_) => repeats = true,
+        _ => {}
+    });
+    (!repeats).then_some(ways)
+}
+
 pub(super) fn stmt_mentions(stmt: &Stmt, target: &str, fuel: &mut usize) -> bool {
     if *fuel == 0 {
         return true;
@@ -177,7 +213,7 @@ fn expr_mentions(expr: &Expr, target: &str, fuel: &mut usize) -> bool {
         | ExprKind::Str(_)
         | ExprKind::SelfRef
         | ExprKind::StateRead(_)
-        | ExprKind::Spawn(_) => false,
+        | ExprKind::Spawn(..) => false,
     }
 }
 

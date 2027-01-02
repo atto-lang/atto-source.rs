@@ -31,6 +31,10 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     ['fnc double(int x): int { return x*2; } pub fnc main(): int { return double(21); }',42n],
     ['pub fnc main(): int { if 2 < 3 then return 42; else return 0; fi }',42n],
     ['pub fnc main(): void { return; }',0n],
+    ['fnc f(int a, int b): int { return Integer.div_trunc(a, b); } pub fnc main(): int { return f(-85, -2) + f(7, -2) * 0; }',42n],
+    // Enum values travel as i32 discriminants through locals, parameters and class fields.
+    ['define enum Phase as\n Ready\n Done\nend\nfnc pick(Phase p): int { if p eq Phase.Done then return 42; fi return 1; }\npub fnc main(): int { val p = Phase.Done; return pick(p); }',42n],
+    ['define enum Phase as\n Ready\n Done\nend\ndefine class Job as\n pub let Phase phase = Phase.Ready;\nend\npub fnc main(): int { val j = new Job(); if j.phase eq Phase.Ready then return 42; fi return 1; }',42n],
   ]){
     const e=await run(source);
     const wasm=compile(source,'compile');
@@ -43,7 +47,7 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   // Forward-port the historical Rust #452 line-comment shielding cases to
   // both current browser code generators, including actual guest execution.
   for (const newline of ['\n','\r','\r\n']) {
-    const source='// fake /* '+newline+'pub fnc main(): int { let x=40; x=x+2; return x; }';
+    const source='// fake /* '+newline+'pub fnc main(): int { let x=40; set x <- x+2; return x; }';
     const js=await run(source);
     const wasm=compile(source,'compile');
     assert.equal(wasm.status,0,wasm.diagnostic+' '+JSON.stringify(source));
@@ -83,9 +87,9 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   console.log('LINE_ENDING_SHARED_CORPUS positive='+linePositive+' negative='+lineNegative);
   // Compare real emitted guests, not a host-only model.
   for(const [source,expected] of [
-    ['pub fnc main(): int { let s=0; loop { s=s+1; if s eq 7 then break; fi } return s; }',7n],
-    ['pub fnc main(): int { let s=0; for (let i=0; i<10; i=i+1) { if i eq 4 then continue; fi s=s+i; } return s; }',41n],
-    ['pub fnc main(): int { let s=0; for (let i=0; i<4; i=i+1) { for (let j=0; j<5; j=j+1) { if j eq 2 then continue; fi if j eq 4 then break; fi s=s+1; } } return s; }',12n]
+    ['pub fnc main(): int { let s=0; loop { set s <- s+1; if s eq 7 then break; fi } return s; }',7n],
+    ['pub fnc main(): int { let s=0; for (let i=0; i<10; set i <- i+1) { if i eq 4 then continue; fi set s <- s+i; } return s; }',41n],
+    ['pub fnc main(): int { let s=0; for (let i=0; i<4; set i <- i+1) { for (let j=0; j<5; set j <- j+1) { if j eq 2 then continue; fi if j eq 4 then break; fi set s <- s+1; } } return s; }',12n]
   ]){
     const js=await run(source);
     const wasm=compile(source,'compile');
@@ -182,7 +186,7 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   assert.deepEqual(emptyJs,{value:42n,events:[['newline'],['str',''],['newline']]});
   console.log('DUAL_TARGET_EMPTY_OUTPUT_EVENTS_PASS');
   // Both emitters must trap instead of growing the bounded string heap.
-  const exhaustion='pub fnc main(): int { let s: string = "a"; for (let i=0; i<22; i=i+1) { s=s+s; } return 42; }';
+  const exhaustion='pub fnc main(): int { let s: string = "a"; for (let i=0; i<22; set i <- i+1) { set s <- s+s; } return 42; }';
   const jsEx=await run(exhaustion);
   const wasmEx=compile(exhaustion,'compile');
   assert.equal(wasmEx.status,0);
@@ -275,6 +279,8 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   const overflow=await run('pub fnc main(): int { return 9223372036854775807+1; }');
   assert.throws(()=>overflow.main(),/E_PANIC:1/);
   assert.equal(overflow.panic_code.value,1);
+  const zero=await run('pub fnc main(): int { return Integer.div_trunc(1, 0); }');
+  assert.throws(()=>zero.main(),/E_PANIC/);
   for(const alias of ['suspends','susp','⧖','∂']){
     const denied=compile(alias+' fnc main(): int { return 42; }');
     assert.notEqual(denied.status,0,alias);
@@ -282,7 +288,6 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   }
   for(const source of [
     'pub fnc main(): int { return "not an int"; }',
-    'pub fnc main(): int { return 1/0; }',
     'pub fnc main(): int { return true; }'
   ]){
     const denied=compile(source);

@@ -1,0 +1,17 @@
+// expect-error: E_BORROW
+// The handler still reads through the loan.
+define class C as
+  pub let int x = 1;
+end
+pub fnc main(): int {
+  let mut C c = new C();
+  let int k = 2;
+  val v = borrow! c;
+  try {
+    c.x = 5;
+    if k > 1 then throw new Error("large"); fi
+  } catch (Error e) {
+    set k <- v.x;
+  }
+  return k;
+}

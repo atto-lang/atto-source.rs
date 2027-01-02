@@ -1,0 +1,6 @@
+// expect-error: E_UNSUPPORTED:2
+extension mtd (float self) is_zero(): bool { return true; }
+
+pub fnc main(): int {
+    return 0;
+}

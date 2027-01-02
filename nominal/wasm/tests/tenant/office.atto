@@ -1,0 +1,91 @@
+// General actors: they start and message each other, and keep enums, texts, arrays and references.
+define enum Job { Write { text: String, times: int }, Forget, Fail }
+define class Line as
+  pub val String text;
+  pub val int total;
+end
+define actor Printer as
+  let int lines = 0;
+  receive(ActorMail<Line> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { s.lines += 1; });
+  }
+end
+// `on_start` gives `seen` its first value, so a restart keeps what it was. `starts` has a value, so each start counts.
+define class Ask as
+  pub val ActorRef<Printer> to;
+  pub val bool fail;
+end
+fnc allow(bool fail): void {
+  if fail do throw! new Error("asked to"); fi
+}
+define actor Guard as
+  let int starts = 0;
+  let int seen;
+  on_start(): void using state.write { self.handle_state(critical-write |s| -> { s.starts += 1; set s.seen <- 0; }); }
+  receive(ActorMail<Ask> mail): void using state.read, state.write {
+    allow(mail.value.fail);
+    self.handle_state(critical-write |s| -> { s.seen += 1; });
+    val starts = self.handle_state(critical-read |s| -> s.starts);
+    mail.value.to.send(new Line("guard", self.handle_state(critical-read |s| -> s.seen) * 10000 + starts * 1000 + mail.sequence));
+    // A text made after a message was written must not see what the message left in memory.
+    val text = "start" + to_string(starts);
+    if !(text eq "start1" || text eq "start2") do panic! new Error("old bytes"); fi
+  }
+end
+define actor Clerk as
+  let String last = "none";
+  let Array<int> lengths = new Array<int>();
+  let Job job = Job.Forget;
+  let int starts = 0;
+  val ActorRef<Printer> printer;
+  init(ActorRef<Printer> printer, String first): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.printer <- printer; set s.last <- first; });
+  }
+  on_start(): void using state.write { self.handle_state(critical-write |s| -> { s.starts += 1; }); }
+  receive(ActorMail<Job> mail): void using state.read, state.write {
+    val printer = self.handle_state(critical-read |s| -> s.printer);
+    do match mail.value over
+      on Write { text, times } -> {
+        val before = self.handle_state(critical-write |s| -> {
+          val String was = s.last;
+          set s.last <- text;
+          set s.job <- mail.value;
+          s.lengths.add(text.length);
+          return was;
+        });
+        val sum = self.handle_state(critical-read |s| -> {
+          let int all = mail.sequence * 100000 + s.starts * 1000;
+          for (let int i = 0; i < s.lengths.size; i++) { set all <- all + s.lengths[i]; }
+          return all;
+        });
+        for (let int i = 0; i < times; i++) {
+          do match printer.send(new Line(before + ">" + text, sum)) over
+            on Ok(_) -> { }
+            on Err(why) -> { self.handle_state(critical-write |s| -> { set s.last <- why.message; }); }
+          end
+        }
+      }
+      on Forget -> { self.handle_state(critical-write |s| -> { set s.last <- "forgot"; }); }
+      on Fail -> {
+        self.handle_state(critical-write |s| -> { set s.last <- "lost"; });
+        panic! new Error("asked to");
+      }
+    end
+  }
+end
+// Starts others when it starts.
+define actor Boss as
+  let int sent = 0;
+  receive(ActorMail<int | String> mail): void using state.read, state.write {
+    do match mail.value over
+      on is int as val n -> {
+        val printer = spawn Printer();
+        val clerk = spawn Clerk(printer, "boss");
+        for (let int i = 0; i < n; i++) { clerk.send(Job.Write { text: "job", times: 1 }); }
+        self.handle_state(critical-write |s| -> { s.sent += n; });
+      }
+      on is String as val text -> { self.handle_state(critical-write |s| -> { s.sent += text.length; }); }
+    end
+  }
+end
+pub fnc main(): int { return 7; }

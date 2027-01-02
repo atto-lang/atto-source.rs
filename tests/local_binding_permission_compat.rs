@@ -1,4 +1,5 @@
-//! Compatibility behavior must not change while local permissions are split.
+//! The default build: `val` is `const mut`, so its object may change. Plain
+//! `let` still may change its object too, unlike in the opt-in profile.
 use atto_compiler::compile;
 
 const DECL: &str = r#"
@@ -10,13 +11,18 @@ end
 fn check(body: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
     compile(&format!("{DECL}\npub fnc main(): int {{ {body} }}"))
 }
-#[test]
+// The opt-in profile makes plain `let` owners read-only; see local_owner_permissions.rs.
 #[cfg(not(feature = "local-owner-permissions"))]
-fn existing_legacy_binding_behavior_is_preserved() {
+#[test]
+fn default_bindings_write_through_let_and_val_but_not_const() {
     assert!(check("let c = new Cell(); c.value = 42; return c.value;").is_ok());
     assert!(check("let c = new Cell(); c = new Cell(); return c.value;").is_ok());
     assert_eq!(check("val c = new Cell(); c = new Cell(); return c.value;").unwrap_err().code, "E_IMMUTABLE");
-    assert_eq!(check("val c = new Cell(); c.value = 42; return c.value;").unwrap_err().code, "E_OWNERSHIP");
+    for fixed in ["val", "val mut", "const mut"] {
+        assert!(check(&format!("{fixed} c = new Cell(); c.value = 42; return c.value;")).is_ok(), "{fixed}");
+    }
+    assert_eq!(check("const c = new Cell(); c.value = 42; return c.value;").unwrap_err().code, "E_OWNERSHIP");
+    assert_eq!(check("const c = new Cell(); val w = borrow! mut c; w.value = 42; return 0;").unwrap_err().code, "E_IMMUTABLE");
 }
 #[test]
 fn permissions_do_not_replace_owner_and_field_checks() {
@@ -68,7 +74,7 @@ fn local_alias_v2_scalar_wasm_and_parser_warning() {
         let src=program(decl);
         let mut parser=Parser::new(lex(&src).unwrap());
         parser.parse_program().unwrap_or_else(|e| panic!("{decl}: {e}"));
-        assert_eq!(parser.warnings().len(), usize::from(!cfg!(feature = "local-owner-permissions") && decl.starts_with("val mut")), "{decl}");
+        assert_eq!(parser.warnings().len(), usize::from(decl.starts_with("val mut")), "{decl}");
         if let Some(w)=parser.warnings().first() {
             assert_eq!(w.code,"redundant_mut");
             assert_eq!(w.pos.line,1);

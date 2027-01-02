@@ -1,0 +1,16 @@
+// expect-exit: 1
+// Every way out of the loop has a new owner.
+define class C as
+    pub let int x = 1;
+    pub let int y = 2;
+end
+fnc eat(rebind C c): int { return c.x; }
+pub fnc main(): int {
+    let mut C c = new C();
+    let int k = eat(take! c);
+    loop {
+        set c <- new C();
+        if k > 0 { break; }
+    }
+    return c.x;
+}

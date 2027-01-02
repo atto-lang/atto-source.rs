@@ -1,0 +1,28 @@
+// expect-exit: 42
+// java: rejects
+// A method called on a loan may return an object it made itself: directly,
+// through a local, or as a deep copy. The lender keeps its own object.
+define class Canvas as
+  pub let int width = 0;
+  constructor(int width) { self.width = width; }
+  pub wider(int by): Canvas { return new Canvas(self.width + by); }
+  pub built(bool wide): Canvas {
+    let next = new Canvas(self.width);
+    if wide do next.width = 30; fi
+    return next;
+  }
+end
+fnc settle(Canvas edited, Canvas before): Canvas {
+  if edited.width > 20 do return before.wider(0); fi
+  return edited.built(false);
+}
+fnc twin(Canvas canvas): Canvas { return copy!! canvas; }
+pub fnc main(): int {
+  let canvas = new Canvas(10);
+  val reader = borrow! canvas;
+  val first = reader.wider(1);
+  val kept = settle(reader.built(true), reader);
+  val other = twin(canvas);
+  canvas.width = 11;
+  return first.width + kept.width + other.width + canvas.width;
+}

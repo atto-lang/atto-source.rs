@@ -1,15 +1,23 @@
 name: Typed braced return-match guest
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/typed-braced-return-match-guest.mjs'
-      - 'tests/nested-closed-int-match-guest.mjs'
-      - '.github/workflows/typed-braced-return-match-guest.yml'
+      - tests/typed-braced-return-match-guest.mjs
+      - tests/nested-closed-int-match-guest.mjs
+      - .github/workflows/typed-braced-return-match-guest.yml
+      - tests/marker-free-invocation-guest.mjs
+  schedule:
+    - cron: 33 10 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: typed-braced-return-match-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-latest
@@ -17,11 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify exact source
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

@@ -1,0 +1,6 @@
+// '/' on two ints is a double, so it does not fit an int.
+// expect-error: E_TYPE
+pub fnc main(): int {
+  val int half = 7 / 2;
+  return half;
+}

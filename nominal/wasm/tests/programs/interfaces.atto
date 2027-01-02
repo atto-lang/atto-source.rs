@@ -1,0 +1,44 @@
+// Interface calls, sums, class fields holding arrays, and text.
+define pub interface Shape as
+  area(): int;
+end
+define pub class Square implements Shape as
+  let int side;
+  pub constructor(int side) { self.side = side; }
+  pub area(): int { return self.side * self.side; }
+end
+define pub class Rect implements Shape as
+  let int w;
+  let int h;
+  pub constructor(int w, int h) { self.w = w; self.h = h; }
+  pub area(): int { return self.w * self.h; }
+end
+define pub class Counter as
+  let mut int seen = 0;
+  let mut Array<int> log = new Array<int>();
+  pub add(mut self)(int value): int { self.seen = self.seen + 1; self.log.add(value); return self.seen; }
+  pub at(int index): Option<int> { return self.log.get_copy(index); }
+end
+fnc total(Shape shape, int extra): int { return shape.area() + extra; }
+fnc half(int n): Result<int, string> {
+  if Integer.mod(n, 2) != 0 do return Err("odd " + to_string(n)); fi
+  return Ok(Integer.div_trunc(n, 2));
+}
+fnc show(Result<int, string> value): string {
+  match value over
+    on Ok(n) -> { return "ok " + to_string(n); }
+    on Err(why) -> { return "err " + why; }
+  end
+}
+pub fnc main(): int {
+  stdio.println(total(new Square(3), 1));
+  stdio.println(total(new Rect(3, 5), 2));
+  stdio.println(show(half(10)));
+  stdio.println(show(half(-7)));
+  let mut counter = new Counter();
+  for (let int i = 0; i < 20; set i <- i + 1) { counter.add(i * i); }
+  stdio.println(counter.at(19).unwrap_or(-1));
+  stdio.println(counter.at(20).unwrap_or(-1));
+  stdio.println(counter.at(-1).is_some());
+  return counter.add(0);
+}

@@ -12,15 +12,15 @@ define module cmp as
 
   pub fnc min3(int a, int b, int c): int {
     let int m = a;
-    if b < m; do m = b; fi
-    if c < m; do m = c; fi
+    if b < m; do set m <- b; fi
+    if c < m; do set m <- c; fi
     return m;
   }
 
   pub fnc max3(int a, int b, int c): int {
     let int m = a;
-    if b > m; do m = b; fi
-    if c > m; do m = c; fi
+    if b > m; do set m <- b; fi
+    if c > m; do set m <- c; fi
     return m;
   }
 end

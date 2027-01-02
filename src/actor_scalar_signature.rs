@@ -71,7 +71,7 @@ impl Cursor {
     }
     fn signature(&mut self) -> R<Signature> {
         let name = self.ident()?;
-        if matches!(name.as_str(), "init" | "receive" | "send" | "end" | "endWithCleanup" |
+        if matches!(name.as_str(), "init" | "receive" | "send" | "end" | "end_with_cleanup" |
             "tear_down" | "handle_state" | "on_panic" | "on_throw" | "on_throws" |
             "on_raise" | "on_recover" | "on_start" | "on_stop" | "on_restart") {
             return Err(self.error("reserved actor method"));

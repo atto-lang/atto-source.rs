@@ -1,0 +1,16 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_cli.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_cli.rs
+@@ -4,5 +4,5 @@
+ 
+-pub(crate) const IO_ERROR_SCHEMA: i64 = (1 << 25) + 1;
+-pub(crate) const DB_ERROR_SCHEMA: i64 = (1 << 25) + 2;
+-pub(crate) const SELECT_RESULT_SCHEMA: i64 = (1 << 25) + 3;
++pub const IO_ERROR_SCHEMA: i64 = (1 << 25) + 1;
++pub const DB_ERROR_SCHEMA: i64 = (1 << 25) + 2;
++pub const SELECT_RESULT_SCHEMA: i64 = (1 << 25) + 3;
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -30,3 +30,3 @@
+ #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+-pub(crate) enum CliOp {
++pub enum CliOp {
+     Bytes(BytesOp, u64),

@@ -1,0 +1,31 @@
+// String and float fields of an actor keep their value between messages,
+// although the memory of every message is reclaimed.
+// expect-exit: 0
+// expect-stdout: main done
+// expect-stdout: caf|0.5
+// expect-stdout: cafcaf é|1.0
+// expect-stdout: cafcaf écafcaf é é|1.5
+define serial actor Log as
+    let String text = "";
+    let float weight = 0.0;
+
+    receive(ActorMail<int> mail): void {
+        val String old = self.handle_state(critical-read |s| -> s.text);
+        let String next = old + old + " é";
+        if mail.value == 0 { set next <- "caf"; }
+        self.handle_state(critical-write |s| -> { s.text = next; s.weight = s.weight + 0.5; });
+        stdio.print(self.handle_state(critical-read |s| -> s.text));
+        stdio.print("|");
+        stdio.println(self.handle_state(critical-read |s| -> s.weight));
+        return;
+    }
+end
+
+pub fnc main(): int {
+    val log = spawn Log();
+    log.send(0);
+    log.send(1);
+    log.send(2);
+    stdio.println("main done");
+    return 0;
+}

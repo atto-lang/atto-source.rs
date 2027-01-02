@@ -1,7 +1,7 @@
 use atto_compiler::{compile, compile_verified_strict};
 
 fn source(open: &str, close: &str, args: &str) -> String {
-    format!("fnc divide(int a, int b) -> int\n    requires b != 0{open}\n    return a / b;\n{close}\npub fnc main() -> int {{ return divide({args}); }}")
+    format!("fnc divide(int a, int b) -> int\n    requires b != 0{open}\n    return Integer.div_trunc(a, b);\n{close}\npub fnc main() -> int {{ return divide({args}); }}")
 }
 
 #[test]
