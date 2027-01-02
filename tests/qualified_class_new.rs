@@ -48,7 +48,7 @@ fn qualified_new_never_dispatches_on_values_or_unsupported_owners() {
 }
 #[test]
 fn qualified_new_does_not_bypass_live_loans() {
-    let body = "let c = Controller.new(Capability.Dynamic); val r = borrow! c; c.count = 42; return r.count;";
+    let body = "val c = Controller.new(Capability.Dynamic); val r = borrow! c; c.count = 42; return r.count;";
     assert_eq!(compile(&source(body)).unwrap_err().code, "E_BORROW");
 }
 

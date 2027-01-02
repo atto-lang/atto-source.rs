@@ -245,7 +245,7 @@ define class Cell as
     pub int value: 7;
 end
 pub fnc main(): int {
-    let owner = new Cell();
+    val owner = new Cell();
     let exclusive = borrow! mut owner;
     return owner.value + exclusive.value;
 }
@@ -335,7 +335,7 @@ define class Cell as
     pub int value: 7;
 end
 pub fnc main(): int {
-    let owner = new Cell();
+    val owner = new Cell();
     let exclusive = borrow! mut owner;
     return owner.value;
 }

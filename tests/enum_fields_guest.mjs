@@ -76,7 +76,7 @@ const RUNS = [
   // A field of a class, a method, a module and a caught error.
   [LEVEL + 'define class C as pub let Level level; pub constructor(Level l) { self.level = l; } pub get(): Level { return self.level; } end\n'
     + 'fnc by_of(Level l): int { return match l over on High { by } -> by, on Low -> 100 end; }\n'
-    + main('let c = new C(Level.High { by: 3, note: "a" }); val k = c.get(); set c.level <- Level.Low; return by_of(k) + by_of(c.level);'), 103],
+    + main('val c = new C(Level.High { by: 3, note: "a" }); val k = c.get(); set c.level <- Level.Low; return by_of(k) + by_of(c.level);'), 103],
   [LEVEL + 'define module m as pub fnc f(Level x): int { return match x over on High { by } -> by, on Low -> 0 end; } end\n' + main('return m.f(Level.High { by: 6, note: "" });'), 6],
   [LEVEL + 'fnc f(Level x): Level { try { if x eq Level.Low { throw new Error("no"); } return x; } catch (e) { return Level.High { by: 77, note: "" }; } }\n' + main('return match f(Level.Low) over on High { by } -> by, on Low -> 0 end;'), 77],
   // The brace form without fields, and variant names without their enum.
@@ -104,7 +104,7 @@ const RUNS = [
   ['define enum Tag<T> { A, B }\n' + main('val t = Tag<String>.B; return match t over on A -> 1, on B -> 2 end;'), 2],
   // The first value of a class field.
   [POLL + LEVEL + 'define class C as pub let Level level = Level.High { by: 3, note: "a" }; pub let Poll<int> poll = Poll.Pending; pub let int n = 5; end\n'
-    + main('let c = new C(); val l = c.level; set c.poll <- Poll.Ready { value: 40 }; return c.n + got(c.poll) + (c.n - 5) * got(c.poll) + match_by(l);') + '\nfnc match_by(Level l): int { return match l over on High { by } -> by * 100, on Low -> 0 end; }', 345],
+    + main('val c = new C(); val l = c.level; set c.poll <- Poll.Ready { value: 40 }; return c.n + got(c.poll) + (c.n - 5) * got(c.poll) + match_by(l);') + '\nfnc match_by(Level l): int { return match l over on High { by } -> by * 100, on Low -> 0 end; }', 345],
   // An enum that contains itself: lend it, take it apart, build it again.
   [TREE + main('val a = insert(insert(insert(Tree<int>.Leaf, 5), 3), 9); return total(a) * 100 + total(a);'), 1717],
   [TREE + main('let Tree<int> t = Tree.Leaf; val b = Tree.Node { left: take! t, value: 4, right: Tree.Leaf }; return total(b);'), 4],

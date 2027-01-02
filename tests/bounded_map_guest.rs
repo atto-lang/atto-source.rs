@@ -20,7 +20,7 @@ fn map_factory_rejects_unproven_key_identity_and_escapes() {
         "fnc main(): int { let m = Map.of(Entry.of(1,2)); return m.get_or(true,0); }",
         "fnc main(): int { let m = Map.of(Entry.of(1,2)); return m; }",
         "fnc main(): int { let m = Map.of(Entry.of(1,2)); let a = m; return a.len(); }",
-        "fnc main(): int { let m = Map.of(Entry.of(1,2)); m.insert(3,4); return m.len(); }",
+        "fnc main(): int { val m = Map.of(Entry.of(1,2)); m.insert(3,4); return m.len(); }",
         "fnc main(): int { let Map = 1; let m = Map.of(Entry.of(1,2)); return m.len(); }",
     ] {
         assert!(compile(source).is_err(), "{source}");

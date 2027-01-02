@@ -46,6 +46,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/fixtures/fail/998-copy-shallow-exclusive-loan.atto)" = 'ebc7851cdafd6ddf851cdc32e1cb48ab16d8c839'
-          test "$(git hash-object tests/fixtures/pass/copy-flat-exclusive-loan-roundtrip.atto)" = '637532a73789283b229cccb0a6ce4f4504262169'
+          test "$(git hash-object tests/fixtures/fail/998-copy-shallow-exclusive-loan.atto)" = '46f85698d4252196c6a57bd0b6f2c0c05ec6e57a'
+          test "$(git hash-object tests/fixtures/pass/copy-flat-exclusive-loan-roundtrip.atto)" = '6875c7cc50b2ad404b6a92a2f73aef697a41a90c'
           cargo test --locked --test copy_flat_loan_forwardport --test copy_doublebang

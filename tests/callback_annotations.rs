@@ -613,7 +613,7 @@ fn callback_call_preserves_caller_loan_checks() {
             "fnc apply(@once @noescape Fnc<int,int> callback, int x): int {{return callback(x);}}
         fnc twice(int n): int {{return n * 2;}}
         define class Cell as pub let int value = 21; end
-        pub fnc main(): int {{ let c = new Cell(); val loan = borrow! c; {body} }}"
+        pub fnc main(): int {{ val c = new Cell(); val loan = borrow! c; {body} }}"
         )
     };
     run(&program("return apply(twice,loan.value);"), 42);

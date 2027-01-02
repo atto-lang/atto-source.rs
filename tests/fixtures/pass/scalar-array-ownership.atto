@@ -11,7 +11,7 @@ fnc range(int n): Array<int> {
 }
 fnc with(mut Array<int> v, int x): Array<int> { v.add(x); return v; }
 pub fnc main(): int {
-  let r = range(4);
+  val r = range(4);
   r.add(100);
   let int t = 0;
   for x in range(3) { set t <- t + x; }
@@ -19,14 +19,14 @@ pub fnc main(): int {
   stdio.println(t);
   let one = [1];
   let two = with(take! one, 5);
-  let three = with(take! two, 6);
+  let mut three = with(take! two, 6);
   stdio.println(three[2] + three.size);
   set three <- [4, 5];
   three.add(6);
   stdio.println(three[2]);
   let a = [1, 2];
-  let b = copy!! a;
-  let c = copy! a;
+  val b = copy!! a;
+  val c = copy! a;
   b.add(3);
   b[0] = 9;
   c[1] = 7;

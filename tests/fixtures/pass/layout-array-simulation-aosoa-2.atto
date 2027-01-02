@@ -16,7 +16,7 @@ fnc speed(int base, int extra): int { return base + extra; }
 
 pub fnc main(): int {
   let boost = 1;
-  let ps: Array<Particle, layout=aosoa(2)> = [
+  val ps: Array<Particle, layout=aosoa(2)> = [
     Particle{x: 10, y: 1, velocity: speed(1, boost)},
     Particle{x: 22, y: 3, velocity: 4},
     Particle(y=7, x=5, velocity=6),

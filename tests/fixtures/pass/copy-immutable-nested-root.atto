@@ -8,9 +8,9 @@ define class Parcel as
     pub let int extra = 0;
 end
 pub fnc main(): int {
-    let a = new Parcel();
-    let b = copy! a;
-    let c = copy!! b;
+    val a = new Parcel();
+    val b = copy! a;
+    val c = copy!! b;
     b.child = new FixedLeaf();
     a.extra = 1;
     b.extra = 2;

@@ -1,4 +1,4 @@
 // expect-error: E_ASSIGN_TARGET
 // The index would run twice.
 fnc next(): int { stdio.println("next"); return 0; }
-pub fnc main(): int { let a = [1]; a[next()] += 1; return a[0]; }
+pub fnc main(): int { val a = [1]; a[next()] += 1; return a[0]; }

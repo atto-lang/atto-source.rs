@@ -1,2 +1,2 @@
 // expect-error: E_IMMUTABLE
-pub fnc main(): int { let a = [1]; a.size = 4; return a.size; }
+pub fnc main(): int { val a = [1]; a.size = 4; return a.size; }

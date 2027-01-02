@@ -6,7 +6,7 @@ define class Parcel as
   pub get(): int { return self.value; }
 end
 pub fnc main(): int {
-  let parcel = new Parcel();
+  val parcel = new Parcel();
   block {
     val reader = borrow! parcel;
     stdio.println(reader.get() + 2);

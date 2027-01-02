@@ -841,7 +841,8 @@ impl MainLower<'_> {
         };
         let value = self.values.get(owner).ok_or_else(|| denied(pos, "unknown struct receiver"))?;
         if !value.writable {
-            return Err(Diagnostic::new(pos, "E_BORROW_MUT_REQUIRED", "mutable method needs writable local receiver authority"));
+            return Err(Diagnostic::new(pos, "E_BORROW_MUT_REQUIRED", format!(
+                "'{owner}' is read-only and '{name}' changes it; write 'let mut {owner}', or 'val {owner}' if the name keeps this value")));
         }
         let decl = &self.decls[value.owner];
         let fields: Slots = decl.fields.iter().zip(&value.fields)

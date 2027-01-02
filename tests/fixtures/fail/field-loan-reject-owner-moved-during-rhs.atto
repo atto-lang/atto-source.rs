@@ -7,7 +7,7 @@ fnc consume_person(rebind Person person): int {
   return 42;
 }
 pub fnc main(): int {
-  let person = new Person();
+  val person = new Person();
   person.age = consume_person(take! person);
   return 0;
 }

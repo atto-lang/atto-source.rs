@@ -6,7 +6,7 @@ define struct Cell {
   m: int;
 }
 pub fnc main(): int {
-  let a: Array<Cell, layout=aos> = [Cell{n: 3, m: 4}];
+  val a: Array<Cell, layout=aos> = [Cell{n: 3, m: 4}];
   val i = 4294967296;
   try { a[i].n += 9; }
   catch (Error err) { stdio.println("caught"); }

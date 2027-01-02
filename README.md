@@ -208,7 +208,7 @@ Unsupported syntax fails closed; this is not the general production Array type.
 A source outside that grammar can use the same arrays as locals of any function:
 
 ```atto
-let ps: Array<Particle, layout=soa> = [Particle{x: 10, velocity: 2}, Particle{x: 22, velocity: 4}];
+val ps: Array<Particle, layout=soa> = [Particle{x: 10, velocity: 2}, Particle{x: 22, velocity: 4}];
 for (let i = 0; i < ps.length; i++) { ps[i].x += ps[i].velocity; }
 stdio.println(ps.columns.x[1]);
 ```

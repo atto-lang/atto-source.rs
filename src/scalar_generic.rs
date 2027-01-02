@@ -1776,7 +1776,7 @@ mod shared_selector_guest_tests {
         for body in [
             "val x = new C(); val y = new D(); val a = choose(true, x, y); return a.value;",
             "val x = new C(); val y = new C(); val a = choose(x.value == 21, x, y); return a.value;",
-            "val x = new C(); let y = new C(); val a = choose(true, x, y); y.value = 22; return a.value;",
+            "val x = new C(); val y = new C(); val a = choose(true, x, y); y.value = 22; return a.value;",
             "val x = new C(); val y = new C(); val a = choose(true, x, y); val b = choose(false, x, a); return b.value;",
             "val x = new C(); val y = new C(); val a = choose(true, x, y); return a;",
         ] {assert!(crate::compile(&source(body)).is_err(),"{body}");}

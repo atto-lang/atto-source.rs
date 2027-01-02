@@ -7,7 +7,7 @@ define class Person as
   pub let int age = 30;
 end
 pub fnc main(): int {
-  let person = new Person();
+  val person = new Person();
   block {
     val name_view = borrow! person.name;
     val age_view = borrow! person.age;

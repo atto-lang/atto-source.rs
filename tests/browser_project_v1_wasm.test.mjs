@@ -397,7 +397,7 @@ pub fnc corner(): Point { return Point{x: 3, y: 4}; }`];
 import module area from "./tools/area.atto";
 define enum Mode as Up Down end
 pub fnc main(): int {
-  let counter = new Counter(20);
+  val counter = new Counter(20);
   val Point p = corner();
   val own = Point{x: 2, y: 1};
   val mode = Mode.Up;
@@ -868,21 +868,22 @@ test('mutable scalar class methods require an exclusive caller and change the sa
   const method = 'pub mtd (mut self: Counter) add(int increment): int { self.value = self.value + increment; return self.value; }';
   const declarations = `${constructor} ${method}`;
   const root = `${declarations} pub fnc main(): int {
-    let counter = new Counter();
+    val counter = new Counter();
     val first = counter.add(1);
     val second = counter.add(1);
     return first + second + counter.value - 83;
   }`;
   await expectResult(root);
-  // `val` is `const mut`: its object may change. That of a `const` may not.
-  await expectResult(root.replace('let counter', 'val counter'));
+  // `val` and `let mut` may change their object. `const` and plain `let` may not.
+  await expectResult(root.replace('val counter', 'let mut counter'));
   const forbidden = [
-    root.replace('let counter', 'const counter'),
+    root.replace('val counter', 'const counter'),
+    root.replace('val counter', 'let counter'),
     root.replace('let int value', 'val int value'),
     root.replace('self.value = self.value + increment;', 'set self <- new Counter();'),
     root.replace('(mut self:', '(self:'),
     `${declarations} fnc hidden(Counter counter): int { return counter.add(2); } pub fnc main(): int { return 42; }`,
-    `${declarations} pub fnc main(): int { let counter = new Counter(); val loan = borrow! counter; val n = counter.add(2); return loan.value + n; }`,
+    `${declarations} pub fnc main(): int { val counter = new Counter(); val loan = borrow! counter; val n = counter.add(2); return loan.value + n; }`,
   ];
   for (const source of forbidden) expectRejected(source);
 });

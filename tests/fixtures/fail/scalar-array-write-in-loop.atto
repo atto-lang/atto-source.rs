@@ -1,2 +1,2 @@
 // expect-error: E_BORROW
-pub fnc main(): int { let a = [1, 2]; for x in a { a[0] = x; } return a.size; }
+pub fnc main(): int { val a = [1, 2]; for x in a { a[0] = x; } return a.size; }

@@ -4,15 +4,15 @@ define class Stats as
   pub let int total = 0;
   pub add_all(mut self)(Array<int> values): void { for x in values { self.total = self.total + x; } }
   pub up_to(int n): Array<int> {
-    let out = new Array<int>();
+    val out = new Array<int>();
     for (let int i = 0; i < n; set i <- i + 1) { out.add(i); }
     return out;
   }
 end
 pub fnc main(): int {
-  let Stats s = new Stats();
+  val Stats s = new Stats();
   s.add_all([1, 2]);
-  let made = s.up_to(1);
+  val made = s.up_to(1);
   made.add(1);
   return s.total + made.size;
 }

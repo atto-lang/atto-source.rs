@@ -13,9 +13,9 @@ fn compile(main: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
 #[test]
 fn a_variable_or_parameter_may_be_named_like_the_file() {
     for body in [
-        "pub fnc main(): int { let counter = new Counter(); return counter.add(2); }",
+        "pub fnc main(): int { val counter = new Counter(); return counter.add(2); }",
         "pub fnc main(): int { val Counter counter = new Counter(); return counter.add(2); }",
-        "fnc go(mut Counter counter): int { return counter.add(2); } pub fnc main(): int { let c = new Counter(); return go(borrow! mut c); }",
+        "fnc go(mut Counter counter): int { return counter.add(2); } pub fnc main(): int { val c = new Counter(); return go(borrow! mut c); }",
     ] {
         compile(&format!("import class Counter from \"./net/counter.atto\"; {body}")).unwrap_or_else(|d| panic!("{body}: {d}"));
     }

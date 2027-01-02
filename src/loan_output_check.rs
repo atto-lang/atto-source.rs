@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn unsupported_programs_do_not_receive_evidence() {
         assert!(compile("pub fnc main(): int { return 0; }").is_err());
-        assert!(compile(&SOURCE.replace("val c =", "let c =").replace("borrow! c", "borrow! mut c")).is_err());
+        assert!(compile(&SOURCE.replace("borrow! c", "borrow! mut c")).is_err());
         assert!(compile(&SOURCE.replace("return v.x + v.x;", "return missing;")).is_err());
         assert!(compile(SOURCE).is_ok());
     }

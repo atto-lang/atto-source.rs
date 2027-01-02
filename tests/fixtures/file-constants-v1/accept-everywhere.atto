@@ -8,7 +8,7 @@ define class Box1 as
 end
 fnc add(int a, int b): int { return a + b; }
 pub fnc main(): int {
-  let box1 = new Box1();
+  val box1 = new Box1();
   let sum = add(size, box1.grow());
   const int twice = size * 2;
   for let i = 0; i < size; i++ { set sum <- sum + i; }
