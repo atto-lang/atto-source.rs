@@ -5,11 +5,12 @@
 -pub(crate) struct ActorType {
 -    pub(crate) name: String,
 -    pub(crate) layout: ActorValueLayout,
+-}
+-pub(crate) enum ActorKind {
 +pub struct ActorType {
 +    pub name: String,
 +    pub layout: ActorValueLayout,
- }
--pub(crate) enum ActorKind {
++}
 +pub enum ActorKind {
      /// `receive(ActorMail<T>): void`. Its position among the general actors.
 @@ -16,13 +16,13 @@
@@ -34,17 +35,48 @@
 -    pub(crate) state: Vec<Option<ActorType>>,
 +    pub state: Vec<Option<ActorType>>,
  }
-@@ -33,6 +33,6 @@
+@@ -34,3 +34,3 @@
  #[derive(Default)]
--pub(crate) struct Widths(BTreeMap<i64, usize>);
-+pub struct Widths(BTreeMap<i64, usize>);
- #[allow(dead_code)]
- impl Widths {
+-pub(crate) struct Widths {
++pub struct Widths {
+     records: BTreeMap<i64, Record>,
+@@ -41,3 +41,3 @@
+ /// value, which is the number of a case.
+-pub(crate) type Reference = (usize, Vec<(usize, i64)>);
++pub type Reference = (usize, Vec<(usize, i64)>);
+ struct Record {
+@@ -61,3 +61,3 @@
+     }
 -    pub(crate) fn of(&self, ty: Ty) -> usize {
 +    pub fn of(&self, ty: Ty) -> usize {
-         match ty {
-@@ -43,3 +43,3 @@
+         Self::schema(ty).map_or(1, |schema| self.of_schema(schema))
+@@ -65,3 +65,3 @@
      /// The same for the record of a `Value`.
 -    pub(crate) fn of_schema(&self, schema: i64) -> usize {
 +    pub fn of_schema(&self, schema: i64) -> usize {
-         self.0.get(&schema).copied().unwrap_or(1)
+         self.records
+@@ -71,3 +71,3 @@
+     /// What this word of the record is. Nothing if the record is one word itself.
+-    pub(crate) fn word_of_schema(&self, schema: i64, word: usize) -> Option<Ty> {
++    pub fn word_of_schema(&self, schema: i64, word: usize) -> Option<Ty> {
+         self.records.get(&schema)?.words.get(word).copied()
+@@ -75,3 +75,3 @@
+     /// The words of one element of an array.
+-    pub(crate) fn element(&self, array: Ty) -> Option<&[Ty]> {
++    pub fn element(&self, array: Ty) -> Option<&[Ty]> {
+         match array {
+@@ -83,3 +83,3 @@
+     /// and something else in others.
+-    pub(crate) fn words(&self, ty: Ty) -> Vec<Ty> {
++    pub fn words(&self, ty: Ty) -> Vec<Ty> {
+         let record = Self::schema(ty).and_then(|schema| self.records.get(&schema));
+@@ -88,3 +88,3 @@
+     /// When such a word is a reference. It says nothing about those of a `Result`.
+-    pub(crate) fn references(&self, ty: Ty) -> &[Reference] {
++    pub fn references(&self, ty: Ty) -> &[Reference] {
+         let record = Self::schema(ty).and_then(|schema| self.records.get(&schema));
+@@ -93,3 +93,3 @@
+     /// The first word of this field, cell or case, and how many it has.
+-    pub(crate) fn part(&self, schema: i64, at: usize) -> (usize, usize) {
++    pub fn part(&self, schema: i64, at: usize) -> (usize, usize) {
+         let part = self

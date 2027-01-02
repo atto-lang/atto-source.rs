@@ -1,6 +1,8 @@
 //! Compiles each program in `programs/`, runs it in Node and compares what it
 //! printed. The `.out` files were written by the native LLVM compiler for the
 //! same source; `trap` as the last line means that the program must fail there.
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -138,48 +140,102 @@ fn said<'a>(source: &'a str, word: &str) -> Vec<&'a str> {
     source.lines().filter_map(|line| line.strip_prefix(&start)).collect()
 }
 
-/// `before` and `after` run in the folder of the program, a new one. Lines of `order` come in that order, with others in between.
-#[test]
-fn files_are_read_and_written_where_the_options_allow_it() {
-    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../run.mjs");
-    let names = ["copy", "denied", "errors"];
-    for (number, name) in names.iter().enumerate() {
-        let source = folder("files").join(format!("{name}.atto"));
-        let text = std::fs::read_to_string(&source).expect("source");
-        let module = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("files-{name}.wasm"));
-        std::fs::write(&module, compile(&source).expect("compiles")).expect("module");
-        let unique = format!("files-{}-{number}", std::process::id());
-        let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join(unique);
-        std::fs::create_dir(&place).expect("a new folder");
+/// A line such as `NAME=a\xffb`, where `\xff` is a byte.
+fn variable(line: &str) -> (OsString, OsString) {
+    let (name, value) = line.split_once('=').expect("a variable");
+    let mut parts = value.split("\\x");
+    let mut bytes = parts.next().expect("a first part").as_bytes().to_vec();
+    for part in parts {
+        bytes.push(u8::from_str_radix(&part[..2], 16).expect("a byte"));
+        bytes.extend(&part.as_bytes()[2..]);
+    }
+    (name.into(), OsString::from_vec(bytes))
+}
+
+/// Runs a program once for each line of options, every time in a new folder. `before` and `after` run there too. Lines of
+/// `order` come in that order, with others in between; `says` is somewhere and `never` nowhere.
+fn runs_as_it_says(source: &Path) {
+    let name = source.file_stem().and_then(|name| name.to_str()).expect("a name");
+    let text = std::fs::read_to_string(source).expect("source");
+    let unique = format!("granted-{name}-{}", std::process::id());
+    let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join(unique);
+    std::fs::create_dir(&place).expect("a new folder");
+    let module = place.join("program.wasm");
+    std::fs::write(&module, compile(source).expect("compiles")).expect("module");
+    let runs = said(&text, "flags");
+    for (number, options) in runs.iter().chain(runs.is_empty().then_some(&"")).enumerate() {
+        let folder = place.join(number.to_string());
+        std::fs::create_dir(&folder).expect("a new folder");
         let shell = |word: &str| {
             let script = said(&text, word).join("\n");
             let done = Command::new("bash")
                 .args(["-euo", "pipefail", "-c", &script])
-                .current_dir(&place)
+                .current_dir(&folder)
                 .output();
             let done = done.expect("bash");
             assert!(done.status.success(), "{name}: {word}: {}", String::from_utf8_lossy(&done.stderr));
         };
         shell("before");
-        let options = said(&text, "flags").first().map_or("", |line| *line).split_whitespace();
+        // `--carriers 4` is about the threads of a native program.
+        let options = options
+            .split_whitespace()
+            .filter(|word| word.starts_with("--") && *word != "--carriers");
         let done = Command::new("node")
-            .arg(&host)
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../run.mjs"))
             .arg(&module)
             .args(options)
-            .current_dir(&place)
+            .envs(said(&text, "env").into_iter().map(variable))
+            .current_dir(&folder)
             .output()
             .expect("node");
         let printed = String::from_utf8(done.stdout).expect("text");
-        let failed = !said(&text, "exit").is_empty();
-        assert_eq!(done.status.success(), !failed, "{name}: {}", String::from_utf8_lossy(&done.stderr));
+        let all = printed.clone() + &String::from_utf8_lossy(&done.stderr);
+        let fails = !said(&text, "exit").is_empty();
+        assert_eq!(!done.status.success(), fails, "{name}, run {number}: {all}");
+        assert!(fails || printed.ends_with("42\n"), "{name}, run {number}: {all}");
         for order in said(&text, "order") {
             let mut lines = printed.lines();
             for wanted in order.split(" | ") {
-                assert!(lines.any(|line| line == wanted), "{name}: no {wanted:?} in its place in\n{printed}");
+                assert!(
+                    lines.any(|line| line == wanted),
+                    "{name}, run {number}: no {wanted:?} in its place in\n{all}"
+                );
             }
         }
+        // An error that nothing catches has no message here.
+        for wanted in said(&text, "says").iter().filter(|wanted| !wanted.starts_with("FsError")) {
+            assert!(all.contains(wanted), "{name}, run {number}: no {wanted:?} in\n{all}");
+        }
+        for wrong in said(&text, "never") {
+            assert!(!all.contains(wrong), "{name}, run {number}: {wrong:?} in\n{all}");
+        }
         shell("after");
-        std::fs::remove_dir_all(&place).expect("its own folder");
+    }
+    std::fs::remove_dir_all(&place).expect("its own folder");
+}
+
+#[test]
+fn files_are_read_and_written_where_the_options_allow_it() {
+    let sources = sources("files");
+    assert_eq!(sources.len(), 3);
+    sources.iter().for_each(|source| runs_as_it_says(source));
+}
+
+#[test]
+fn variables_are_read_where_the_options_allow_it() {
+    let sources = sources("env");
+    assert_eq!(sources.len(), 5);
+    sources.iter().for_each(|source| runs_as_it_says(source));
+}
+
+#[test]
+fn a_constant_from_the_environment_has_rules() {
+    let sources = sources("env/reject");
+    assert_eq!(sources.len(), 6);
+    for source in sources {
+        let text = std::fs::read_to_string(&source).expect("source");
+        let error = compile(&source).expect_err("must be refused");
+        assert!(error.contains(said(&text, "expect")[0]), "{}: {error}", source.display());
     }
 }
 

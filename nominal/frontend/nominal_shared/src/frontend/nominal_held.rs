@@ -641,16 +641,6 @@ pub(super) fn resolve(
     }
     Ok(needs)
 }
-/// A call of a `susp fnc` value becomes a call of the function behind its type.
-fn call_suspending(value: &mut Value) {
-    if let Value::InterfaceCall(targets, receiver, all) = value
-        && let Some(function) = targets.suspending()
-    {
-        let receiver = std::mem::replace(&mut **receiver, Value::Int(0));
-        let all = std::iter::once(receiver).chain(all.drain(..)).collect();
-        *value = Value::SuspCall(function, all);
-    }
-}
 fn either(what: &str) -> String {
     error(format!(
         "E_HELD_CALL: {what} either a call that has not started or a running task; \
@@ -662,6 +652,16 @@ fn stored() -> String {
         "E_TASK_OWNER: a task cannot be a part of another value yet; \
          await it, return it, or pass it to a call that is awaited at once",
     )
+}
+/// A call of a `susp fnc` value becomes a call of the function behind its type.
+fn call_suspending(value: &mut Value) {
+    if let Value::InterfaceCall(targets, receiver, all) = value
+        && let Some(function) = targets.suspending()
+    {
+        let receiver = std::mem::replace(&mut **receiver, Value::Int(0));
+        let all = std::iter::once(receiver).chain(all.drain(..)).collect();
+        *value = Value::SuspCall(function, all);
+    }
 }
 /// A call that has not started belongs to the code that will await it.
 fn started(mut origins: impl Iterator<Item = Origin>) -> Result<(), String> {

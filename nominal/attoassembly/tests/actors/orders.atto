@@ -5,7 +5,7 @@ define class Item as
   pub val int count;
   pub val bool gift;
 end
-define enum Discount { None_, Percent { of: int }, Fixed { off: int, twice: bool } }
+define enum Discount { None_, Percent { share: int }, Fixed { off: int, twice: bool } }
 define class Order as
   pub val int number;
   pub val Item item;
@@ -26,7 +26,7 @@ end
 fnc less(int price, Discount d): int {
   do match d over
     on None_ -> { return price; }
-    on Percent { of } -> { return price - Integer.div_trunc(price * of, 100); }
+    on Percent { share } -> { return price - Integer.div_trunc(price * share, 100); }
     on Fixed { off, twice } -> { return price - (twice ? 2 * off : off); }
   end
 }

@@ -672,6 +672,7 @@ impl Checker<'_> {
                 "E_FUNCTION_TYPE: {name} is a routine, and a function value cannot be one yet"
             )));
         }
+        let index = *index;
         same_effect(suspends, target.suspends)?;
         let matches = target.named_lifetime.is_none()
             && target.result == result
@@ -685,6 +686,7 @@ impl Checker<'_> {
                 "E_FUNCTION_TYPE: the parameters or the result of {name} do not match the function type"
             )));
         }
+        self.note_function_value(callee, index);
         let names: Vec<_> = (0..params.len()).map(|n| format!("${n}")).collect();
         let mut call = Expr::Call(
             Box::new(callee.clone()),
@@ -1069,6 +1071,7 @@ impl Checker<'_> {
         self.uses_cleanup |= inner.uses_cleanup;
         self.uses_nio |= inner.uses_nio;
         self.uses_files |= inner.uses_files;
+        self.uses_env |= inner.uses_env;
         self.uses_stdout |= inner.uses_stdout;
         self.uses_process |= inner.uses_process;
         self.uses_cli |= inner.uses_cli;

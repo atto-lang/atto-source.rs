@@ -9,6 +9,12 @@
 //!   host keeps that text or name for `take_text`.
 //! - `write_text(path, length, text, length)` is 0, or minus the length of such a name.
 //! - `take_text(at)` writes what the host keeps to `at`.
+//!
+//! The environment is here too, because it needs `take_text`. Nothing waits for it, and neither operation fails.
+//!
+//! - `env_state(name, length)` is 0 for a variable that is set, 1 if it is not, 2 if the program may not read it and 3 for a
+//!   name that no variable can have.
+//! - `env_text(name, length)` is how many bytes its value has, which the host keeps, and 0 in every other state.
 use crate::runtime::function;
 use crate::{ERROR_SCHEMA, Function, Kind, Lower, NioOp, THROWN, Value, unsupported};
 use atto_nominal_source::CliOp;
@@ -95,6 +101,27 @@ impl Lower<'_, '_> {
             Value::Http(..) => unsupported("HTTP"),
             _ => unsupported("this await"),
         }
+    }
+
+    pub(super) fn environment(&mut self, op: &CliOp, arguments: &[Value]) -> Result<(), String> {
+        if self.output.tenant.is_some() {
+            return unsupported("the environment in a tenant VM");
+        }
+        self.all(arguments)?;
+        self.take(1);
+        put!(
+            self,
+            "local.get t0 i32.wrap_i64 i32.const 8 i32.add local.get t0 i32.wrap_i64 i32.load"
+        );
+        if *op == CliOp::EnvState {
+            self.import("env_state")?;
+            put!(self, "i64.extend_i32_s");
+        } else {
+            self.import("env_text")?;
+            self.output.imports.insert(TAKES_TEXT);
+            put!(self, "call taken_text");
+        }
+        Ok(())
     }
 
     /// Throws an `Error` with the String that this code gives as its message.

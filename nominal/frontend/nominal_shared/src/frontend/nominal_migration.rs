@@ -456,7 +456,7 @@ impl Checker<'_> {
     }
 
     fn read_old(&mut self, slot: &StateSlot) -> Result<Option<Instruction>, String> {
-        let (field, code) = if let Ty::Option(_) = slot.ty {
+        let (field, code) = if let Ty::Option(_) | Ty::Class(_) = slot.ty {
             (OldField::Cells(slot.ty, slot.cell), None)
         } else {
             let local = self.hidden_local(slot.ty)?;
@@ -499,6 +499,11 @@ impl Checker<'_> {
                 Expr::Member(receiver, name) => {
                     if matches!(receiver.as_ref(), Expr::Name(binder) if *binder == block.from) {
                         reads.push(name.clone());
+                    } else if matches!(receiver.as_ref(), Expr::Member(..))
+                        && !self.names_enum(receiver)?
+                    {
+                        // A field of an object in the old state.
+                        work.push(receiver);
                     } else if !self.names_enum(receiver)? {
                         return Err(IMPURE.into());
                     }
