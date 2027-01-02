@@ -2,6 +2,21 @@
 
 # atto-source.rs: AttoLang Rust compiler
 
+## Shared return values
+
+For a shared result, use `fnc view(Item x): Borrow<Item> { return x; }` or
+`fnc view<lt! a>(Borrow<Item, lt=a> x): Borrow<Item, lt=a> { return x; }`.
+Both `lt!` and `lifetime!` bind names in a generic parameter list.
+Calling either spelling in a function body produces `E_LIFETIME_CONTEXT`.
+In this compiler, pure private helpers may forward the result of an earlier
+checked helper to a straight-line caller. The original owner stays borrowed
+until the last read. Recursive calls and arbitrary effectful bodies are
+outside this lowering.
+
+The shared-return workflow checks both profiles and runs the borrowing
+corpus on the default release compiler. From the pinned platform checkout,
+run `node tests/implicit-borrow-rust-wasm.mjs /path/to/attoc` to reproduce it.
+
 ## Guest execution requirements
 
 [Atto execution policy](https://github.com/atto-lang/atto-spec/pull/951) requires **full guest AOT** even during development and debugging. OresVM dispatches compiled entries. No Atto interpreter, first-use compilation or fallback is permitted. Reject unsupported paths before emitting executable code.
@@ -701,6 +716,30 @@ its recursive path (operators, member and method chains) in small
 `#[inline(never)]` frames. At 256 levels every worst case, member and method
 chains included, fits in 1.5 MiB of stack in a debug build (measured with
 `examples/stackprobe.rs`), so `compile()` is safe on a default 2 MiB thread.
+
+## Local owner permissions
+
+The default build follows [chapter 27](https://github.com/atto-lang/atto-spec/blob/main/spec/27-implicit-const-and-const-mut.md) for ordinary local class owners and scalar arrays. A plain `let` allows replacing a binding. Use `let mut` when the program also writes through it. A fixed `val` owner permits interior writes under the same ownership checks as `const mut`.
+
+```atto
+define class Counter as
+  pub let int n = 40;
+  pub add(int by): void { set self.n <- self.n + by; }
+end
+pub fnc main(): int {
+  let mut counter = new Counter();
+  counter.add(2);
+  return counter.n;
+}
+```
+
+To build with the old writable `let` rule while retaining all three browser export groups, use
+
+```sh
+cargo build --locked --no-default-features --features browser-strict-export,browser-js-export,browser-index-export
+```
+
+Cargo combines features. Enabling `local-owner-permissions` on any dependency edge selects the current rule. See [the migration notes](docs/local-binding-permissions-phase1.md) for the binding table.
 
 ## Build and test
 
