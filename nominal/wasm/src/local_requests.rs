@@ -33,7 +33,8 @@ impl Lower<'_, '_> {
                 put!(self, "call {} drop i64.const 0 i64.const 0 i64.const {} i64.const 0",
                     function_name(start), capacity.unwrap_or(512));
                 put!(self, "i64.const 0 i64.const 0");
-                self.object(-1 - *index as i64, 6);
+                put!(self, "i64.const 0 i64.const 0");
+                self.object(-1 - *index as i64, 8);
             }
             CliOp::MailDirectory(mode, schema) if args.len() == 2 => {
                 self.output.found.timers = true;
@@ -46,6 +47,18 @@ impl Lower<'_, '_> {
                         i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA}
                         i64.const 3 i64.const {missing} call sum call sum
                         else i64.const {schema} i64.const 1 local.get t0 call sum end");
+                }
+            }
+            CliOp::MailBehavior(set) if args.len() == 1 => {
+                self.all(args)?;
+                self.take(1);
+                put!(self, "global.get timer_owner local.tee p i32.eqz if invalid unreachable end");
+                if *set {
+                    put!(self, "local.get p local.get t0 i64.store offset=56
+                        local.get p i64.const 1 i64.store offset=64 i64.const 0");
+                } else {
+                    put!(self, "local.get p i64.load offset=56 local.get t0 i64.eq
+                        i64.extend_i32_u local.get p i64.load offset=64 i64.and");
                 }
             }
             CliOp::MailObserve(mode) if args.len() == 1 => {
