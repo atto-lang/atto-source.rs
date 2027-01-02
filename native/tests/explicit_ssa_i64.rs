@@ -9,6 +9,8 @@ fn explicit_versions_preserve_old_values_and_call_arguments() {
          "const x: int = 40; const old = x; const __atto_scalar_rebind_0 = x + 2; return old + __atto_scalar_rebind_0;"),
         ("mut int x = 40; set x = x + 1; set x += 1; return x;",
          "const x: int = 40; const __atto_scalar_rebind_0 = x + 1; const __atto_scalar_rebind_1 = __atto_scalar_rebind_0 + 1; return __atto_scalar_rebind_1;"),
+        ("mut int x = 40; set x <- x + 1; set x += 1; return x;",
+         "const x: int = 40; const __atto_scalar_rebind_0 = x + 1; const __atto_scalar_rebind_1 = __atto_scalar_rebind_0 + 1; return __atto_scalar_rebind_1;"),
         ("mut int x = 40; const __atto_scalar_rebind_0 = 2; set x += __atto_scalar_rebind_0; return x;",
          "const x: int = 40; const __atto_scalar_rebind_0 = 2; const __atto_scalar_rebind_1 = x + __atto_scalar_rebind_0; return __atto_scalar_rebind_1;"),
     ] {
