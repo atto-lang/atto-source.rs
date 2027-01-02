@@ -218,7 +218,7 @@
       "source": "stdlib/core/policy/arena_limits.atto",
       "output": "stdlib/policy/core/arena_limits.atto",
       "source_sha256": "27586381eb9a0c3a36dd71ebb6157e3c52728804cd2d04702e5136ea00965b45",
-      "variant_reason": "Rust checked division cannot prove the divisor contract across the alignment validator. Use the equivalent power-of-two mask from common-source#572 until that candidate lands in trusted main.",
+      "module_wrap": true,
       "output_sha256": "c472fde2c33e6abcd43d62709e1825bb1a1bb22ff13a2669413cf28b3252df5c"
     },
     {
@@ -399,6 +399,19 @@
       "output": "stdlib/std/zorde.atto",
       "source_sha256": "dbb951b6db32f97867bed03f11025b746282028c55ddd02cba6361620ef363df",
       "output_sha256": "dbb951b6db32f97867bed03f11025b746282028c55ddd02cba6361620ef363df"
+    },
+    {
+      "source": "stdlib/core/capacity_plan.atto",
+      "output": "stdlib/core/capacity_plan.atto",
+      "source_sha256": "71f955ad9dac19614bbb65c10334c6076eb5a1bb169e6f25abe2bfcd35e9b33c",
+      "module_wrap": true,
+      "output_sha256": "3864bcc57dbca72cc0c3a0031293452cc895ce1b15c994f1264c85014eb7f248"
+    },
+    {
+      "source": "stdlib/core/budget_growth_v2.atto",
+      "output": "stdlib/core/budget_growth_v2.atto",
+      "source_sha256": "5d5d6baf82a03f6f46864f3bd461ed24a00b854d0f349606b817af7f3f86eba7",
+      "output_sha256": "5d5d6baf82a03f6f46864f3bd461ed24a00b854d0f349606b817af7f3f86eba7"
     }
   ]
 }

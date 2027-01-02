@@ -68,6 +68,8 @@ const UNITS: &[Unit] = &[
     Unit { layer: Layer::Core, name: "arena_limits", os: OsFilter::Any, source: include_str!("../stdlib/policy/core/arena_limits.atto") },
     Unit { layer: Layer::Core, name: "borrow_ranges", os: OsFilter::Any, source: include_str!("../stdlib/core/borrow_ranges.atto") },
     Unit { layer: Layer::Core, name: "byte_budget", os: OsFilter::Any, source: include_str!("../stdlib/core/byte_budget.atto") },
+    Unit { layer: Layer::Core, name: "capacity_plan", os: OsFilter::Any, source: include_str!("../stdlib/core/capacity_plan.atto") },
+    Unit { layer: Layer::Core, name: "budget_growth_v2", os: OsFilter::Any, source: include_str!("../stdlib/core/budget_growth_v2.atto") },
     Unit { layer: Layer::Alloc, name: "arena", os: OsFilter::Any, source: include_str!("../stdlib/alloc/arena.atto") },
     Unit { layer: Layer::Alloc, name: "arena_lifecycle", os: OsFilter::Any, source: include_str!("../stdlib/policy/alloc/arena_lifecycle.atto") },
     Unit { layer: Layer::Std, name: "io", os: OsFilter::Any, source: include_str!("../stdlib/std/io.atto") },

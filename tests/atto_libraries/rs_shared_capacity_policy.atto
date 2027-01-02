@@ -1,0 +1,19 @@
+// expect-exit: 42
+import module capacity_plan from "atto.core/capacity_plan";
+import module budget_growth_v2 from "atto.core/budget_growth_v2";
+
+pub fnc main(): int {
+  val int maximum = 9223372036854775807;
+  if capacity_plan.next_capacity(0, 1, maximum) != 8 do return 1; fi
+  if capacity_plan.next_capacity(0, 4, 4) != 4 do return 2; fi
+  if capacity_plan.next_capacity(8, 9, maximum) != 16 do return 3; fi
+  if capacity_plan.next_capacity(maximum - 1, maximum, maximum) != maximum do return 4; fi
+  if capacity_plan.next_capacity(8, 9, 8) != -1 do return 5; fi
+  if !capacity_plan.reservation_fits(maximum - 1, 1, maximum) do return 6; fi
+  if capacity_plan.reservation_fits(maximum, 1, maximum) do return 7; fi
+  if budget_growth_v2.plan(8, 8, 1, 32, 24) != 16 do return 8; fi
+  if budget_growth_v2.plan(8, 8, 1, 32, 16) != -1 do return 9; fi
+  if budget_growth_v2.plan(3, 8, 1, 32, 8) != 8 do return 10; fi
+  if budget_growth_v2.plan(maximum - 1, maximum - 1, 2, maximum, maximum) != -1 do return 11; fi
+  return 42;
+}

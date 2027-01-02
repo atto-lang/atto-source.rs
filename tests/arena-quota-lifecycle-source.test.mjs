@@ -7,13 +7,15 @@ import {readFileSync} from 'node:fs';
 const pins={
  'alloc/arena_lifecycle':'1e95189c87762a4698f6da2a040dbacd2b14a7fa'
 };
-test('exact arena limits variant matches the pending shared bitmask candidate',()=>{
+test('exact arena limits wrapper matches the landed shared bitmask source',()=>{
  const wrapped=readFileSync(new URL('../stdlib/policy/core/arena_limits.atto',import.meta.url));
  assert.equal(createHash('sha1').update('blob '+wrapped.length+'\0').update(wrapped).digest('hex'),'993e8f38823c45fec1f1d64354d80540bf53070a');
  const text=wrapped.toString('utf8');
  const prefix='define module arena_limits as\n';
  assert.ok(text.startsWith(prefix)&&text.endsWith('end\n'));
  const raw=text.slice(prefix.length,-'end\n'.length);
+ const canonical=readFileSync(new URL('../vendor/atto-stdlib/upstream/stdlib/core/policy/arena_limits.atto',import.meta.url));
+ assert.deepEqual(Buffer.from(raw),canonical);
  assert.equal(createHash('sha256').update(raw).digest('hex'),'27586381eb9a0c3a36dd71ebb6157e3c52728804cd2d04702e5136ea00965b45');
 });
 for(const [path,pin] of Object.entries(pins))test('exact reference '+path,()=>{

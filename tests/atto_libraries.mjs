@@ -20,6 +20,7 @@ REQUIRED_CASES.push(
   "rs_shared_borrow_ranges_3.atto",
   "rs_shared_borrow_ranges_4.atto",
   "rs_shared_byte_budget.atto",
+  "rs_shared_capacity_policy.atto",
   "rs_shared_slice.atto",
   "rs_shared_perf_policy.atto",
   "rs_shared_sync.atto",
