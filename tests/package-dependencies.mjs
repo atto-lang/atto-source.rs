@@ -415,7 +415,30 @@ for (const [id, want, declared, lib] of [
   ['a captured variable like a function', 9, pick(70), 'pub fnc answer(): int { val int pick = 4; val g = -> pick + 5; return g(); }\n'],
   ['a pattern like a function', 9, pick(70), 'define enum L0 { None, Some { pick: int } }\npub fnc answer(): int { val L0 v = L0.Some{pick: 9}; return match v over on L0.None -> 0, on L0.Some { pick } -> pick end; }\n'],
   ['a field like a function', 9, pick(70), 'define class Box as\n  int pick;\n  constructor(int pick) { self.pick = pick; }\n  pub mtd get(): int { return self.pick; }\nend\npub fnc answer(): int { return new Box(9).get(); }\n'],
+  ['a function as a value, in a condition', 'E_VISIBILITY', pick(70), 'fnc ap(fnc() => int f): int { return f(); }\npub fnc answer(): int { return ap(true ? pick : -> 1); }\n'],
+  ['a function as a value, before a variable', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { val f = pick; return f(); }\nfnc g(): int { let pick = 1; return pick; }\n'],
+  ['a closure parameter like a function', 9, pick(70), 'fnc fold(int s, fnc(int, int) => int f): int { return f(s, 4); }\npub fnc answer(): int { return fold(5, |pick, x| -> x + pick); }\n'],
+  ['a middle closure parameter like a function', 9, pick(70), 'pub fnc answer(): int { val fnc(int, int, int) => int g = |a, pick, b| -> a + b; return g(4, 1, 5); }\n'],
+  ['a short enum case like a class', 9, pc(70), 'define enum Way as Pc Qc end\npub fnc answer(): int { val w = Way.Pc; return match w over on Pc -> 9, on Qc -> 0 end; }\n'],
+  ['a variable like a class', 9, pc(70), 'pub fnc answer(): int { let Pc = 9; return Pc; }\n'],
+  ['a typed variable like a class', 9, pc(70), 'pub fnc answer(): int { val Pc: int = 9; return Pc; }\n'],
+  ['a loop variable like a class', 9, pc(70), 'pub fnc answer(): int { let n = 0; for Pc in [4, 5] do n = n + Pc; done return n; }\n'],
+  ['a closure parameter like a class', 9, pc(70), 'pub fnc answer(): int { val fnc(int) => int g = |int Pc| -> Pc + 1; return g(8); }\n'],
+  ['a parameter like a class', 9, pc(70), 'fnc g(Pc: int): int { return Pc; }\npub fnc answer(): int { return g(9); }\n'],
+  ['an array parameter like a class', 9, pc(70), 'fnc g(Array<int> Pc): int { return Pc[0]; }\npub fnc answer(): int { return g([9]); }\n'],
+  ['a function like a class', 9, pc(70), 'fnc Pc(): int { return 9; }\npub fnc answer(): int { return Pc(); }\n'],
+  ['a class beside a variable of its name', 'E_VISIBILITY', pc(70), 'fnc g(): int { let Pc = 9; return Pc; }\n' + newPc],
 ]) add(`own names: ${id}`, want, mine(declared, lib));
+for (const [id, want, head, own] of [
+  ['a file like a class', 9, 'import * as Pc from "./own.atto";\npub fnc answer(): int { return Pc.f(); }\n', 'pub fnc f(): int { return 9; }\n'],
+  ['a module like a class', 9, 'import module Pc from "./own.atto";\npub fnc answer(): int { return Pc.f(); }\n', 'define pub module Pc as\n  pub fnc f(): int { return 9; }\nend\n'],
+  ['an imported function like a class', 9, 'import fnc Pc from "./own.atto";\npub fnc answer(): int { return Pc(); }\n', 'pub fnc Pc(): int { return 9; }\n'],
+]) for (const kind of ['class', 'struct']) {
+  const declared = kind === 'class' ? pc(70) : 'define struct Pc as\n  int n;\nend\n';
+  const files = mine(declared, head);
+  files['baz/src/own.atto'] = own;
+  add(`own names: ${id} (${kind})`, want, files);
+}
 
 // 7. An error names the file, line and column that it is in, as the author wrote them.
 const place = (id, where, files) => add(`place: ${id}`, `${where}: E_`, files, { starts: true });

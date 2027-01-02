@@ -1436,26 +1436,51 @@ fn visit_file<'a>(
     Ok(())
 }
 
+/// Words that a value follows. Any other word before a name is its type.
+const BEFORE_VALUE: [&str; 11] = ["return", "and", "or", "not", "do", "then", "else", "in", "is", "if", "over"];
+
+/// Whether the name at `at` is in the list of `|a, b| -> …`.
+fn closure_parameter(t: &[Token], at: usize) -> bool {
+    let next = |tok: &Tok| (at + 1..t.len()).take_while(|&end| !matches!(t[end].tok, Tok::Semi | Tok::LBrace | Tok::RBrace)).find(|&end| t[end].tok == *tok);
+    next(&Tok::Pipe).is_some_and(|end| matches!(t.get(end + 1).map(|t| &t.tok), Some(Tok::Arrow | Tok::Colon)))
+}
+
 /// Whether the name at `i` is one that this file gives to something of its own,
-/// even if the entry has a type of that name: a type that the file declares, a
-/// member after a dot, or a parameter or local. Everything else may be a use of
-/// the entry's type.
-fn names_own(t: &[Token], i: usize) -> bool {
+/// even if the entry has a type of that name: a type that the file declares or
+/// imports, a member after a dot, or a variable, function, module or enum case.
+/// Everything else may be a use of the entry's type.
+fn names_own(t: &[Token], i: usize, imported: &BTreeSet<&str>) -> bool {
     let Some(Tok::Ident(name)) = t.get(i).map(|t| &t.tok) else { return false };
     let named = |at: usize| word(t, at, name);
     let before = |at: usize| at.checked_sub(1).map(|at| &t[at].tok);
-    let declares = |at: usize| named(at) && (at > 0 && word(t, at - 1, "class") || ["struct", "record", "enum", "trait", "interface", "actor"].iter().any(|kind| at > 0 && word(t, at - 1, kind))
-        && (at > 1 && ["define", "pub", "serial"].iter().any(|before| word(t, at - 2, before))));
+    let after = |at: usize| t.get(at + 1).map(|t| &t.tok);
+    let follows = |at: usize, words: &[&str]| matches!(before(at), Some(Tok::Ident(word)) if words.contains(&word.as_str()));
+    let declares = |at: usize| named(at) && (follows(at, &["class"])
+        || follows(at, &["struct", "record", "enum", "trait", "interface", "actor"])
+            && at > 1 && follows(at - 1, &["define", "pub", "serial"]));
     if before(i) == Some(&Tok::Dot) || (0..t.len()).any(declares) { return true; }
-    if crate::enum_scope::all_own_names(t).contains(&i) { return true; }
-    // `int Extra`, where a comma, parenthesis, semicolon or value follows.
-    let binds = |at: usize| named(at)
-        && matches!(before(at), Some(Tok::Ident(ty)) if matches!(ty.as_str(), "int" | "bool" | "float" | "string"))
-        && matches!(t.get(at + 1).map(|t| &t.tok), Some(Tok::Comma | Tok::RParen | Tok::Semi | Tok::Assign));
-    let as_type = word(t, i.wrapping_sub(1), "new") || word(t, i.wrapping_sub(1), "spawn")
+    let cases = crate::enum_scope::all_own_names(t);
+    let binds = |at: usize| named(at) && (follows(at, &["let", "val", "var", "for"])
+        || matches!(before(at), Some(Tok::LParen | Tok::Comma)) && after(at) == Some(&Tok::Colon)
+        // `int Extra`, `Array<int> Extra`, where a comma, parenthesis, semicolon or value follows.
+        || (matches!(before(at), Some(Tok::Ident(_) | Tok::Gt | Tok::RBracket | Tok::Question))
+            && !follows(at, &BEFORE_VALUE) && !follows(at, &["new", "spawn", "extends", "implements", "on", "as"])
+            && matches!(after(at), Some(Tok::Comma | Tok::RParen | Tok::Semi | Tok::Assign)))
+        || closure_parameter(t, at));
+    let declared = |at: usize| named(at) && (follows(at, &["fnc", "module"]) || cases.contains(&at));
+    if binds(i) || declared(i) { return true; }
+    let as_type = follows(i, &["new", "spawn", "extends", "implements", "is"])
         || matches!(before(i), Some(Tok::Colon | Tok::Lt))
-        || matches!(t.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_) | Tok::LBrace | Tok::Gt));
-    !as_type && (0..t.len()).any(binds)
+        || match after(i) {
+            Some(Tok::Ident(word)) => !["and", "or", "is", "in", "do", "then", "else", "over", "when", "end"].contains(&word.as_str()),
+            Some(Tok::LBrace | Tok::Gt) => true,
+            // `Extra? x` and `Extra[] x`, but not `extra ? x : y`
+            Some(Tok::Question) => matches!(t.get(i + 3).map(|t| &t.tok), Some(Tok::Comma | Tok::RParen | Tok::Semi | Tok::Assign)),
+            Some(Tok::LBracket) => t.get(i + 2).map(|t| &t.tok) == Some(&Tok::RBracket),
+            _ => false,
+        };
+    // A variable has its name before it is used.
+    !as_type && (imported.contains(name.as_str()) || (0..i).any(binds) || (0..t.len()).any(declared))
 }
 
 /// Whether every call of `name` in this file reaches the function of that name
@@ -1468,16 +1493,16 @@ fn calls_own(t: &[Token], name: &str) -> bool {
 }
 
 /// Whether the name at `i` can only be a function that is used as a value: it
-/// stands where a value does, and nothing in the file gives it to a variable, a
-/// parameter, a field or an enum case.
+/// stands where a value does, and nothing before it gives the name to a variable,
+/// a parameter or a field, and nothing in the file to an enum case.
 fn function_value(t: &[Token], i: usize) -> bool {
     let Some(Tok::Ident(name)) = t.get(i).map(|t| &t.tok) else { return false };
     let before = |at: usize| at.checked_sub(1).map(|at| &t[at].tok);
     let after = |at: usize| t.get(at + 1).map(|t| &t.tok);
     let ends = |at: usize| matches!(after(at), Some(Tok::Comma | Tok::RParen | Tok::Semi | Tok::RBracket | Tok::RBrace));
-    // A word before the name is its type or `let`, except for these.
     let operand = |at: usize| match before(at) {
-        Some(Tok::Ident(word)) => ["return", "and", "or", "not", "do", "then", "else", "in", "is", "if", "over"].contains(&word.as_str()),
+        Some(Tok::Ident(word)) => BEFORE_VALUE.contains(&word.as_str()),
+        Some(Tok::LParen) if at > 1 && word(t, at - 2, "catch") => false,
         // `Array<int> name`, `int[] name`, `int? name`, `x.name`
         Some(Tok::Gt | Tok::RBracket | Tok::Question | Tok::Dot) | None => false,
         _ => true,
@@ -1501,9 +1526,11 @@ fn function_value(t: &[Token], i: usize) -> bool {
         }
         false
     };
-    let uses = |at: usize| operand(at) && ends(at) && !in_pattern(at);
+    let uses = |at: usize| before(at) == Some(&Tok::Question) && after(at) == Some(&Tok::Colon)
+        || operand(at) && ends(at) && !in_pattern(at) && !closure_parameter(t, at);
     let harmless = |at: usize| before(at) == Some(&Tok::Dot) || after(at) == Some(&Tok::LParen) || uses(at);
-    uses(i) && !crate::enum_scope::all_own_names(t).contains(&i) && (0..t.len()).filter(|&at| word(t, at, name)).all(harmless)
+    uses(i) && !crate::enum_scope::all_own_names(t).iter().any(|&at| word(t, at, name))
+        && (0..i).filter(|&at| word(t, at, name)).all(harmless)
 }
 
 /// Validate file-local import authority before flattening source scopes.
@@ -1554,7 +1581,7 @@ fn preflight_file_authority(
             ));
         }
         if taken.is_some_and(|names| names.contains(name)) { continue; }
-        if !is_entry && entry_records.contains(name) && !names_own(&tokens, i) {
+        if !is_entry && entry_records.contains(name) && !names_own(&tokens, i, &imported) {
             return Err(err(
                 token.pos,
                 "E_VISIBILITY",
