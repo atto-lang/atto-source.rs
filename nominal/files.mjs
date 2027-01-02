@@ -51,9 +51,10 @@ export function grants(options) {
 export function files(folder, given) {
   const root = fs.realpathSync(folder);
   const device = fs.statSync(root).dev;
-  // A file system may not tell apart names that differ here, so a deny also covers those.
-  const denied = (scopes, name) => scopes.length > 0
-    && (!ascii(name) || scopes.some((scope) => !ascii(scope) || beneath(scope.toLowerCase(), name.toLowerCase())));
+  // A file system may not tell apart names that differ here, so a deny also covers those. macOS folds more than ASCII.
+  const folds = process.platform === 'darwin';
+  const denied = (scopes, name) => scopes.some((scope) => beneath(scope.toLowerCase(), name.toLowerCase())
+    || (folds && !(ascii(name) && ascii(scope))));
   function checked(name, action) {
     if (!plain(name)) refuse('invalid_path');
     if (!given[`allow-${action}`].some((scope) => beneath(scope, name))) refuse('permission_denied');
