@@ -8,7 +8,7 @@
 // The transport MUST authenticate control messages and completion ownership.
 // A positive admission reserves one of four actor-owned slots.
 // This is NOT a driver, buffer parser, DMA queue or host authentication.
-define actor VirtualNic as
+define serial actor VirtualNic as
     let int used = 0;
     let int drops = 0;
     let int link_up = 1;
@@ -17,52 +17,63 @@ define actor VirtualNic as
     let int oldest_sequence = 1;
 
     receive(ActorMail<int> mail): void {
-        if mail.value == self.generation * 65536 + self.oldest_sequence then
-            if self.used > 0 then
-                self.used = self.used - 1;
-                self.oldest_sequence = self.oldest_sequence + 1;
-                stdio.println(self.used);
+        val generation = self.handle_state(critical-read |s| -> s.generation);
+        val oldest_sequence = self.handle_state(critical-read |s| -> s.oldest_sequence);
+        val used = self.handle_state(critical-read |s| -> s.used);
+        val link_up = self.handle_state(critical-read |s| -> s.link_up);
+        val next_sequence = self.handle_state(critical-read |s| -> s.next_sequence);
+        if mail.value == generation * 65536 + oldest_sequence then
+            if used > 0 then
+                self.handle_state(critical-write |s| -> {
+                    s.used = s.used - 1;
+                    s.oldest_sequence = s.oldest_sequence + 1;
+                });
+                stdio.println(self.handle_state(critical-read |s| -> s.used));
             else
-                self.drops = self.drops + 1;
+                self.handle_state(critical-write |s| -> { s.drops = s.drops + 1; });
                 stdio.println(-1);
             fi
         elif mail.value >= 0 then
-            if self.link_up == 1 &&
+            if link_up == 1 &&
                mail.value >= 60 && mail.value <= 1514 &&
-               self.used < 4 && self.next_sequence < 65536 then
-                self.used = self.used + 1;
-                self.next_sequence = self.next_sequence + 1;
-                stdio.println(self.used);
+               used < 4 && next_sequence < 65536 then
+                self.handle_state(critical-write |s| -> {
+                    s.used = s.used + 1;
+                    s.next_sequence = s.next_sequence + 1;
+                });
+                stdio.println(self.handle_state(critical-read |s| -> s.used));
             else
-                self.drops = self.drops + 1;
+                self.handle_state(critical-write |s| -> { s.drops = s.drops + 1; });
                 stdio.println(-1);
             fi
         elif mail.value == -2 then
-            self.link_up = 0;
-            self.used = 0;
-            self.next_sequence = 1;
-            self.oldest_sequence = 1;
-            if self.generation < 2147483647 then
-                self.generation = self.generation + 1;
+            self.handle_state(critical-write |s| -> {
+                s.link_up = 0;
+                s.used = 0;
+                s.next_sequence = 1;
+                s.oldest_sequence = 1;
+            });
+            if generation < 2147483647 then
+                self.handle_state(critical-write |s| -> { s.generation = s.generation + 1; });
             fi
             stdio.println(-2);
         elif mail.value == -3 then
-            if self.generation < 2147483647 then
-                self.link_up = 1;
+            if generation < 2147483647 then
+                self.handle_state(critical-write |s| -> { s.link_up = 1; });
                 stdio.println(-3);
             else
-                self.drops = self.drops + 1;
+                self.handle_state(critical-write |s| -> { s.drops = s.drops + 1; });
                 stdio.println(-1);
             fi
         elif mail.value == -4 then
-            stdio.println(self.used);
-            stdio.println(self.drops);
+            stdio.println(self.handle_state(critical-read |s| -> s.used));
+            stdio.println(self.handle_state(critical-read |s| -> s.drops));
         elif mail.value == -5 then
-            stdio.println(self.generation);
+            stdio.println(self.handle_state(critical-read |s| -> s.generation));
         elif mail.value == -6 then
-            stdio.println(self.next_sequence);
+            stdio.println(self.handle_state(critical-read |s| -> s.next_sequence));
         else
-            self.drops = self.drops + 1;
+            self.handle_state(critical-write |s| -> { s.drops = s.drops + 1; });
             stdio.println(-1);
         fi
         return;

@@ -106,8 +106,9 @@ fn verified_flat_copies_get_independent_direct_field_authority() {
         wasm(&borrowed);
         let conflict = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = {op} a; val n = borrow! b.n; b.n = 22; return n + b.n; }}");
         assert_eq!(compile(&conflict).unwrap_err().code, "E_BORROW");
-        let fixed = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); val b = {op} a; b.n = 22; return a.n + b.n; }}");
+        let fixed = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); const b = {op} a; b.n = 22; return a.n + b.n; }}");
         assert_eq!(compile(&fixed).unwrap_err().code, "E_OWNERSHIP");
+        wasm(&fixed.replace("const b", "val b"));
         let moved = format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = {op} a; let c = b; b.n = 22; return c.n; }}");
         assert_eq!(compile(&moved).unwrap_err().code, "E_MOVED");
     }

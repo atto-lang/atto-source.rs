@@ -1,0 +1,14 @@
+// expect-exit: 42
+import module fs_text_policy from "atto.std/fs_text_policy";
+
+pub fnc main(): int {
+  val int maximum = 9223372036854775807;
+  if !fs_text_policy.fs_text_size_admissible(4, 4, 4) then return 1; fi
+  if fs_text_policy.fs_text_size_admissible(5, 4, 9) then return 2; fi
+  if fs_text_policy.fs_text_range_admissible(maximum, 1, maximum) then return 3; fi
+  if !fs_text_policy.fs_text_range_admissible(maximum, 0, maximum) then return 4; fi
+  if !fs_text_policy.fs_text_replacement_admissible(3, 4, 9, 10) then return 5; fi
+  if fs_text_policy.fs_text_replacement_admissible(3, 5, 9, 10) then return 6; fi
+  if fs_text_policy.fs_text_replacement_admissible(10, 0, 9, 10) then return 7; fi
+  return 42;
+}

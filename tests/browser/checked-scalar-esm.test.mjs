@@ -31,6 +31,10 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     ['fnc double(int x): int { return x*2; } pub fnc main(): int { return double(21); }',42n],
     ['pub fnc main(): int { if 2 < 3 then return 42; else return 0; fi }',42n],
     ['pub fnc main(): void { return; }',0n],
+    ['fnc f(int a, int b): int { return Integer.div_trunc(a, b); } pub fnc main(): int { return f(-85, -2) + f(7, -2) * 0; }',42n],
+    // Enum values travel as i32 discriminants through locals, parameters and class fields.
+    ['define enum Phase as\n Ready\n Done\nend\nfnc pick(Phase p): int { if p eq Phase.Done then return 42; fi return 1; }\npub fnc main(): int { val p = Phase.Done; return pick(p); }',42n],
+    ['define enum Phase as\n Ready\n Done\nend\ndefine class Job as\n pub let Phase phase = Phase.Ready;\nend\npub fnc main(): int { val j = new Job(); if j.phase eq Phase.Ready then return 42; fi return 1; }',42n],
   ]){
     const e=await run(source);
     const wasm=compile(source,'compile');
@@ -275,6 +279,8 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   const overflow=await run('pub fnc main(): int { return 9223372036854775807+1; }');
   assert.throws(()=>overflow.main(),/E_PANIC:1/);
   assert.equal(overflow.panic_code.value,1);
+  const zero=await run('pub fnc main(): int { return Integer.div_trunc(1, 0); }');
+  assert.throws(()=>zero.main(),/E_PANIC/);
   for(const alias of ['suspends','susp','⧖','∂']){
     const denied=compile(alias+' fnc main(): int { return 42; }');
     assert.notEqual(denied.status,0,alias);
@@ -282,7 +288,6 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   }
   for(const source of [
     'pub fnc main(): int { return "not an int"; }',
-    'pub fnc main(): int { return 1/0; }',
     'pub fnc main(): int { return true; }'
   ]){
     const denied=compile(source);

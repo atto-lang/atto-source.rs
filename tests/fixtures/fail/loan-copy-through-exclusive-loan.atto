@@ -1,0 +1,12 @@
+// expect-error: E_BORROW
+// java: rejects
+// An exclusive loan may be in the middle of a write, so it cannot be copied.
+define class Parcel as
+  pub let int value = 42;
+end
+pub fnc main(): int {
+  let original = new Parcel();
+  val writer = borrow! mut original;
+  val twin = copy!! writer;
+  return twin.value + writer.value;
+}

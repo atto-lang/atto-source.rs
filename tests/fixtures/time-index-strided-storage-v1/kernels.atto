@@ -13,11 +13,11 @@ pub fnc time_align_storage_bytes(int size, int alignment, int budget) -> Option<
 }
 pub fnc time_strided_storage_bytes(int count, int stride, int budget) -> Option<int> {
   if count < 0 || stride <= 0 || budget < 0 then return None; fi
-  if count > budget / stride then return None; fi
+  if count > Integer.div_trunc(budget, stride) then return None; fi
   return Some(count * stride);
 }
 pub fnc time_strided_storage_offset(int count, int node, int stride, int budget) -> Option<int> {
   if count < 0 || node <= 0 || node > count || stride <= 0 || budget < 0 then return None; fi
-  if count > budget / stride then return None; fi
+  if count > Integer.div_trunc(budget, stride) then return None; fi
   return Some((node - 1) * stride);
 }

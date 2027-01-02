@@ -1,0 +1,16 @@
+// expect-exit: 11
+// Ending a loan in one branch leaves it alive in the next one.
+define class C as
+    pub let int x = 1;
+    pub let int y = 2;
+end
+fnc eat(rebind C c): int { return c.x; }
+pub fnc main(): int {
+    let mut C c = new C();
+    let int k = 0;
+    for (let i = 0; i < 2; i++) {
+        val v = borrow! c;
+        if i == 0 { c.x = 9; } else { k = v.x + v.y; }
+    }
+    return k;
+}

@@ -38,7 +38,7 @@ pub fnc time_segment_leaf_position(int leaf_base, int length, int offset) -> Opt
 pub fnc time_segment_parent(int leaf_base, int node) -> Option<int> {
   if !time_segment_base_valid(leaf_base) then return None; fi
   if node <= 0 || node > leaf_base + (leaf_base - 1) then return None; fi
-  return Some(node / 2);
+  return Some(Integer.div_trunc(node, 2));
 }
 pub fnc time_segment_child(int leaf_base, int node, bool right_child) -> Option<int> {
   if !time_segment_base_valid(leaf_base) then return None; fi

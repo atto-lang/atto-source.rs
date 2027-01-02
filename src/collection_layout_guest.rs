@@ -11,7 +11,7 @@
 //! eventually integrate Array as a first-class nominal generic AST type.
 
 use crate::ast::{BinOp, Type};
-use crate::check::{CheckedErrorOperand, Import, TExpr, TFunc, TProgram, TStmt, TE};
+use crate::check::{Import, TExpr, TFunc, TProgram, TStmt, TE};
 use crate::collection_layout_plan::{Plan, ScalarField, Storage};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
@@ -105,16 +105,85 @@ fn collection_type(p: &mut Parser<'_>, nominal: &str) -> Result<ResolvedType, Di
     Ok(ResolvedType { nominal_struct: specialization.element, layout: specialization.layout })
 }
 
+/// Single file-local seed, only for the existing bounded struct-array profile.
+/// The declared element formal is T, not an invented alias for it.
+struct Seed {
+    name: String,
+    size: i64,
+    layout: Storage,
+}
+fn bundle_name(p: &mut Parser<'_>) -> Result<String, Diagnostic> {
+    let pos = p.pos();
+    let name = p.ident()?;
+    if name.len() > 96 || crate::parser::is_reserved(&name)
+        || crate::parser::is_unlowered_ownership_intrinsic(&name)
+        || matches!(name.as_str(), "Array" | "infer" | "from" | "make" | "new" | "type"
+            | "int" | "bool" | "string" | "byte" | "char" | "float" | "double"
+            | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64"
+            | "Map" | "Set" | "List" | "Vector" | "Record" | "Tuple" | "Option" | "Result"
+            | "Pointer" | "Channel" | "Future" | "Symbol") {
+        return Err(error(pos, "E_GENERIC_NAME", "invalid bundle identifier"));
+    }
+    Ok(name)
+}
+fn seed_declaration(p: &mut Parser<'_>, nominal: &str) -> Result<Option<Seed>, Diagnostic> {
+    if !matches!(p.peek(), Tok::Ident(w) if w == "type") { return Ok(None); }
+    p.word("type")?;
+    let name = bundle_name(p)?;
+    if name == nominal { return Err(error(p.pos(), "E_GENERIC_DUP", "bundle conflicts with nominal type")); }
+    p.expect(Tok::Assign, "'=' after bundle name")?;
+    p.expect(Tok::Lt, "'<' before bundle fields")?;
+    let mut element = None;
+    let mut size = None;
+    let mut layout = None;
+    loop {
+        let pos = p.pos();
+        let key = p.ident()?;
+        p.expect(Tok::Assign, "'=' after bundle field")?;
+        match key.as_str() {
+            "T" if element.is_none() => element = Some(p.ident()?),
+            "size" if size.is_none() => size = Some(p.number()?),
+            "layout" if layout.is_none() => {
+                layout = Some(crate::collection_layout_type::layout(p.tokens, &mut p.at)?);
+            }
+            "T" | "size" | "layout" => return Err(error(pos, "E_GENERIC_DUP", "duplicate bundle field")),
+            _ => return Err(error(pos, "E_GENERIC_NAME", "seed requires declared formals T, size, layout")),
+        }
+        if !p.eat(Tok::Comma) { break; }
+    }
+    p.expect(Tok::Gt, "'>' after seed bundle")?;
+    p.expect(Tok::Semi, "';' after seed declaration")?;
+    if element.as_deref() != Some(nominal) {
+        return Err(error(p.pos(), "E_UNKNOWN_TYPE", "seed element must resolve to the local nominal struct"));
+    }
+    let size = size.filter(|n| *n >= 0 && *n <= MAX_ROWS as i64)
+        .ok_or_else(|| error(p.pos(), "E_LAYOUT_SIZE", "seed size missing or outside supported range"))?;
+    let layout = layout.ok_or_else(|| error(p.pos(), "E_LAYOUT_VALUE", "seed layout must be explicit"))?;
+    Ok(Some(Seed { name, size, layout }))
+}
+
 fn struct_row(p: &mut Parser<'_>, struct_name: &str, fields: &[String]) -> Result<Vec<i64>, Diagnostic> {
     let pos = p.pos();
     // The Array element type has already resolved to this exact nominal
-    // struct. Contextual make cannot select a different same-shape type.
-    // Allocation-bearing new/placement syntax is deliberately not admitted.
+    // struct, so contextual make cannot select a different same-shape type.
+    // Reference construction never initializes an inline struct slot.
+    if matches!(p.peek(), Tok::Ident(w) if w == "new") {
+        return Err(error(pos, "E_CONSTRUCTION_CATEGORY", "reference construction cannot initialize an inline struct slot"));
+    }
     let contextual = matches!(p.peek(), Tok::Ident(w) if w == "make");
-    if contextual { p.word("make")?; } else { p.word(struct_name)?; }
-    let braces = if p.eat(Tok::LParen) { false } else {
-        p.expect(Tok::LBrace, "'(' or '{' after struct constructor")?;
-        true
+    let braces = if contextual {
+        p.word("make")?;
+        if matches!(p.peek(), Tok::Ident(_)) { p.word(struct_name)?; }
+        if p.eat(Tok::LParen) { false } else {
+            p.expect(Tok::LBrace, "'(' or '{' after value construction")?;
+            true
+        }
+    } else {
+        p.word(struct_name)?;
+        if p.eat(Tok::LParen) { false } else {
+            p.expect(Tok::LBrace, "'(' or '{' after struct constructor")?;
+            true
+        }
     };
     let mut out = vec![None; fields.len()];
     let mut count = 0usize;
@@ -174,6 +243,7 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     p.expect(Tok::RBrace, "'}' after struct definition")?;
     if fields.is_empty() { return Err(error(p.pos(), "E_STRUCT_FIELD", "struct cannot be empty")); }
     p.eat(Tok::Semi);
+    let seed = seed_declaration(p, &nominal)?;
     p.word("fnc")?;
     p.word("main")?;
     p.expect(Tok::LParen, "'(' after main")?;
@@ -184,7 +254,23 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     p.word("let")?;
     let variable = p.ident()?;
     p.expect(Tok::Colon, "':' after binding")?;
-    let ty = collection_type(p, &nominal)?;
+    let mut capture = None;
+    let ty = if let Some(base) = &seed {
+        p.word("Array")?;
+        p.expect(Tok::Lt, "'<' before inferred bundle")?;
+        p.word("infer")?;
+        let name = bundle_name(p)?;
+        if name == base.name || name == nominal || name == variable || variable == base.name || variable == nominal {
+            return Err(error(p.pos(), "E_GENERIC_DUP", "conflicting bundle or value binding"));
+        }
+        p.word("from")?;
+        p.word(&base.name)?;
+        p.expect(Tok::Gt, "'>' after seed reference")?;
+        capture = Some(name);
+        ResolvedType { nominal_struct: nominal.clone(), layout: base.layout }
+    } else {
+        collection_type(p, &nominal)?
+    };
     debug_assert_eq!(ty.nominal_struct, nominal);
     p.expect(Tok::Assign, "'=' after Array type")?;
     p.expect(Tok::LBracket, "'[' for array initializer")?;
@@ -198,6 +284,38 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         }
     }
     p.expect(Tok::RBracket, "']' after array literal")?;
+    // Resolve size only after all explicit rows are checked. A seed remains
+    // unchanged unless its size is explicitly replaced or reopened.
+    use crate::parametric_bundle::{bind, refine_inferred, Formal, Mode};
+    let schema = [Formal { name: "size", accepts: |n: &i64| *n >= 0 && *n <= MAX_ROWS as i64 }];
+    let inherited = seed.as_ref().map(|base| vec![("size", base.size)]).unwrap_or_default();
+    let mut fixed_size = seed.as_ref().map(|base| base.size);
+    if matches!(p.peek(), Tok::Ident(word) if word == "with") {
+        p.word("with")?;
+        if *p.peek() == Tok::LBrace {
+            return Err(error(p.pos(), "E_LAYOUT_SYNTAX", "write this clause in angle brackets, as in `with <size=2>`"));
+        }
+        p.expect(Tok::Lt, "'<' after parametric with")?;
+        p.word("size")?;
+        p.expect(Tok::Assign, "'=' after size")?;
+        let pos = p.pos();
+        let resolved = if matches!(p.peek(), Tok::Ident(w) if w == "infer") {
+            p.word("infer")?;
+            if seed.is_none() {
+                return Err(error(pos, "E_LAYOUT_SIZE", "explicit inherited size inference requires a seed"));
+            }
+            refine_inferred(&schema, &inherited, &[], &["size"], &[("size", rows.len() as i64)])
+        } else {
+            let size = p.number()?;
+            bind(&schema, &inherited, &[("size", size)],
+                if seed.is_some() { Mode::Refinement } else { Mode::Application })
+        }.map_err(|_| error(pos, "E_LAYOUT_SIZE", "invalid fixed size or inference evidence"))?;
+        p.expect(Tok::Gt, "'>' after size parameter")?;
+        fixed_size = resolved.first().map(|(_, n)| *n);
+    }
+    if fixed_size.is_some_and(|n| n != rows.len() as i64) {
+        return Err(error(p.pos(), "E_ARRAY_SIZE_MISMATCH", "fixed size must equal explicit initialized row count"));
+    }
     p.expect(Tok::Semi, "';' after binding")?;
 
     let plan = Plan::new(ty.layout, vec![ScalarField { size: 8, align: 8 }; fields.len()], rows.len() as u64)
@@ -241,28 +359,41 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     p.word("return")?;
     let pos = p.pos();
     let owner = p.ident()?;
-    if owner != variable { return Err(error(pos, "E_UNBOUND", "return must read from the array owner")); }
-    p.expect(Tok::Dot, "'.' in column read")?;
-    p.word("columns")?;
-    p.expect(Tok::Dot, "'.' before column name")?;
-    let f = p.ident()?;
-    let field = fields.iter().position(|x| x == &f)
-        .ok_or_else(|| error(pos, "E_STRUCT_FIELD", "unknown column"))?;
-    let row = p.index(rows.len())?;
+    let result = if let Some(base) = seed.as_ref().filter(|base|
+        owner == base.name || capture.as_deref() == Some(owner.as_str())) {
+        // A compile-time projection of either checked lexical bundle. No
+        // runtime bundle object and no projection before initialization.
+        p.expect(Tok::Dot, "'.' before bundle projection")?;
+        p.word("size")?;
+        let n = if owner == base.name { base.size } else {
+            fixed_size.ok_or_else(|| error(pos, "E_LAYOUT_SIZE", "unresolved captured size"))?
+        };
+        i64_const(n)
+    } else {
+        if owner != variable { return Err(error(pos, "E_UNBOUND", "return must read from the array owner")); }
+        p.expect(Tok::Dot, "'.' in column read")?;
+        p.word("columns")?;
+        p.expect(Tok::Dot, "'.' before column name")?;
+        let f = p.ident()?;
+        let field = fields.iter().position(|x| x == &f)
+            .ok_or_else(|| error(pos, "E_STRUCT_FIELD", "unknown column"))?;
+        let row = p.index(rows.len())?;
+        let offset = plan.offset(row, field)
+            .ok_or_else(|| error(pos, "E_LAYOUT_BOUNDS", "invalid column read"))? as u32;
+        cell(offset)
+    };
     p.expect(Tok::Semi, "';' after return")?;
     p.expect(Tok::RBrace, "'}' after main")?;
     if *p.peek() != Tok::Eof {
         return Err(unsupported(p.pos(), "additional top-level source after main"));
     }
-    let offset = plan.offset(row, field)
-        .ok_or_else(|| error(pos, "E_LAYOUT_BOUNDS", "invalid column read"))? as u32;
-    body.push(TStmt::Return(Some(cell(offset))));
+    body.push(TStmt::Return(Some(result)));
     Ok(TProgram {
         funcs: vec![TFunc { name: "main".to_owned(), params: vec![], ret: Type::Int,
             locals: vec![Type::Array(0)], body }],
         generators: vec![], tasks: vec![], task_main: false, main: 0, imports: vec![], data: vec![],
         heap: true, globals: vec![], actors: vec![],
-        strings: false, guest_eh: false, raise_tag: false, catch_depth: false,
+        strings: false, guest_eh: false, raise_tag: false, catch_depth: false, arith_errors: None,
     })
 }
 
@@ -318,7 +449,13 @@ fn scalar_selector_prefix(toks: &[Token]) -> Option<usize> {
     Some(literal+3)
 }
 
+#[derive(Clone, Copy)]
 enum ScalarCell { Static(u32), Dynamic }
+impl ScalarCell {
+    fn offset(self, selected: u32) -> u32 {
+        match self { Self::Static(offset) => offset, Self::Dynamic => selected }
+    }
+}
 fn scalar_cell(p: &mut Parser<'_>, len: usize, index_name: Option<&str>) -> Result<ScalarCell, Diagnostic> {
     if matches!(p.tokens.get(p.at+1).map(|t| &t.tok), Some(Tok::Ident(n)) if Some(n.as_str()) == index_name)
         && *p.peek() == Tok::LBracket {
@@ -329,28 +466,29 @@ fn scalar_cell(p: &mut Parser<'_>, len: usize, index_name: Option<&str>) -> Resu
     }
     scalar_cell_offset(p,len).map(ScalarCell::Static)
 }
-const SCALAR_BOUNDS_MESSAGE: &str = "array index outside logical length";
-fn scalar_bounds_throw(message_tmp: u32, handle_tmp: u32) -> TStmt {
-    TStmt::Throw(CheckedErrorOperand::literal_message(
-        0, SCALAR_BOUNDS_MESSAGE.len() as u32, message_tmp, handle_tmp))
+/// A bad `a[i]` is a contained trap, as in `scalar_array`: `catch` does not see
+/// it and `finally` still runs.
+const BAD_INDEX: TStmt = TStmt::Panic(crate::sequence_index_guest::INDEX_PANIC);
+fn scalar_dispatch(len: usize, store: Option<i64>) -> TStmt {
+    dispatch_cell(len, |offset| match store {
+        Some(value) => write(offset, i64_const(value)),
+        None => TStmt::Return(Some(cell(offset))),
+    })
 }
-fn scalar_dispatch(len: usize, store: Option<i64>, message_tmp: u32, handle_tmp: u32) -> TStmt {
+
+fn dispatch_cell(len: usize, action: impl Fn(u32) -> TStmt) -> TStmt {
     // Compare the original i64 local directly against every admitted cell.
     // Only the matching branch contains a load/store at a proven constant
     // offset. No dynamic pointer arithmetic, narrowing, or speculative write.
-    if len == 0 { return scalar_bounds_throw(message_tmp, handle_tmp); }
+    if len == 0 { return BAD_INDEX; }
     let arms = (0..len).map(|index| {
         let test = TE { e: TExpr::Bin(BinOp::Eq,
             Box::new(TE { e: TExpr::Local(1), ty: Type::Int }),
             Box::new(i64_const(index as i64))), ty: Type::Bool };
         let offset = ((index+1)*8) as u32;
-        let action = match store {
-            Some(value) => write(offset,i64_const(value)),
-            None => TStmt::Return(Some(cell(offset))),
-        };
-        (test, vec![action])
+        (test, vec![action(offset)])
     }).collect();
-    TStmt::If(arms,Some(vec![scalar_bounds_throw(message_tmp, handle_tmp)]))
+    TStmt::If(arms, Some(vec![BAD_INDEX]))
 }
 
 // Restricted void recovery profile: one lexical try with catch/finally,
@@ -401,7 +539,7 @@ impl ScalarRecovery<'_> {
         p.expect(Tok::Semi,"';'")?;
         match target{
             ScalarCell::Static(offset)=>Ok(write(offset,i64_const(replacement))),
-            ScalarCell::Dynamic if dynamic_allowed=>Ok(scalar_dispatch(self.len,Some(replacement),7,8)),
+            ScalarCell::Dynamic if dynamic_allowed=>Ok(scalar_dispatch(self.len,Some(replacement))),
             ScalarCell::Dynamic=>Err(unsupported(p.pos(),"dynamic mutation inside cleanup")),
         }
     }
@@ -418,7 +556,7 @@ impl ScalarRecovery<'_> {
 fn finish_scalar_recovery(p: &mut Parser<'_>,owner: &str,index: &str,len: usize,
     selector: (String,i64), mut body: Vec<TStmt>,mut locals:Vec<Type>) -> Result<TProgram,Diagnostic>{
     let mut recovery=ScalarRecovery{owner,index,len,
-        data:SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec(),
+        data:vec![],
         imports:Default::default(),statements:0};
     let pos=p.pos();
     if owner=="stdio" || index=="stdio" || selector.0=="stdio" {
@@ -426,9 +564,9 @@ fn finish_scalar_recovery(p: &mut Parser<'_>,owner: &str,index: &str,len: usize,
     }
     // Same typed unwind slots as the checked scalar compiler's void fnc:
     // locals 0=array, 1=index, 2=saved, 3=message, 4=kind, 5=pending,
-    // 6=try saved depth, 7=message scratch, 8=Error identity scratch.
+    // 6=try saved depth.
     // Catch binder is not readable in this profile.
-    locals.extend([Type::Bool,Type::Error,Type::Bool,Type::Bool,Type::Bool,Type::Str,Type::Error]);
+    locals.extend([Type::Bool,Type::Error,Type::Bool,Type::Bool,Type::Bool]);
     body.insert(0,TStmt::UnwindFrame{ret:None,saved:2,msg:3,kind:4,pending:5});
     p.word("try")?;
     let protected=recovery.block(p,true)?;
@@ -459,7 +597,7 @@ fn finish_scalar_recovery(p: &mut Parser<'_>,owner: &str,index: &str,len: usize,
         generators:vec![],tasks:vec![],task_main:false,main:1,
         imports:recovery.imports.into_iter().collect(),data:recovery.data,
         heap:true,globals:vec![],actors:vec![],strings:true,
-        guest_eh:true,raise_tag:false,catch_depth:false,
+        guest_eh:true,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -603,7 +741,7 @@ fn finish_float_array(p: &mut Parser<'_>, owner: &str, len: usize,
     Ok(TProgram {
         funcs:vec![TFunc {name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body}],
         generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
-        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false,
+        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -699,7 +837,6 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         let index=index_name.as_deref().ok_or_else(||unsupported(p.pos(),"missing scalar index binding"))?;
         return finish_scalar_recovery(p,&owner,index,len,selector,body,locals);
     }
-    let mut dynamic = false;
     let mut writes = 0;
     while !matches!(p.peek(), Tok::Ident(w) if w == "return") {
         if writes == MAX_SCALAR_WRITES {
@@ -711,7 +848,8 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         }
         // A member setter is only an alias for the checked owner-local
         // scalar write. No arbitrary method calls or aliasing are admitted.
-        let (target,replacement) = if p.eat(Tok::Dot) {
+        let setter = p.eat(Tok::Dot);
+        let target = if setter {
             p.word("set")?;
             p.expect(Tok::LParen,"'(' after set")?;
             let target = if matches!(p.peek(),Tok::Ident(n) if Some(n.as_str())==index_name.as_deref()) {
@@ -726,18 +864,36 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
                 ScalarCell::Static(((n as u32)+1)*8)
             };
             p.expect(Tok::Comma,"',' after set index")?;
-            let replacement=scalar_literal(p)?;
-            p.expect(Tok::RParen,"')' after set value")?;
-            (target,replacement)
+            target
         } else {
             let target=scalar_cell(p,len,index_name.as_deref())?;
             p.expect(Tok::Assign,"'=' in scalar cell write")?;
-            (target,scalar_literal(p)?)
+            target
         };
+        if matches!(p.peek(), Tok::Ident(w) if w == &owner) {
+            p.word(&owner)?;
+            let source = scalar_cell(p, len, index_name.as_deref())?;
+            if setter { p.expect(Tok::RParen,"')' after set value")?; }
+            p.expect(Tok::Semi, "';' after array copy")?;
+            // Both dynamic operands must refer to the single proven selector.
+            // Keep the load inside its checked arm, including for self-copy.
+            match (target, source) {
+                (ScalarCell::Static(dst), ScalarCell::Static(src)) => body.push(write(dst, cell(src))),
+                _ => {
+                    body.push(dispatch_cell(len, |selected| {
+                        write(target.offset(selected), cell(source.offset(selected)))
+                    }));
+                }
+            }
+            writes += 1;
+            continue;
+        }
+        let replacement = scalar_literal(p)?;
+        if setter { p.expect(Tok::RParen,"')' after set value")?; }
         p.expect(Tok::Semi, "';'")?;
         match target {
             ScalarCell::Static(offset) => body.push(write(offset,i64_const(replacement))),
-            ScalarCell::Dynamic => { dynamic=true; body.push(scalar_dispatch(len,Some(replacement),2,3)); }
+            ScalarCell::Dynamic => body.push(scalar_dispatch(len,Some(replacement))),
         }
         writes += 1;
     }
@@ -754,7 +910,7 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
                     p.expect(Tok::LParen,"'(' after get")?;
                     if matches!(p.peek(),Tok::Ident(n) if Some(n.as_str())==index_name.as_deref()) {
                         p.word(index_name.as_deref().expect("matched selector"))?;
-                        dynamic=true; body.push(scalar_dispatch(len,None,2,3));
+                        body.push(scalar_dispatch(len,None));
                         body.push(TStmt::Unreachable);
                     } else {
                         let n=scalar_literal(p)?;
@@ -771,9 +927,8 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
             match scalar_cell(p,len,index_name.as_deref())? {
                 ScalarCell::Static(offset) => body.push(TStmt::Return(Some(cell(offset)))),
                 ScalarCell::Dynamic => {
-                    dynamic=true;
-                    body.push(scalar_dispatch(len,None,2,3));
-                    // All admitted arms return; the fallback throws. Explicit
+                    body.push(scalar_dispatch(len,None));
+                    // All admitted arms return; the fallback traps. Explicit
                     // unreachable satisfies the emitter's result typing.
                     body.push(TStmt::Unreachable);
                 }
@@ -793,15 +948,12 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
             body:vec![TStmt::Return(Some(i64_const(value)))]});
     }
     let main=funcs.len() as u32;
-    // Dynamic dispatch implies the selector local (slot 1). Reuse one
-    // disjoint pair of constructor scratch locals across all bounds branches.
-    if dynamic { locals.extend([Type::Str, Type::Error]); }
     funcs.push(TFunc {name:"main".into(),params:vec![],ret:Type::Int,locals,body});
     Ok(TProgram {
         funcs, generators: vec![], tasks: vec![], task_main: false, main, imports: vec![],
-        data: if dynamic {SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec()} else {vec![]},
+        data: vec![],
         heap: true, globals: vec![], actors: vec![],
-        strings: dynamic, guest_eh: dynamic, raise_tag: false, catch_depth: false,
+        strings: false, guest_eh: false, raise_tag: false, catch_depth: false, arith_errors: None,
     })
 }
 
@@ -865,15 +1017,15 @@ fn borrowed_array_read(p:&mut Parser<'_>)->Result<TProgram,Diagnostic> {
     let mut caller=vec![TStmt::Set(0,TE{e:TExpr::CollectionAlloc(((len+1)*8) as u32),ty:Type::Array(0)}),write(0,i64_const(len as i64))];
     for (i,v) in values.into_iter().enumerate(){caller.push(write(((i+1)*8) as u32,i64_const(v)));}
     caller.push(TStmt::Return(Some(TE{e:TExpr::Call(0,vec![loc(),i64_const(arg)]),ty:Type::Int})));
-    // Params occupy slots 0 and 1; the bounds error uses scratch locals 2 and 3.
-    let callee=vec![scalar_dispatch(len,None,2,3),TStmt::Unreachable];
+    // Params occupy slots 0 and 1.
+    let callee=vec![scalar_dispatch(len,None),TStmt::Unreachable];
     Ok(TProgram{
         funcs:vec![
-            TFunc{name:helper,params:vec![Type::Array(0),Type::Int],ret:Type::Int,locals:vec![Type::Str,Type::Error],body:callee},
+            TFunc{name:helper,params:vec![Type::Array(0),Type::Int],ret:Type::Int,locals:vec![],body:callee},
             TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
         ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],
-        data:SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec(),heap:true,globals:vec![],actors:vec![],
-        strings:true,guest_eh:true,raise_tag:false,catch_depth:false,
+        data:vec![],heap:true,globals:vec![],actors:vec![],
+        strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -950,7 +1102,7 @@ fn owned_array_return(p:&mut Parser<'_>)->Result<TProgram,Diagnostic>{
             TFunc{name:helper,params:vec![],ret:Type::Array(0),locals:vec![Type::Array(0)],body:callee},
             TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
         ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],data:vec![],
-        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false,
+        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -1012,6 +1164,87 @@ fnc main() -> int {
         let b = compiler(&PROGRAM.replace("Array<Particle, layout=soa>",
             "Array<layout=soa, T=Particle>")).unwrap();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn seeded_bundle_scope_and_initialization_are_checked() {
+        let source = PROGRAM.replace("fnc main()", "type Base = <T=Particle,size=5,layout=soa>;\nfnc main()")
+            .replace("Array<Particle, layout=soa>", "Array<infer X from Base>")
+            .replace("    ];", "    ] with <size=infer>;");
+        assert_eq!(compiler(&source).unwrap(), compiler(PROGRAM).unwrap());
+        for replacement in ["infer Base from Base", "infer Particle from Base", "infer particles from Base",
+            "infer bool from Base", "infer Option from Base", "infer Atomic from Base"] {
+            assert_eq!(compiler(&source.replace("infer X from Base", replacement)).unwrap_err().code,
+                if matches!(replacement, "infer Base from Base" | "infer Particle from Base" | "infer particles from Base") {
+                    "E_GENERIC_DUP"
+                } else { "E_GENERIC_NAME" });
+        }
+        assert_eq!(compiler(&source.replace(" with <size=infer>", "")).unwrap_err().code, "E_ARRAY_SIZE_MISMATCH");
+        assert_eq!(compiler(&source.replace("size=infer", "size=2")).unwrap(), compiler(PROGRAM).unwrap());
+        assert!(compiler(&source.replace("Particle(x=10, y=20, velocity=1)", "make {x=X.size,y=20,velocity=1}")).is_err());
+    }
+
+    #[test]
+    fn seeded_aosoa_uses_canonical_parser_and_logical_size() {
+        let source = PROGRAM.replace("fnc main()", "type Base = <T=Particle,size=5,layout=aosoa(2)>;\nfnc main()")
+            .replace("Array<Particle, layout=soa>", "Array<infer X from Base>")
+            .replace("    ];", "    ] with <size=infer>;");
+        assert_eq!(compiler(&source).unwrap(), compiler(&PROGRAM.replace("layout=soa", "layout=aosoa(2)")).unwrap());
+        for lanes in ["1", "4", "1024"] {
+            assert!(compiler(&source.replace("aosoa(2)", &format!("aosoa({lanes})"))).is_ok());
+        }
+        for lanes in ["0", "3", "1025", "n", "-1"] {
+            assert_eq!(compiler(&source.replace("aosoa(2)", &format!("aosoa({lanes})"))).unwrap_err().code, "E_LAYOUT_SIZE");
+        }
+        assert_eq!(compiler(&source.replace("columns.x[0]", "columns.x[2]")).unwrap_err().code, "E_LAYOUT_BOUNDS");
+        assert_eq!(compiler(&source.replace(" with <size=infer>", "")).unwrap_err().code, "E_ARRAY_SIZE_MISMATCH");
+    }
+
+    #[test]
+    fn contextual_make_uses_resolved_owner_and_preserves_layout() {
+        let contextual = PROGRAM.replace("Particle(x=10, y=20, velocity=1)", "make {x=10, y=20, velocity=1}")
+            .replace("Particle(x=30, y=40, velocity=2)", "make {velocity=2, x=30, y=40}");
+        assert_eq!(compiler(&contextual).unwrap(), compiler(PROGRAM).unwrap());
+        let typed = contextual.replace("make {", "make Particle {");
+        assert_eq!(compiler(&typed).unwrap(), compiler(PROGRAM).unwrap());
+        let fixed = contextual.replace("    ];", "    ] with <size=2>;");
+        assert_eq!(compiler(&fixed).unwrap(), compiler(PROGRAM).unwrap());
+        for invalid in [
+            contextual.replace("make {", "new {"),
+            contextual.replacen("make {", "new {", 1),
+        ] {
+            assert_eq!(compiler(&invalid).unwrap_err().code, "E_CONSTRUCTION_CATEGORY");
+        }
+        for invalid in [
+            contextual.replace("make {x=10, y=20, velocity=1}", "make {x=10,x=20,velocity=1}"),
+            contextual.replace("make {x=10, y=20, velocity=1}", "make {x=10,y=20}"),
+            contextual.replace("make {x=10, y=20, velocity=1}", "make {x=10,y=20,unknown=1}"),
+            contextual.replace("make {x=10, y=20, velocity=1}", "make Wrong {x=10,y=20,velocity=1}"),
+            contextual.replace("make {x=10, y=20, velocity=1}", "make {x:10,y=20,velocity=1}"),
+        ] {
+            assert!(compiler(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn explicit_literal_size_matches_initialization_before_wasm_emission() {
+        let original = compiler(PROGRAM).unwrap();
+        let with_size = |clause: &str| PROGRAM.replace("    ];", &format!("    ] {clause};"));
+        assert_eq!(compiler(&with_size("with <size=2>")).unwrap(), original);
+        for size in [0, 1, 3, 1024] {
+            assert_eq!(compiler(&with_size(&format!("with <size={size}>"))).unwrap_err().code,
+                "E_ARRAY_SIZE_MISMATCH");
+        }
+        for size in [-1, 1025] {
+            assert_eq!(compiler(&with_size(&format!("with <size={size}>"))).unwrap_err().code,
+                "E_LAYOUT_SIZE");
+        }
+        for invalid in ["with <size=infer>", "with <size=2,size=2>", "with <size:2>", "with <unknown=2>"] {
+            assert!(compiler(&with_size(invalid)).is_err(), "{invalid}");
+        }
+        // The spelling before atto-spec 2027-01-01-type-argument-clause.
+        let old = compiler(&with_size("with {size=2}")).unwrap_err();
+        assert!(old.message.contains("with <size=2>"), "{}", old.message);
     }
 
     #[test]
@@ -1088,8 +1321,8 @@ fnc main() -> int {
             ("make {x=10, y=20}", "E_STRUCT_FIELD"),
             ("make (x=10, y=20, velocity=1+2)", "E_LAYOUT_SYNTAX"),
             ("make Other(x=10, y=20, velocity=1)", "E_LAYOUT_SYNTAX"),
-            ("new (x=10, y=20, velocity=1)", "E_LAYOUT_SYNTAX"),
-            ("new {x=10, y=20, velocity=1}", "E_LAYOUT_SYNTAX"),
+            ("new (x=10, y=20, velocity=1)", "E_CONSTRUCTION_CATEGORY"),
+            ("new {x=10, y=20, velocity=1}", "E_CONSTRUCTION_CATEGORY"),
             ("make {x=10, y=20, velocity=9223372036854775808}", "E_INTEGER_RANGE"),
         ] {
             assert_eq!(compiler(&PROGRAM.replace("Particle(x=10, y=20, velocity=1)", row))
@@ -1138,8 +1371,11 @@ fnc main() -> int {
 
     #[test]
     fn rejects_nested_expressions_or_unverified_borrow_paths() {
-        let bad = PROGRAM.replace("Particle(x=10", "Particle(x=1+9");
-        assert!(compiler(&bad).is_err());
+        // This grammar takes constants only. Field expressions belong to
+        // layout_array_lower, which the full compiler tries next.
+        let computed = PROGRAM.replace("Particle(x=10", "Particle(x=1+9");
+        assert!(try_lower(&crate::lexer::lex(&computed).unwrap()).is_err());
+        compiler(&computed).expect("field expressions are lowered outside this grammar");
         let bad = PROGRAM.replace("particles[0].x += 5;", "let unsafe_alias = particles.columns.x;");
         assert!(compiler(&bad).is_err());
     }

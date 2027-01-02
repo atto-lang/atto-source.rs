@@ -116,7 +116,7 @@ pub(super) fn inline_scalar_returns(source: &Program) -> Option<Program> {
     let Stmt::Return(Some(ret),pos) = last else { return None; };
     statements.push(Stmt::Return(Some(rewrite(ret,&env,helper,0)?),*pos));
     let mut helper_params: Vec<Param> = captured.iter().map(|&i| factory.params[i].clone()).collect();
-    helper_params.push(Param { name:arg.clone(), ty:Type::Int, mutable:false,pos:value.pos,omittable:false,none_default:None,omission_default:None });
+    helper_params.push(Param { name:arg.clone(), ty:Type::Int, mutable:false,pos:value.pos,omittable:false,none_default:None, receives: None,omission_default:None });
     let mut main = main.clone();
     main.body = statements;
     let helper_func = Func {name:helper.to_owned(),pos:value.pos,is_generator:false,is_suspending:false,is_pure:true,declared_effects:None,

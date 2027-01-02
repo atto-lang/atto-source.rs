@@ -1,0 +1,8 @@
+// expect-exit: 42
+import const BASE, WORD from "./support/constants.atto";
+import extension step, is_hey from "./support/constants.atto";
+
+pub fnc main(): int {
+    if !WORD.is_hey() { return 1; }
+    return BASE.step().step();
+}

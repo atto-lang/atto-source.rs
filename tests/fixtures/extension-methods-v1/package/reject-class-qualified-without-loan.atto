@@ -1,0 +1,9 @@
+// expect-error: E_BORROW_MUT_REQUIRED
+import class Point from "./support/shapes.atto";
+import namespace points from "./support/points.atto";
+
+pub fnc main(): int {
+    let mut p = new Point(5);
+    points.move_by(p, 3);
+    return 1;
+}

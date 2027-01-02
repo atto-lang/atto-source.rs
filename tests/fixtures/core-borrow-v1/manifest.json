@@ -23,7 +23,7 @@
     },
     {
       "path": "tests/fixtures/core-borrow-v1/pass/write-loan.atto",
-      "git_blob_sha": "cfdd50415dd0da35bb892dc6f48793eacf19c034",
+      "git_blob_sha": "e3c6152815eb0932a30ca5e816bd70f05e12b56c",
       "expected": "EXECUTE_GUEST_EXIT_42",
       "expected_exit": 42,
       "expected_error": null,
@@ -32,7 +32,7 @@
     },
     {
       "path": "tests/fixtures/core-borrow-v1/fail/write-loan.atto",
-      "git_blob_sha": "fe4d678bd282c9af3331cfd778c78c7d6628bf16",
+      "git_blob_sha": "650eb0d55b974e5b4f129ab6976cb2b09e34a1c4",
       "expected": "REJECT_BEFORE_CODEGEN",
       "expected_exit": null,
       "expected_error": "E_BORROW",
@@ -50,7 +50,7 @@
     },
     {
       "path": "tests/fixtures/core-borrow-v1/fail/suspension.atto",
-      "git_blob_sha": "9b25e1005b9b5436cbb011df7eace1ccab94961f",
+      "git_blob_sha": "94b877fcc0733649764150b5adb566ea7c1d742d",
       "expected": "REJECT_BEFORE_CODEGEN",
       "expected_exit": null,
       "expected_error": "E_LOAN_SUSPEND",

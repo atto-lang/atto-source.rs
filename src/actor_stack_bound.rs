@@ -54,7 +54,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                     work.extend(update.iter().map(Work::Stmt));
                 }
                 TStmt::Block(body) => work.extend(body.iter().map(Work::Stmt)),
-                TStmt::Break | TStmt::Continue | TStmt::Unreachable |
+                TStmt::Break | TStmt::Continue | TStmt::Unreachable | TStmt::Panic(_) |
                 TStmt::RecoverNext | TStmt::UnwindFrame { .. } => {}
             },
             Work::Expr(expr) => match &expr.e {
@@ -62,6 +62,14 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                     calls.push(*idx as usize);
                     work.extend(args.iter().map(Work::Expr));
                 }
+                TExpr::LayoutCell { obj, store, .. } => {
+                    work.push(Work::Expr(obj));
+                    if let Some(v) = store { work.push(Work::Expr(v)); }
+                }
+                TExpr::ArrayCell { store, .. } => {
+                    if let Some(v) = store { work.push(Work::Expr(v)); }
+                }
+                TExpr::ArrayStorage { cells: v, .. } |
                 TExpr::ErrorNew { message: v, .. } |
                 TExpr::RefinementCheck(v, ..) |
                 TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v) |
@@ -71,11 +79,15 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::AdtIs { obj: v, .. } | TExpr::AdtPropagate { source: v, .. } |
                 TExpr::AdtExpect { source: v, .. } |
                 TExpr::Print { value: v, .. } | TExpr::PrintStrVal { value: v, .. } |
-                TExpr::Trap { value: v, .. } | TExpr::PrintObj { obj: v, .. } => {
+                TExpr::PrintObj { obj: v, .. } => {
                     work.push(Work::Expr(v));
                 }
                 TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => {
                     work.push(Work::Expr(a)); work.push(Work::Expr(b));
+                }
+                TExpr::Trap { value, ok, err, .. } => {
+                    work.push(Work::Expr(value)); work.push(Work::Expr(ok));
+                    work.push(Work::Expr(err));
                 }
                 TExpr::Sequence(steps, tail) => {
                     work.push(Work::Expr(tail));
@@ -99,7 +111,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::Local(_) | TExpr::PrintStr { .. } | TExpr::EnumVal(_) |
                 TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
                 TExpr::GlobalGet(_) | TExpr::Alloc(_) | TExpr::CollectionAlloc(_) |
-                TExpr::Spawn(_) | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } => {}
+                TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } => {}
             }
         }
     }
@@ -211,9 +223,9 @@ mod tests {
             funcs: bodies.into_iter().map(function).collect(),
             generators: vec![], main: 0, imports: vec![], data: vec![],
             heap: false, globals: vec![], strings: false, guest_eh: false,
-            raise_tag: false, catch_depth: false,
+            raise_tag: false, catch_depth: false, arith_errors: None,
             actors: vec![TActor { name: "Worker".into(), kind: crate::ast::ActorKind::Default,
-                                 payload: Type::Int, inits: vec![],
+                                 payload: Type::Int, inits: vec![], state: vec![],
                                  receive: Some(root) }],
         }
     }

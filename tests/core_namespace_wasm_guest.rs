@@ -4,9 +4,9 @@ use atto_compiler::linker::{compile_linked, LinkUnit};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-const SLICE: &str = include_str!("../core/slice.atto");
-const ITER: &str = include_str!("../core/iter.atto");
-const CMP: &str = include_str!("../core/cmp.atto");
+const SLICE: &str = include_str!("fixtures/core-namespace/slice.atto");
+const ITER: &str = include_str!("fixtures/core-namespace/iter.atto");
+const CMP: &str = include_str!("fixtures/core-namespace/cmp.atto");
 
 const INTEGRATED: &str = r#"use namespace app.entry;
 import namespace slice from "+core/slice.atto";

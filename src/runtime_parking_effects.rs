@@ -75,8 +75,94 @@ pub fn infer_parking(nodes: &[CallableParking]) -> Result<Vec<ParkingEffects>, &
     Ok(effects)
 }
 
+/// Facts supplied by resolution for the whole expression, including receiver,
+/// arguments, formatter, callbacks and the selected immediate primitive.
+/// None for a physical-blocking summary means unknown, never permission.
+pub struct ImmediateSite {
+    pub root: usize,
+    pub has_immediate_variant: bool,
+}
+
+/// Verify a batch against one bounded graph. Each site root is a synthetic
+/// expression node, not the enclosing function (which may park elsewhere).
+/// Calls to the ordinary fallback must never replace the selected primitive.
+pub fn check_immediate_sites(
+    nodes: &[CallableParking],
+    direct_blocks: &[Option<bool>],
+    sites: &[ImmediateSite],
+) -> Result<Vec<Result<(), &'static str>>, &'static str> {
+    if sites.len() > 16384 || direct_blocks.len() != nodes.len() {
+        return Err("invalid immediate expression graph budget or summary count");
+    }
+    let effects = infer_parking(nodes)?;
+    // Reuse the same monotone closure and graph limits for physical blocking,
+    // keeping this dimension independent of language suspension permission.
+    let blocking_nodes: Vec<_> = nodes.iter().zip(direct_blocks).map(|(n, b)| CallableParking {
+        direct: ParkingEffects {
+            runtime_park: *b == Some(true),
+            unresolved: b.is_none(),
+            ..ParkingEffects::default()
+        },
+        calls: n.calls.clone(),
+    }).collect();
+    let blocking = infer_parking(&blocking_nodes)?;
+    let mut results = Vec::with_capacity(sites.len());
+    for site in sites {
+        let e = effects.get(site.root).ok_or("invalid immediate expression root")?;
+        let b = blocking[site.root];
+        results.push(if !site.has_immediate_variant {
+            Err("E_NONBLOCKING_VARIANT_UNAVAILABLE")
+        } else if e.unresolved || b.unresolved {
+            Err("E_NONBLOCKING_EXPRESSION_UNRESOLVED")
+        } else if b.runtime_park {
+            Err("E_NONBLOCKING_EXPRESSION_MAY_BLOCK")
+        } else if e.explicit_suspend {
+            Err("E_NONBLOCKING_EXPRESSION_MAY_SUSPEND")
+        } else if e.runtime_park {
+            Err("E_NONBLOCKING_EXPRESSION_MAY_PARK")
+        } else {
+            Ok(())
+        });
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn immediate_checks_nested_formatting_recursion_and_unrelated_parking() {
+        let site = ImmediateSite { root: 0, has_immediate_variant: true };
+        let cases = [
+            (false, false, Some(false), Ok(())),
+            (true, false, Some(false), Err("E_NONBLOCKING_EXPRESSION_MAY_PARK")),
+            (false, true, Some(false), Err("E_NONBLOCKING_EXPRESSION_MAY_SUSPEND")),
+            (false, false, Some(true), Err("E_NONBLOCKING_EXPRESSION_MAY_BLOCK")),
+            (false, false, None, Err("E_NONBLOCKING_EXPRESSION_UNRESOLVED")),
+        ];
+        for (park, suspend, block, expected) in cases {
+            let nodes = [
+                node(Default::default(), vec![Some(1)]),
+                node(Default::default(), vec![Some(2)]),
+                node(ParkingEffects { runtime_park: park, explicit_suspend: suspend, unresolved: false }, vec![Some(1)]),
+                node(ParkingEffects { runtime_park: true, ..Default::default() }, vec![Some(0)]),
+            ];
+            let flags = [Some(false), Some(false), block, Some(true)];
+            assert_eq!(check_immediate_sites(&nodes, &flags, std::slice::from_ref(&site)).unwrap(), [expected]);
+        }
+    }
+
+    #[test]
+    fn immediate_rejects_unknown_calls_missing_variants_and_invalid_graphs() {
+        let nodes = [node(Default::default(), vec![None])];
+        let mut sites = [ImmediateSite { root: 0, has_immediate_variant: false },
+                         ImmediateSite { root: 0, has_immediate_variant: true }];
+        assert_eq!(check_immediate_sites(&nodes, &[Some(false)], &sites).unwrap(),
+                   [Err("E_NONBLOCKING_VARIANT_UNAVAILABLE"), Err("E_NONBLOCKING_EXPRESSION_UNRESOLVED")]);
+        assert!(check_immediate_sites(&nodes, &[], &sites).is_err());
+        sites[0].root = 1;
+        assert!(check_immediate_sites(&nodes, &[Some(false)], &sites).is_err());
+    }
+
     use super::*;
     fn node(direct: ParkingEffects, calls: Vec<Option<usize>>) -> CallableParking {
         CallableParking { direct, calls }

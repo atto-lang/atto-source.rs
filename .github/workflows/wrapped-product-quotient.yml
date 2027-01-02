@@ -8,6 +8,11 @@ on:
       - '.github/workflows/wrapped-product-quotient.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: wrapped-product-quotient-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   reference:
     if: github.event.pull_request.head.repo.full_name == github.repository

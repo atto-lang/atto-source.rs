@@ -8,7 +8,7 @@
 // -5 oldest unacknowledged sequence.
 // Every transition happens in the actor's serial receive handler.
 // This is NOT a UART/AT parser, actual transport, authentication, or timer.
-define actor VirtualModem as
+define serial actor VirtualModem as
     let int state = 0;
     let int generation = 1;
     let int in_flight = 0;
@@ -17,78 +17,89 @@ define actor VirtualModem as
     let int rejected = 0;
 
     receive(ActorMail<int> mail): void {
+        val generation = self.handle_state(critical-read |s| -> s.generation);
+        val next_send_sequence = self.handle_state(critical-read |s| -> s.next_send_sequence);
+        val phase = self.handle_state(critical-read |s| -> s.state);
+        val in_flight = self.handle_state(critical-read |s| -> s.in_flight);
+        val oldest_ack_sequence = self.handle_state(critical-read |s| -> s.oldest_ack_sequence);
         // A valid DATA/ACK event must carry this actor's live session epoch.
         // 8 and 9 alone are now rejected as unauthenticated legacy commands.
         if mail.value >= 16 then
-            if mail.value == self.generation * 1048576 + self.next_send_sequence * 16 + 8 then
-                if self.state == 4 && self.in_flight <= 960 &&
-                   self.next_send_sequence < 65536 then
-                    self.in_flight = self.in_flight + 64;
-                    self.next_send_sequence = self.next_send_sequence + 1;
-                    stdio.println(self.in_flight);
+            if mail.value == generation * 1048576 + next_send_sequence * 16 + 8 then
+                if phase == 4 && in_flight <= 960 &&
+                   next_send_sequence < 65536 then
+                    self.handle_state(critical-write |s| -> {
+                        s.in_flight = s.in_flight + 64;
+                        s.next_send_sequence = s.next_send_sequence + 1;
+                    });
+                    stdio.println(self.handle_state(critical-read |s| -> s.in_flight));
                 else
-                    self.rejected = self.rejected + 1;
+                    self.handle_state(critical-write |s| -> { s.rejected = s.rejected + 1; });
                     stdio.println(-1);
                 fi
-            elif mail.value == self.generation * 1048576 + self.oldest_ack_sequence * 16 + 9 then
-                if self.state == 4 && self.in_flight >= 64 then
-                    self.in_flight = self.in_flight - 64;
-                    self.oldest_ack_sequence = self.oldest_ack_sequence + 1;
-                    stdio.println(self.in_flight);
+            elif mail.value == generation * 1048576 + oldest_ack_sequence * 16 + 9 then
+                if phase == 4 && in_flight >= 64 then
+                    self.handle_state(critical-write |s| -> {
+                        s.in_flight = s.in_flight - 64;
+                        s.oldest_ack_sequence = s.oldest_ack_sequence + 1;
+                    });
+                    stdio.println(self.handle_state(critical-read |s| -> s.in_flight));
                 else
-                    self.rejected = self.rejected + 1;
+                    self.handle_state(critical-write |s| -> { s.rejected = s.rejected + 1; });
                     stdio.println(-1);
                 fi
             else
-                self.rejected = self.rejected + 1;
+                self.handle_state(critical-write |s| -> { s.rejected = s.rejected + 1; });
                 stdio.println(-1);
             fi
         elif mail.value == -1 then
             // All old generation tickets are rejected; no state mutation.
-            self.rejected = self.rejected + 1;
+            self.handle_state(critical-write |s| -> { s.rejected = s.rejected + 1; });
             stdio.println(-1);
         elif mail.value == -2 then
-            stdio.println(self.generation);
+            stdio.println(self.handle_state(critical-read |s| -> s.generation));
         elif mail.value == -3 then
-            stdio.println(self.rejected);
+            stdio.println(self.handle_state(critical-read |s| -> s.rejected));
         elif mail.value == -4 then
-            stdio.println(self.next_send_sequence);
+            stdio.println(self.handle_state(critical-read |s| -> s.next_send_sequence));
         elif mail.value == -5 then
-            stdio.println(self.oldest_ack_sequence);
+            stdio.println(self.handle_state(critical-read |s| -> s.oldest_ack_sequence));
         else
             let int next = -1;
             if mail.value == 7 then
                 next = 0;
-            elif self.state == 0 && mail.value == 1 then
+            elif phase == 0 && mail.value == 1 then
                 next = 1;
-            elif self.state == 1 && mail.value == 2 then
+            elif phase == 1 && mail.value == 2 then
                 next = 2;
-            elif self.state == 2 && mail.value == 3 then
+            elif phase == 2 && mail.value == 3 then
                 next = 3;
-            elif self.state == 3 && mail.value == 4 then
+            elif phase == 3 && mail.value == 4 then
                 next = 4;
-            elif self.state >= 1 && (mail.value == 5 || mail.value == 6) then
+            elif phase >= 1 && (mail.value == 5 || mail.value == 6) then
                 next = 1;
             fi
             if next == -1 then
-                self.rejected = self.rejected + 1;
+                self.handle_state(critical-write |s| -> { s.rejected = s.rejected + 1; });
                 stdio.println(-1);
             elif (mail.value == 2 || mail.value == 5 ||
                   mail.value == 6 || mail.value == 7) &&
-                 self.generation >= 2147483647 then
+                 generation >= 2147483647 then
                 // Prevent ABA generation wrapping; leave all state intact.
-                self.rejected = self.rejected + 1;
+                self.handle_state(critical-write |s| -> { s.rejected = s.rejected + 1; });
                 stdio.println(-1);
             else
-                self.state = next;
+                self.handle_state(critical-write |s| -> { s.state = next; });
                 if mail.value == 2 || mail.value == 5 ||
                    mail.value == 6 || mail.value == 7 then
-                    self.generation = self.generation + 1;
-                    self.in_flight = 0;
-                    self.next_send_sequence = 1;
-                    self.oldest_ack_sequence = 1;
+                    self.handle_state(critical-write |s| -> {
+                        s.generation = s.generation + 1;
+                        s.in_flight = 0;
+                        s.next_send_sequence = 1;
+                        s.oldest_ack_sequence = 1;
+                    });
                 fi
-                stdio.println(self.state);
+                stdio.println(self.handle_state(critical-read |s| -> s.state));
             fi
         fi
         return;

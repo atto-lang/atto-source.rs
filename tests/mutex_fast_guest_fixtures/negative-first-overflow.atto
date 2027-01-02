@@ -1,0 +1,5 @@
+pub susp fnc main(): int {
+  val counter = new Mutex<int>(9223372036854775807);
+  using await counter.lock_async() as first { set first.value += 1; }
+  using counter.lock_async() as second { set second.value += -1; return second.value; }
+}

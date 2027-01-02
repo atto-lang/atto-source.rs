@@ -1,6 +1,6 @@
-// Recursion and conditionals: if ... then ... fi
+// Recursion and conditionals: if ... do ... fi
 fnc fib(int n): int {
-  if n < 2 then
+  if n < 2 do
     return n;
   fi
   return fib(n - 1) + fib(n - 2);

@@ -67,12 +67,27 @@ fn folder_names(path: Option<&Path>, depth: usize, pos: Pos) -> R<Vec<String>> {
     Ok(names.iter().map(|name| (*name).to_owned()).collect())
 }
 
+/// `use file namespace;` and `use folder namespace;` name no namespace. They
+/// say which files share this file's names: see `namespace_units`.
+pub(crate) fn is_scope_header(t: &[Token]) -> bool {
+    word(t, 0, "use") && (word(t, 1, "file") || word(t, 1, "folder")) && word(t, 2, "namespace")
+        && matches!(t.get(3).map(|t| &t.tok), Some(Tok::Semi))
+}
+
 /// Validate and normalize a file-level namespace header. For the derived form,
 /// replace it with the identical explicit namespace header that the target
 /// parser already understands. Keep the caller's original token positions.
 pub fn normalize(t: &[Token], logical_source: Option<&Path>) -> R<Vec<Token>> {
     if t.is_empty() {
         return Ok(Vec::new());
+    }
+    if is_scope_header(t) {
+        let rest = &t[4..];
+        if let Some(second) = (0..rest.len()).find(|&i| header_v2(rest, i)) {
+            return Err(error(rest[second].pos, "E_DUPLICATE",
+                "only one namespace declaration is allowed per source file"));
+        }
+        return Ok(rest.to_vec());
     }
     let mut output = t.to_vec();
     let mut seen = false;
@@ -329,4 +344,24 @@ pub(crate) fn prepare_file_v2(source: &str) -> R<String> {
     }
     if !ended { return Err(error(end, "E_SYNTAX", "unterminated namespace span")); }
     Ok(result)
+}
+
+/// Explicit proposed v3 header interpretation. No manifest discovery here:
+/// the authenticated layout supplies a canonical package-root name, or None
+/// for a singleton source outside a package. Legacy and v2 APIs are unchanged.
+pub fn resolve_mode_v3(t: &[Token], logical_source: Option<&Path>,
+                       package_root: Option<&str>) -> R<NamespaceModeV2> {
+    let mode = resolve_mode_v2(t, logical_source)?;
+    if word(t, 0, "use") && word(t, 1, "default")
+        && word(t, 2, "namespace") && matches!(t.get(3).map(|x| &x.tok), Some(Tok::Semi)) {
+        if let Some(root) = package_root {
+            let names: Vec<String> = root.split('.').map(str::to_owned).collect();
+            if names.len() > MAX_NAMESPACE_DEPTH || names.iter().any(|n| n == "parent" || n == "super" || n == "self" || n == "pkg"
+                || !(n == "types" || crate::static_import_graph::valid_component(n))) {
+                return Err(error(t[0].pos, "E_NAMESPACE_PATH", "invalid canonical package-root namespace"));
+            }
+            return Ok(NamespaceModeV2::Named(names));
+        }
+    }
+    Ok(mode)
 }

@@ -1,0 +1,17 @@
+// expect-exit: 7
+// A branch that leaves the iteration does not affect the code after it.
+define class C as
+    pub let int x = 1;
+    pub let int y = 2;
+end
+fnc eat(rebind C c): int { return c.x; }
+pub fnc main(): int {
+    let int k = 0;
+    while k < 50 {
+        let mut C c = new C();
+        k = k + 1;
+        if k > 3 { let mut C d = take! c; k = k + d.y; break; }
+        k = k + c.x - c.x;
+    }
+    return k + 1;
+}

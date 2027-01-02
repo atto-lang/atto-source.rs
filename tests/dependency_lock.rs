@@ -1,4 +1,4 @@
-//! atto.lock v1: canonical form, content-verified vendoring, offline mode,
+//! .atto.lock v1: canonical form, content-verified vendoring, offline mode,
 //! deterministic install order and fail-closed validation.
 use atto_compiler::dependency_lock::{install_order, parse, render, tree_digest, verify, Lock, LockedPackage, Source, VendoredTree};
 
@@ -15,18 +15,19 @@ fn b64_tree() -> Vec<(&'static str, &'static [u8])> {
 
 fn sample(offline: bool) -> Lock {
     Lock {
-        root: "acme@1.0.0".into(),
+        root: "@acme.data.app@1.0.0".into(),
         offline,
+        uses_sha256: None,
         packages: vec![
             LockedPackage {
-                name: "json".into(),
+                name: "@acme.data.json".into(),
                 version: "1.2.3".into(),
                 source: Source::Vendor("vendor/json".into()),
                 tree_sha256: tree_digest(&json_tree()).unwrap(),
-                deps: vec!["base64@0.4.1".into()],
+                deps: vec!["@acme.data.base64@0.4.1".into()],
             },
             LockedPackage {
-                name: "base64".into(),
+                name: "@acme.data.base64".into(),
                 version: "0.4.1".into(),
                 source: Source::Vendor("vendor/base64".into()),
                 tree_sha256: tree_digest(&b64_tree()).unwrap(),
@@ -54,13 +55,13 @@ fn render_parse_round_trip_is_byte_stable() {
     let text = render(&sample(true));
     let parsed = parse(&text).expect("canonical lock parses");
     assert_eq!(render(&parsed), text);
-    assert_eq!(parsed.packages[0].name, "base64", "packages are sorted by name");
+    assert_eq!(parsed.packages[0].name, "@acme.data.base64", "packages are sorted by name");
 }
 
 #[test]
 fn non_canonical_lock_is_rejected() {
     let text = render(&sample(true));
-    let reformatted = text.replace("name = \"json\"", "name   = \"json\"");
+    let reformatted = text.replace("name = \"@acme.data.json\"", "name   = \"@acme.data.json\"");
     assert_eq!(parse(&reformatted).unwrap_err().code, "E_LOCK_CANONICAL");
     let crlf = text.replace('\n', "\r\n");
     assert_eq!(parse(&crlf).unwrap_err().code, "E_LOCK");
@@ -113,21 +114,21 @@ fn tampered_vendored_tree_fails_closed() {
 #[test]
 fn offline_mode_refuses_registry_only_packages() {
     let mut lock = sample(true);
-    lock.packages[1].source = Source::Registry("atto-lang/base64".into());
+    lock.packages[1].source = Source::Registry("@acme.data.base64".into());
     assert_eq!(verify(&lock, &vendored()).unwrap_err().code, "E_LOCK_OFFLINE");
     lock.offline = false;
-    assert_eq!(verify(&lock, &vendored()).unwrap(), vec!["base64@0.4.1".to_string()]);
+    assert_eq!(verify(&lock, &vendored()).unwrap(), vec!["@acme.data.base64@0.4.1".to_string()]);
 }
 
 #[test]
 fn install_order_is_dependencies_first_and_deterministic() {
-    assert_eq!(install_order(&sample(true)).unwrap(), vec!["base64@0.4.1", "json@1.2.3"]);
+    assert_eq!(install_order(&sample(true)).unwrap(), vec!["@acme.data.base64@0.4.1", "@acme.data.json@1.2.3"]);
 }
 
 #[test]
 fn cycles_duplicates_and_unresolved_deps_fail_closed() {
     let mut cyclic = sample(true);
-    cyclic.packages[1].deps = vec!["json@1.2.3".into()];
+    cyclic.packages[1].deps = vec!["@acme.data.json@1.2.3".into()];
     assert_eq!(parse(&render(&cyclic)).unwrap_err().code, "E_LOCK_CYCLE");
 
     let mut dup = sample(true);
@@ -137,7 +138,7 @@ fn cycles_duplicates_and_unresolved_deps_fail_closed() {
     assert_eq!(parse(&render(&dup)).unwrap_err().code, "E_LOCK_DUPLICATE");
 
     let mut unresolved = sample(true);
-    unresolved.packages[0].deps = vec!["utf8@1.0.0".into()];
+    unresolved.packages[0].deps = vec!["@acme.data.utf8@1.0.0".into()];
     assert_eq!(parse(&render(&unresolved)).unwrap_err().code, "E_LOCK_UNRESOLVED");
 }
 
@@ -160,4 +161,43 @@ fn strict_grammar_rejects_unknown_keys_versions_and_sources() {
     );
     assert_eq!(parse(&text.replace("\"0.4.1\"", "\"0.4\"")).unwrap_err().code, "E_LOCK");
     assert_eq!(parse(&text.replace("\"0.4.1\"", "\"00.4.1\"")).unwrap_err().code, "E_LOCK");
+}
+
+#[test]
+fn the_package_managers_lock_is_named_with_its_digest_or_not_at_all() {
+    let digest = "a".repeat(64);
+    let lock = Lock { uses_sha256: Some(digest.clone()), ..sample(true) };
+    let text = render(&lock);
+    assert!(text.starts_with("# .atto.lock v1: generated from .zpkg.lock; do not edit by hand\n"));
+    assert!(text.contains(&format!("offline = \"true\"\nuses = \".zpkg.lock\"\nuses_sha256 = \"{digest}\"\n")));
+    assert_eq!(parse(&text).unwrap().uses_sha256, Some(digest));
+    for (from, to) in [("uses = \".zpkg.lock\"\n", ""), ("\"\nuses_sha256 = \"", "\"\nuses_sha256 = \"x"), (".zpkg.lock\"\nuses", "other.lock\"\nuses")] {
+        assert_eq!(parse(&text.replace(from, to)).unwrap_err().code, "E_LOCK", "{from}");
+    }
+}
+
+#[test]
+fn a_dependency_folder_link_follows_from_the_name_version_and_digest() {
+    let base64 = sample(false).packages[1].clone();
+    for (link, ok) in [
+        ("acme/data/base64/0.4.1".to_owned(), true),
+        (format!("acme/data/base64/0.4.1+{}", &base64.tree_sha256[..12]), true),
+        ("acme/data/base64/0.4.1+000000000000".to_owned(), false),
+        ("acme/data/base64/0.4.2".to_owned(), false),
+        ("evil/data/base64/0.4.1".to_owned(), false),
+        ("../base64".to_owned(), false),
+        ("/tmp/base64".to_owned(), false),
+    ] {
+        let mut lock = sample(false);
+        lock.packages[1].source = Source::Deps(link.clone());
+        assert_eq!(parse(&render(&lock)).map_err(|e| e.code).err(), (!ok).then_some("E_LOCK"), "{link}");
+    }
+}
+
+#[test]
+fn old_and_foreign_names_are_refused() {
+    let text = render(&sample(false));
+    for name in ["json", "@acme/data/json", "@acme.json", "@acme.data.JSON", "@acme.data.json.x"] {
+        assert_eq!(parse(&text.replace("@acme.data.json", name)).unwrap_err().code, "E_LOCK", "{name}");
+    }
 }

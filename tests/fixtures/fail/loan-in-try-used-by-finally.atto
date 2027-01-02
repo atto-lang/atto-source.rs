@@ -1,0 +1,18 @@
+// expect-error: E_BORROW
+// The finally block still reads through the loan.
+define class C as
+  pub let int x = 1;
+end
+pub fnc main(): int {
+  let mut C c = new C();
+  let int k = 2;
+  val v = borrow! c;
+  try {
+    k = v.x;
+  } catch (Error e) {
+    c.x = 5;
+  } finally {
+    k = k + v.x;
+  }
+  return k;
+}

@@ -33,7 +33,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
         input.push(0);
     }
     input.extend_from_slice(&bitlen.to_be_bytes());
-    for chunk in input.as_chunks::<64>().0 {
+    for chunk in input.chunks_exact(64) {
         let mut w = [0u32; 64];
         for (i, word) in w.iter_mut().enumerate().take(16) {
             *word = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().expect("four bytes"));

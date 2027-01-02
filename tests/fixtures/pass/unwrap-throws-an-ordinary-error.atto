@@ -1,0 +1,26 @@
+// expect-exit: 42
+// expect-stdout: called Option::unwrap() on a None value
+// expect-stdout: called Result::unwrap() on an Err value
+// expect-stdout: called Result::unwrap() on an Err value
+// expect-stdout: default
+fnc missing(): Option<int> { return None; }
+fnc name(): Option<string> { return Some("atto"); }
+fnc failed(): Result<int, string> { return Err("soft"); }
+fnc fallback(): int { stdio.println("default"); return 40; }
+fnc report(Result<int, Error> outcome): void {
+  match outcome over
+    on Ok(value) -> { stdio.println(value); }
+    on Err(problem) -> { stdio.println(problem.message); }
+  end
+  return;
+}
+pub fnc main(): int {
+  report(trap! missing().unwrap());
+  report(trap! failed().unwrap());
+  val Result<int, Error> second = trap! missing();
+  report(trap! second.unwrap());
+  guard name().unwrap() eq "atto" { return 1; }
+  try { missing().unwrap(); return 2; } catch (problem) { }
+  val Option<int> two = Some(2);
+  return two.unwrap_or(fallback()) + 40;
+}

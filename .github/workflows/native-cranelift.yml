@@ -5,6 +5,11 @@ on:
     paths: ["native/**", ".github/workflows/native-cranelift.yml"]
   pull_request:
     paths: ["native/**", ".github/workflows/native-cranelift.yml"]
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-cranelift-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   native-cranelift:
     runs-on: ubuntu-latest
@@ -21,6 +26,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable snapshot 2026-10-25
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --all-targets
+      - name: Link separately compiled libraries and check the emitted objects
+        shell: bash
+        run: |
+          cargo build --locked --bin oresc
+          CC_ATTO="$PWD/target/debug/oresc" bash tests/separate.sh
+          sh tests/execution-boundary-smoke.sh "$PWD/target/debug/oresc"
       - name: Export scalar CFG contract
         run: |
           cargo run --locked --bin oresc -- --flow 6 tests/fixtures/flow-scalar.ores > target/flow.json

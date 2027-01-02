@@ -1,0 +1,5 @@
+fnc f(int n): int { if n == 1 { raise! new Error("up"); } return n; }
+pub fnc main(): int {
+  try { stdio.println(to_string(f(0))); stdio.println(to_string(f(1))); } catch (e) { stdio.println("not caught"); } finally { stdio.println("cleanup"); }
+  return 1;
+}

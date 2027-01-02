@@ -1,0 +1,6 @@
+// expect-error: E_EXTENSION_SHADOWS_MEMBER:2
+extension mtd (string self) codepoints(): int { return 0; }
+
+pub fnc main(): int {
+    return 0;
+}

@@ -1,0 +1,11 @@
+use namespace shapes;
+
+define pub class Point as
+    pub let mut int x = 1;
+    let int hidden = 7;
+    pub constructor(int x) { self.x = x; }
+    pub mtd get(): int { return self.x; }
+    mtd secret(): int { return self.hidden; }
+end
+
+pub fnc read(Point p): int { return p.x; }

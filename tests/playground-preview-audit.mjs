@@ -78,7 +78,7 @@ export async function auditPlaygroundPreviews({ compile, runGuest, nativeBytes =
       'visibility-modifiers': { value: 7n, stdout: '0\n' },
       'routine': { value: 0n, stdout: '49\n42\n' },
       'boolean-operators': { value: 0n, stdout: 'false\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n' },
-      'trap': { value: 7n, stdout: '5\nid must be nonnegative\nan ordinary throw was caught\n' },
+      'trap': { value: 3n, stdout: '5\nid must not be negative\nid 13 is reserved\n8\nno ids left\n' },
       'borrow-checking': { value: 63n, stdout: '84\n43\n' },
       'closures-functors': { value: 84n, stdout: '' },
       'lexical-scope-pure': { value: 0n, stdout: '42\n42\n2\n42\n' },

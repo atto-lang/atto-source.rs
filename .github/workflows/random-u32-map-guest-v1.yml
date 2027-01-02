@@ -1,18 +1,31 @@
 name: Actual shared RNG map Rust-to-Wasm guest
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
+  push:
+    branches:
+      - test/random-u32-map-guest-v1
+    paths:
+      - .github/workflows/random-u32-map-guest-v1.yml
+      - tests/fixtures/philox-word-at-v1.atto
+      - tests/fixtures/random-u32-map-guest-v1.atto
+      - tests/random_u32_map_guest.rs
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/random_u32_map_guest.rs'
-      - 'tests/fixtures/random-u32-map-guest-v1.atto'
-      - 'tests/fixtures/philox-word-at-v1.atto'
-      - '.github/workflows/random-u32-map-guest-v1.yml'
-  push:
-    branches: [test/random-u32-map-guest-v1]
+      - tests/random_u32_map_guest.rs
+      - tests/fixtures/random-u32-map-guest-v1.atto
+      - tests/fixtures/philox-word-at-v1.atto
+      - .github/workflows/random-u32-map-guest-v1.yml
+  schedule:
+    - cron: 53 7 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: random-u32-map-guest-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -28,8 +41,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/fixtures/random-u32-map-guest-v1.atto)" = 78d3541c39677d2e67fbb63eb150a30c8706c09b
-          test "$(git hash-object tests/fixtures/philox-word-at-v1.atto)" = 87e0e295357af9839ed45a8fa628abdfa2930495
+          test "$(git hash-object tests/fixtures/random-u32-map-guest-v1.atto)" = 025d9c416cc6fc99f92b619404eee9cab23b80ca
+          test "$(git hash-object tests/fixtures/philox-word-at-v1.atto)" = 500cbc027458e0b548e4b2118e6050b7ba016f54
           rustc --version
           node --version
           cargo test --locked --test random_u32_map_guest -- --nocapture | tee "$RUNNER_TEMP/random-guest.log"

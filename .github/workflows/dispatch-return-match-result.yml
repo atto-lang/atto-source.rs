@@ -1,15 +1,19 @@
 name: Rust exact-head match and integer proof gate
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/dispatch_return_match_result.rs'
-      - 'tests/quorum_guard_semantic_forwardport.rs'
-      - 'tests/typed-braced-return-match-guest.mjs'
-      - 'formal/quorum-majority-i64.smt2'
-      - 'formal/checked-i32-interval-restrict-soundness.smt2'
-      - 'formal/checked-i32-lazy-join.smt2'
-      - '.github/workflows/dispatch-return-match-result.yml'
+      - tests/dispatch_return_match_result.rs
+      - tests/quorum_guard_semantic_forwardport.rs
+      - tests/typed-braced-return-match-guest.mjs
+      - formal/quorum-majority-i64.smt2
+      - formal/checked-i32-interval-restrict-soundness.smt2
+      - formal/checked-i32-lazy-join.smt2
+      - .github/workflows/dispatch-return-match-result.yml
+  schedule:
+    - cron: 1 6 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:
@@ -22,11 +26,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Bind exact source and environment
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail

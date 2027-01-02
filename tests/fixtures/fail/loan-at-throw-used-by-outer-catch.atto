@@ -1,0 +1,22 @@
+// expect-error: E_BORROW
+// The throw leaves the inner handler for the outer one, which reads through the loan.
+define class C as
+  pub let int x = 1;
+end
+pub fnc main(): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  let int k = 0;
+  let int n = 0;
+  try {
+    try {
+      throw new Error("stop");
+    } catch (Error e) {
+      c.x = 8;
+      throw new Error("again");
+    }
+  } catch (Error e) {
+    k = v.x;
+  }
+  return k;
+}

@@ -160,7 +160,7 @@ fn digest_hex(bytes: &[u8]) -> String {
         hash ^= b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    hash.to_be_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    format!("{hash:016x}")
 }
 
 fn valid_name(name: &str, max_name: usize) -> bool {

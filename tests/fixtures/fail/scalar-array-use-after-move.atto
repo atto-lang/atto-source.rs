@@ -1,0 +1,2 @@
+// expect-error: E_MOVED
+pub fnc main(): int { let a = [1]; let b = a; return a[0] + b[0]; }

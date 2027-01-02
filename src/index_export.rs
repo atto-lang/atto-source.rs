@@ -17,10 +17,10 @@
 //! Positions are the compiler's start positions (1-based line, Unicode-scalar
 //! column). The AST has no end positions yet, so spans are start-only.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
-use crate::ast::{Expr, ExprKind, LambdaBody, OwnershipOp, Stmt};
+use crate::ast::{Expr, ExprKind, Func, LambdaBody, OwnershipOp, Program, Stmt, Type};
 use crate::diag::{Diagnostic, Pos};
 
 pub const SCHEMA: &str = "atto-index-facts-v1";
@@ -51,6 +51,9 @@ pub enum Callee {
     /// A qualified name the exporter resolves against recorded functions
     /// (for example `Class.constructor` for `new Class(..)`).
     Named(String),
+    /// A function of another file, as that file's index names it
+    /// (`src/math.atto::square/1`).
+    Linked(String),
     /// A compiler builtin or host import (`stdio.println`, `And`, ..).
     Builtin(String),
     /// `spawn Actor()`.
@@ -119,6 +122,10 @@ pub struct CheckedNewSite {
 
 #[derive(Clone, Debug, Default)]
 pub struct FnIx {
+    interface_hash: Option<String>,
+    effect_hash: Option<String>,
+    pub(crate) heap_sites: BTreeSet<(u32, u32)>,
+    pub(crate) overflow_sites: BTreeSet<(u32, u32)>,
     pub checked_new_sites: Vec<CheckedNewSite>,
     pub checked_new_overflow: bool,
     /// (holder site ordinal, referent site ordinal, checked field offset).
@@ -241,11 +248,128 @@ pub struct FnRecord {
 
 thread_local! {
     static SINK: RefCell<Option<Vec<FnRecord>>> = const { RefCell::new(None) };
+    static LIBRARY: Cell<Library> = const { Cell::new(Library::Off) };
 }
 
-pub fn begin() { SINK.with(|s| *s.borrow_mut() = Some(Vec::new())); }
+/// Fact collection for a file that is checked but never emitted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Library { Off, Allowed, Entered }
+
+pub fn begin() {
+    LIBRARY.with(|l| l.set(Library::Off));
+    SINK.with(|s| *s.borrow_mut() = Some(Vec::new()));
+}
+
+/// Like `begin`, but a source that declares no `main` is checked as a library.
+/// Only for check-only runs: every path that publishes a program must keep
+/// rejecting such a source with E_ENTRY.
+pub fn begin_check_only() {
+    begin();
+    LIBRARY.with(|l| l.set(Library::Allowed));
+}
+
+/// Name of the entry a library gets. Source cannot spell it, so a call to an
+/// undeclared `main` stays an unknown function instead of finding this one.
+pub(crate) const LIBRARY_ENTRY: &str = "<library entry>";
+
+/// True once the current unit was checked as a library. Read before `finish`.
+pub fn is_library() -> bool { LIBRARY.with(|l| l.get() == Library::Entered) }
+
+/// Give a library an empty entry so the ordinary checker runs unchanged on
+/// every declared body. `finish` drops its record. A declared `main`, even one
+/// with an invalid signature, is left for the checker to judge.
+pub(crate) fn enter_library(p: &mut Program) {
+    if LIBRARY.with(|l| l.get() == Library::Off) || p.funcs.iter().any(|f| f.name == "main") {
+        return;
+    }
+    p.funcs.push(Func {
+        name: LIBRARY_ENTRY.into(), pos: Pos { line: 1, col: 1 }, is_generator: false,
+        // The task scheduler requires a suspending entry for suspending code.
+        is_suspending: p.funcs.iter().any(|f| f.is_suspending),
+        is_pure: false, declared_effects: None, params: Vec::new(), ret: Type::Void,
+        body: Vec::new(),
+    });
+    LIBRARY.with(|l| l.set(Library::Entered));
+}
 
 pub fn enabled() -> bool { SINK.with(|s| s.borrow().is_some()) }
+
+/// Positions of calls that stay inside a cycle of functions, by caller. The
+/// guest checks its call depth at exactly these calls; a call that enters a
+/// cycle from outside is not checked.
+fn recursive_call_sites(records: &[FnRecord]) -> std::collections::BTreeMap<u32, BTreeSet<(u32, u32)>> {
+    use std::collections::BTreeMap;
+    let mut names = BTreeMap::<&str, Option<u32>>::new();
+    for r in records {
+        names.entry(r.qname.as_str()).and_modify(|i| *i = None).or_insert(Some(r.index));
+    }
+    let node: BTreeMap<u32, usize> = records.iter().enumerate().map(|(i, r)| (r.index, i)).collect();
+    let edges: Vec<Vec<(usize, Pos)>> = records.iter().map(|r| r.ix.calls.iter().filter_map(|c| {
+        let target = match &c.callee {
+            Callee::Func(i) => Some(*i),
+            Callee::Named(n) => names.get(n.as_str()).copied().flatten(),
+            _ => None,
+        }?;
+        Some((*node.get(&target)?, c.pos))
+    }).collect()).collect();
+    // Two passes of depth-first search give each function the number of its cycle.
+    let n = edges.len();
+    let (mut order, mut seen) = (Vec::with_capacity(n), vec![false; n]);
+    for start in 0..n {
+        if std::mem::replace(&mut seen[start], true) { continue; }
+        let mut work = vec![(start, 0)];
+        while let Some((at, next)) = work.pop() {
+            if let Some((to, _)) = edges[at].get(next) {
+                work.push((at, next + 1));
+                if !std::mem::replace(&mut seen[*to], true) { work.push((*to, 0)); }
+            } else { order.push(at); }
+        }
+    }
+    let mut back = vec![Vec::new(); n];
+    for (from, calls) in edges.iter().enumerate() {
+        for (to, _) in calls { back[*to].push(from); }
+    }
+    let mut cycle = vec![usize::MAX; n];
+    for &root in order.iter().rev() {
+        let mut work = vec![root];
+        while let Some(at) = work.pop() {
+            if cycle[at] != usize::MAX { continue; }
+            cycle[at] = root;
+            work.extend(back[at].iter().copied());
+        }
+    }
+    records.iter().enumerate().map(|(from, r)| (r.index, edges[from].iter()
+        .filter(|(to, _)| cycle[*to] == cycle[from]).map(|(_, p)| (p.line, p.col)).collect())).collect()
+}
+
+/// Attach metadata to the last checked body, as finish() does on retries.
+pub(crate) fn checked_records(f: impl FnOnce(&mut [FnRecord])) {
+    SINK.with(|sink| {
+        if let Some(records) = sink.borrow_mut().as_mut() { f(records); }
+    });
+}
+
+impl FnRecord {
+    pub(crate) fn record_contract(&mut self, decl: &crate::ast::Func, throws: bool, raises: bool) {
+        use crate::ast::Type;
+        let declared = decl.declared_effects.map(|d| (d.throws, d.raises, d.panics));
+        // This projection covers the checked exception channels and execution
+        // flags. Never infer a no-panic guarantee from these two escape bits.
+        let effect = format!("guest-effects-v1/{}/{}/{}/{}/{declared:?}/{throws}/{raises}",
+            decl.is_pure, decl.is_suspending, decl.is_generator, self.suspends);
+        self.ix.effect_hash = Some(crate::sha256::hex_digest(effect.as_bytes()));
+        let scalar = |t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str);
+        if self.owner != "top" || decl.is_generator || decl.params.len() != self.arity as usize
+            || !(scalar(decl.ret) || decl.ret == Type::Void)
+            || decl.params.iter().any(|p| !scalar(p.ty) || p.omittable ||
+                p.none_default.is_some() || p.omission_default.is_some()) { return; }
+        let mut sig = format!("scalar-interface-v1/{}/{}/{}", esc(&self.qname), self.arity, esc(&self.ret));
+        for p in &decl.params {
+            sig.push_str(&format!("/{}/{}/{}", esc(&p.name), p.ty.name(), p.mutable));
+        }
+        self.ix.interface_hash = Some(crate::sha256::hex_digest(sig.as_bytes()));
+    }
+}
 
 pub fn finish() -> Vec<FnRecord> {
     let mut all = SINK.with(|s| s.borrow_mut().take()).unwrap_or_default();
@@ -255,6 +379,9 @@ pub fn finish() -> Vec<FnRecord> {
     all.retain(|r| seen.insert((r.index, r.qname.clone())));
     all.reverse();
     all.sort_by_key(|r| r.index);
+    if LIBRARY.with(|l| l.replace(Library::Off)) == Library::Entered {
+        all.retain(|r| !(r.owner == "top" && r.qname == LIBRARY_ENTRY));
+    }
     all
 }
 
@@ -280,7 +407,7 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
             out.push((format!("self.{f}"), e.pos)),
         ExprKind::StateRead(f) => out.push((format!("self.{f}"), e.pos)),
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
-        | ExprKind::Duration(_) | ExprKind::SelfRef | ExprKind::Spawn(_) => {}
+        | ExprKind::Duration(_) | ExprKind::SelfRef | ExprKind::Spawn(..) => {}
         ExprKind::Unary(_, a) | ExprKind::Trap(a) | ExprKind::Ownership(_, _, a)
         | ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _)
         | ExprKind::Await(a) => expr_names(a, out, gaps),
@@ -331,6 +458,11 @@ pub fn init_relation(init: &Expr, copy_scalar: bool) -> &'static str {
 }
 
 pub fn stmt_pos(s: &Stmt) -> Option<Pos> {
+    // `set n += 1` is staged as a capture and a store. The store stands for the
+    // source statement; compiler-named captures are not statements.
+    if matches!(s, Stmt::Bind { name, .. } if name.starts_with("$atto_set_")) {
+        return None;
+    }
     Some(match s {
         Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } | Stmt::StateWrite { pos, .. }
         | Stmt::FieldAssign { pos, .. } | Stmt::Throw(_, pos) | Stmt::Raise(_, pos)
@@ -357,6 +489,8 @@ pub struct FactsContext<'a> {
     pub compiler_git_sha: Option<&'a str>,
     /// Module-level outcome (`None` = accepted).
     pub rejected: Option<&'a Diagnostic>,
+    /// Checked without a `main`: facts are complete, but nothing can run.
+    pub library: bool,
 }
 
 fn esc(s: &str) -> String {
@@ -425,7 +559,23 @@ pub fn site_key(function_key: &str, ordinal: usize) -> String {
 
 /// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
 pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
+    linked_facts_lines(records, ctx, &[])
+}
+
+/// `facts_lines` for a unit that imports files. Each dependency is the unit
+/// key and source hash of a file the checker read, or tried to read (`None`).
+pub fn linked_facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>, dependencies: &[(String, Option<String>)]) -> String {
     let mut out = String::new();
+    // Include empty summaries for callers and for contracts with no direct sites.
+    let diagnostics = ctx.rejected.is_none() && records.iter().any(|r| r.ix.effect_hash.is_some()
+        || !r.ix.overflow_sites.is_empty() || !r.ix.heap_sites.is_empty());
+    // The index refuses a whole update when a file exceeds these limits.
+    const MAX_FUNCTION_SITES: usize = 4096;
+    let mut site_budget = 100_000usize.saturating_sub(records.len());
+    let diagnostics = diagnostics && site_budget > 0 && ctx.unit.len() <= 512;
+    let recursive = if diagnostics { recursive_call_sites(records) } else { Default::default() };
+    let none = BTreeSet::new();
+    let lines = ctx.source.lines().count();
     // A name/arity pair is not an overload identity. Preserve legacy keys
     // for unique signatures; disambiguate collisions using the checker's
     // resolved function index (valid within this exact build).
@@ -451,6 +601,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
                 Some(Some(k)) => (k.clone(), "EXACT"),
                 _ => (n.clone(), "UNKNOWN"),
             },
+            Callee::Linked(key) => (key.clone(), "EXACT"),
             Callee::Builtin(n) => (format!("builtin:{n}"), "EXACT"),
             Callee::Spawn(a) => (format!("actor:{a}"), "EXACT"),
             Callee::Send(Some(a)) => match by_name.get(format!("{a}.receive").as_str()) {
@@ -466,19 +617,50 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         None => "null".into(),
     };
     out.push_str(&format!(
-        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}}}"#,
+        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}{}{}}}"#,
         esc(SCHEMA), esc(ctx.unit), esc(ctx.source_sha256), esc(ctx.compiler), esc(ctx.compiler_version),
         ctx.compiler_git_sha.map(esc).unwrap_or_else(|| "null".into()),
         esc(if ctx.rejected.is_some() { "rejected" } else { "accepted" }), module_diag,
-        ctx.source.lines().count()));
+        ctx.source.lines().count(),
+        if ctx.library { r#","library":true"# } else { "" },
+        if dependencies.is_empty() { String::new() } else {
+            format!(r#","dependencies":[{}]"#, dependencies.iter().map(|(unit, sha256)| format!(
+                r#"{{"unit":{},"sha256":{}}}"#, esc(unit), sha256.as_deref().map(esc).unwrap_or_else(|| "null".into())))
+                .collect::<Vec<_>>().join(","))
+        }));
     out.push('\n');
     for r in records {
         let fid = fkey(r);
         let keys = binding_keys(&r.ix);
         let bkey = |slot: u32| keys.iter().find(|(s, _)| *s == slot)
             .map(|(_, k)| format!("{fid}#{k}"));
-        let end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
+        let mut end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
+        let mut extra = String::new();
+        let mut sites_cut = false;
+        if diagnostics {
+            let mut sites = Vec::new();
+            for (code, positions) in [
+                ("E_INT_OVERFLOW", &r.ix.overflow_sites),
+                ("E_HEAP_EXHAUSTED", &r.ix.heap_sites),
+                ("E_STACK_EXHAUSTED", recursive.get(&r.index).unwrap_or(&none)),
+            ] {
+                for &(line,col) in positions {
+                    if line == 0 || col == 0 || line < r.pos.line || line as usize > lines { continue; }
+                    if sites.len() == MAX_FUNCTION_SITES || site_budget == 0 { sites_cut = true; break; }
+                    site_budget -= 1;
+                    end_line = end_line.max(line);
+                    sites.push(format!(r#"{{"line":{line},"col":{col},"code":"{code}","relation":"may_trigger"}}"#));
+                }
+            }
+            let mut hashes = Vec::new();
+            for (name, value) in [("interface", &r.ix.interface_hash), ("effects", &r.ix.effect_hash)] {
+                if let Some(hash) = value { hashes.push(format!(r#""{name}":"{hash}""#)); }
+            }
+            extra = format!(r#","diagnostic_index_v1":{{"fingerprints":{{{}}},"sites":[{}]}}"#,
+                hashes.join(","), sites.join(","));
+        }
         let mut gaps: Vec<String> = r.ix.gaps.iter().cloned().collect();
+        if sites_cut { gaps.push("too many possible panic sites; the list is cut".into()); }
         if r.rejected.is_some() { gaps.push("body rejected by the checker; facts are a prefix".into()); }
         if r.ix.calls.iter().any(|c| c.args.iter().flatten().any(|s| bkey(*s).is_none())) {
             gaps.push("call argument references a missing emitted binding".into());
@@ -491,7 +673,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
             None => "null".into(),
         };
         out.push_str(&format!(
-            r#"{{"kind":"function","id":{},"qname":{},"arity":{},"owner":{},"ret":{},"suspends":{},"line":{},"col":{},"end_line":{},"coverage":{},"gaps":[{}],"rejected":{}}}"#,
+            r#"{{"kind":"function","id":{},"qname":{},"arity":{},"owner":{},"ret":{},"suspends":{},"line":{},"col":{},"end_line":{},"coverage":{},"gaps":[{}],"rejected":{}{extra}}}"#,
             esc(&fid), esc(&r.qname), r.arity, esc(&r.owner), esc(&r.ret), r.suspends,
             r.pos.line, r.pos.col, end_line,
             esc(if gaps.is_empty() { "full" } else { "partial" }),
@@ -596,7 +778,7 @@ mod site_identity_tests {
         b.ix.site(pos);
         let out=facts_lines(&[a,b],&FactsContext{
             unit:"foo.atto",source:"",source_sha256:"test",compiler:"test",
-            compiler_version:"test",compiler_git_sha:None,rejected:None
+            compiler_version:"test",compiler_git_sha:None,rejected:None, library: false
         });
         assert!(out.contains(r#""id":"foo/1~0/site/0""#));
         assert!(out.contains(r#""id":"foo/1~1/site/0""#));
@@ -630,7 +812,7 @@ mod site_identity_tests {
         };
         let out=facts_lines(&[record],&FactsContext{
             unit:"main.atto",source:"",source_sha256:"test",compiler:"test",
-            compiler_version:"test",compiler_git_sha:None,rejected:None
+            compiler_version:"test",compiler_git_sha:None,rejected:None, library: false
         });
         assert!(out.contains(r#""coverage":"partial""#));
         assert!(out.contains("unresolved or ambiguous call target"));
@@ -701,7 +883,7 @@ mod dependency_evidence_tests {
         let mut a=record(0,"a");let b=record(1,"b");
         a.ix.call(Callee::Func(1),pos,vec![],vec![]);
         let ctx=FactsContext{unit:"src/a.atto",source:"",source_sha256:"test",compiler:"test",
-            compiler_version:"test",compiler_git_sha:None,rejected:None};
+            compiler_version:"test",compiler_git_sha:None,rejected:None, library: false};
         let evidence=dependency_evidence(&[a.clone(),b.clone()],&ctx).unwrap();
         assert!(evidence.contains(r#""direct_calls":[["a/0","b/0"]]"#));
         assert!(evidence.contains(r#""dependency_complete":false"#));
@@ -709,5 +891,39 @@ mod dependency_evidence_tests {
         a.ix.call(Callee::Named("b".into()),pos,vec![],vec![]);
         assert!(dependency_evidence(&[a,b],&ctx).is_err());
         assert!(dependency_evidence(&[record(0,"a"),record(1,"a")],&ctx).is_err());
+    }
+}
+
+#[cfg(test)]
+mod arithmetic_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn checked_arithmetic_reports_expression_positions_and_excludes_floats() {
+        let source = "fnc scale(int x): int {\n return (x + 1) * 2;\n}\nfnc main(): int { return scale(2); }";
+        let program = crate::parser::Parser::new(crate::lexer::lex(source).unwrap())
+            .parse_program().unwrap();
+        begin();
+        let checked = crate::check::check(&program);
+        let records = finish();
+        checked.unwrap();
+        let facts = facts_lines(&records, &FactsContext {
+            unit: "main.atto", source, source_sha256: &crate::sha256::hex_digest(source.as_bytes()),
+            compiler: "atto-source.rs", compiler_version: "test", compiler_git_sha: None, rejected: None, library: false,
+        });
+        assert_eq!(facts.matches("E_INT_OVERFLOW").count(), 2, "{facts}");
+        // Parentheses anchor the inner expression at its opening delimiter.
+        assert!(facts.contains(r#""line":2,"col":9,"code":"E_INT_OVERFLOW""#), "{facts}");
+        assert!(facts.contains(r#""line":2,"col":17,"code":"E_INT_OVERFLOW""#), "{facts}");
+        assert!(facts.contains(r#""sites":[]"#));
+
+        let float = "fnc main(): int { val y = 2.0 + 3.0; return 1; }";
+        let program = crate::parser::Parser::new(crate::lexer::lex(float).unwrap())
+            .parse_program().unwrap();
+        begin();
+        let checked = crate::check::check(&program);
+        let records = finish();
+        checked.unwrap();
+        assert!(records.iter().all(|r| r.ix.overflow_sites.is_empty()));
     }
 }

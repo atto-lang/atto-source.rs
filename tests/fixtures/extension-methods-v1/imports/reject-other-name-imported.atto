@@ -1,0 +1,7 @@
+// expect-error: E_TYPE:5
+import extension add_twice from "./support/ints.atto";
+
+pub fnc main(): int {
+    if 4.is_even() { return 1; }
+    return 0;
+}

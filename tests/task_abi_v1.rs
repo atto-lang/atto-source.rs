@@ -191,9 +191,11 @@ for (const method of ['atto_task_request', 'atto_task_resume', 'atto_task_result
   assert.equal(x.atto_task_resume(first, 0n), 5);
   assert.equal(x.atto_task_request(first), 1n); // genuine older frame
   assert.equal(x.atto_task_resume(second, 0n), 5);
-  const p = low(first) + 40;
+  const p = low(first) + 8;
   // Populate only ordinary frame payload slots, never allocation metadata.
   // A matching header in payload bytes must not make it an allocated frame.
+  // +8 is inside the first frame under any admitted class (minimum 40 bytes)
+  // and is not the start of the next bump allocation.
   const v = new DataView(x.memory.buffer);
   v.setInt32(p + 8, method === 'atto_task_result' ? 3 : 1, true);
   v.setInt32(p + 12, 1, true);
@@ -235,13 +237,19 @@ const assert = require('node:assert/strict');
 const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
 const x = new WebAssembly.Instance(mod, {}).exports;
 const cap = 16 * 65536 - 16384;
-const frameBytes = 552;
 assert.equal(x.memory.buffer.byteLength, 16 * 65536);
+// Derive the emitted main-task class size from two fresh bump allocations.
+const stride = (() => {
+  const p = new WebAssembly.Instance(mod, {}).exports;
+  const a = Number(p.atto_task_main() & 0xffffffffn);
+  const b = Number(p.atto_task_main() & 0xffffffffn);
+  return b - a;
+})();
 const handles = [];
-const expected = Math.floor((cap - 8) / frameBytes);
+const expected = Math.floor((cap - 8) / stride);
 for(let i=0;i<expected;i++) {
     const h=x.atto_task_main();
-    assert.equal(Number(h & 0xffffffffn),8+i*frameBytes);
+    assert.equal(Number(h & 0xffffffffn),8+i*stride);
     handles.push(h);
 }
 assert.equal(handles.length,expected);
@@ -327,7 +335,13 @@ const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
 assert.deepEqual(WebAssembly.Module.imports(mod), []);
 const x = new WebAssembly.Instance(mod, {}).exports;
 const ptr = h => Number(h & 0xffffffffn);
-const bytes = h => new Uint8Array(x.memory.buffer, ptr(h), 552);
+// Derive the emitted main-task class size; frames of one type share it.
+const stride = (() => {
+  const p = new WebAssembly.Instance(mod, {}).exports;
+  p.atto_task_main();
+  return Number(p.atto_task_main() & 0xffffffffn) - 8;
+})();
+const bytes = h => new Uint8Array(x.memory.buffer, ptr(h), stride);
 const payloadZero = h => {
   const b = bytes(h);
   assert(b.slice(16,32).every(v => v === 0), 'result/request not cleared');
@@ -337,7 +351,7 @@ const a = x.atto_task_main();
 assert.equal(x.atto_task_resume(a,0n),5);
 assert.equal(x.atto_task_request(a),1n);
 const b = x.atto_task_main();
-assert(Math.abs(ptr(a)-ptr(b)) >= 552, 'overlapping frames');
+assert.equal(ptr(b), ptr(a)+stride, 'overlapping frames');
 assert.equal(x.atto_task_resume(b,0n),5);
 const savedB = bytes(b).slice();
 assert.equal(x.atto_task_resume(a,0n),5);
@@ -385,6 +399,8 @@ const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
 assert.deepEqual(WebAssembly.Module.imports(mod),[]);
 const x=new WebAssembly.Instance(mod,{}).exports;
 const ptr=h=>Number(h&0xffffffffn);
+const stride=(()=>{const p=new WebAssembly.Instance(mod,{}).exports;p.atto_task_main();
+  return Number(p.atto_task_main()&0xffffffffn)-8;})();
 const a=x.atto_task_main();
 assert.throws(()=>x.atto_task_resume(a,0n),WebAssembly.RuntimeError);
 const bits=()=>new Uint8Array(x.memory.buffer,0xfc000,16384).reduce((count,b)=>{
@@ -392,7 +408,7 @@ const bits=()=>new Uint8Array(x.memory.buffer,0xfc000,16384).reduce((count,b)=>{
 },0);
 assert.equal(bits(),1,'failed argument allocated an unpublished child');
 const b=x.atto_task_main();
-assert.equal(ptr(b),ptr(a)+552,'failed argument consumed a child frame');
+assert.equal(ptr(b),ptr(a)+stride,'failed argument consumed a child frame');
 assert.equal(bits(),2);
 "#;
     let mut child=Command::new("node").args(["-e",driver])
@@ -493,7 +509,10 @@ const x=new WebAssembly.Instance(mod,{atto:{
   print_newline:()=>{}
 }}).exports;
 const ptr=h=>Number(h&0xffffffffn);
-const bytes=h=>new Uint8Array(x.memory.buffer,ptr(h),552).slice();
+const stride=(()=>{const p=new WebAssembly.Instance(mod,{atto:{print_i64:()=>{},
+  print_newline:()=>{}}}).exports;p.atto_task_main();
+  return Number(p.atto_task_main()&0xffffffffn)-8;})();
+const bytes=h=>new Uint8Array(x.memory.buffer,ptr(h),stride).slice();
 const scrubbed=h=>assert.ok(bytes(h).slice(40).every(v=>v===0));
 const bits=()=>new Uint8Array(x.memory.buffer,0xfc000,16384).reduce((count,b)=>{
   for(let n=b;n;n>>>=1)count+=n&1;return count;
@@ -559,6 +578,11 @@ const assert = require('node:assert/strict');
 const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
 const ptr = h => Number(h & 0xffffffffn);
 const generation = h => BigInt.asUintN(64, h) >> 32n;
+const frameBytes = (() => {
+  const p = new WebAssembly.Instance(mod, {}).exports;
+  p.atto_task_main();
+  return Number(p.atto_task_main() & 0xffffffffn) - 8;
+})();
 const snapshot = x => new Uint8Array(x.memory.buffer).slice();
 function prepare() {
   const x = new WebAssembly.Instance(mod, {}).exports;
@@ -608,13 +632,13 @@ for (const op of ['resume','request','result','close']) {
 }
 {
   const {x, last, sibling} = prepare();
-  const beforeSibling = new Uint8Array(x.memory.buffer, ptr(sibling), 552).slice();
+  const beforeSibling = new Uint8Array(x.memory.buffer, ptr(sibling), frameBytes).slice();
   complete(x, last);
   x.atto_task_close(last);
-  const bytes = new Uint8Array(x.memory.buffer, ptr(last), 552);
+  const bytes = new Uint8Array(x.memory.buffer, ptr(last), frameBytes);
   assert(bytes.slice(16,32).every(v => v === 0));
   assert(bytes.slice(40).every(v => v === 0));
-  assert.deepEqual(new Uint8Array(x.memory.buffer, ptr(sibling), 552), beforeSibling);
+  assert.deepEqual(new Uint8Array(x.memory.buffer, ptr(sibling), frameBytes), beforeSibling);
   assert.equal(x.panic_code.value, 0);
   denied(x, () => x.atto_task_main(), 'exhausted closed head');
 }
@@ -706,9 +730,10 @@ const a=require('node:assert/strict');
 const x=new WebAssembly.Instance(new WebAssembly.Module(require('node:fs').readFileSync(0)),{}).exports;
 const h=x.atto_task_main();
 a.throws(()=>x.atto_task_resume(h,0n),WebAssembly.RuntimeError);
-const next=x.atto_task_main();
-// Only root h occupied a slot: argument failure must not allocate a child.
-a.equal(Number(next & 0xffffffffn)-Number(h & 0xffffffffn),552);
+const next=x.atto_task_main(), after=x.atto_task_main();
+const at=h=>Number(h & 0xffffffffn);
+// Only root h occupied a frame: argument failure must not allocate a child.
+a.equal(at(next)-at(h),at(after)-at(next));
 "#;
     let mut c=Command::new("node").args(["-e",driver]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     c.stdin.take().unwrap().write_all(&wasm).unwrap();
@@ -779,14 +804,14 @@ fn ready_default_select_closed_scalar_expressions_and_types() {
 
 #[test]
 fn ready_default_select_discard_preserves_checked_trap() {
-    let source="pub susp fnc main(): int { await select<int> { default: -> 1 / 0 }; return 42; }";
-    let reference="pub susp fnc main(): int { 1 / 0; return 42; }";
+    let source="pub susp fnc main(): int { await select<int> { default: -> Integer.div_trunc(1, 0) }; return 42; }";
+    let reference="pub susp fnc main(): int { Integer.div_trunc(1, 0); return 42; }";
     // A static rejection of the invalid scalar is also acceptable, but a
     // successful compilation may never erase the observable trap.
-    match compile(reference) {
-        Err(_) => assert!(compile(source).is_err()),
-        Ok(_) => {
-            let wasm=compile(source).expect("same checked operation");
+    assert!(compile(reference).is_ok());
+    match compile(source) {
+        Err(e) => assert_eq!(e.code,"E_UNSUPPORTED","{e}"),
+        Ok(wasm) => {
             let mut child=Command::new("node").args(["-e",DRIVER]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
             child.stdin.take().unwrap().write_all(&wasm).unwrap();
             let output=child.wait_with_output().unwrap();
@@ -863,4 +888,326 @@ fn ready_select_nested_effect_cannot_disappear_into_closed_literal() {
     }
     let control="pub susp fnc main(): int { await select<void> { default: -> { stdio.println(\"await select task\"); } }; return 42; }";
     assert_eq!(run(control),r#"{"value":"42","stdout":"await select task\n","now":0}"#);
+}
+#[test]
+fn plain_scalar_task_loop_cooperates_on_existing_fuel_boundaries() {
+    let src = "pub susp fnc main(): int { let n=0; while n < 10000 do n=n+1; done return n; }";
+    let (wasm, bounds) = atto_compiler::compile_with_task_turn_bound(src)
+        .expect("bounded scalar loop");
+    assert_eq!(wasm, compile(src).unwrap());
+    assert_eq!(bounds.len(), 1);
+    let driver = r#"
+const assert = require('node:assert/strict');
+const moduleBytes = require('node:fs').readFileSync(0);
+const mod = new WebAssembly.Module(moduleBytes);
+assert.deepEqual(WebAssembly.Module.imports(mod), []);
+const x = new WebAssembly.Instance(mod, {}).exports;
+const h = x.atto_task_main();
+assert.deepEqual(Array.from({length:3}, () => x.atto_task_resume(h, 0n)), [6,6,0]);
+assert.equal(x.atto_task_result(h), 10000n);
+assert.equal(x.panic_code.value, 0);
+x.atto_task_close(h);
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for real loop cooperation test");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "loop cooperation guest: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn an_ordinary_function_starts_a_task_and_returns_its_future() {
+    let start = "fnc start(int n): Future<int> { return task { return n * 2; }; }
+        fnc twice(int n): Future<int> { return task { await sleeper(5ms); return await start(n); }; }\n";
+    for (body, want) in [
+        ("val int n = await start(21); return n;", "42"),
+        ("return await start(21);", "42"),
+        ("val Future<int> f = start(20); return 2 + await f;", "42"),
+        // Both start before either is awaited, in any order.
+        ("val a = start(20); val b = start(1); val y = await b; return y + await a;", "42"),
+        ("return await start(20) + await start(1);", "42"),
+        ("return await start(await start(10) + 1);", "42"),
+        ("let int sum = 0; for (let int i = 0; i < 7; i = i + 1) { val f = start(i); sum = sum + await f; } return sum;", "42"),
+        ("val t = task { return await start(21); }; return await t;", "42"),
+        ("val f = start(1); return 42;", "42"),
+        // The body of a task may wait, also inside an ordinary function.
+        ("return await twice(21);", "42"),
+    ] {
+        let out = run(&format!("{start}pub susp fnc main(): int {{ {body} }}"));
+        assert!(out.contains(&format!("\"value\":\"{want}\"")), "{body}: {out}");
+    }
+}
+
+#[test]
+fn a_task_starter_runs_to_its_return_before_any_task() {
+    // Through a second ordinary function, with the Future held in a local.
+    let out = run(r#"
+fnc start(int n): Future<int> {
+  stdio.println("a"); val f = task { stdio.println("task"); return n; }; stdio.println("b"); return f;
+}
+fnc outer(int n): Future<int> { stdio.println("<"); val f = start(n + 1); stdio.println(">"); return f; }
+fnc fire(): void { do task { stdio.println("detached"); }; stdio.println("fired"); }
+pub susp fnc main(): int { fire(); val f = outer(41); stdio.println("main"); return await f; }
+"#);
+    assert_eq!(out, r#"{"value":"42","stdout":"fired\n<\na\nb\n>\nmain\ndetached\ntask\n","now":0}"#);
+}
+
+#[test]
+fn a_task_starter_keeps_ordinary_control_flow_and_scalar_results() {
+    for (source, want) in [
+        ("fnc pick(bool b): Future<int> { if b { return task { return 42; }; } return task { return 1; }; }
+          pub susp fnc main(): int { return await pick(true); }", "42"),
+        ("fnc pick(bool b): Future<int> { val f = task { return 42; }; if b { return f; } return f; }
+          pub susp fnc main(): int { return await pick(false); }", "42"),
+        ("fnc count(int n): int { do task { stdio.println(n); }; return n + 1; }
+          pub susp fnc main(): int { return count(40) + 1; }", "42"),
+        ("fnc ok(): bool { do task { stdio.println(1); }; return true; }
+          pub susp fnc main(): int { if ok() { return 42; } return 0; }", "42"),
+        ("fnc down(int n): Future<int> { if n == 0 { return task { return 42; }; } return down(n - 1); }
+          pub susp fnc main(): int { return await down(5); }", "42"),
+    ] {
+        let out = run(source);
+        assert!(out.contains(&format!("\"value\":\"{want}\"")), "{source}: {out}");
+    }
+}
+
+#[test]
+fn every_admitted_call_form_of_a_task_starter_waits_for_its_result() {
+    let fire = "fnc fire(int n): int { do task { stdio.println(n); }; return n; }
+        fnc start(int n): Future<int> { return task { return n; }; }
+        fnc other(int x): int { return x + 41; }
+        fnc hidden(fnc(int) => int fire): int { return fire(1); }\n";
+    for (body, out) in [
+        ("return fire::call(42);", "42\\n"),
+        ("return 42 |> fire;", "42\\n"),
+        ("let int s = 1; s += fire(41); return s;", "41\\n"),
+        ("let int i = 0; while fire(i) < 2 do i = i + 1; done return i + 40;", "0\\n1\\n2\\n"),
+        ("val f = start(42); return fire(await f);", "42\\n"),
+        // The value is printed before the detached task runs.
+        ("stdio.println(fire(7) + 1); return 42;", "8\\n7\\n"),
+        // A parameter hides the function of the same name.
+        ("return hidden(other);", ""),
+    ] {
+        let got = run(&format!("{fire}pub susp fnc main(): int {{ {body} }}"));
+        assert_eq!(got, format!(r#"{{"value":"42","stdout":"{out}","now":0}}"#), "{body}");
+    }
+}
+
+#[test]
+fn a_task_starter_may_not_wait_and_hidden_waits_are_refused() {
+    let start = "fnc start(int n): Future<int> { return task { return n; }; }\n";
+    let fire = "fnc fire(int n): int { do task { stdio.println(n); }; return n; }\nfnc side(): int { stdio.println(0); return 1; }\n";
+    let susp = "susp fnc ready(): int { return 41; }\n";
+    let mut wrong = Vec::new();
+    for (code, source) in [
+        // An ordinary function still cannot wait.
+        ("E_SUSPEND", format!("{start}fnc bad(): int {{ return await start(1); }} pub susp fnc main(): int {{ return bad(); }}")),
+        ("E_SUSPEND", format!("{susp}fnc bad(): Future<int> {{ val n = ready(); return task {{ return n; }}; }} pub susp fnc main(): int {{ return await bad(); }}")),
+        ("E_SUSPEND", format!("{susp}fnc bad(): Future<int> {{ val n = await ready(); return task {{ return n; }}; }} pub susp fnc main(): int {{ return await bad(); }}")),
+        // The task ABI needs a susp main.
+        ("E_SUSPEND", format!("{fire}{susp}pub fnc main(): int {{ return fire(1); }}")),
+        ("E_SUSPEND", format!("{fire}{susp}pub fnc main(): int {{ do task {{ stdio.println(1); }}; return 1; }}")),
+        // Callers that cannot be resumed.
+        ("E_SUSPEND", format!("{fire}define class C as\n  pub mtd go(): int {{ return fire(1); }}\nend\npub susp fnc main(): int {{ val c = new C(); return c.go(); }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ try {{ val n = fire(1); }} catch (Error e) {{ return 1; }} return 0; }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ val r = trap fire(1); return 0; }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ val r = trap! fire(1); return 0; }}")),
+        ("E_UNSUPPORTED", format!("{fire}fnc use(fnc(int) => int f): int {{ return f(1); }} pub susp fnc main(): int {{ return use(fire); }}").replace("use(", "apply(")),
+        // Waiting early would change what runs, or in which order.
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ return side() + fire(1); }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ val b = false; return b ? fire(1) : 0; }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ val b = false; if b && fire(1) == 1 {{ return 1; }} return 0; }}")),
+        // A Future is used once, and a susp callable still yields a plain value.
+        ("E_MOVED", format!("{start}pub susp fnc main(): int {{ val f = start(1); val a = await f; return a + await f; }}")),
+        ("E_TYPE", format!("{start}pub susp fnc main(): int {{ val int n = start(1); return n; }}")),
+        ("E_UNSUPPORTED", "susp fnc later(): Future<int> { return task { return 1; }; } pub susp fnc main(): int { return 0; }".into()),
+    ] {
+        match compile(&source) {
+            Ok(_) => wrong.push(format!("accepted: {source}")),
+            Err(d) if d.code != code => wrong.push(format!("{d} instead of {code}: {source}")),
+            Err(_) => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn task_frame_class_size_is_exactly_header_plus_visible_slots() {
+    // main has no parameters, so its class is exactly 40 + 8 * declared locals.
+    // k = 0 is the minimum admitted class: a 40-byte header-only frame.
+    for (locals, bytes, result) in [(0usize, 40usize, 42), (1, 48, 1), (4, 72, 4)] {
+        let mut body = String::new();
+        for i in 0..locals {
+            body.push_str(&format!("  let v{i} = {};\n", i + 1));
+        }
+        body.push_str("  await sleeper(1ms);\n");
+        body.push_str(&format!("  return {result};\n"));
+        let src = format!("pub susp fnc main(): int {{\n{body}}}");
+        let wasm = compile(&src).expect("admitted compact task class");
+        assert_eq!(wasm, compile(&src).unwrap(), "deterministic output");
+        let got = run(&src);
+        assert_eq!(got, format!(r#"{{"value":"{result}","stdout":"","now":1}}"#));
+        let driver = format!(r#"
+const assert=require('node:assert/strict');
+const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
+const p=new WebAssembly.Instance(mod,{{}}).exports;
+const ptr=h=>Number(h&0xffffffffn);
+const first=ptr(p.atto_task_main()), second=ptr(p.atto_task_main());
+assert.equal(first,8);
+assert.equal(second-first,{bytes});
+console.log('TASK_CLASS_SIZE_PASS {bytes}');
+"#);
+        let mut child = Command::new("node").args(["-e", &driver])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().expect("Node required for compact task class test");
+        child.stdin.take().unwrap().write_all(&wasm).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "task class size k={locals}: {}",
+            String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),
+            format!("TASK_CLASS_SIZE_PASS {bytes}"));
+    }
+}
+
+#[test]
+fn task_frame_classes_allocate_and_recycle_independently() {
+    // root: 6 locals -> 88 B; zero: no slots -> 40 B; work: 3 slots -> 64 B;
+    // wide: 7 slots -> 96 B. Bump order is root @8, zero @96, work @136,
+    // wide @200. A second zero call must recycle 96 from the 40-byte free
+    // list (never the freed work frame), a second work call must recycle 136
+    // from the 64-byte list, and a later root must recycle 8.
+    let source = r#"susp fnc zero(): int {
+  return 11;
+}
+
+susp fnc work(int a, int b): int {
+  let c = a + b;
+  await sleeper(1ms);
+  return c;
+}
+
+susp fnc wide(int a, int b, int c, int d, int e, int f): int {
+  let g = a;
+  await sleeper(1ms);
+  return g;
+}
+
+pub susp fnc main(): int {
+  let n = 1;
+  let x = await zero();
+  let y = await work(n, 2);
+  let z = await zero();
+  let w = await wide(n, 2, 3, 4, 5, 6);
+  let v = await work(n, 2);
+  return x + y + z + w + v;
+}"#;
+    let wasm = compile(source).expect("mixed task frame classes");
+    assert_eq!(wasm, compile(source).unwrap(), "deterministic output");
+    let driver = r#"
+const assert=require('node:assert/strict');
+const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
+const ptr=h=>Number(h&0xffffffffn);
+const inst=()=>new WebAssembly.Instance(mod,{}).exports;
+const probe=inst();
+const p0=ptr(probe.atto_task_main()), p1=ptr(probe.atto_task_main());
+const rootStride=p1-p0;
+assert.equal(rootStride,88,'root class size');
+const x=inst();
+const root=x.atto_task_main();
+assert.equal(ptr(root),8);
+assert.equal(x.atto_task_resume(root,0n),1);
+const zero1=x.atto_task_request(root);
+assert.equal(ptr(zero1),8+rootStride,'first 40-byte class after the root');
+assert.equal(x.atto_task_resume(zero1,0n),0);
+assert.equal(x.atto_task_result(zero1),11n);
+x.atto_task_close(zero1);
+assert.equal(x.atto_task_resume(root,11n),1);
+const work1=x.atto_task_request(root);
+assert.equal(ptr(work1)-ptr(zero1),40,'zero class size');
+assert.equal(x.atto_task_resume(work1,0n),5);
+assert.equal(x.atto_task_request(work1),1n);
+assert.equal(x.atto_task_resume(work1,0n),0);
+assert.equal(x.atto_task_result(work1),3n);
+x.atto_task_close(work1);
+assert.equal(x.atto_task_resume(root,3n),1);
+const zero2=x.atto_task_request(root);
+assert.equal(ptr(zero2),ptr(zero1),'zero class recycles its own frame');
+assert.notEqual(ptr(zero2),ptr(work1),'must not recycle the larger work frame');
+assert.equal(x.atto_task_resume(zero2,0n),0);
+assert.equal(x.atto_task_result(zero2),11n);
+x.atto_task_close(zero2);
+assert.equal(x.atto_task_resume(root,11n),1);
+const wide=x.atto_task_request(root);
+assert.equal(ptr(wide)-ptr(work1),64,'3-slot class size');
+assert.equal(x.atto_task_resume(wide,0n),5);
+assert.equal(x.atto_task_request(wide),1n);
+assert.equal(x.atto_task_resume(wide,0n),0);
+assert.equal(x.atto_task_result(wide),1n);
+x.atto_task_close(wide);
+assert.equal(x.atto_task_resume(root,1n),1);
+const work2=x.atto_task_request(root);
+assert.equal(ptr(work2),ptr(work1),'work class recycles its own frame');
+assert.equal(x.atto_task_resume(work2,0n),5);
+assert.equal(x.atto_task_request(work2),1n);
+assert.equal(x.atto_task_resume(work2,0n),0);
+assert.equal(x.atto_task_result(work2),3n);
+x.atto_task_close(work2);
+assert.equal(x.atto_task_resume(root,3n),0);
+assert.equal(x.atto_task_result(root),29n);
+x.atto_task_close(root);
+const root2=x.atto_task_main();
+assert.equal(ptr(root2),ptr(root),'root class recycles the root frame');
+assert.notEqual(root2,root,'generation advanced');
+assert.equal(x.panic_code.value,0);
+console.log('TASK_CLASS_ISOLATION_PASS 88 40 64 96');
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for task frame class isolation test");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "task class isolation: {}",
+        String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),
+        "TASK_CLASS_ISOLATION_PASS 88 40 64 96");
+}
+
+/// An await is hoisted in front of its statement, so a trap around it would
+/// not catch the error and the guest would die with an uncaught exception.
+#[test]
+fn a_trap_around_an_await_is_refused_instead_of_losing_the_error() {
+    let fns = "fnc plain(int n): int { if n > 0 { throw new Error(\"x\"); } return 1; }
+        susp fnc bad(int n): int { if n > 0 { throw new Error(\"x\"); } return 1; }\n";
+    let mut wrong = Vec::new();
+    for body in [
+        "val r = trap! await bad(1); return r.is_err() ? 42 : 0;",
+        "val r = trap await bad(1); return r.is_err() ? 42 : 0;",
+        "val r = trap! (await bad(1)); return r.is_err() ? 42 : 0;",
+        "val r = trap! (1 + await bad(1)); return r.is_err() ? 42 : 0;",
+        "val r = trap! plain(await bad(1)); return r.is_err() ? 42 : 0;",
+        "val r = trap! await plain(1); return r.is_err() ? 42 : 0;",
+        "val r = trap! (plain(1) |> await); return r.is_err() ? 42 : 0;",
+        "val r = trap! await task { return plain(1); }; return r.is_err() ? 42 : 0;",
+        "val f = task { return plain(1); }; val r = trap! await f; return r.is_err() ? 42 : 0;",
+        "if (trap! await bad(1)).is_err() { return 42; } return 0;",
+        "val t = task { val r = trap! await bad(1); return r.is_err() ? 42 : 0; }; return await t;",
+        "val g = susp |int n|: int -> { val r = trap! await bad(n); return r.is_err() ? 42 : 0; }; return await g(1);",
+    ] {
+        match compile(&format!("{fns}pub susp fnc main(): int {{ {body} }}")) {
+            Ok(_) => wrong.push(format!("accepted: {body}")),
+            Err(d) if d.code == "E_UNSUPPORTED" && d.message.contains("trap cannot catch") => {}
+            Err(d) => wrong.push(format!("{d}: {body}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // What the message suggests: trap inside the awaited function, or wait first.
+    for main in [
+        "susp fnc safe(int n): int { await sleeper(1ms); val r = trap! plain(n); return r.is_err() ? 42 : 0; }
+         pub susp fnc main(): int { return await safe(1); }",
+        "pub susp fnc main(): int { val n = await bad(0); val r = trap! plain(n); return r.is_err() ? 42 : 0; }",
+    ] {
+        let out = run(&format!("{fns}{main}"));
+        assert!(out.contains(r#""value":"42""#), "{main}: {out}");
+    }
 }

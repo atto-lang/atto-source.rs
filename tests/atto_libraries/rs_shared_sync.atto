@@ -1,0 +1,62 @@
+// expect-exit: 42
+// The guest program of stdlib/core/policy/sync.atto in atto-common-source.
+import module sync from "atto.std/sync";
+
+// Plays a semaphore: takes as often as allowed, then returns everything.
+fnc permits(int capacity, int each): int {
+  let int available = capacity;
+  let int taken = 0;
+  while sync.sem_take_admissible(available, each, capacity, false) do
+    set available <- available - each;
+    set taken <- taken + 1;
+  done
+  while sync.sem_return_admissible(available, each, capacity, true) do
+    set available <- available + each;
+  done
+  if available != capacity do return -1; fi
+  return taken;
+}
+
+pub fnc main(): int {
+  if !sync.mutex_take_admissible(false, false, 0) || sync.mutex_take_admissible(false, false, 1) do return 2; fi
+  if sync.mutex_take_admissible(true, false, 0) || sync.mutex_take_admissible(false, true, 0) do return 3; fi
+  if !sync.mutex_enqueue_admissible(false, 0, 1) || sync.mutex_enqueue_admissible(false, 1, 1) do return 4; fi
+  if sync.mutex_enqueue_admissible(true, 0, 1) || sync.mutex_enqueue_admissible(false, -1, 1) do return 5; fi
+
+  if !sync.mutex_release_receipt_admissible(true, 7, 7, 3, 3, false) do return 6; fi
+  if sync.mutex_release_receipt_admissible(true, 7, 7, 3, 3, true) do return 7; fi
+  if sync.mutex_release_receipt_admissible(true, 7, 8, 3, 3, false) do return 8; fi
+  if sync.mutex_release_receipt_admissible(true, 7, 7, 3, 2, false) do return 9; fi
+  if sync.mutex_release_receipt_admissible(false, 7, 7, 3, 3, false) do return 10; fi
+  if sync.mutex_release_receipt_admissible(true, 0, 0, 3, 3, false) do return 11; fi
+  if sync.mutex_release_receipt_admissible(true, 7, 7, -1, -1, false) do return 12; fi
+
+  if !sync.read_take_admissible(1, false, 0, 2) || sync.read_take_admissible(2, false, 0, 2) do return 13; fi
+  if sync.read_take_admissible(0, false, 1, 2) || sync.read_take_admissible(0, true, 0, 2) do return 14; fi
+  if sync.read_take_admissible(-1, false, 0, 2) || sync.read_take_admissible(0, false, 0, 0) do return 15; fi
+  if !sync.write_take_admissible(0, false) || sync.write_take_admissible(1, false) do return 16; fi
+  if sync.write_take_admissible(0, true) do return 17; fi
+  if !sync.rw_upgrade_admissible(1, false, 0, true) || sync.rw_upgrade_admissible(2, false, 0, true) do return 18; fi
+  if sync.rw_upgrade_admissible(1, false, 1, true) || sync.rw_upgrade_admissible(1, false, 0, false) do return 19; fi
+  if sync.rw_upgrade_admissible(1, true, 0, true) do return 20; fi
+
+  if permits(7, 1) != 7 || permits(6, 3) != 2 do return 21; fi
+  if sync.sem_take_admissible(3, 1, 3, true) || sync.sem_take_admissible(3, 4, 3, false) do return 22; fi
+  if sync.sem_take_admissible(4, 1, 3, false) || sync.sem_take_admissible(3, 0, 3, false) do return 23; fi
+  if sync.sem_return_admissible(3, 1, 3, false) || sync.sem_return_admissible(0, 9223372036854775807, 3, false) do return 24; fi
+
+  let int arrived = 0;
+  while !sync.barrier_last_arrival(arrived, 4, false) do
+    if !sync.barrier_arrival_admissible(arrived, 4, false) do return 25; fi
+    set arrived <- arrived + 1;
+  done
+  if arrived != 3 || sync.barrier_arrival_admissible(4, 4, false) do return 26; fi
+  if sync.barrier_arrival_admissible(0, 4, true) || sync.barrier_last_arrival(3, 4, true) do return 27; fi
+  if sync.barrier_arrival_admissible(0, 65537, false) || sync.barrier_last_arrival(-1, 0, false) do return 28; fi
+
+  if !sync.next_epoch_admissible(0, 1) || sync.next_epoch_admissible(1, 1) do return 29; fi
+  if sync.next_epoch_admissible(2147483647, 2147483648) || sync.next_epoch_admissible(-1, 0) do return 30; fi
+  if !sync.waiter_cancel_admissible(3, 1, 2) || sync.waiter_cancel_admissible(3, 1, 3) do return 31; fi
+  if sync.waiter_cancel_admissible(3, 4, 1) || sync.waiter_cancel_admissible(3, 1, 0) do return 32; fi
+  return 42;
+}

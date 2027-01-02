@@ -8,6 +8,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: borrow-range-smt-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   proof:
     runs-on: ubuntu-24.04
@@ -23,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object stdlib/core/borrow_ranges.atto)" = b3ce766a59e4811dd9137d29286204e834d0509a
+          test "$(git hash-object stdlib/core/borrow_ranges.atto)" = 61d4c96b7768f85242f7359b6af474e41540a875
           test "$(git hash-object verification/formal/borrow-range-signed-i64-v1.smt2)" = f480834a34612068cb2bc04e457e47b79f42d27a
           sudo apt-get update
           sudo apt-get install -y z3

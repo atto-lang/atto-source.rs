@@ -1,6 +1,6 @@
 //! Bounded generator continuation-frame and handle ABI contract. This module
 //! is pure/host-independent; native guest-Wasm new/next/close emission lives in
-//! wasm/generator_runtime.rs and enforces a fixed per-instance frame profile.
+//! wasm/generator_runtime.rs and gives every size class its own frame size.
 //!
 //! Each generator has its own bounded, 8-byte-aligned frame in its actor/
 //! tenant-owned guest arena. A handle is (nonzero generation, 32-bit arena
@@ -13,9 +13,13 @@
 //!   12 u32 generation
 //!   16 i64 last yielded value
 //!   24 u32 free-list next offset (meaningful only after cleanup)
-//!   28 u32 reserved
+//!   28 u32 the frame's own arena offset, written when it is allocated
 //!   32 ... per-generator immutable parameter, legacy local, delegated child
-//!   56 ... up to 16 persistent typed i64 slots (184-byte guest frame total)
+//!   56 ... the typed i64 slots that live across a yield
+//!
+//! A frame has 56 + 8*k bytes, where k (at most 16) is the largest number of
+//! slots that are live across one yield of that generator. Generators with the
+//! same k share a free list, and a frame never changes its class.
 //!
 //! The runtime checks generation + arena bounds on handle dereference,
 //! recursively closes live delegates on normal/early close, and increments

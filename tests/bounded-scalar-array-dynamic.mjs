@@ -16,8 +16,8 @@ async function run(index,values,tail,expected) {
   const mod=new WebAssembly.Module(bytes);assert.deepEqual(WebAssembly.Module.imports(mod),[]);
   const guest=new WebAssembly.Instance(mod,{});
   if(expected===null){
-    assert.throws(()=>guest.exports.main(),WebAssembly.Exception);
-    assert.equal(guest.exports.panic_code.value,0);
+    assert.throws(()=>guest.exports.main(),WebAssembly.RuntimeError);
+    assert.equal(guest.exports.panic_code.value,10);
   }else{
     assert.equal(guest.exports.main(),expected);
     assert.equal(guest.exports.panic_code.value,0);
@@ -43,5 +43,5 @@ try{
     await run(0,[],tail,null);rejected++;
   }
   assert.equal(read,36);assert.equal(write,204);assert.equal(rejected,16);
-  console.log('RUST_DYNAMIC_ARRAY_GUEST_PASS read='+read+' write='+write+' ordinary_throw='+rejected);
+  console.log('RUST_DYNAMIC_ARRAY_GUEST_PASS read='+read+' write='+write+' trap='+rejected);
 }finally{await rm(work,{recursive:true,force:true});}

@@ -443,13 +443,13 @@ fn deferred_final_multi_field_partial_or_duplicate_branches_fail_closed() {
 
 #[test]
 fn nonfinal_missing_initializer_never_gets_an_implicit_zero_value() {
-    // The parser rejects these now; the type checker additionally rejects
-    // unexpected missing initializers from future source transformations.
-    for declaration in [
-        "pub let int count;",
-        "pub val int count;",
-        "pub const int count;",
-        "pub int count;",
+    // Without a constructor nothing can assign the field. 'const' never
+    // leaves its value to a constructor.
+    for (declaration, code) in [
+        ("pub let int count;", "E_INIT"),
+        ("pub val int count;", "E_INIT"),
+        ("pub const int count;", "E_UNSUPPORTED"),
+        ("pub int count;", "E_INIT"),
     ] {
         let program = format!(r#"
             define class Counter as
@@ -457,7 +457,8 @@ fn nonfinal_missing_initializer_never_gets_an_implicit_zero_value() {
             end
             pub fnc main(): int {{ val c = new Counter(); return c.count; }}
         "#);
-        compile(&program).expect_err("non-final declaration without initializer must fail");
+        let error = compile(&program).expect_err("non-final declaration without initializer must fail");
+        assert_eq!(error.code, code, "{declaration}: {error}");
     }
 }
 
@@ -513,4 +514,229 @@ fn protected_state_ast_cannot_inherit_deferred_final_authority() {
         .expect_err("protected state cannot use ordinary class initialization authority");
     assert_eq!(diagnostic.code, "E_INIT", "{diagnostic}");
     assert!(diagnostic.to_string().contains("protected state field"));
+}
+
+fn class_p(fields: &str, body: &str) -> String {
+    format!(r#"
+        define class P as
+            {fields}
+            constructor(int x, int y) {{ {body} }}
+        end
+        pub fnc main(): int {{ val p = new P(19, 23); return p.a; }}
+    "#)
+}
+
+fn rejected(fields: &str, body: &str) -> &'static str {
+    let error = compile(&class_p(fields, body)).expect_err("must not publish an incomplete object");
+    error.code
+}
+
+#[test]
+fn a_let_field_needs_a_value_before_any_read_and_may_change_again() {
+    const LET: &str = "pub let int a;";
+    for body in [
+        "self.a = x;",
+        "self.a = x; self.a = y;",
+        "self.a = x; self.a = self.a + y;",
+        "if x eq 19 then self.a = x; fi self.a = y;",
+        "if x eq 19 then self.a = x; else self.a = y; fi",
+        "self.a = 0; for (let i = 0; i < 3; i++) { self.a = self.a + x; }",
+        // A write in a loop counts for reads after it in the same pass.
+        "for (let i = 0; i < 3; i++) { self.a = i; let int z = self.a; } self.a = y;",
+    ] {
+        compile(&class_p(LET, body)).unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+    for (body, code) in [
+        ("", "E_INIT"),
+        ("if x eq 19 then self.a = x; fi", "E_INIT"),
+        ("if x eq 19 then return; fi self.a = y;", "E_INIT"),
+        ("while x eq 19 do return; done self.a = y;", "E_INIT"),
+        ("self.a = self.a + x;", "E_INIT_READ"),
+        // The loop may run zero times.
+        ("for (let i = 0; i < 3; i++) { self.a = i; }", "E_INIT"),
+        ("for (let i = 0; i < 3; i++) { self.a = i; } self.a = self.a;", "E_INIT_READ"),
+        // 'continue' reaches the update step without the write.
+        ("for (let i = 0; i < 3; i = i + 1 + self.a) { if i eq 0 then continue; fi self.a = 0; } self.a = y;",
+            "E_INIT_READ"),
+    ] {
+        assert_eq!(rejected(LET, body), code, "{body}");
+    }
+}
+
+#[test]
+fn a_val_field_or_one_without_a_binding_word_is_assigned_exactly_once() {
+    for field in ["pub val int a;", "pub int a;"] {
+        for body in ["self.a = x;", "if x eq 19 then self.a = x; else self.a = y; fi"] {
+            compile(&class_p(field, body)).unwrap_or_else(|e| panic!("{field} {body}: {e}"));
+        }
+        for (body, code) in [
+            ("", "E_INIT"),
+            ("if x eq 19 then self.a = x; fi", "E_INIT"),
+            ("self.a = self.a;", "E_INIT_READ"),
+            ("self.a = x; self.a = y;", "E_INIT_ONCE"),
+            ("if x eq 19 then self.a = x; fi self.a = y;", "E_INIT_ONCE"),
+            ("while x eq 19 do self.a = x; done", "E_INIT_FLOW"),
+        ] {
+            assert_eq!(rejected(field, body), code, "{field} {body}");
+        }
+    }
+    assert_eq!(rejected("pub const int a;", "self.a = x;"), "E_UNSUPPORTED");
+}
+
+#[test]
+fn a_constructor_may_throw_but_not_raise_or_handle_errors() {
+    const VAL: &str = "pub val int a;";
+    for body in [
+        "if x < 0 then throw! new Error(\"negative\"); fi self.a = x;",
+        "self.a = x; if x < 0 then throw! new Error(\"negative\"); fi",
+        "throw! new Error(\"never\");",
+    ] {
+        compile(&class_p(VAL, body)).unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+    for (body, code) in [
+        // A throw on one path does not initialize the field on the others.
+        ("if x < 0 then throw! new Error(\"negative\"); fi", "E_INIT"),
+        ("throw! new Error(self.a);", "E_INIT_READ"),
+        ("self.a = x; raise! new Error(\"escalate\");", "E_UNSUPPORTED"),
+        ("self.a = x; try { throw! new Error(\"x\"); } catch (e) { }", "E_UNSUPPORTED"),
+    ] {
+        assert_eq!(rejected(VAL, body), code, "{body}");
+    }
+}
+
+#[test]
+fn a_method_may_throw_but_not_raise_or_handle_errors() {
+    let run = |method: &str| compile(&format!(r#"
+        define class P as
+            pub let int a = 1;
+            {method}
+        end
+        pub fnc main(): int {{ let mut P p = new P(); return p.get(1); }}
+    "#)).map(|_| ()).map_err(|e| e.code);
+    for method in [
+        "pub get(int n): int { throw! new Error(\"never\"); }",
+        "pub get(int n): int { if n < 0 then throw! new Error(\"negative\"); fi return n; }",
+        "pub get(mut self, int n): int { self.a = n; if n < 0 then throw! new Error(\"negative\"); fi return n; }",
+        "pub get(int n): int { val Option<int> o = Some(n); return o.unwrap(); }",
+    ] {
+        assert_eq!(run(method), Ok(()), "{method}");
+    }
+    for (method, code) in [
+        ("pub get(int n): int { raise! new Error(\"escalate\"); }", "E_UNSUPPORTED"),
+        ("pub get(int n): int { try { throw! new Error(\"x\"); } catch (e) { } return n; }", "E_UNSUPPORTED"),
+        ("pub get(int n): int { throw! 7; }", "E_TYPE"),
+    ] {
+        assert_eq!(run(method), Err(code), "{method}");
+    }
+}
+
+#[test]
+fn callers_see_the_throw_of_a_method() {
+    const GATE: &str = r#"
+        define class Gate as
+            pub let int a = 1;
+            pub pass(int n): int { if n < 0 then throw! new Error("negative"); fi return n; }
+            pub twice(int n): int { return self.pass(n) * 2; }
+        end
+    "#;
+    let run = |rest: &str| compile(&format!("{GATE}{rest}")).map(|_| ()).map_err(|e| e.code);
+    let main = "pub fnc main(): int { return make(1); }";
+    for method in ["pass", "twice"] {
+        for (signature, expected) in [
+            ("fnc make(int n): int throws(Error)", Ok(())),
+            ("fnc make(int n): int raises(Error)", Err("E_EFFECT")),
+        ] {
+            let source = format!("{signature} {{ val g = new Gate(); return g.{method}(n); }} {main}");
+            assert_eq!(run(&source), expected, "{signature} {method}");
+        }
+        let cleanup = format!("pub fnc main(): int {{ val g = new Gate(); try {{ stdio.println(1); }} finally {{ g.{method}(1); }} return 1; }}");
+        assert_eq!(run(&cleanup), Err("E_UNWIND_EFFECT"), "{method}");
+    }
+}
+
+#[test]
+fn an_actor_can_neither_throw_nor_reach_a_method_that_throws() {
+    const GATE: &str = r#"
+        define class Gate as
+            pub let int a = 1;
+            pub pass(int n): int { if n < 0 then throw! new Error("negative"); fi return n; }
+            pub static fnc check(int n): int { if n < 0 then throw! new Error("negative"); fi return n; }
+        end
+    "#;
+    for (helper, body, code) in [
+        ("", "throw! new Error(\"x\");", "E_UNSUPPORTED"),
+        (GATE, "val g = new Gate(); stdio.println(g.pass(mail.value));", "E_ISOLATION"),
+        (GATE, "stdio.println(Gate.check(mail.value));", "E_ISOLATION"),
+        ("fnc pass(int n): int { val g = new Gate(); return g.pass(n); }", "stdio.println(pass(mail.value));", "E_ISOLATION"),
+    ] {
+        let class = if helper.starts_with("fnc") { GATE } else { "" };
+        let source = format!(r#"
+            {class}
+            {helper}
+            define actor Worker as
+                receive(ActorMail<int> mail): void {{ {body} }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(); w.send(1); return 0; }}
+        "#);
+        assert_eq!(compile(&source).unwrap_err().code, code, "{helper} {body}");
+    }
+}
+
+#[test]
+fn protected_state_cannot_throw() {
+    for (body, code) in [
+        ("throw! new Error(\"x\");", "E_UNSUPPORTED"),
+        ("handle_state(critical |s| -> { s.count = 1; throw! new Error(\"x\"); });", "E_STATE_BORROW"),
+    ] {
+        let source = format!(r#"
+            define state Counter as
+              state {{ let int count: 0; }}
+              pub change(): void {{ {body} }}
+            end
+            pub fnc main(): int {{ return 0; }}
+        "#);
+        assert_eq!(compile(&source).unwrap_err().code, code, "{body}");
+    }
+}
+
+#[test]
+fn an_actor_cannot_reach_a_constructor_that_throws() {
+    for (helper, body) in [
+        ("", "val l = new Limit(mail.value); stdio.println(l.n);"),
+        ("fnc limit(int n): int { val l = new Limit(n); return l.n; }", "stdio.println(limit(mail.value));"),
+    ] {
+        let source = format!(r#"
+            define class Limit as
+                pub val int n;
+                constructor(int n) {{ if n < 0 then throw! new Error("negative"); fi self.n = n; }}
+            end
+            {helper}
+            define actor Worker as
+                receive(ActorMail<int> mail): void {{ {body} }}
+            end
+            pub fnc main(): int {{ val w = spawn Worker(); w.send(1); return 0; }}
+        "#);
+        assert_eq!(compile(&source).unwrap_err().code, "E_ISOLATION", "{body}");
+    }
+}
+
+#[test]
+fn callers_see_the_throw_of_a_constructor() {
+    const LIMIT: &str = r#"
+        define class Limit as
+            pub val int n;
+            constructor(int n) { if n < 0 then throw! new Error("negative"); fi self.n = n; }
+        end
+    "#;
+    let run = |rest: &str| compile(&format!("{LIMIT}{rest}")).map(|_| ()).map_err(|e| e.code);
+    let main = "pub fnc main(): int { return make(1); }";
+    for (signature, expected) in [
+        ("fnc make(int n): int throws(Error)", Ok(())),
+        ("fnc make(int n): int raises(Error)", Err("E_EFFECT")),
+    ] {
+        let source = format!("{signature} {{ val l = new Limit(n); return l.n; }} {main}");
+        assert_eq!(run(&source), expected, "{signature}");
+    }
+    let cleanup = "pub fnc main(): int { try { stdio.println(1); } finally { val l = new Limit(1); } return 1; }";
+    assert_eq!(run(cleanup), Err("E_UNWIND_EFFECT"));
 }

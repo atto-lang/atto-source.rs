@@ -2,7 +2,7 @@
 //! Rust is verification infrastructure, not a hardware implementation.
 //!
 //! The original device source blob is copied unchanged from NIC PR #3.
-//! Today the browser compiler intentionally rejects int/int division (S-25),
+//! '/' on two ints is a double (S-25), which this source assigns to an int,
 //! so 'mac_is_group' is NOT admitted to the executable subset. Its exact
 //! definition remains in the SHA-pinned source. Never claim a complete module
 //! or native-KVM guest has been executed.

@@ -1,0 +1,24 @@
+// expect-error: E_BORROW
+// The break ends the inner loop only, and the outer one reads through the loan again.
+define class C as
+  pub let int x = 1;
+end
+pub fnc main(): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  let int k = 0;
+  let int n = 0;
+  while n < 2 {
+    n = n + 1;
+    k = k + v.x;
+    let int i = 0;
+    while i < 3 {
+      i = i + 1;
+      if i == 2 then
+        c.x = 9;
+        break;
+      fi
+    }
+  }
+  return k;
+}

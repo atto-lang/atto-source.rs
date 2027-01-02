@@ -1,0 +1,7 @@
+// expect-exit: 42
+import extension is_even, add_twice from "./support/ints.atto";
+
+pub fnc main(): int {
+    if 20.is_even() { return 20.add_twice(11); }
+    return 0;
+}

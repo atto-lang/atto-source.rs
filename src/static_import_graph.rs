@@ -265,6 +265,42 @@ impl Scope {
         }.canonical().map_err(|message| err("E_IMPORT_PATH", message))
     }
 
+    /// Fingerprint the supplied complete set of successful nominal bindings
+    /// in a single verified external export view. The caller supplies the
+    /// resolver/profile context digest and reference inventory. Missing,
+    /// private or unsupported bindings fail; no partial digest is returned.
+    /// Not a negative-lookup witness, overload resolver or cache admission.
+    pub fn incremental_nominal_binding_digest(&self, references: &[&str],
+        view: &ExportView, context: &str) -> R<String> {
+        if references.is_empty() || references.len() > 128 || context.len() != 64
+            || !context.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(err("E_INCREMENTAL_FACTS", "invalid nominal binding inventory or context"));
+        }
+        let ordered: BTreeSet<_> = references.iter().copied().collect();
+        if ordered.len() != references.len() {
+            return Err(err("E_INCREMENTAL_FACTS", "duplicate nominal binding reference"));
+        }
+        fn frame(out: &mut Vec<u8>, data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(data);
+        }
+        let mut bytes = b"atto.nominal-binding-facts.v1\0".to_vec();
+        frame(&mut bytes, context.as_bytes());
+        bytes.extend_from_slice(&(ordered.len() as u32).to_be_bytes());
+        for reference in ordered {
+            let NominalId(target) = self.resolve_nominal(reference, view)?;
+            let kind: &[u8] = match target.kind {
+                Kind::Class => b"class", Kind::Enum => b"enum", Kind::Actor => b"actor",
+                _ => return Err(err("E_IMPORT_KIND", "unsupported nominal binding")),
+            };
+            let canonical = self.resolve_incremental_nominal_decl_id(reference, view)?;
+            frame(&mut bytes, reference.as_bytes());
+            frame(&mut bytes, kind);
+            frame(&mut bytes, &canonical);
+        }
+        Ok(crate::sha256::hex_digest(&bytes))
+    }
+
     /// Create a namespace alias after resolution of a checked namespace node.
     /// Chains of already resolved constants work; forward/cyclic references
     /// fail closed pending a separate graph-wide alias topological pass.

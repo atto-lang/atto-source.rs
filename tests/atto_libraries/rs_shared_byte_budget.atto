@@ -1,0 +1,13 @@
+// expect-exit: 42
+import module byte_budget from "atto.core/byte_budget";
+
+pub fnc main(): int {
+  val int maximum = 9223372036854775807;
+  if byte_budget.can_fit_bytes(maximum, 1, maximum) then return 1; fi
+  if !byte_budget.can_fit_bytes(maximum - 1, 1, maximum) then return 2; fi
+  if byte_budget.can_fit_bytes(-1, 1, maximum) then return 3; fi
+  if byte_budget.bytes_left(11, 10) != -1 then return 4; fi
+  if !byte_budget.can_replace_bytes(10, 6, 8, 12) then return 5; fi
+  if byte_budget.can_replace_bytes(10, 6, 9, 12) then return 6; fi
+  return 42;
+}

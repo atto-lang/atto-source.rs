@@ -52,6 +52,11 @@ fn integer_literal(expr: &Expr) -> bool {
     }
 }
 
+fn factory_call<'a>(expr: &'a Expr, class: &str) -> Option<&'a [Expr]> {
+    let ExprKind::MethodCall(base, method, args) = &expr.kind else { return None };
+    (method == "of" && matches!(&base.kind, ExprKind::Var(name) if name == class)).then_some(args)
+}
+
 struct Sequence {
     family: &'static str,
     rebindable: bool,
@@ -61,6 +66,7 @@ struct Sequence {
 #[derive(Default)]
 struct Scope {
     scalars: BTreeSet<String>,
+    string_keys: BTreeMap<String, String>,
     maps: BTreeMap<String, BTreeMap<String, String>>,
     sets: BTreeMap<String, BTreeSet<u64>>,
     // Filtered vectors have runtime cardinality. Keep the mask separate
@@ -161,28 +167,45 @@ impl Scope {
         Some(var(acc))
     }
 
+    fn string_key<'a>(&'a self, key: &'a Expr) -> Option<&'a str> {
+        match &key.kind {
+            ExprKind::Str(text) => Some(text),
+            ExprKind::Var(name) => self.string_keys.get(name).map(String::as_str),
+            _ => None,
+        }
+    }
+
     fn map_value(&mut self, value: &Expr) -> Option<BTreeMap<String, String>> {
         match &value.kind {
             ExprKind::Call(marker, items) if marker == ENTRIES => {
                 let mut result = BTreeMap::new();
                 for pair in items.chunks_exact(2) {
-                    let ExprKind::Str(key) = &pair[0].kind else { return None };
-                    if result.insert(key.clone(), self.new_element(&pair[1], false)?).is_some() {
+                    let key = self.string_key(&pair[0])?.to_owned();
+                    if result.insert(key, self.new_element(&pair[1], false)?).is_some() {
                         return None;
                     }
                 }
                 Some(result)
             }
+            ExprKind::MethodCall(_, method, _) if method == "of" => {
+                let entries = factory_call(value, "Map")?;
+                if entries.is_empty() || entries.len() > MAX_ELEMENTS || self.bound("Entry") {
+                    return None;
+                }
+                let mut result = BTreeMap::new();
+                for entry in entries {
+                    let [key, item] = factory_call(entry, "Entry")? else { return None };
+                    let key = self.string_key(key)?.to_owned();
+                    if result.insert(key, self.new_element(item, false)?).is_some() { return None; }
+                }
+                Some(result)
+            }
             ExprKind::MethodCall(owner, method, args) if method == "updated" => {
                 let ExprKind::Var(name) = &owner.kind else { return None };
-                let [Expr {
-                    kind: ExprKind::Str(key), ..
-                }, item] = args.as_slice()
-                else {
-                    return None;
-                };
+                let [key, item] = args.as_slice() else { return None };
+                let key = self.string_key(key)?.to_owned();
                 let mut updated = self.maps.get(name)?.clone();
-                updated.insert(key.clone(), self.new_element(item, false)?);
+                updated.insert(key, self.new_element(item, false)?);
                 (updated.len() <= MAX_ELEMENTS).then_some(updated)
             }
             _ => None,
@@ -213,21 +236,18 @@ impl Scope {
             ExprKind::Unary(op, value) => ExprKind::Unary(*op, rewrite(value)?),
             ExprKind::Binary(op, left, right) => ExprKind::Binary(*op, rewrite(left)?, rewrite(right)?),
             ExprKind::Ternary(condition, yes, no) => ExprKind::Ternary(rewrite(condition)?, rewrite(yes)?, rewrite(no)?),
-            ExprKind::MethodCall(base, method, args) if method == "unwrap" && args.is_empty() => {
-                let ExprKind::MethodCall(owner, lookup, keys) = &base.kind else {
-                    return None;
-                };
+            ExprKind::MethodCall(base, method, args) if matches!(method.as_str(), "unwrap" | "expect" | "is_some" | "is_none") => {
+                let ExprKind::MethodCall(owner, lookup, keys) = &base.kind else { return None };
                 let ExprKind::Var(name) = &owner.kind else { return None };
-                let [Expr {
-                    kind: ExprKind::Str(key), ..
-                }] = keys.as_slice()
-                else {
-                    return None;
-                };
-                if lookup != "get" {
-                    return None;
+                let [key] = keys.as_slice() else { return None };
+                if lookup != "get" { return None; }
+                let value = self.maps.get(name)?.get(self.string_key(key)?);
+                match (method.as_str(), args.as_slice()) {
+                    ("unwrap", []) | ("expect", [Expr { kind: ExprKind::Str(_), .. }]) => ExprKind::Var(value?.clone()),
+                    ("is_some", []) => ExprKind::Bool(value.is_some()),
+                    ("is_none", []) => ExprKind::Bool(value.is_none()),
+                    _ => return None,
                 }
-                ExprKind::Var(self.maps.get(name)?.get(key)?.clone())
             }
             ExprKind::MethodCall(base, method, args) => {
                 let ExprKind::Var(name) = &base.kind else { return None };
@@ -240,6 +260,15 @@ impl Scope {
                             .or_else(|| self.maps.get(name).map(BTreeMap::len))
                             .or_else(|| self.sequences.get(name).map(|s| s.elements.len()))?;
                         ExprKind::Int(Some(n as u64))
+                    }
+                    ("contains_key", [key]) => ExprKind::Bool(self.maps.get(name)?.contains_key(self.string_key(key)?)),
+                    ("get_or", [key, fallback]) if integer_literal(fallback) || matches!(fallback.kind, ExprKind::Var(_)) => {
+                        // Only total defaults can be skipped. Keep both arms so even
+                        // an unused default must type-check against the int value.
+                        let value = self.maps.get(name)?.get(self.string_key(key)?);
+                        let expr = |kind| Box::new(Expr { kind, pos: source.pos });
+                        let hit = value.cloned().map(ExprKind::Var).unwrap_or(ExprKind::Int(Some(0)));
+                        ExprKind::Ternary(expr(ExprKind::Bool(value.is_some())), expr(hit), rewrite(fallback)?)
                     }
                     ("contains", [item]) => ExprKind::Bool(self.sets.get(name)?.contains(&set_item(item)?)),
                     _ => return None,
@@ -307,6 +336,19 @@ impl Scope {
         }
     }
 
+    fn bound(&self, name: &str) -> bool {
+        self.scalars.contains(name)
+            || self.sequences.contains_key(name)
+            || self.sets.contains_key(name)
+            || self.maps.contains_key(name)
+            || self.filtered.contains_key(name)
+            || self.string_keys.contains_key(name)
+    }
+
+    fn at_limit(&self) -> bool {
+        self.sequences.len() + self.maps.len() + self.sets.len() + self.filtered.len() >= MAX_BINDINGS
+    }
+
     fn binding(&mut self, stmt: &Stmt) -> Option<()> {
         if let Stmt::Assign { name, value, .. } = stmt {
             let previous = self.sequences.get(name)?;
@@ -329,18 +371,29 @@ impl Scope {
         let Stmt::Bind { kind, name, ty, init, pos } = stmt else {
             return None;
         };
-        if self.scalars.contains(name)
-            || self.sequences.contains_key(name)
-            || self.sets.contains_key(name)
-            || self.maps.contains_key(name)
-            || self.filtered.contains_key(name)
-            || matches!(name.as_str(), "Vector" | "List" | "Map" | "Set")
+        if self.bound(name)
+            || matches!(name.as_str(), "_" | "Vector" | "List" | "Map" | "Set")
         {
             return None;
         }
+        if *kind == BindKind::Val {
+            if let ExprKind::Str(text) = &init.kind {
+                self.string_keys.insert(name.clone(), text.clone());
+                self.body.push(stmt.clone());
+                return Some(());
+            }
+            let update = matches!(&init.kind, ExprKind::MethodCall(owner, op, _)
+                if op == "updated" && matches!(&owner.kind, ExprKind::Var(n) if self.maps.contains_key(n)));
+            if ty.is_none() && (update || factory_call(init, "Map").is_some()) {
+                if self.at_limit() { return None; }
+                let map = self.map_value(init)?;
+                self.maps.insert(name.clone(), map);
+                return Some(());
+            }
+        }
         if let ExprKind::Call(marker, args) = &init.kind {
             if is_marker(marker) {
-                if self.sequences.len() + self.maps.len() + self.sets.len() + self.filtered.len() >= MAX_BINDINGS {
+                if self.at_limit() {
                     return None;
                 }
                 let [value] = args.as_slice() else { return None };
@@ -418,7 +471,7 @@ pub(crate) fn lower(program: &mut Program) {
     };
     if !bindings.iter().any(|stmt| {
         matches!(stmt, Stmt::Bind { init, .. }
-        if matches!(&init.kind, ExprKind::Call(marker, _) if is_marker(marker)))
+        if matches!(&init.kind, ExprKind::Call(marker, _) if is_marker(marker)) || factory_call(init, "Map").is_some())
     }) {
         return;
     }

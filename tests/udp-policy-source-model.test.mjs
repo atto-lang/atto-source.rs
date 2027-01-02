@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { classic_form } from "./classic_form.mjs";
 
 const source = readFileSync(new URL("../stdlib/net/udp.atto", import.meta.url), "utf8");
 const fixtures = ["udp-policy-main.atto", "udp-boundary-adversarial.atto"];
@@ -12,7 +13,7 @@ const MAX = 9223372036854775807n;
 
 function toModel(text) {
   // Deliberately narrow: only the portable, pure .atto fnc slice is supported.
-  const cleaned = text.replace(/\/\/[^\n]*/g, "");
+  const cleaned = classic_form(text);
   if (/\b(import|require|eval|class|actor|while|for|new)\b/.test(cleaned))
     throw new Error("UDP source model refuses imports, objects, loops and host calls");
   const model = cleaned

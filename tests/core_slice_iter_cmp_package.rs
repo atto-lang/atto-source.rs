@@ -2,10 +2,10 @@
 //! A Wasm magic header is compiler output, NOT proof of runtime guest execution.
 use atto_compiler::linker::{compile_linked, LinkUnit};
 
-const ENTRY: &str = include_str!("../core/tests/slice_iter_cmp_smoke.atto");
-const SLICE: &str = include_str!("../core/slice.atto");
-const ITER: &str = include_str!("../core/iter.atto");
-const CMP: &str = include_str!("../core/cmp.atto");
+const ENTRY: &str = include_str!("fixtures/core-namespace/smoke.atto");
+const SLICE: &str = include_str!("fixtures/core-namespace/slice.atto");
+const ITER: &str = include_str!("fixtures/core-namespace/iter.atto");
+const CMP: &str = include_str!("fixtures/core-namespace/cmp.atto");
 
 fn units<'a>(entry: &'a str, slice: &'a str, iter: &'a str, cmp: &'a str)
     -> [LinkUnit<'a>; 4]

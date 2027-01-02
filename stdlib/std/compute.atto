@@ -11,8 +11,8 @@ pub fnc compute_alignment_valid(int alignment): bool {
   let n: int = alignment;
   for (let int i = 0; i < 21; i = i + 1) {
     if n == 1 then return true; fi
-    if (n - (n / 2) * 2) != 0 then return false; fi
-    n = n / 2;
+    if (n - Integer.div_trunc(n, 2) * 2) != 0 then return false; fi
+    n = Integer.div_trunc(n, 2);
   }
   return false;
 }
@@ -42,8 +42,8 @@ fnc compute_positive_quotient(int n, int d): int {
       remaining = remaining - scale;
       quotient = quotient + weight;
     fi
-    scale = scale / 2;
-    weight = weight / 2;
+    scale = Integer.div_trunc(scale, 2);
+    weight = Integer.div_trunc(weight, 2);
   }
   return quotient;
 }

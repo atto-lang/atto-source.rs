@@ -1,0 +1,40 @@
+// expect-exit: 42
+// expect-stdout: 7
+// expect-stdout: true
+// expect-stdout: 2.5
+// expect-stdout: text
+// expect-stdout: work
+// expect-stdout: done
+// expect-stdout: no number
+// expect-stdout: value is None
+// Without the ! it means the same: trap turns a value, a missing value or an ordinary throw into Result<T, Error>.
+fnc number(bool ok): int { if ok do return 7; fi throw! new Error("no number"); }
+fnc flag(): bool { return true; }
+fnc ratio(): float { return 2.5; }
+fnc text(): string { return "te" + "xt"; }
+fnc work(): void { stdio.println("work"); return; }
+fnc lookup(bool present): Option<int> { if present do return Some(5); fi return None; }
+
+fnc show(Result<int, Error> outcome): int {
+  match outcome over
+    on Ok(value) -> { stdio.println(value); return value; }
+    on Err(problem) -> { stdio.println(problem.message); return 0; }
+  end
+}
+
+pub fnc main(): int {
+  show(trap number(true));
+  val Result<bool, Error> b = trap flag();
+  stdio.println(b.unwrap());
+  val Result<float, Error> f = trap ratio();
+  stdio.println(f.unwrap());
+  val Result<string, Error> s = trap text();
+  stdio.println(s.unwrap());
+  val Result<void, Error> v = trap work();
+  if v.is_ok() do stdio.println("done"); fi
+  show(trap number(false));
+  show(trap lookup(false));
+  val Result<int, Error> present = trap lookup(true);
+  guard present.is_ok(), present.unwrap() eq 5 { return 1; }
+  return 42;
+}

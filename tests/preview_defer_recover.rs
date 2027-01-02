@@ -21,7 +21,7 @@ fn reject(code: &str, s: &str) {
 
 #[test]
 fn canonical_bang_throw_raise_compile_with_typed_error_guest_eh() {
-    // Unlike trap! (Result pending), throw! and raise! already reuse
+    // Like trap!, throw! and raise! already reuse
     // the Error(message)-checked AST and guest EH tags in this bounded
     // top-level Rust/Wasm slice. Real guest traces are checked separately.
     pass(r#"
@@ -50,7 +50,8 @@ fn canonical_exception_bangs_never_erase_error_type_or_result_identity() {
     reject("E_TYPE", r#"
         pub fnc main(): int { raise! "untyped"; }
     "#);
-    reject("E_TRAP_BANG_RESULT_UNVERIFIED", r#"
+    // trap! gives a Result, so it cannot stand in for the plain value.
+    reject("E_TYPE", r#"
         pub fnc main(): int { return trap! 7; }
     "#);
     // Never pretend a fatal guest panic can be implemented by ordinary
@@ -207,7 +208,7 @@ fn handled_exception_effects_are_accepted_in_cleanup() {
            }"#,
         r#"fnc fail(): int { throw Error("caught"); }
            fnc safe(): int {
-             val Option<int> caught = trap fail();
+             val Result<int, Error> caught = trap fail();
              return 17;
            }
            pub fnc main(): int {
@@ -288,7 +289,7 @@ fn escaping_effects_remain_forbidden_in_cleanup() {
            }"#,
         r#"fnc fail(): int { raise Error("uncaught raise"); }
            fnc unsafe_trap(): int {
-             val Option<int> caught = trap fail();
+             val Result<int, Error> caught = trap fail();
              return 11;
            }
            pub fnc main(): int {
@@ -355,7 +356,7 @@ fn effect_solver_exhaustive_cleanup_matrix() {
     for n in 0..10 {
         for uses_trap in [false, true] {
             let safe = if uses_trap {
-                r#"val Option<int> captured = trap fail(); return 8;"#
+                r#"val Result<int, Error> captured = trap fail(); return 8;"#
             } else {
                 r#"try { return fail(); } catch (Error e) { return 8; }"#
             };
@@ -397,7 +398,7 @@ fn declared_throw_raise_effect_upper_bounds_are_checked() {
            }"#,
         r#"fnc fail(): int throws(Error) { throw Error("caught"); }
            fnc safe(): int raises(Error) {
-             val Option<int> result = trap fail();
+             val Result<int, Error> result = trap fail();
              return 9;
            }
            pub fnc main(): int {
@@ -535,7 +536,7 @@ fn programs_without_unwind_constructs_keep_their_guest_bytes() {
     let plain = r#"
         fnc t(): int { throw Error("x"); }
         pub fnc main(): int {
-          val Option<int> r = trap t();
+          val Result<int, Error> r = trap t();
           return 0;
         }
     "#;
@@ -982,7 +983,7 @@ fn canonical_bang_exception_pipeline_keeps_typed_unwind_boundary() {
     }"#);
     reject("E_TYPE", r#"pub fnc main(): int { raise! "not Error"; }"#);
     reject("E_BANG_KEYWORD_WHITESPACE", r#"pub fnc main(): int { raise!new Error("bad"); }"#);
-    reject("E_TRAP_BANG_RESULT_UNVERIFIED", r#"pub fnc main(): int { trap! 7; return 42; }"#);
+    reject("E_RESULT_DISPOSITION", r#"pub fnc main(): int { trap! 7; return 42; }"#);
     for src in [
         r#"pub fnc main(): int { raise!! new Error("bad"); }"#,
         r#"pub fnc main(): int { raise !new Error("bad"); }"#,

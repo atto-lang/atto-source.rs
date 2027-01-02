@@ -90,6 +90,13 @@ fn member_expr(e: &Expr, params: &Slots, fields: &Slots) -> R<Expr> {
         ExprKind::Ternary(c, a, b) => ExprKind::Ternary(
             Box::new(member_expr(c, params, fields)?), Box::new(member_expr(a, params, fields)?),
             Box::new(member_expr(b, params, fields)?)),
+        // A parameter named Integer shadows the intrinsic.
+        ExprKind::MethodCall(base, name, _) if e.integer_operation().is_some()
+            && !params.contains_key("Integer") => {
+            let (a, b) = e.integer_operation().unwrap();
+            ExprKind::MethodCall(base.clone(), name.clone(),
+                vec![member_expr(a, params, fields)?, member_expr(b, params, fields)?])
+        }
         _ => return Err(denied(pos, "attached member requires a closed scalar expression")),
     };
     Ok(Expr { kind, pos })
@@ -105,7 +112,7 @@ fn constructor_block(
 ) -> R<()> {
     for stmt in body {
         match stmt {
-            Stmt::FieldAssign { target, field, value, pos: at }
+            Stmt::FieldAssign { target, field, value, pos: at, .. }
                 if matches!(&target.kind, ExprKind::SelfRef) => {
                 let slot = slots.get(field).ok_or_else(|| denied(*at, "unknown constructor field"))?;
                 if initialized.contains_key(field) {
@@ -151,7 +158,7 @@ fn mutating_statements(m: &Method, fields: &Slots, params: &Slots) -> R<Vec<Stmt
     let mut out = Vec::new();
     for (index, stmt) in m.body.iter().enumerate() {
         match stmt {
-            Stmt::FieldAssign { target, field, value, pos }
+            Stmt::FieldAssign { target, field, value, pos, .. }
                 if matches!(&target.kind, ExprKind::SelfRef) => {
                 let local = fields.get(field).ok_or_else(|| denied(*pos, "unknown mutable receiver field"))?;
                 out.push(Stmt::Assign { name: local.clone(), value: member_expr(value, params, fields)?, pos: *pos });
@@ -248,12 +255,12 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
             let orig_params = ctor.params.clone();
             let mut flat_params = Vec::new();
             for p in &orig_params {
-                if p.mutable { return Err(denied(p.pos, "mutable constructor parameter outside nested value profile")); }
+                if p.mutable || p.receives.is_some() { return Err(denied(p.pos, "mutable constructor parameter outside nested value profile")); }
                 if matches!(p.ty, Type::Int | Type::Bool) { flat_params.push(p.clone()); }
                 else {
                     let child = nominal_owner(p.ty, names, source, p.pos)?;
                     for (leaf, ty) in &plans[child] {
-                        flat_params.push(Param { omittable: false, name: format!("{}.{leaf}", p.name), ty: *ty, mutable: false, none_default: None, omission_default: None, pos: p.pos });
+                        flat_params.push(Param { omittable: false, name: format!("{}.{leaf}", p.name), ty: *ty, mutable: false, none_default: None, receives: None, omission_default: None, pos: p.pos });
                     }
                 }
                 if flat_params.len() > MAX_PARAMS { return Err(denied(p.pos, "nested constructor scalar parameter budget exceeded")); }
@@ -263,7 +270,7 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
             let mut assigned = BTreeSet::new();
             let mut body = Vec::new();
             for stmt in &ctor.body {
-                let Stmt::FieldAssign { target, field, value, pos } = stmt else {
+                let Stmt::FieldAssign { target, field, value, arrow, pos } = stmt else {
                     return Err(denied(ctor.pos, "nested constructor requires straight-line whole-field initialization"));
                 };
                 if !matches!(&target.kind, ExprKind::SelfRef) { return Err(denied(*pos, "nested constructor must initialize whole fields")); }
@@ -273,7 +280,7 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                 let (_, ty) = original.fields.iter().find(|(n, _)| n == field)
                     .ok_or_else(|| Diagnostic::new(*pos, "E_STRUCT_INIT", "unknown struct field"))?;
                 if matches!(ty, Type::Int | Type::Bool) {
-                    body.push(Stmt::FieldAssign { target: target.clone(), field: field.clone(), value: flatten_expr(value)?, pos: *pos });
+                    body.push(Stmt::FieldAssign { target: target.clone(), field: field.clone(), value: flatten_expr(value)?, arrow: *arrow, pos: *pos });
                 } else {
                     let ExprKind::Var(param) = &value.kind else { return Err(denied(*pos, "nested field requires an exact nominal constructor parameter")); };
                     let p = orig_params.iter().find(|p| &p.name == param).ok_or_else(|| denied(*pos, "unknown nested constructor parameter"))?;
@@ -283,7 +290,7 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                     }
                     for (leaf, _) in &plans[child] {
                         body.push(Stmt::FieldAssign { target: target.clone(), field: format!("{field}.{leaf}"),
-                            value: variable(&format!("{param}.{leaf}"), value.pos), pos: *pos });
+                            value: variable(&format!("{param}.{leaf}"), value.pos), arrow: *arrow, pos: *pos });
                     }
                 }
             }
@@ -304,11 +311,11 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
                     body.push(match stmt {
                         Stmt::Return(Some(e), at) => Stmt::Return(Some(flatten_expr(e)?), *at),
                         Stmt::Return(None, at) => Stmt::Return(None, *at),
-                        Stmt::FieldAssign { target, field, value, pos } => {
+                        Stmt::FieldAssign { target, field, value, arrow, pos } => {
                             let (root, path) = projection(target).ok_or_else(|| denied(*pos, "invalid nested mutable projection"))?;
                             if !matches!(&root.kind, ExprKind::SelfRef) { return Err(denied(*pos, "nested writes require self")); }
                             let field = if path.is_empty() { field.clone() } else { format!("{path}.{field}") };
-                            Stmt::FieldAssign { target: root, field, value: flatten_expr(value)?, pos: *pos }
+                            Stmt::FieldAssign { target: root, field, value: flatten_expr(value)?, arrow: *arrow, pos: *pos }
                         }
                         _ => return Err(denied(m.pos, "nested method requires closed scalar reads or writes")),
                     });
@@ -433,7 +440,7 @@ impl MainLower<'_> {
                 return Err(denied(pos, "invalid method adapter slot"));
             };
             params.push(Param { name: internal("slot", idx, slot), ty, mutable: false,
-                none_default: None, omission_default: None, omittable: false, pos });
+                none_default: None, receives: None, omission_default: None, omittable: false, pos });
         }
         for slot in 0..entry.arity { actual.push(variable(&internal("slot", idx, slot), pos)); }
         let call = Expr { kind: ExprKind::Call(entry.function.clone(), actual), pos };
@@ -456,7 +463,8 @@ impl MainLower<'_> {
             ExprKind::Binary(op, a, b) => {
                 let (a, b) = (self.scalar_type(a)?, self.scalar_type(b)?);
                 match (op, a, b) {
-                    (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
+                    (BinOp::Div, Type::Int, Type::Int) => Ok(Type::Float),
+                    (BinOp::Add | BinOp::Sub | BinOp::Mul |
                      BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                      BinOp::Shl | BinOp::LShr | BinOp::AShr, Type::Int, Type::Int) => Ok(Type::Int),
                     (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
@@ -469,6 +477,10 @@ impl MainLower<'_> {
                 let (c, y, n) = (self.scalar_type(cond)?, self.scalar_type(yes)?, self.scalar_type(no)?);
                 if c == Type::Bool && y == n { Ok(y) } else { Err(invalid()) }
             }
+            ExprKind::MethodCall(..) => match e.integer_operation() {
+                Some((a, b)) if self.scalar_type(a)? == Type::Int && self.scalar_type(b)? == Type::Int => Ok(Type::Int),
+                _ => Err(invalid()),
+            },
             ExprKind::Call(name, _) => self.methods.values().flatten()
                 .find(|entry| &entry.function == name).map(|entry| entry.result)
                 .ok_or_else(invalid),
@@ -500,6 +512,12 @@ impl MainLower<'_> {
                 Box::new(self.expr(b)?)),
             ExprKind::Ternary(c, a, b) => ExprKind::Ternary(Box::new(self.expr(c)?),
                 Box::new(self.expr(a)?), Box::new(self.expr(b)?)),
+            // A local value named Integer shadows the intrinsic.
+            ExprKind::MethodCall(base, name, _) if e.integer_operation().is_some()
+                && !self.values.contains_key("Integer") => {
+                let (a, b) = e.integer_operation().unwrap();
+                ExprKind::MethodCall(base.clone(), name.clone(), vec![self.expr(a)?, self.expr(b)?])
+            }
             ExprKind::MethodCall(base, name, args) => {
                 let ExprKind::Var(owner) = &base.kind else {
                     return Err(denied(pos, "attached method requires a named initialized local struct"));
@@ -692,7 +710,7 @@ impl MainLower<'_> {
             return Ok(());
         }
         for stmt in &ctor.body {
-            let Stmt::FieldAssign { target, field, value, pos: at } = stmt else {
+            let Stmt::FieldAssign { target, field, value, pos: at, .. } = stmt else {
                 return Err(denied(pos, "constructor is not a proved straight-line scalar initializer"));
             };
             if !matches!(&target.kind, ExprKind::SelfRef) || initialized.contains_key(field) {
@@ -945,7 +963,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (method_index, m) in decl.methods.iter().enumerate() {
         let i = lowered.len();
         let is_mutable = decl.mutable_methods.contains(&method_index);
-        if m.is_static || m.params.iter().any(|p| p.mutable) || (is_mutable != (m.ret == Type::Void))
+        if m.is_static || m.params.iter().any(|p| p.mutable || p.receives.is_some()) || (is_mutable != (m.ret == Type::Void))
             || decl.fields.len() + m.params.len() > MAX_PARAMS {
             return Err(denied(m.pos, "attached method outside scalar readonly profile"));
         }
@@ -955,7 +973,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (j, (name, ty)) in decl.fields.iter().enumerate() {
             let local = internal("receiver", i, j);
             fields.insert(name.clone(), local.clone());
-            flat.push(Param { omittable: false, name: local, ty: *ty, mutable: false, none_default: None, omission_default: None, pos: m.pos });
+            flat.push(Param { omittable: false, name: local, ty: *ty, mutable: false, none_default: None, receives: None, omission_default: None, pos: m.pos });
         }
         let physical = decl.method_defaults[method_index].physical(&m.params, m.pos)?;
         if physical.len() + decl.fields.len() > MAX_PARAMS {
@@ -964,7 +982,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (j, p) in physical.iter().enumerate() {
             let local = internal("param", i, j);
             params.insert(p.name.clone(), local.clone());
-            flat.push(Param { omittable: false, name: local, ty: p.ty, mutable: false, none_default: None, omission_default: None, pos: p.pos });
+            flat.push(Param { omittable: false, name: local, ty: p.ty, mutable: false, none_default: None, receives: None, omission_default: None, pos: p.pos });
         }
         let function = internal("method", i, 0);
         let entry = MethodEntry { function: function.clone(), arity: flat.len(),

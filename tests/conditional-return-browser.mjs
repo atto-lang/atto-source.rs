@@ -100,6 +100,7 @@ function executeGuest(bytes, expected, trace, label) {
 }
 const main = body => 'pub fnc main(): int { ' + body + ' }';
 const positives = [
+  ['dead-divisor', main('val int d = 0; ^? false ? Integer.div_trunc(1, d) : 42; return 7;'), 42, ''],
   ['short-default', main('^? 0; ^? -42; return 1;'), -42, ''],
   ['long-default', main('return? 0; return? 42; return 1;'), 42, ''],
   ['short-explicit-zero', main('^?=0 42; ^?=0 0; return 1;'), 0, ''],
@@ -118,7 +119,7 @@ const positives = [
 const negatives = ['^? true; return 42;', '^? 0;', '^? "yes"; return 42;', '^?=[] 42; return 1;',
   'return?=[true] 42; return 1;', '^?=[42,42] 42; return 1;', '^?=[42,] 42; return 1;',
   '^ ? 42; return 1;', 'return ? 42; return 1;', 'return? =42 42; return 1;',
-  'val x = ^? 42; return x;', '^?; return 42;', 'val int d = 0; ^? true ? 1 / d : 42; return 7;'];
+  'val x = ^? 42; return x;', '^?; return 42;'];
 const canonicalRaw=await readFile(new URL('./fixtures/conditional-return-boundaries-v1.json',import.meta.url));
 const canonicalBlob=createHash('sha1').update(Buffer.from('blob '+canonicalRaw.length+'\0','ascii')).update(canonicalRaw).digest('hex');
 assert.equal(canonicalBlob,'9ddd5f69103409c0155b7fdaf0276c7c3eda0b08');
@@ -145,8 +146,8 @@ if(includeShared) {
   for(const c of shared.filter(c=>c.expect==='accept')) positives.push(['shared-'+c.id,c.source,c.expectedReturn,'']);
   for(const c of shared.filter(c=>c.expect==='reject')) rejectSources.push({id:'shared-reject-'+c.id,source:c.source});
 }
-assert.equal(positives.length,includeShared?338:24);
-assert.equal(rejectSources.length,includeShared?27:23);
+assert.equal(positives.length,includeShared?339:25);
+assert.equal(rejectSources.length,includeShared?26:22);
 test('conditional return native and browser compiler differential (non-release)', async t => {
   console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' compiler_bytes='+compilerBytes.length);
   const scratch=await mkdtemp(join(tmpdir(),'atto-conditional-return-'));
@@ -181,6 +182,14 @@ test('conditional return native and browser compiler differential (non-release)'
       executeGuest(recovered.bytes,42,'','recovery');
     });
   } finally { await rm(scratch,{recursive:true,force:true}); }
+});
+
+test('a taken arm that divides by zero stops the guest', () => {
+  const result = compileViaBrowserAbi(main('val int d = 0; ^? true ? Integer.div_trunc(1, d) : 42; return 7;'));
+  assert.ok(result.ok, result.message);
+  const guest = new WebAssembly.Instance(new WebAssembly.Module(result.bytes)).exports;
+  assert.throws(() => guest.main(), WebAssembly.RuntimeError);
+  assert.equal(guest.panic_code.value, 2);
 });
 
 test('Chapter 27 browser compiler emits lazy pure value chains', async () => {

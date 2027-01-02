@@ -1,0 +1,3 @@
+pub extension mtd (int self) a_method_name_that_uses_all_sixty_four_characters_allowed_here_x(): int {
+    return self;
+}

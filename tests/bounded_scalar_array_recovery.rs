@@ -7,13 +7,13 @@ fn unchanged_corpus_uses_real_try_and_store_ir(){
     let ir=collection_layout_guest::try_lower(&lexer::lex(BASE).unwrap()).unwrap().unwrap();
     let main=&ir.funcs[1];
     assert_eq!(main.ret,Type::Void);
-    assert_eq!(main.locals, vec![Type::Array(0), Type::Int, Type::Bool, Type::Error, Type::Bool, Type::Bool, Type::Bool, Type::Str, Type::Error]);
+    assert_eq!(main.locals, vec![Type::Array(0), Type::Int, Type::Bool, Type::Error, Type::Bool, Type::Bool, Type::Bool]);
     assert!(ir.guest_eh);
     assert!(matches!(main.body.first(),Some(TStmt::UnwindFrame{ret:None,..})));
     let t=main.body.iter().find(|s|matches!(s,TStmt::Try{..})).unwrap();
     let TStmt::Try{body,catch:Some(_),finally:Some(_),..}=t else{panic!("missing real catch/finally")};
     let TStmt::If(arms,Some(fallback))=&body[0] else{panic!("missing dispatch")};
-    assert!(matches!(fallback.as_slice(),[TStmt::Throw(_)]));
+    assert!(matches!(fallback.as_slice(),[TStmt::Panic(10)]));
     for (i,(_,stmts)) in arms.iter().enumerate(){
         assert!(matches!(stmts.as_slice(),[TStmt::CollectionStore{offset,value,..}] if *offset==((i+1)*8) as u32 && matches!(value.e,TExpr::I64(42))));
     }
@@ -24,13 +24,14 @@ fn recovery_scope_rejects_unsupported_cleanup_and_binder_escapes(){
     for source in [
         BASE.replace("catch (err)","catch (slots)"),
         BASE.replace("catch (err)","catch (stdio)"),
-        BASE.replace("stdio.println(\"finally\");","slots[index] = 9;"),
         BASE.replace("stdio.println(\"caught\");","stdio.println(err);"),
         BASE.replace("stdio.println(\"finally\");","return;"),
     ]{
         assert_ne!(source,BASE);
         assert!(compile(&source).is_err(),"{source}");
     }
+    // A write in `finally` takes the ordinary path, as with `catch (Error err)`.
+    compile(&BASE.replace("stdio.println(\"finally\");","slots[index] = 9;")).unwrap();
 }
 
 #[test]
@@ -56,11 +57,11 @@ fn every_supported_length_refines_the_dispatch_reference_at_typed_ir_boundary() 
         assert_eq!(caught.len(),1);
         assert_eq!(cleanup.len(),1);
         if len==0 {
-            assert!(matches!(&body[0],TStmt::Throw(_)));
+            assert!(matches!(&body[0],TStmt::Panic(10)));
         } else {
             let TStmt::If(arms,Some(fallback))=&body[0] else{panic!("expected dispatch");};
             assert_eq!(arms.len(),len);
-            assert!(matches!(fallback.as_slice(),[TStmt::Throw(_)]));
+            assert!(matches!(fallback.as_slice(),[TStmt::Panic(10)]));
             for (i,(cond,actions)) in arms.iter().enumerate() {
                 assert_eq!(cond.ty,Type::Bool);
                 assert!(matches!(&cond.e,TExpr::Bin(BinOp::Eq,left,right) if left.ty==Type::Int && right.ty==Type::Int && matches!(&left.e,TExpr::Local(1)) && matches!(&right.e,TExpr::I64(v) if *v==i as i64)));

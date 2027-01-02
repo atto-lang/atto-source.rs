@@ -1,0 +1,29 @@
+// expect-exit: 42
+// expect-stdout: 2
+// expect-stdout: 1
+// expect-stdout: 3
+// expect-stdout: 4
+// Field expressions run once, in source order; each block has its own array.
+define struct Cell as
+  int n;
+  int m;
+end
+fnc show(int v): int {
+  stdio.println(v);
+  return v;
+}
+fnc total(int seed): int {
+  let Array<Cell, layout=soa> cells = [Cell{n: seed, m: seed + 1}];
+  return cells[0].n + cells[0].m;
+}
+pub fnc main(): int {
+  let a: Array<layout=soa, T=Cell> = [Cell{m: show(2), n: show(1)}, Cell(n=show(3), m=show(4))];
+  let result = 0;
+  if a[a[0].n].m == 4 do
+    let b: Array<Cell> = [Cell{n: a[1].n, m: 10}];
+    b[0].m += b[0].n * 2;
+    set result <- b[0].m;
+  fi
+  val fixed: Array<Cell, layout=aosoa(8)> = [Cell{n: 3, m: 4}];
+  return result + a[1].n + total(7) + fixed[0].n + fixed[0].m + 1;
+}

@@ -1,0 +1,10 @@
+// expect-exit: 12
+import fnc double from "./support/ints.atto";
+
+extension mtd (int self) double(): int {
+    return double(self) + 2;
+}
+
+pub fnc main(): int {
+    return 5.double();
+}

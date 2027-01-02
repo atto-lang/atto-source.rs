@@ -1,0 +1,3 @@
+// expect-error: E_RESULT_DISPOSITION
+fnc work(): void { return; }
+pub fnc main(): int { trap! work(); return 0; }

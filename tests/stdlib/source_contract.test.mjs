@@ -20,11 +20,15 @@ function verify(source, fixture) {
   ]));
   assert.equal(names.reduce((n, name) => n + declared[name].size, 0), 42,
     "unexpected public Atto API count");
+  // Private helpers resolve inside their module but are not public API.
+  const defined = Object.fromEntries(names.map(name => [
+    name, new Set([...source[name].matchAll(/\bfnc\s+([a-z][a-z0-9_]*)\s*\(/g)].map(m => m[1]))
+  ]));
   for (const name of names) {
     assert.ok(source[name].includes("pub fnc "), name + " has no public Atto functions");
     // Every helper call in a module must resolve to a function in the same module.
     for (const match of source[name].matchAll(new RegExp("\\b(" + name + "_[a-z0-9_]+)\\s*\\(", "g"))) {
-      assert.ok(declared[name].has(match[1]), "unbound internal helper: " + match[1]);
+      assert.ok(defined[name].has(match[1]), "unbound internal helper: " + match[1]);
     }
   }
   const isModule = /^\s*import\s+module\s+/m.test(fixture);
@@ -43,7 +47,7 @@ function verify(source, fixture) {
     for (const name of names) {
       assert.doesNotMatch(source[name], /%/, name + " requires unsupported remainder operator");
       const withoutDecls = source[name].replace(
-        /\bpub\s+fnc\s+[a-z][a-z0-9_]*\s*\(/g, "pub fnc (");
+        /\bfnc\s+[a-z][a-z0-9_]*\s*\(/g, "fnc (");
       const bare = new RegExp("(?<![\\w.])" + name + "_[a-z0-9_]+\\s*\\(", "g");
       assert.equal([...withoutDecls.matchAll(bare)].length, 0,
         name + " must explicitly qualify same-module function calls");

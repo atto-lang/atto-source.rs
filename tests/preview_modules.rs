@@ -70,12 +70,8 @@ fn forged_identifiers_duplicate_members_and_module_values_fail_closed() {
         "#, "E_UNBOUND"),
         (r#"
             define module Math as pub fnc f(): int { return 1; } end
-            pub fnc main(): int { val Math = 42; return Math; }
-        "#, "E_UNSUPPORTED"),
-        (r#"
-            define module Math as pub fnc f(): int { return 1; } end
             pub fnc main(): int { val captured = Math; return 0; }
-        "#, "E_UNSUPPORTED"),
+        "#, "E_UNBOUND"),
         (r#"
             define module Math as pub fnc f(): int { return 1; } end
             fnc __atto_internal_module_4_Math_1_f(): int { return 99; }
@@ -93,6 +89,27 @@ fn forged_identifiers_duplicate_members_and_module_values_fail_closed() {
         assert_eq!(code(source), expected, "{source}");
     }
     ok("pub fnc main(): int { return 42; }");
+    // A function that does not use the module may use its name.
+    ok(r#"
+        define module Math as pub fnc f(): int { return 1; } end
+        pub fnc main(): int { val Math = 42; return Math; }
+    "#);
+    assert_eq!(code(r#"
+        define module Math as pub fnc f(): int { return 1; } end
+        pub fnc main(): int { val Math = 42; return Math.f(); }
+    "#), "E_MODULE_PATH_AMBIGUOUS");
+    // An actor inside a spawn expression does not end the function around it.
+    assert_eq!(code(r#"
+        define module Math as pub fnc f(): int { return 1; } end
+        pub fnc main(): int {
+            val Math = 42;
+            val a = spawn actor receives int as
+                receive(ActorMail<int> mail): void { return; }
+            end;
+            a.send(1);
+            return Math.f();
+        }
+    "#), "E_MODULE_PATH_AMBIGUOUS");
 }
 
 #[test]

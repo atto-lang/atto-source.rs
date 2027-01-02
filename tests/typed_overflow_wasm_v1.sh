@@ -2,9 +2,9 @@
 set -euo pipefail
 compiler=$(realpath "$1")
 fixture=$(realpath "$2")
-test "$(git -C "$fixture" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
-test "$(git -C "$fixture" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
-test "$(git hash-object "$fixture/v3/nested.atto")" = b92d2d68301b6a492fbde9bcd9d902f2b43dc493
+test "$(git -C "$fixture" rev-parse HEAD)" = 43250b398f0d33678d97f950c681a654aa8ff15f
+test "$(git -C "$fixture" rev-parse HEAD^{tree})" = 5bef8341fdd59b7c2fbf155a59d35b50aa3c72c4
+test "$(git hash-object "$fixture/v3/nested.atto")" = ee67b17113c300bbf88a9e9951ebc2d1b050357b
 test "$(git hash-object "$fixture/v3/check_wasm.mjs")" = bf35d54310f5a05f0e175fb7ebc5197c2c6d66a2
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -49,8 +49,8 @@ printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type Error{retu
 printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e;}}finally{return 0;}}' > bad-cleanup.atto
 printf 'pub fnc main():int{try{return missing(1);%s\n' "$handler" > bad-callee.atto
 printf 'pub fnc main():int{try{return 1;%s trailing\n' "$handler" > bad-trailing.atto
-printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-unmatched-return.atto
-printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}' > bad-rethrow-binding.atto
+printf '%s\n' 'pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-unmatched-return.atto
+printf '%s\n' 'pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}' > bad-rethrow-binding.atto
 for source in bad-*.atto; do
     status=0
     "$compiler" --typed-overflow-recovery-v1 "$source" -o denied.wasm > out 2> err || status=$?

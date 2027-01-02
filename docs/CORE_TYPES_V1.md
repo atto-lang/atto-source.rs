@@ -10,7 +10,7 @@ Conformance target: compile and execute `tests/fixtures/core-types-v1/edge-posit
 
 ## Namespace-only core source
 
-Canonical `use namespace types;` file header plus public top-level functions; no `define module` wrapper. Consumers still explicitly import the symbols. Compiler parse, namespace source identity, static imports, and executed linked guests require separate proofs. Until the current PR compiles and runs, namespace guest parity remains NOT_EXECUTED.
+Public top-level functions with no header, so the file belongs to its folder's namespace; no `define module` wrapper. Consumers still explicitly import the symbols. Compiler parse, namespace source identity, static imports, and executed linked guests require separate proofs. Until the current PR compiles and runs, namespace guest parity remains NOT_EXECUTED.
 
 ## Import linker hardening (namespace migration)
 

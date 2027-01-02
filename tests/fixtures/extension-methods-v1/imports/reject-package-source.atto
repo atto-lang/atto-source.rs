@@ -1,0 +1,6 @@
+// expect-error: E_UNSUPPORTED
+import extension is_even from pkg "core.ints";
+
+pub fnc main(): int {
+    return 0;
+}

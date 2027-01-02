@@ -1,0 +1,11 @@
+--- a/src/nominal_cli_native.rs
++++ b/src/nominal_cli_native.rs
+@@ -9,6 +9,6 @@
+         impl CliImports<FuncId> {
+-            pub(super) fn declare(module: &mut ObjectModule) -> Result<Self,String> {
++            pub(super) fn declare(module: &mut IrModule) -> Result<Self,String> {
+                 Ok(Self { $($field: declare(module, $symbol, Linkage::Import, $argc, &[I32])?,)+ get_text: declare(module,"ores_record_get_text",Linkage::Import,3,&[I64])?, set_scalar: declare(module,"ores_record_set_scalar",Linkage::Import,4,&[I64])? })
+             }
+-            pub(super) fn references(&self, module: &mut ObjectModule, ctx: &mut cranelift_codegen::Context) -> CliImports<FuncRef> {
++            pub(super) fn references(&self, module: &mut IrModule, ctx: &mut cranelift_codegen::Context) -> CliImports<FuncRef> {
+                 CliImports { $($field: module.declare_func_in_func(self.$field, &mut ctx.func),)+ get_text:module.declare_func_in_func(self.get_text,&mut ctx.func), set_scalar:module.declare_func_in_func(self.set_scalar,&mut ctx.func) }

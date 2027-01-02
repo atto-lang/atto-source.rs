@@ -45,7 +45,9 @@ fn actor_valid_inline_receiver_is_actor_local_guest_compiled() {
         end
         pub fnc main(): int { return 0; }
     "#;
-    assert!(compile(src).unwrap().starts_with(b"\0asm\x01\0\0\0"));
+    let bytes = compile(src).unwrap();
+    assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(bytes.windows(b"actor_receive".len()).any(|x| x == b"actor_receive"));
 }
 #[test]
 fn actor_out_of_line_mtd_compiles_but_struct_value_abi_stays_fail_closed() {

@@ -71,7 +71,7 @@ impl SlotDefaults {
                     name: flag(i, omitted),
                     ty: Type::Bool,
                     mutable: false,
-                    none_default: None, omission_default: None,
+                    none_default: None, receives: None, omission_default: None,
                     omittable: false,
                     pos,
                 });

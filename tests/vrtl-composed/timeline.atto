@@ -11,62 +11,68 @@ define serial actor VirtualTimeline as
     let int second = 0;
     receive(ActorMail<int> mail): void {
         if mail.value == -4 then
-            stdio.println(self.now);
+            stdio.println(self.handle_state(critical-read |s| -> s.now));
             return;
         fi
         if mail.value == -3 then
-            stdio.println(self.used);
+            stdio.println(self.handle_state(critical-read |s| -> s.used));
             return;
         fi
         if mail.value == -2 then
-            if self.now == 9223372036854775807 then
+            if self.handle_state(critical-read |s| -> s.now) == 9223372036854775807 then
                 stdio.println(-14);
                 return;
             fi
-            self.now = self.now + 1;
-            stdio.println(self.now);
+            self.handle_state(critical-write |s| -> { s.now = s.now + 1; });
+            stdio.println(self.handle_state(critical-read |s| -> s.now));
             return;
         fi
         if mail.value == -1 then
-            if self.used == 0 then
+            if self.handle_state(critical-read |s| -> s.used) == 0 then
                 stdio.println(-12);
                 return;
             fi
-            if self.first > self.now then
+            if self.handle_state(critical-read |s| -> s.first) > self.handle_state(critical-read |s| -> s.now) then
                 stdio.println(-12);
                 return;
             fi
-            stdio.println(self.first);
-            self.first = self.second;
-            self.second = 0;
-            self.used = self.used - 1;
+            stdio.println(self.handle_state(critical-read |s| -> s.first));
+            self.handle_state(critical-write |s| -> {
+                s.first = s.second;
+                s.second = 0;
+                s.used = s.used - 1;
+            });
             return;
         fi
         if mail.value < 0 then
             stdio.println(-13);
             return;
         fi
-        if mail.value < self.now then
+        if mail.value < self.handle_state(critical-read |s| -> s.now) then
             stdio.println(-10);
             return;
         fi
-        if self.used == 2 then
+        if self.handle_state(critical-read |s| -> s.used) == 2 then
             stdio.println(-11);
             return;
         fi
-        if self.used == 0 then
-            self.first = mail.value;
-            self.used = 1;
+        if self.handle_state(critical-read |s| -> s.used) == 0 then
+            self.handle_state(critical-write |s| -> {
+                s.first = mail.value;
+                s.used = 1;
+            });
             stdio.println(1);
             return;
         fi
-        if mail.value < self.first then
-            self.second = self.first;
-            self.first = mail.value;
+        if mail.value < self.handle_state(critical-read |s| -> s.first) then
+            self.handle_state(critical-write |s| -> {
+                s.second = s.first;
+                s.first = mail.value;
+            });
         else
-            self.second = mail.value;
+            self.handle_state(critical-write |s| -> { s.second = mail.value; });
         fi
-        self.used = 2;
+        self.handle_state(critical-write |s| -> { s.used = 2; });
         stdio.println(2);
         return;
     }

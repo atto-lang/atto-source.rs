@@ -6,9 +6,15 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: shared-stdlib-pins-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   shared-stdlib:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@d5a672ad07dace3bb522dc571c2a9870e612a4d9
     with:
-      tool_revision: f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb
+      tool_revision: d5a672ad07dace3bb522dc571c2a9870e612a4d9
       require_lock: true
+      compare_base: true

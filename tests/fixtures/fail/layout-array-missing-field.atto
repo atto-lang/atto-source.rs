@@ -1,0 +1,9 @@
+// expect-error: E_STRUCT_FIELD
+define struct Cell {
+  n: int;
+  m: int;
+}
+pub fnc main(): int {
+  let a: Array<Cell, layout=soa> = [Cell{n: 1}];
+  return a[0].n;
+}

@@ -1,0 +1,32 @@
+// expect-exit: 42
+// The guest program of stdlib/core/perf_policy.atto in atto-common-source.
+import module perf_policy from "atto.core/perf_policy";
+
+pub fnc main(): int {
+  if !perf_policy.perf_valid_probe(1) || !perf_policy.perf_valid_probe(2147483647) do return 2; fi
+  if perf_policy.perf_valid_probe(0) || perf_policy.perf_valid_probe(2147483648) do return 3; fi
+
+  // Of 100 keys, one in seven is sampled: 0, 7, ... 98.
+  let int sampled = 0;
+  for (let int key = 0; key < 100; set key <- key + 1) do
+    if perf_policy.perf_should_sample(key, 7) do set sampled <- sampled + 1; fi
+  done
+  if sampled != 15 do return 4; fi
+  if !perf_policy.perf_should_sample(98, 7) || perf_policy.perf_should_sample(99, 7) do return 5; fi
+  if !perf_policy.perf_should_sample(9223372036854775807, 1) do return 6; fi
+  if perf_policy.perf_should_sample(9223372036854775807, 65536) do return 7; fi
+  if perf_policy.perf_should_sample(-7, 7) || perf_policy.perf_should_sample(7, 0) do return 8; fi
+  if perf_policy.perf_should_sample(0, 65537) do return 9; fi
+
+  if perf_policy.perf_duration_ns(10, 25) != 15 || perf_policy.perf_duration_ns(10, 10) != 0 do return 10; fi
+  if perf_policy.perf_duration_ns(25, 10) != 0 || perf_policy.perf_duration_ns(0, 10) != 0 do return 11; fi
+
+  if !perf_policy.perf_can_record(true, 0, 1) || perf_policy.perf_can_record(true, 1, 1) do return 12; fi
+  if perf_policy.perf_can_record(false, 0, 1) || perf_policy.perf_can_record(true, -1, 1) do return 13; fi
+  if !perf_policy.perf_can_record(true, 65535, 65536) || perf_policy.perf_can_record(true, 0, 65537) do return 14; fi
+
+  if perf_policy.perf_next_dropped(0) != 1 || perf_policy.perf_next_dropped(-5) != 0 do return 15; fi
+  if perf_policy.perf_next_dropped(2147483646) != 2147483647 do return 16; fi
+  if perf_policy.perf_next_dropped(2147483647) != 2147483647 do return 17; fi
+  return 42;
+}

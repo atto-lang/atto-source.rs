@@ -1,13 +1,27 @@
 name: Compiled live successor cleanup
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
-  pull_request:
-    paths: ['src/**','Cargo.toml','Cargo.lock','tests/task_cleanup_live_successors.rs','.github/workflows/task-cleanup-live-successors.yml']
   push:
-    branches: [main]
-    paths: ['src/**','Cargo.toml','Cargo.lock','tests/task_cleanup_live_successors.rs','.github/workflows/task-cleanup-live-successors.yml']
+    branches:
+      - main
+    paths:
+      - tests/task_cleanup_live_successors.rs
+      - .github/workflows/task-cleanup-live-successors.yml
+  pull_request:
+    paths:
+      - tests/task_cleanup_live_successors.rs
+      - .github/workflows/task-cleanup-live-successors.yml
+  schedule:
+    - cron: 25 9 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: task-cleanup-live-successors-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   guest:
     runs-on: ubuntu-24.04

@@ -1,0 +1,18 @@
+// Sends out of order, so the Listener fails. Shows that the check in fleet.atto can.
+define serial actor Listener as
+  let int seen = 0;
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> {
+      if mail.value != s.seen + 1 do panic! new Error("out of order"); fi
+      set s.seen <- mail.value;
+    });
+  }
+end
+define actor Boss as
+  receive(ActorMail<int> mail): void {
+    val a = spawn Listener();
+    a.send(mail.value);
+    stop! a;
+  }
+end
+pub fnc main(): int { return 0; }

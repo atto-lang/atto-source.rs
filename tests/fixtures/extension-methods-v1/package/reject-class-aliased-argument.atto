@@ -1,0 +1,10 @@
+// expect-error: E_BORROW
+import class Point from "./support/shapes.atto";
+
+extension mtd (mut self: Point) copy_from(Point other): void { self.x = other.x; }
+
+pub fnc main(): int {
+    let mut p = new Point(1);
+    p.copy_from(p);
+    return p.x;
+}

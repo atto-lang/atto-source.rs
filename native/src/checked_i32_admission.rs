@@ -44,6 +44,9 @@ fn range(e: &Expr, env: &Env) -> Result<Range, String> {
             .copied()
             .ok_or_else(|| "unvalidated i32 name".into()),
         Expr::Call { .. } => Err("guarded i32 calls unsupported".into()),
+        Expr::Bool(_) | Expr::Equals(_, _) | Expr::Conditional { .. } => {
+            Err("guarded i32 typed conditional expressions unsupported".into())
+        }
         Expr::Negate(x) => {
             let a = range(x, env)?;
             Range::checked(-a.hi, -a.lo)
@@ -168,6 +171,13 @@ fn condition(c: &Condition, env: Path) -> Result<(Path, Path), String> {
             let (at, af) = condition(a, Some(env))?;
             let (bt, bf) = condition(b, af)?;
             Ok((join(at, bt), bf))
+        }
+        // Both operands always run, so `b` must be safe after either outcome.
+        Condition::Xor(a, b) => {
+            let (at, af) = condition(a, Some(env))?;
+            let (tt, tf) = condition(b, at)?;
+            let (ft, ff) = condition(b, af)?;
+            Ok((join(tf, ft), join(tt, ff)))
         }
     }
 }
@@ -315,13 +325,13 @@ mod production_differential {
                     let env = Env::from([("x".into(), Range { lo, hi })]);
                     for &(a, ak, ar) in &atoms {
                         for &(b, bk, br) in &atoms {
-                            for conjunction in [false, true] {
+                            for operator in ["and", "or", "xor"] {
                                 let left = Box::new(atom(a, ak, ar));
                                 let right = Box::new(atom(b, bk, br));
-                                let c = if conjunction {
-                                    Condition::And(left, right)
-                                } else {
-                                    Condition::Or(left, right)
+                                let c = match operator {
+                                    "and" => Condition::And(left, right),
+                                    "or" => Condition::Or(left, right),
+                                    _ => Condition::Xor(left, right),
                                 };
                                 let (yes, no) = condition(&c, Some(env.clone())).unwrap();
                                 for e in [&yes, &no].into_iter().flatten() {
@@ -329,10 +339,12 @@ mod production_differential {
                                     assert!(lo <= r.lo && r.lo <= r.hi && r.hi <= hi);
                                 }
                                 for x in lo..=hi {
-                                    let truth = if conjunction {
-                                        concrete_atom(x, a, ak, ar) && concrete_atom(x, b, bk, br)
-                                    } else {
-                                        concrete_atom(x, a, ak, ar) || concrete_atom(x, b, bk, br)
+                                    let p = concrete_atom(x, a, ak, ar);
+                                    let q = concrete_atom(x, b, bk, br);
+                                    let truth = match operator {
+                                        "and" => p && q,
+                                        "or" => p || q,
+                                        _ => p ^ q,
                                     };
                                     let selected = if truth { &yes } else { &no };
                                     let r =
@@ -350,8 +362,8 @@ mod production_differential {
                 }
             }
         }
-        assert_eq!(configs, 635040);
-        assert_eq!(points, 1481760);
+        assert_eq!(configs, 952560);
+        assert_eq!(points, 2222640);
         println!("PRODUCTION_I32_COMPOUND_PASS configs={configs} concrete={points}");
     }
 
@@ -534,8 +546,7 @@ mod shared_interval_composition {
 
     #[test]
     fn java_matched_composed_interval_restrictions() {
-        let (mut configs, mut points, mut selected, mut bottom, mut conservative) =
-            (0, 0, 0, 0, 0);
+        let (mut configs, mut points, mut selected, mut bottom, mut conservative) = (0, 0, 0, 0, 0);
         for lo in -4..=4 {
             for hi in lo..=4 {
                 let env = Env::from([("x".into(), Range { lo, hi })]);
@@ -594,11 +605,15 @@ mod shared_interval_composition {
                     for (k, &bl) in values.iter().enumerate() {
                         for (l, &bh) in values.iter().enumerate().skip(k) {
                             for op in OPS {
-                                let expected = values[i..=j].iter().any(|&x| {
-                                    values[k..=l].iter().any(|&y| holds(x, y, op))
-                                });
+                                let expected = values[i..=j]
+                                    .iter()
+                                    .any(|&x| values[k..=l].iter().any(|&y| holds(x, y, op)));
                                 assert_eq!(
-                                    possible(Range { lo: al, hi: ah }, op, Range { lo: bl, hi: bh }),
+                                    possible(
+                                        Range { lo: al, hi: ah },
+                                        op,
+                                        Range { lo: bl, hi: bh }
+                                    ),
                                     expected
                                 );
                                 configurations += 1;

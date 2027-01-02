@@ -9,14 +9,15 @@ pub(crate) fn unsupported() -> Diagnostic {
         "ESM target currently admits only checked scalar, bounded string and class IR and standard output")
 }
 type R<T> = Result<T, Diagnostic>;
-fn scalar(t: Type) -> bool { matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_) | Type::Void) }
+fn scalar(t: Type) -> bool { matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_) | Type::Enum(_) | Type::Void) }
 // The typed checker resolves the field layout and ownership before emission.
-// Only scalar/immutable string fields and nominal class references are admitted.
+// Scalar/immutable string fields, checked enum discriminants and nominal class references are admitted.
+// Enum identity is checked before emission; the Wasm ABI represents its discriminant as i32.
 fn field_kind(t: Type) -> R<&'static str> {
     match t {
         Type::Int | Type::Str => Ok("BigInt64"),
         Type::Float => Ok("Float64"),
-        Type::Bool | Type::Class(_) => Ok("Int32"),
+        Type::Bool | Type::Class(_) | Type::Enum(_) => Ok("Int32"),
         _ => Err(unsupported()),
     }
 }
@@ -29,6 +30,7 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
         TExpr::IntToFloat(a) => format!("Number({})", expr(a, recursive)?),
         TExpr::FNeg(a) => format!("(-({}))", expr(a, recursive)?),
         TExpr::Bool(b) => if *b { "1".into() } else { "0".into() },
+        TExpr::EnumVal(discriminant) => (*discriminant as i32).to_string(),
         TExpr::StrConst(offset, len) => format!("pack({offset},{len})"),
         TExpr::Str(op, a, arg) => {
             let name = match op {
@@ -68,8 +70,8 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
                         BinOp::Lt => "<", BinOp::Le => "<=", BinOp::Gt => ">", _ => ">=" };
                     format!("Number(({l}){op}({r}))")
                 }
-                BinOp::And | BinOp::Or => {
-                    let op = if matches!(op, BinOp::And) { "&" } else { "|" };
+                BinOp::And | BinOp::Or | BinOp::Xor => {
+                    let op = match op { BinOp::And => "&", BinOp::Or => "|", _ => "^" };
                     format!("(({l}){op}({r}))")
                 }
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
@@ -85,6 +87,19 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
             }
         }
         TExpr::Ternary(c, a, b) => format!("(({})?({}):({}))", expr(c, recursive)?, expr(a, recursive)?, expr(b, recursive)?),
+        // What the arm of a value `if` does before its value.
+        TExpr::Sequence(steps, value) => {
+            let mut parts = Vec::with_capacity(steps.len() + 1);
+            for step in steps {
+                parts.push(match step {
+                    TStmt::Set(i, v) => format!("l{i}={}", expr(v, recursive)?),
+                    TStmt::Expr(e) => expr(e, recursive)?,
+                    _ => return Err(unsupported()),
+                });
+            }
+            parts.push(expr(value, recursive)?);
+            format!("({})", parts.join(","))
+        }
         TExpr::Call(i, args) => {
             let prefix = if *recursive.get(*i as usize).ok_or_else(unsupported)? { "r" } else { "f" };
             format!("{prefix}{i}({})", args.iter().map(|arg| expr(arg, recursive)).collect::<R<Vec<_>>>()?.join(","))
@@ -96,6 +111,11 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
                     let rhs = expr(b, recursive)?;
                     let correction = if *op == Builtin::IntMod { "if(r<0n)r=b<0n?r-b:r+b;" } else { "" };
                     format!("((a,b)=>{{if(b===0n){{panic_code.value=2;throw new Error('E_PANIC:2')}}let r=a%b;{correction}return r;}})({lhs},{rhs})")
+                }
+                Builtin::IntDiv => {
+                    let lhs = expr(a, recursive)?;
+                    let rhs = expr(b, recursive)?;
+                    format!("((a,b)=>{{const f=b===0n?2:b===-1n&&a===-9223372036854775808n?1:0;if(f){{panic_code.value=f;throw new Error('E_PANIC:'+f)}}return a/b;}})({lhs},{rhs})")
                 }
                 _ => {
                     let op = match op { Builtin::And => "&", Builtin::Or => "|", Builtin::Xor => "^", _ => unreachable!() };
@@ -170,6 +190,7 @@ fn stmts(body: &[TStmt], out: &mut String, void_main: bool, loops: &mut Vec<usiz
             }
             // Exhaustive match lowering includes a terminal impossible arm.
             TStmt::Unreachable => out.push_str("throw new WebAssembly.RuntimeError('unreachable');\n"),
+            TStmt::Panic(code) => out.push_str(&format!("panic_code.value={code};throw new Error('E_PANIC:{code}');\n")),
             TStmt::Block(body) => {
                 out.push_str("{\n");
                 stmts(body, out, void_main, loops, next, recursive)?;
@@ -263,7 +284,7 @@ function print_value(a){host_print_str(ptr(a),len(a))}
         }
     }
     for (i, f) in p.funcs.iter().enumerate() {
-        if !scalar(f.ret) || f.params.iter().chain(&f.locals).any(|t| !matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_))) {
+        if !scalar(f.ret) || f.params.iter().chain(&f.locals).any(|t| !matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_) | Type::Enum(_))) {
             return Err(unsupported());
         }
         let void_main = i == p.main as usize && f.ret == Type::Void;

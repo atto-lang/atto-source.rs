@@ -3,7 +3,7 @@ use crate::{frontend::Expr, mir::Module};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -112,6 +112,9 @@ pub fn export(module: &Module, source: &str) -> Result<Value, String> {
             }
             match expr {
                 Expr::Integer(_) | Expr::Name(_) => {}
+                Expr::Bool(_) | Expr::Equals(_, _) | Expr::Conditional { .. } => {
+                    return Err("static-facts v0 has no typed conditional control flow".into());
+                }
                 Expr::Negate(e) => stack.push((e, depth + 1)),
                 Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
                     stack.push((a, depth + 1));
@@ -194,9 +197,21 @@ pub fn static_call_sites_v1(source: &str) -> Result<Value, String> {
                 return Err("fact traversal budget exceeded".into());
             }
             match expr {
-                Expr::Integer(_) | Expr::Name(_) => {}
+                Expr::Integer(_) | Expr::Bool(_) | Expr::Name(_) => {}
                 Expr::Negate(e) => stack.push((e, depth + 1)),
-                Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
+                Expr::Conditional {
+                    condition,
+                    when_true,
+                    when_false,
+                } => {
+                    stack.push((when_false, depth + 1));
+                    stack.push((when_true, depth + 1));
+                    stack.push((condition, depth + 1));
+                }
+                Expr::Add(a, b)
+                | Expr::Subtract(a, b)
+                | Expr::Multiply(a, b)
+                | Expr::Equals(a, b) => {
                     stack.push((b, depth + 1));
                     stack.push((a, depth + 1));
                 }

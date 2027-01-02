@@ -1,0 +1,36 @@
+// expect-exit: 42
+// A path that always leaves by break or throw keeps only the loans used where it leads.
+define class C as
+  pub let int x = 1;
+end
+fnc jumps(): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  let int k = 0;
+  let int n = 0;
+  while n < 5 {
+    n = n + 1;
+    if n == 3 then
+      c.x = c.x + 10;
+      break;
+    fi
+    k = k + v.x;
+  }
+  return k + c.x;
+}
+fnc throws(): int {
+  let mut C c = new C();
+  val w = borrow! mut c;
+  let int k = 0;
+  try {
+    if k < 1 then
+      c.x = 7;
+      throw new Error("stop");
+    fi
+    k = w.x;
+  } catch (Error e) {
+    k = c.x;
+  }
+  return k;
+}
+pub fnc main(): int { return jumps() + throws() + 22; }

@@ -30,8 +30,9 @@ try{
   for(const i of [-1,n,4294967296])run(src(a,'return received['+i+'];'),null);
  }
  const s=src([4,9],'return received[1];');
+ // `return original` moves the array too.
+ run(s.replace('rt take original','original'),9n);
  for(const bad of [
-  s.replace('rt take original','original'),
   s.replace('rt take original','rt borrow original'),
   s.replace('rt take original','rt take other'),
   s.replace('return received[1];','return original[1];'),
@@ -40,6 +41,6 @@ try{
   s.replace('return received[1];','val Array<int> second = make_cells(); return second[1];'),
   src(Array(33).fill(0),'return received.size;')
  ])run(bad,null);
- assert.equal(positive,1089);assert.equal(negative,107);
+ assert.equal(positive,1090);assert.equal(negative,106);
  console.log(JSON.stringify({positive,negative,scope:'closed fresh-owner return, bounded local consumption; no reclamation proof'}));
 }finally{rmSync(work,{recursive:true,force:true});}

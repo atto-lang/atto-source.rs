@@ -1,0 +1,6 @@
+// expect-error: E_SHARE
+// share! gives Shared<T>, so it cannot stand for a plain number.
+pub fnc main(): int {
+  val limit = 2;
+  return share! limit;
+}

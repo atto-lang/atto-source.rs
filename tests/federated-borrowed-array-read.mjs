@@ -17,9 +17,10 @@ function run(src,expected,reject=false){
  const mod=new WebAssembly.Module(readFileSync(output));assert.deepEqual(WebAssembly.Module.imports(mod),[]);
  assert.ok(!WebAssembly.Module.exports(mod).some(x=>x.name==='read_cell'),'loan helper must remain private');
  const g=new WebAssembly.Instance(mod,{});
- if(expected===null){assert.throws(()=>g.exports.main(),WebAssembly.Exception);bounds++;}
+ // A bad index is a contained trap with panic code 10.
+ if(expected===null){assert.throws(()=>g.exports.main(),WebAssembly.RuntimeError);bounds++;}
  else{assert.equal(g.exports.main(),expected);positive++;}
- if(g.exports.panic_code)assert.equal(g.exports.panic_code.value,0);
+ if(g.exports.panic_code)assert.equal(g.exports.panic_code.value,expected===null?10:0);
 }
 try{
  for(let n=0;n<=32;n++){

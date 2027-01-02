@@ -76,9 +76,7 @@ fn cli_accepts_only_consistent_synthetic_metadata() {
     }
     let output = Receipt::new(text.as_bytes()).inspect();
     assert!(output.status.success(), "{:?}", output.stderr);
-    assert!(output
-        .stdout
-        .starts_with(b"CONSISTENT_UNAUTHENTICATED_RECEIPT"));
+    assert!(output.stdout.starts_with(b"CONSISTENT_UNAUTHENTICATED_RECEIPT"));
     let stale = text.replace(&"1".repeat(40), &"5".repeat(40));
     assert!(!Receipt::new(stale.as_bytes()).inspect().status.success());
     let skipped = text.replace("\tpass\t", "\tskipped\t");

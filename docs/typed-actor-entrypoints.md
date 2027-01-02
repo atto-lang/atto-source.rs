@@ -12,10 +12,10 @@ define serial actor Counter as
 end
 ```
 
-Use exactly one explicit `ActorMail<T> mail` parameter and a void result.
-Migrate `receive(msg: T)` to `receive(ActorMail<T> msg)` and read the payload
-through `msg.value`. The sequence is available through `msg.sequence`.
-Public and duplicate handlers are invalid.
+`receive(ActorMail<T> mail)` is the only accepted spelling (decided
+2026-12-31). A bare message such as `receive(msg: int)` or
+`receive(int msg)` is an `E_TYPE` error. Read the message as `mail.value` and
+its number as `mail.sequence`. The result is always `void`. Public or duplicate `receive` declarations are invalid.
 
 ## Actor kinds and current coverage
 
@@ -34,8 +34,8 @@ actor (0=default, 1=serial), indexed in `atto.actors` declaration order.
 Consumers that do not implement other scheduling strategies may still execute
 default actors serially; they must not silently enable parallel state mutation.
 
-The browser executes `ActorMail<int>` and `ActorMail<bool>`. Other types including
-tagged enum/ADT/object payloads,
+`ActorMail<int>` and `ActorMail<bool>` are executable. Tagged enum/ADT/object
+payloads,
 `match`-based dispatch, ownership transfer, bounded async send/admission
 receipts, suspend/await retention, and parallel default actor dispatch require
 subsequent compiler and host ABI work, and are **not claimed as implemented**.
@@ -66,12 +66,13 @@ isolation. Persistence and durable modes are still checked separately and
 must not be silently lowered to volatile execution. Checked signed-i64 booleans
 and sequence validation still occur inside guest Wasm.
 
-`tests/typed_receive_mainline_merge.rs` covers actor kinds, explicit envelopes,
-persistence identity, unsupported isolation kinds and the one-receiver rule.
+`tests/typed_receive_mainline_merge.rs` is a regression gate for actor
+kind metadata, `ActorMail<T>`-only ingress, persistence identity, rejected
+unproved isolation kinds and the one-receiver rule.
 The existing executable guest corpus and `tests/conformance.mjs` remain
 required as well.
 
-**Historical verification note for the 2026-11-20 reconciliation.** Prior 305-test/496-guest private
+**Current-head status: NOT_EXECUTED.** Prior 305-test/496-guest private
 carrier green runs documented in this PR belong to much older source
 trees, not the new merge commit or latest test addition. All inspected
 current-head GitHub Actions jobs failed with **zero executed steps**, so
@@ -81,11 +82,9 @@ Chromium Worker E2E and cross-tenant negative evidence before Ready.
 
 This PR provides typed receiver ingestion, **not** the full canonical
 `Counter` actor with `on_start`, `using state.read/write`,
-`critical-read`/`critical-write` and actor-state attachment. Those
+`critical-read`/`critical-write` and actor-state attachement. Those
 semantics are tracked in atto-platform-conformance#114 and must be
 reconciled with actor-state PRs #418 and #167.
-
-
 ## Supervisor admission in the browser frontend
 
 The supervisor declaration is a parser preview. A valid block records the

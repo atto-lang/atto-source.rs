@@ -1,0 +1,2 @@
+fnc mul(int a, int b): int { return a * b; }
+pub fnc main(): int { return mul(4294967296, 2147483648); }

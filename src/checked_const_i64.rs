@@ -76,6 +76,7 @@ pub(crate) fn evaluate(expr: &TE, known: &BTreeMap<u32, Scalar>, pos: Pos) -> Re
                     BinOp::Ne => Some(Bool(a != b)),
                     BinOp::And => Some(Bool(a && b)),
                     BinOp::Or => Some(Bool(a || b)),
+                    BinOp::Xor => Some(Bool(a ^ b)),
                     _ => None,
                 },
                 _ => None,

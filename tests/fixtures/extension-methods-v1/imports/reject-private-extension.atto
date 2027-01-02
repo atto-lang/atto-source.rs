@@ -1,0 +1,6 @@
+// expect-error: E_PRIVATE:2
+import extension half from "./support/ints.atto";
+
+pub fnc main(): int {
+    return 0;
+}

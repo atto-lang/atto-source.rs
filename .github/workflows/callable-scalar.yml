@@ -4,6 +4,11 @@ on:
     paths: ['Cargo.toml', 'src/wasm.rs', 'src/parser.rs', 'src/lexer.rs', 'src/parser/virtual_scalar.rs', 'tests/callable-v1/cases.tsv', 'tests/callable-v1/refs.tsv', 'tests/callable-v1/intrinsics.tsv', '.github/workflows/callable-scalar.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: callable-scalar-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-latest

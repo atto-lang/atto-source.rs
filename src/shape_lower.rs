@@ -3,8 +3,9 @@
 //! This lowering uses the existing typed **class field / constructor / guest
 //! object** implementation, never compile-time simulated stdout. Struct and
 //! record member declarations become real nominal classes with constructor
-//! initialization and checked property reads. Two-field Tuple/Pair/Entry are
+//! initialization and checked property reads. Two-field Tuple/Entry are
 //! distinct internal nominal products with ordered scalar fields.
+//! `crate::pair_value` declares Pair.
 //!
 //! Scope: direct immutable scalar product construction. It is NOT arbitrary
 //! structural subtyping, collections, generic runtime reflection, actor
@@ -37,7 +38,9 @@ fn id(tokens: &[Token], i: usize, what: &str) -> R<String> {
     let t = tokens.get(i).ok_or_else(|| error(Pos {line:1,col:1}, "E_EOF",
         format!("missing {what}")))?;
     match &t.tok {
-        Tok::Ident(name) if !name.is_empty() && name.len() <= MAX_NAME_BYTES &&
+        // The linker's names are longer than those a source may contain.
+        Tok::Ident(name) if !name.is_empty()
+            && (name.len() <= MAX_NAME_BYTES || crate::module_lower::member_owner(name).is_some()) &&
             !matches!(name.as_str(), "as" | "end" | "define" | "new" | "infer" | "struct" | "record" | "pub") =>
             Ok(name.clone()),
         _ => Err(error(t.pos, "E_SYNTAX", format!("invalid {what}"))),
@@ -130,13 +133,50 @@ fn simple_literal(tok: &Tok) -> bool {
     matches!(tok, Tok::Int(Some(_)) | Tok::Float(_) | Tok::Str(_)) ||
         matches!(tok, Tok::Ident(s) if matches!(s.as_str(),"true"|"false"))
 }
+/// Is `t[open]` the body of a function whose result type stands before it, as
+/// in `fnc f(): P {`? A literal there, as in `a ? f() : P{x: 1}`, names a field.
+fn is_body(t: &[Token], open: usize) -> bool {
+    let tok = |i: usize| t.get(i).map(|t| &t.tok);
+    let mut name = open.saturating_sub(1);
+    while name >= 2 && tok(name - 1) == Some(&Tok::Dot) { name -= 2; }
+    name >= 2 && tok(name - 1) == Some(&Tok::Colon) && tok(name - 2) == Some(&Tok::RParen)
+        && !names_field(t, open)
+}
+fn names_field(t: &[Token], open: usize) -> bool {
+    matches!(t.get(open+1).map(|t| &t.tok), Some(Tok::Ident(_)))
+        && t.get(open+2).is_some_and(|t| t.tok == Tok::Colon)
+}
+/// Does `t[open]` start the literal of a struct whose declaration is not at hand?
+pub(crate) fn is_keyed_literal(t: &[Token], open: usize) -> bool {
+    t.get(open).is_some_and(|t| t.tok == Tok::LBrace) && !is_body(t, open)
+        && (names_field(t, open) || t.get(open+1).is_some_and(|t| t.tok == Tok::RBrace))
+}
+
+/// The end of the field value at `t[start]`: the comma or brace after it.
+fn value_end(t: &[Token], start: usize) -> R<usize> {
+    let mut depth = 0usize;
+    for (i, token) in t.iter().enumerate().skip(start) {
+        match token.tok {
+            Tok::Comma | Tok::RBrace if depth == 0 => return Ok(i),
+            Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+            Tok::RParen | Tok::RBracket | Tok::RBrace if depth > 0 => depth -= 1,
+            Tok::Semi | Tok::Eof if depth == 0 => break,
+            _ => {}
+        }
+    }
+    Err(error(t[start.min(t.len()-1)].pos,"E_SYNTAX","unterminated product literal"))
+}
+
+type Values = BTreeMap<String, Vec<Token>>;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KeyedMode { Named, InferNamed, InferAnonymous }
-fn keyed(t: &[Token], open: usize, mode: KeyedMode) -> R<(BTreeMap<String, Token>, usize)> {
+fn keyed(t: &[Token], open: usize, mode: KeyedMode) -> R<(Values, Vec<String>, usize)> {
     if t.get(open).is_none_or(|x| x.tok != Tok::LBrace) {
         return Err(error(t[open.saturating_sub(1)].pos,"E_SYNTAX","product initializer requires '{'"));
     }
-    let mut values=BTreeMap::new();
+    let mut values=Values::new();
+    let mut order=Vec::new();
     let mut j=open+1;
     while t.get(j).is_some_and(|x| x.tok != Tok::RBrace) {
         if values.len() >= MAX_FIELDS {
@@ -151,7 +191,11 @@ fn keyed(t: &[Token], open: usize, mode: KeyedMode) -> R<(BTreeMap<String, Token
             return Err(error(t[j].pos,"E_SYNTAX","product member initializer uses ':'"));
         }
         let value=t.get(j+2).ok_or_else(|| error(t[j].pos,"E_EOF","missing product value"))?;
-        if !simple_literal(&value.tok) {
+        let end = if mode == KeyedMode::Named { value_end(t, j+2)? } else { j+3 };
+        if end == j+2 {
+            return Err(error(value.pos,"E_SYNTAX","missing product value"));
+        }
+        if mode != KeyedMode::Named && !simple_literal(&value.tok) {
             if mode == KeyedMode::InferAnonymous
                 && ((matches!(&value.tok,Tok::LBracket)
                       && t.get(j+3).is_some_and(|x| x.tok == Tok::RBracket))
@@ -161,31 +205,43 @@ fn keyed(t: &[Token], open: usize, mode: KeyedMode) -> R<(BTreeMap<String, Token
                     "anonymous struct field None/[] needs an expected payload or element type"));
             }
             return Err(error(value.pos,"E_UNSUPPORTED",
-                "source-local keyed products currently require literal scalar fields"));
+                "inferred products currently require literal scalar fields"));
         }
-        if values.insert(field.clone(),value.clone()).is_some() {
+        if values.insert(field.clone(),t[j+2..end].to_vec()).is_some() {
             return Err(error(t[j].pos,"E_DUPLICATE",format!("duplicate initialized field '{field}'")));
         }
-        j+=3;
+        order.push(field);
+        j=end;
         if t.get(j).is_some_and(|x| x.tok == Tok::Comma) {j+=1;}
         else if t.get(j).is_none_or(|x| x.tok != Tok::RBrace) {
             return Err(error(value.pos,"E_SYNTAX","product fields require commas"));
         }
     }
     if t.get(j).is_none() { return Err(error(t[open].pos,"E_EOF","unterminated product literal")); }
-    Ok((values,j+1))
+    Ok((values,order,j+1))
 }
 
-fn constructor_tokens(decl: &Decl, values: BTreeMap<String,Token>, pos: Pos) -> R<Vec<Token>> {
+fn constructor_tokens(decl: &Decl, values: Values, order: &[String], pos: Pos) -> R<Vec<Token>> {
     if values.len()!=decl.fields.len() ||
         decl.fields.iter().any(|f|!values.contains_key(&f.name)) {
         return Err(error(pos,"E_SHAPE",
             format!("'{}' constructor fields differ from its declared product shape",decl.name)));
     }
+    // The constructor takes the values in declaration order, but the program
+    // computes them in the order it writes them.
+    let computed=values.values().any(|v| !match v.as_slice() {
+        [one] => simple_literal(&one.tok) || matches!(one.tok, Tok::Ident(_)),
+        [sign, one] => sign.tok==Tok::Minus && matches!(one.tok, Tok::Int(_) | Tok::Float(_)),
+        _ => false,
+    });
+    if computed && decl.fields.iter().zip(order).any(|(f,written)| &f.name!=written) {
+        return Err(error(pos,"E_UNSUPPORTED",
+            format!("write the computed fields of '{}' in the order of its declaration",decl.name)));
+    }
     let mut out=fragment(&format!("new {}(",decl.name),pos)?;
     for (i,f) in decl.fields.iter().enumerate() {
         if i>0 {out.push(Token{tok:Tok::Comma,pos});}
-        out.push(values[&f.name].clone());
+        out.extend_from_slice(&values[&f.name]);
     }
     out.push(Token{tok:Tok::RParen,pos});
     Ok(out)
@@ -249,28 +305,22 @@ fn anonymous_fields(t: &[Token], start: usize, end: usize) -> R<Vec<Field>> {
     }
     Ok(fields)
 }
-fn product_types(t: &[Token], at: usize, pair: bool, pos: Pos) -> R<(String,String,usize)> {
+fn product_types(t: &[Token], at: usize, pos: Pos) -> R<(String,String,usize)> {
     if t.get(at).is_none_or(|x| x.tok != Tok::Lt) {
         return Err(error(pos,"E_UNSUPPORTED_TYPE","expected product type arguments"));
     }
     let first=token_name(t,at+1).and_then(scalar).ok_or_else(||
         error(pos,"E_UNSUPPORTED_TYPE","product type must be scalar in this profile"))?;
-    if pair && t.get(at+2).is_some_and(|x| x.tok == Tok::Gt) {
-        return Ok(("string".into(),first.into(),at+3));
-    }
     if t.get(at+2).is_none_or(|x| x.tok != Tok::Comma) ||
         t.get(at+4).is_none_or(|x| x.tok != Tok::Gt) {
         return Err(error(pos,"E_UNSUPPORTED_TYPE","expected two scalar product type arguments"));
     }
     let second=token_name(t,at+3).and_then(scalar).ok_or_else(||
         error(pos,"E_UNSUPPORTED_TYPE","second product type must be scalar"))?;
-    if pair && first != "string" {
-        return Err(error(pos,"E_TYPE","Pair first type argument must be string"));
-    }
     Ok((first.into(),second.into(),at+5))
 }
 fn generics(t: &[Token], index: usize) -> R<(String,String,usize)> {
-    product_types(t,index+1,word(t,index,"Pair"),t[index].pos)
+    product_types(t,index+1,t[index].pos)
 }
 fn closing(t:&[Token],open:usize) -> R<usize> {
     let pos=t.get(open).or_else(||t.last()).map(|x|x.pos).unwrap_or_default();
@@ -305,7 +355,7 @@ fn typed_product(t:&[Token],i:usize,defs:&mut BTreeMap<String,Vec<Field>>)
         return Ok(None);
     }
     let kind=match t.get(i+3).map(|x|&x.tok) {
-        Some(Tok::Ident(s)) if matches!(s.as_str(),"Tuple"|"Pair"|"Entry")=>s.as_str(),
+        Some(Tok::Ident(s)) if matches!(s.as_str(),"Tuple"|"Entry")=>s.as_str(),
         _=>return Ok(None)
     };
     let (a,b,after)=generics(t,i+3)?;
@@ -321,7 +371,7 @@ fn typed_product(t:&[Token],i:usize,defs:&mut BTreeMap<String,Vec<Field>>)
         if t.get(after+2).is_some_and(|x| x.tok == Tok::Dot) && word(t,after+3,"of") {
             let witness=after+4;
             if t.get(witness).is_some_and(|x|x.tok==Tok::Lt) {
-                let (wa,wb,end)=product_types(t,witness,kind=="Pair",t[witness].pos)?;
+                let (wa,wb,end)=product_types(t,witness,t[witness].pos)?;
                 if wa!=a || wb!=b {
                     return Err(error(t[witness].pos,"E_TYPE","factory type arguments disagree with product annotation"));
                 }
@@ -338,7 +388,7 @@ fn typed_product(t:&[Token],i:usize,defs:&mut BTreeMap<String,Vec<Field>>)
         return Err(error(t[i].pos,"E_SOURCE_LIMIT","too many generic product specializations"));
     }
     let named=match kind {
-        "Tuple"=>["first","second"],"Pair"=>["first","second"],_=>["key","value"]
+        "Tuple"=>["first","second"],_=>["key","value"]
     };
     defs.entry(cls.clone()).or_insert_with(||vec![
         Field{name:named[0].into(),ty:a.clone()},Field{name:named[1].into(),ty:b.clone()}
@@ -354,34 +404,33 @@ fn typed_product(t:&[Token],i:usize,defs:&mut BTreeMap<String,Vec<Field>>)
 }
 
 // This pre-parser is not a general name resolver. Only infer unqualified
-// source-local Pair.of in a program without competing Pair declarations,
+// source-local Entry.of in a program without competing Entry declarations,
 // aliases, parameters or qualified access. Unknown forms stay unadmitted.
 fn product_factory(t: &[Token], i: usize, kind: &str) -> bool {
     word(t,i,kind) && t.get(i+1).is_some_and(|x| x.tok == Tok::Dot)
         && word(t,i+2,"of")
 }
 fn product_factory_guard(t: &[Token]) -> R<()> {
-    for kind in ["Pair","Entry"] {
-        if !t.iter().enumerate().any(|(i,_)| product_factory(t,i,kind)) { continue; }
-        for (i, token) in t.iter().enumerate() {
-            if !word(t,i,kind) { continue; }
-            let prior = i.checked_sub(1).and_then(|p|t.get(p)).map(|x|&x.tok);
-            let factory = product_factory(t,i,kind) && !matches!(prior,Some(Tok::Dot | Tok::ColonColon));
-            let annotation = matches!(prior,Some(Tok::Colon))
-                && t.get(i+1).is_some_and(|x|x.tok==Tok::Lt);
-            // Bare legacy constructor is allowed only after the assignment
-            // of a matching typed binding. The typed path checks its identity.
-            let legacy = matches!(prior,Some(Tok::Assign))
-                && t.get(i+1).is_some_and(|x|x.tok==Tok::LParen)
-                && (i.saturating_sub(10)..i).any(|start|
-                    word(t,start,"val") && token_name(t,start+1).is_some()
-                    && t.get(start+2).is_some_and(|x|x.tok==Tok::Colon)
-                    && word(t,start+3,kind)
-                    && generics(t,start+3).is_ok_and(|(_,_,end)|end+1==i));
-            if !factory && !annotation && !legacy {
-                return Err(error(token.pos,"E_UNSUPPORTED",
-                    format!("{kind}.of requires an unambiguous source-local builtin; competing reference")));
-            }
+    let kind="Entry";
+    if !t.iter().enumerate().any(|(i,_)| product_factory(t,i,kind)) { return Ok(()); }
+    for (i, token) in t.iter().enumerate() {
+        if !word(t,i,kind) { continue; }
+        let prior = i.checked_sub(1).and_then(|p|t.get(p)).map(|x|&x.tok);
+        let factory = product_factory(t,i,kind) && !matches!(prior,Some(Tok::Dot | Tok::ColonColon));
+        let annotation = matches!(prior,Some(Tok::Colon))
+            && t.get(i+1).is_some_and(|x|x.tok==Tok::Lt);
+        // Bare legacy constructor is allowed only after the assignment
+        // of a matching typed binding. The typed path checks its identity.
+        let legacy = matches!(prior,Some(Tok::Assign))
+            && t.get(i+1).is_some_and(|x|x.tok==Tok::LParen)
+            && (i.saturating_sub(10)..i).any(|start|
+                word(t,start,"val") && token_name(t,start+1).is_some()
+                && t.get(start+2).is_some_and(|x|x.tok==Tok::Colon)
+                && word(t,start+3,kind)
+                && generics(t,start+3).is_ok_and(|(_,_,end)|end+1==i));
+        if !factory && !annotation && !legacy {
+            return Err(error(token.pos,"E_UNSUPPORTED",
+                format!("{kind}.of requires an unambiguous source-local builtin; competing reference")));
         }
     }
     Ok(())
@@ -391,11 +440,11 @@ fn inferred_product(t: &[Token], i: usize, defs: &mut BTreeMap<String,Vec<Field>
 {
     if !word(t,i,"val") || token_name(t,i+1).is_none()
         || t.get(i+2).is_none_or(|x|x.tok!=Tok::Assign) { return Ok(None); }
-    let kind=if product_factory(t,i+3,"Pair") {"Pair"}
-        else if product_factory(t,i+3,"Entry") {"Entry"} else {return Ok(None);};
+    if !product_factory(t,i+3,"Entry") { return Ok(None); }
+    let kind="Entry";
     let witness=i+6;
     let explicit=if t.get(witness).is_some_and(|x|x.tok==Tok::Lt) {
-        Some(product_types(t,witness,kind=="Pair",t[witness].pos)?)
+        Some(product_types(t,witness,t[witness].pos)?)
     } else {None};
     let open=explicit.as_ref().map_or(witness,|(_,_,end)|*end);
     let close=closing(t,open)?;
@@ -409,9 +458,6 @@ fn inferred_product(t: &[Token], i: usize, defs: &mut BTreeMap<String,Vec<Field>
                 "inferred product requires two scalar literals or explicit factory types"));
         }
         let a=literal_type(&args[0].tok).ok_or_else(||error(args[0].pos,"E_UNSUPPORTED_TYPE","inferred key needs a scalar literal"))?;
-        if kind=="Pair" && a!="string" {
-            return Err(error(args[0].pos,"E_TYPE","Pair first argument must be string"));
-        }
         let b=literal_type(&args[2].tok).ok_or_else(||error(args[2].pos,"E_UNSUPPORTED_TYPE","inferred value needs a scalar literal"))?;
         (a.into(),b.into())
     };
@@ -419,7 +465,7 @@ fn inferred_product(t: &[Token], i: usize, defs: &mut BTreeMap<String,Vec<Field>
     if defs.len()>=MAX_SHAPES && !defs.contains_key(&cls) {
         return Err(error(t[i].pos,"E_SOURCE_LIMIT","too many generic product specializations"));
     }
-    let named=if kind=="Pair" {["first","second"]} else {["key","value"]};
+    let named=["key","value"];
     defs.entry(cls.clone()).or_insert_with(||vec![
         Field{name:named[0].into(),ty:a},Field{name:named[1].into(),ty:b},
     ]);
@@ -443,7 +489,7 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
     }
     if !t.iter().enumerate().any(|(i,_)|
         word(&t,i,"struct")||word(&t,i,"record")||
-        (word(&t,i,"Tuple")||word(&t,i,"Pair")||word(&t,i,"Entry"))) {
+        (word(&t,i,"Tuple")||word(&t,i,"Entry"))) {
         return Ok(t);
     }
     product_factory_guard(&t)?;
@@ -483,7 +529,7 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
             let expected = expected_struct_name(&first, i);
             let mode=if expected.is_some() { KeyedMode::InferNamed }
                 else { KeyedMode::InferAnonymous };
-            let (values,next)=keyed(&first,i+2,mode)?;
+            let (values,order,next)=keyed(&first,i+2,mode)?;
             if let Some(name) = expected {
                 // A known T selects exactly T, never a same-shape neighbor.
                 let target = declared.get(name).ok_or_else(||error(first[i].pos,
@@ -504,7 +550,7 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
                     return Err(error(first[i].pos,"E_STRUCT_MISSING_FIELD",
                         format!("required field '{}.{}' is missing",name,field.name)));
                 }
-                out.extend(constructor_tokens(target,values,first[i].pos)?);
+                out.extend(constructor_tokens(target,values,&order,first[i].pos)?);
             } else {
                 // No expected T: create a per-site nominal struct, even when
                 // one or several declared structs have exactly these fields.
@@ -520,16 +566,18 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
                         "anonymous struct internal identity collision"));
                 }
                 let anon=Decl{name,kind:Kind::Struct,fields,pos:first[i].pos};
-                out.extend(constructor_tokens(&anon,values,first[i].pos)?);
+                out.extend(constructor_tokens(&anon,values,&order,first[i].pos)?);
             }
             i=next;continue;
         }
         if let Tok::Ident(name)=&first[i].tok {
             if let Some(decl)=declared.get(name) {
-                if i+1<first.len() && first[i+1].tok==Tok::LBrace {
-                    let (values,next)=keyed(&first,i+1,KeyedMode::Named)?;
-                    out.extend(constructor_tokens(decl,values,first[i].pos)?);
-                    i=next;continue;
+                if i+1<first.len() && first[i+1].tok==Tok::LBrace && !is_body(&first,i+1) {
+                    let (values,order,next)=keyed(&first,i+1,KeyedMode::Named)?;
+                    // Read the result again: a value may hold another literal.
+                    let made=constructor_tokens(decl,values,&order,first[i].pos)?;
+                    first.splice(i..next,made);
+                    continue;
                 }
             }
         }

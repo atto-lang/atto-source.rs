@@ -1,0 +1,22 @@
+// expect-error: E_MOVED
+// The finally block gives the object away after it has replaced it.
+define class C as
+  pub let int x = 1;
+end
+fnc eat(rebind C c): int { return c.x; }
+pub fnc main(): int {
+  let mut C c = new C();
+  let int k = 0;
+  try {
+    if k > 1 then
+      k = eat(take! c);
+      return k;
+    fi
+  } catch (Error e) {
+    return 3;
+  } finally {
+    c = new C();
+    k = eat(take! c);
+  }
+  return c.x;
+}

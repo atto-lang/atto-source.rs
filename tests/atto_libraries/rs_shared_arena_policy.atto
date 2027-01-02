@@ -1,0 +1,21 @@
+// expect-exit: 42
+import module arena_limits from "atto.core/arena_limits";
+import module arena_lifecycle from "atto.alloc/arena_lifecycle";
+
+pub fnc main(): int {
+  val int maximum = 9223372036854775807;
+  if !arena_limits.arena_alignment_valid(8) do return 1; fi
+  if arena_limits.arena_alignment_valid(3) do return 2; fi
+  if arena_limits.arena_padding(3, 8) != 5 do return 3; fi
+  if arena_limits.arena_end_offset(3, 4, 8, 16) != 12 do return 4; fi
+  if arena_limits.arena_end_offset(3, 9, 8, 16) != -1 do return 5; fi
+  if arena_limits.arena_end_offset(maximum, 0, 1, maximum) != maximum do return 6; fi
+  if arena_limits.arena_end_offset(maximum, 1, 1, maximum) != -1 do return 7; fi
+  if !arena_lifecycle.arena_quiescent(0, 0, 0, 0, 0) do return 8; fi
+  if arena_lifecycle.arena_quiescent(0, 0, 0, 0, 1) do return 9; fi
+  if arena_lifecycle.arena_can_free(false, true, 0, 0, 0, 0, 0) do return 10; fi
+  if !arena_lifecycle.arena_can_free(true, true, 0, 0, 0, 0, 0) do return 11; fi
+  if arena_lifecycle.arena_next_generation(maximum - 1, maximum) != maximum do return 12; fi
+  if arena_lifecycle.arena_next_generation(maximum, maximum) != -1 do return 13; fi
+  return 42;
+}

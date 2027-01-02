@@ -1,0 +1,29 @@
+finally 1
+10
+after
+finally 3
+31
+after
+finally 2
+out two
+inner 0
+outer 0
+inner 1
+outer 1
+inner 2
+caught two
+outer 2
+inner 3
+outer 3
+4011
+inner 0
+outer 0
+inner 1
+outer 1
+inner 2
+caught two
+outer 2
+inner 3
+outer 3
+4011
+4

@@ -1,0 +1,27 @@
+// expect-error: E_BORROW
+// The finally block runs before the error reaches the outer handler.
+define class C as
+  pub let int x = 1;
+end
+pub fnc main(): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  let int k = 0;
+  let int n = 0;
+  try {
+    try {
+      if k < 1 then
+        c.x = 7;
+        throw new Error("stop");
+      fi
+    } catch (Error e) {
+      c.x = 8;
+      throw new Error("again");
+    } finally {
+      k = k + v.x;
+    }
+  } catch (Error e) {
+    k = k + 1;
+  }
+  return k;
+}

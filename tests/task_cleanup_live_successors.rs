@@ -18,8 +18,10 @@ fn compiled_live_successor_cleanup() {
     let driver = r#"
 const assert=require('node:assert/strict');
 const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
+const stride=(()=>{const p=new WebAssembly.Instance(mod,{atto:{print_i64:()=>{},print_newline:()=>{}}}).exports;
+  p.atto_task_main();return Number(p.atto_task_main()&0xffffffffn)-8;})();
 const ptr=h=>Number(h&0xffffffffn),gen=h=>BigInt.asUintN(64,h)>>32n;
-const bytes=(x,h)=>new Uint8Array(x.memory.buffer,ptr(h),552).slice();
+const bytes=(x,h)=>new Uint8Array(x.memory.buffer,ptr(h),stride).slice();
 const make=log=>new WebAssembly.Instance(mod,{atto:{print_i64:v=>log.push(Number(v)),print_newline:()=>{}}}).exports;
 function* perm(a){if(!a.length){yield [];return;}for(let i=0;i<a.length;i++)for(const p of perm(a.filter((_,j)=>i!==j)))yield [a[i],...p];}
 let histories=0,reuses=0,stale=0;

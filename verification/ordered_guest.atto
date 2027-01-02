@@ -1,0 +1,6 @@
+pub fnc main(): Result<ImmediateWrite, IoError> {
+    stdio.println("A");
+    let admission = nb stdio.println("B");
+    stdio.println("C");
+    return admission;
+}

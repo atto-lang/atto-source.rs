@@ -178,12 +178,16 @@ impl<'a> FunctionEmitter<'a> {
                     BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                     BinOp::Shl | BinOp::LShr | BinOp::AShr =>
                         Err("E_UNSUPPORTED_NATIVE_BITWISE: checked bitwise and shift lowering is not yet available".into()),
-                    BinOp::And | BinOp::Or => {
+                    BinOp::And | BinOp::Or | BinOp::Xor => {
                         if ty != "i1" {
                             return Err("E_UNSUPPORTED_NATIVE_LOGICAL: expected bool".into());
                         }
                         let tmp = self.id("v");
-                        let opcode = if *op == BinOp::And { "and" } else { "or" };
+                        let opcode = match op {
+                            BinOp::And => "and",
+                            BinOp::Or => "or",
+                            _ => "xor",
+                        };
                         self.instr(format!("%{tmp} = {opcode} i1 {a}, {b}"));
                         Ok(format!("%{tmp}"))
                     }

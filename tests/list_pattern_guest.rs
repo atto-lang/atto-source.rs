@@ -305,3 +305,19 @@ fn restricted_fixed_int_tuple_match_admission() {
         assert!(compile(&source(ty,values,pat)).is_err());
     }
 }
+
+#[test]
+fn typed_tuple_has_exact_scalar_locals_and_no_collection_heap() {
+    let source="pub fnc main(): int { val items: Tuple<int,bool> = (42,true); return match<int> items over on Tuple.of(is int as val x, is bool as val flag) when flag eq true -> x, on _ -> 9 end; }";
+    let p=list_pattern_guest::try_lower(&lexer::lex(source).unwrap()).unwrap().unwrap();
+    assert!(!p.heap);
+    assert_eq!(p.funcs[0].locals,vec![atto_compiler::ast::Type::Int,atto_compiler::ast::Type::Bool]);
+    assert!(compile(source).unwrap().starts_with(b"\0asm"));
+    for (bad,code) in [
+        (source.replace("(42,true)","(42,1)"),"E_TYPE"),
+        (source.replace("flag eq true","flag > true"),"E_TYPE"),
+        (source.replace("flag eq true","flag eq 1"),"E_TYPE"),
+        (source.replace("-> x,","-> flag,"),"E_TYPE"),
+        (source.replace("is bool as val flag","is bool as val x"),"E_PATTERN_BINDING"),
+    ] { rejection(&bad,code); }
+}

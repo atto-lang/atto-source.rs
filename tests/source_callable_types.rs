@@ -1,5 +1,5 @@
 //! Source-level scalar callable type grammar and canonical signature identity.
-//! Runtime callable values and Wasm indirect dispatch must continue to reject.
+//! tests/function_values.rs covers function types of real values.
 use atto_compiler::{
     ast::Type,
     check::{self, callable_ir::CallableSignature},
@@ -61,16 +61,13 @@ fn callable_return_type_and_annotated_binding_are_retained_by_parser() {
 }
 
 #[test]
-fn callable_value_source_signatures_fail_closed_before_guest_emission() {
-    let source = format!("pub fnc apply(fnc(int)->int callback, int n): int {{ return n; }} {MAIN}");
-    let d = err(&source);
-    assert_eq!(d.code, "E_UNSUPPORTED", "{d}");
-    assert!(d.message.contains("indirect dispatch"), "{d}");
-    assert!(d.pos.line >= 1 && d.pos.col >= 1);
+fn a_callable_signature_needs_no_value() {
+    // No function is ever used as a value here, so the parameter has no member.
+    let source = format!("pub fnc apply(fnc(int)->int callback, int n): int {{ return callback(n); }} {MAIN}");
+    atto_compiler::compile(&source).unwrap();
     let source = format!("pub fnc factory(): fnc(int)->int {{ return 0; }} {MAIN}");
-    assert_eq!(err(&source).code, "E_UNSUPPORTED");
-    let source = "pub fnc main(): int { val callback: fnc(int)->int = |n| -> n * 2; return 0; }";
-    assert_eq!(err(source).code, "E_UNSUPPORTED");
+    assert_eq!(err(&source).code, "E_TYPE");
+    atto_compiler::compile("pub fnc main(): int { val callback: fnc(int)->int = |n| -> n * 2; return 0; }").unwrap();
 }
 
 #[test]
@@ -149,11 +146,9 @@ fn annotated_lambda_binding_checks_arity_before_wasm_gate() {
     assert_eq!(err(src).code, "E_ARITY");
 }
 #[test]
-fn valid_annotated_lambda_binding_is_type_checked_but_not_yet_executable() {
+fn valid_annotated_lambda_binding_may_stay_unused() {
     let src = "pub fnc main(): int { val callback: fnc(int)->bool = |n| -> n < 4; return 0; }";
-    let d = err(src);
-    assert_eq!(d.code, "E_UNSUPPORTED");
-    assert!(d.message.contains("indirect dispatch"), "{d}");
+    atto_compiler::compile(src).unwrap();
 }
 
 #[test]

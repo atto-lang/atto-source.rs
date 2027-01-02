@@ -790,6 +790,8 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
                     && class.fields.iter().any(|f|f.name==*n && f.ty==Type::Int),
                 ExprKind::Binary(BinOp::Add|BinOp::Sub|BinOp::Mul|BinOp::Div,a,b)=>
                     read_expr(a,class,method)&&read_expr(b,class,method),
+                ExprKind::MethodCall(..)=>e.integer_operation().is_some_and(|(a,b)|
+                    read_expr(a,class,method)&&read_expr(b,class,method)),
                 _=>false,
             }
         }

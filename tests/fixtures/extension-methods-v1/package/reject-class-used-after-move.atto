@@ -1,0 +1,11 @@
+// expect-error: E_MOVED
+import class Point from "./support/shapes.atto";
+import extension doubled, move_by from "./support/points.atto";
+
+fnc eat(rebind Point p): int { return p.x; }
+
+pub fnc main(): int {
+    const p = new Point(5);
+    eat(take! p);
+    return p.doubled();
+}

@@ -70,7 +70,7 @@ try {
   guest('import const state from "./config.atto"; pub fnc main(): int {if state eq "ready" then return 42; else return 0; fi}',
     'define pub const string state = "ready";', 42);
 
-  rejected('use garbage; ' + main, provider, 'E_SYNTAX');
+  rejected('use garbage; ' + main, provider, 'E_TOPLEVEL');
   rejected('use namespace project.main ' + main, provider, 'E_SYNTAX');
   rejected(main.replace('status_valid;', 'unknown;'), provider, 'E_UNBOUND');
   rejected('import const status_valid from "./config.atto"; pub fnc main(): int {status_valid = 5; return 0;}',

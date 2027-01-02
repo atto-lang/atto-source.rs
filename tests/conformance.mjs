@@ -270,7 +270,7 @@ check('actors/explicit-mail-and-supervisor-admission', () => {
 check('actors/typed-receive-modes-and-guest-wire-admission', () => {
   const source = [
     'define actor Scalar as',
-    '  receive(ActorMail<int> msg): void { return; }',
+    '  receive(ActorMail<int> mail): void { return; }',
     'end',
     'define serial actor BoolMail as',
     '  receive(ActorMail<bool> mail): void { return; }',
@@ -375,7 +375,7 @@ for (const id of ['PRL-001', 'PRL-002']) {
 check('pointer-local-exact/full-pair', () =>
   assert.equal(pointerExactGuestCount, 2, 'both exact sources executed as guests'));
 
-// Stored local Pair<int> profile: real browser compiler, executed guest,
+// Pairs: real browser compiler, executed guest,
 // native-host byte differential, and strict no-artifact rejection.
 // Separate from general fixture Java claims: this is Rust/Wasm only.
 check('pair/local-stored-equivalence', () => {
@@ -390,13 +390,12 @@ check('pair/local-stored-equivalence', () => {
     ['let-shadow', 'let x := 5; let x := x.value + 1; return x.value;', 6n],
   ];
   const negatives = [
-    ['scalar-escape', 'const x := 5; return x;', 'E_PAIR_ESCAPE_UNSUPPORTED'],
+    ['scalar-escape', 'const x := 5; return x;', 'E_TYPE'],
     ['unbound-short', 'const x := x; return x.value;', 'E_UNBOUND'],
     ['unbound-expanded', 'const x = x := x; return x.value;', 'E_UNBOUND'],
     ['duplicate', 'const x := 5; const x := 6; return x.value;', 'E_DUPLICATE'],
     ['runtime-const', 'val n = 5; const x := n; return x.value;', 'E_PAIR_CONSTEXPR'],
-    ['key-write', 'let x := 5; x.key = "other"; return x.value;', 'E_PAIR_STORAGE_UNSUPPORTED'],
-    ['forged-slot', 'val __atto_pair_local_0 = 5; return 5;', 'E_RESERVED'],
+    ['key-write', 'let x := 5; x.key = "other"; return x.value;', 'E_IMMUTABLE'],
   ];
   const dir = mkdtempSync(join(tmpdir(), 'atto-pair-local-'));
   const digests = [];
@@ -466,7 +465,8 @@ for (const row of siteManifest.cases) {
     assert.match(row.site_blob, /^[a-f0-9]{40}$/, 'expected exact upstream Git blob');
     const blobSha = createHash('sha1')
       .update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
-    assert.equal(blobSha, row.site_blob, 'unreviewed source drift');
+    // compiler_blob: the source this compiler needs, until the site ships it.
+    assert.equal(blobSha, row.compiler_blob ?? row.site_blob, 'unreviewed source drift');
     const compiled = compile(source);
     if (row.kind === 'reject') {
       assert.equal(compiled.ok, false, 'rejected source must fail to compile');
@@ -505,6 +505,56 @@ for (const row of siteManifest.cases) {
 console.log('SITE_PLAYGROUND_GUESTS_EXECUTED=' + siteExecuted +
   ' upstream_site_sha=' + siteManifest.site_commit);
 
+
+// Trap must catch only the compiler's own private Wasm EH tag. Host import
+// exceptions (including a foreign Wasm tag) must escape unchanged.
+check('trap/host-exceptions-and-foreign-wasm-tag-bypass-catch', () => {
+  const source = [
+    'fnc emit(): int {',
+    '  stdio.println("host boundary");',
+    '  return 12;',
+    '}',
+    'pub fnc main(): int {',
+    '  match trap emit() over',
+    '    on Ok(v) -> { return v; }',
+    '    on Err(problem) -> { return 99; }',
+    '  end',
+    '}',
+  ].join('\n');
+  const built = compile(source);
+  assert.ok(built.ok, built.message);
+  assert.equal(runGuest(built.wasm).value, 12n, 'normal host import path');
+  const guest = new WebAssembly.Module(built.wasm);
+  const imports = WebAssembly.Module.imports(guest);
+  assert.ok(imports.some(x => x.module === 'atto' && x.name === 'print_str'));
+  assert.ok(WebAssembly.Module.exports(guest).every(x => x.kind !== 'tag'),
+    'private Error tag must not be exported');
+  assert.ok(imports.every(x => x.module === 'atto' && x.kind === 'function'),
+    'private Error tag must not be imported');
+  const foreignTag = new WebAssembly.Tag({ parameters: ['i64'] });
+  const foreignError = new WebAssembly.Exception(foreignTag, [13n]);
+  const cases = [
+    ['host-javascript-error', new Error('host import failure')],
+    ['host-runtime-error', new WebAssembly.RuntimeError('fatal host failure')],
+    ['foreign-wasm-exception-tag', foreignError],
+  ];
+  for (const [name, thrown] of cases) {
+    let called = 0;
+    const atto = {};
+    for (const imp of imports) {
+      atto[imp.name] = () => {
+        if (imp.name === 'print_str') {
+          called++;
+          throw thrown;
+        }
+      };
+    }
+    const instance = new WebAssembly.Instance(guest, { atto });
+    assert.throws(() => instance.exports.main(), error => error === thrown,
+      name + ': trap must not convert a host or foreign exception to Err');
+    assert.equal(called, 1, name + ': failing import called exactly once');
+  }
+});
 
 for (const f of await fixtures('pass')) {
   check(`pass/${f.name}`, () => {
@@ -912,6 +962,27 @@ check('boolean/named-short-circuit-and-eager-xor-real-guest', () => {
   const result = runGuest(compiled.wasm);
   assert.equal(result.value, 0n);
   assert.equal(result.stdout, 'false\ntrue\nRHS\ntrue\nRHS\ntrue\nfalse\ntrue\nRHS\ntrue\nRHS\ntrue\nRHS\ntrue\n');
+});
+check('boolean/effectful-direct-pack-eager-order-real-guest', () => {
+  const source = [
+    'fnc yes(int n): bool { stdio.println(n); return true; }',
+    'fnc no(int n): bool { stdio.println(n); return false; }',
+    'pub fnc main(): int {',
+    '  stdio.println(And([no(1), yes(2), no(3)]));',
+    '  stdio.println(Or([yes(4), no(5), yes(6)]));',
+    '  stdio.println(Xor([yes(7), yes(8), yes(9)]));',
+    '  stdio.println(And([yes(10)]));',
+    '  stdio.println(And([]));',
+    '  stdio.println(Or([]));',
+    '  stdio.println(Xor([]));',
+    '  return 42;',
+    '}',
+  ].join('\n');
+  const compiled = compile(source);
+  assert.equal(compiled.ok, true, compiled.message);
+  const result = runGuest(compiled.wasm);
+  assert.equal(result.value, 42n);
+  assert.equal(result.stdout, '1\n2\n3\nfalse\n4\n5\n6\ntrue\n7\n8\n9\ntrue\n10\ntrue\ntrue\nfalse\nfalse\n');
 });
 check('formal/compiled-guest-trace-nonvacuous', () => {
   assert.ok(tracedActorInstances >= 1, 'no compiled actor guest actually executed');

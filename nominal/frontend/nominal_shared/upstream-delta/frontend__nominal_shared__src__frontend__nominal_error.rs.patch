@@ -1,0 +1,7 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_error.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_error.rs
+@@ -45,3 +45,3 @@
+ /// copies too.
+-pub(crate) const ERROR_HAS_FIELDS: i64 = 1 << 61;
++pub const ERROR_HAS_FIELDS: i64 = 1 << 61;
+ const FIRST_FIELD: usize = 3;

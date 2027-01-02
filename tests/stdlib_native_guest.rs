@@ -48,7 +48,7 @@ fn imported_symbol_typo_is_not_an_ambient_global() {
 fn unsupported_host_remainder_operator_never_emits_a_guest() {
     // Rust/Wasm explicitly does not lower '%' in this compiler subset.
     // A source change cannot silently inherit a different backend's feature.
-    const VALID: &str = "(a - (a / 2) * 2)";
+    const VALID: &str = "(a - Integer.div_trunc(a, 2) * 2)";
     assert!(WS.contains(VALID), "positive fixture must use supported scalar math");
     let unsupported = WS.replacen(VALID, "a % 2", 1);
     let err = link(GUEST, &unsupported, QUIC, COMPUTE)

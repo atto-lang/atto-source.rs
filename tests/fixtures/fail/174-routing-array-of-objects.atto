@@ -1,0 +1,9 @@
+// expect-error: E_UNSUPPORTED
+// Arrays of objects must fail closed before executable lowering.
+define class Piece as
+  pub let string text = "";
+end
+pub fnc main(): int {
+  val pieces = [new Piece(), new Piece()];
+  return 0;
+}

@@ -1,0 +1,2 @@
+// expect-error: E_ARITY
+pub fnc main(): int { let a = new Array<int>(3); return a.size; }

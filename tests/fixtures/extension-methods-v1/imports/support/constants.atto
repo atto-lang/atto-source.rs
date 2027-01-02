@@ -1,0 +1,15 @@
+// One file can export constants, functions and extensions.
+define pub const int BASE = 40;
+define pub const string WORD = "hey";
+
+pub extension mtd (int self) step(): int {
+    return self + 1;
+}
+
+pub extension mtd (string self) is_hey(): bool {
+    return self == WORD;
+}
+
+pub fnc from_base(): int {
+    return BASE.step();
+}

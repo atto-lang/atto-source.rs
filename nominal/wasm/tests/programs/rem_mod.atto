@@ -1,0 +1,2 @@
+fnc r(int a, int b): int { return Integer.rem(a, b); }
+pub fnc main(): int { stdio.println(r(-7, 3)); stdio.println(r(7, -3)); stdio.println(r(-7, -3)); return 1; }

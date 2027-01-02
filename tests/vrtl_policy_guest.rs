@@ -52,7 +52,7 @@ fn clock_fixture() { run_exact_guest("clock", CLOCK, "return virtual_clock_fixtu
 fn clock_independent_order_matrix() {
     let mut body = String::new();
     let mut cases = 0;
-    for a in 0..3 {
+    for a in 0i64..3 {
         for b in 0..3 {
             for sa in 1..4 {
                 for sb in 1..4 {

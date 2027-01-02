@@ -1,0 +1,30 @@
+// expect-exit: 42
+// A loan from around a try ends at its last use, if no later block mentions it.
+define class C as
+  pub let int x = 1;
+end
+fnc work(int n): int {
+  let mut C c = new C();
+  val v = borrow! c;
+  val w = borrow! c;
+  let int k = 0;
+  try {
+    k = v.x;
+    if n > 1 then throw new Error("large"); fi
+    c.x = 20;
+    k = k + c.x;
+  } catch (Error e) {
+    c.x = 19;
+    k = k + c.x;
+  }
+  val u = borrow! c;
+  try {
+    k = k + 1;
+  } catch (Error e) {
+    k = k + u.x;
+  } finally {
+    c.x = 0;
+  }
+  return k + c.x;
+}
+pub fnc main(): int { return work(0) + work(2) - 1; }

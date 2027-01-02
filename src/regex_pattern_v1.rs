@@ -142,10 +142,12 @@ impl Reader {
         Ok(Re::Alt(alts))
     }
 }
+/// Code point ranges, whether they are negated, and the target state.
+type Edge = (Vec<(u32, u32)>, bool, usize);
 #[derive(Default)]
 struct State {
     eps: Vec<usize>,
-    edge: Option<(Vec<(u32, u32)>, bool, usize)>,
+    edge: Option<Edge>,
     accept: Option<usize>,
 }
 #[derive(Default)]

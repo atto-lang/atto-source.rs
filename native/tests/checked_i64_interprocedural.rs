@@ -196,3 +196,97 @@ fn native_observer_preserves_all_return_bits() {
         assert_native_value(&actual_native_output(&source), expected, &source);
     }
 }
+
+#[test]
+fn dynamic_multiplication_matches_full_width_oracle_at_signed_boundaries() {
+    // Force opaque parameters through the real native compiler, not the
+    // static preflight or a host-only arithmetic implementation.
+    let operands = [
+        i64::MIN,
+        i64::MIN + 1,
+        -3037000500,
+        -3037000499,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        3037000499,
+        3037000500,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    let mut values = 0;
+    let mut overflows = 0;
+    for a in operands {
+        for b in operands {
+            let wide = i128::from(a) * i128::from(b);
+            let expected = i64::try_from(wide);
+            let source = format!(
+                "fnc mul(int a,int b): int {{ return a*b; }} \
+                 pub fnc main(): int {{ return mul({a},{b}); }}"
+            );
+            let result = actual_native_output(&source);
+            match expected {
+                Ok(value) => {
+                    assert_native_value(&result, value, &source);
+                    values += 1;
+                }
+                Err(_) => {
+                    assert_native_overflow(&result, &source);
+                    overflows += 1;
+                }
+            }
+        }
+    }
+    assert_eq!((values, overflows), (99, 70));
+}
+
+#[test]
+fn checked_add_reassociation_preserves_parenthesized_traps_and_values() {
+    // Opaque function parameters exercise the actual emitted native guest.
+    // i128 is an independent exact oracle for sums of three signed i64 values.
+    let triples = [
+        (i64::MAX, 1, -1),
+        (-1, 1, i64::MAX),
+        (i64::MIN, -1, 1),
+        (1, -1, i64::MIN),
+        (i64::MAX, 0, 1),
+        (i64::MIN, 0, -1),
+        (i64::MAX, i64::MAX, i64::MIN),
+        (i64::MIN, i64::MIN, i64::MAX),
+        (i64::MAX, -i64::MAX, 42),
+        (i64::MIN, i64::MAX, 1),
+        (40, 1, 1),
+        (0, 0, 0),
+    ];
+    let mut values = 0;
+    let mut intermediate_traps = 0;
+    let mut final_traps = 0;
+    for (a, b, c) in triples {
+        for right in [false, true] {
+            let (expr, middle) = if right {
+                ("a+(b+c)", i128::from(b) + i128::from(c))
+            } else {
+                ("(a+b)+c", i128::from(a) + i128::from(b))
+            };
+            let total = i128::from(a) + i128::from(b) + i128::from(c);
+            let source = format!(
+                "fnc sum3(int a,int b,int c): int {{ return {expr}; }} \
+                 pub fnc main(): int {{ return sum3({a},{b},{c}); }}"
+            );
+            let result = actual_native_output(&source);
+            if i64::try_from(middle).is_err() {
+                assert_native_overflow(&result, &source);
+                intermediate_traps += 1;
+            } else if let Ok(value) = i64::try_from(total) {
+                assert_native_value(&result, value, &source);
+                values += 1;
+            } else {
+                assert_native_overflow(&result, &source);
+                final_traps += 1;
+            }
+        }
+    }
+    assert_eq!((values, intermediate_traps, final_traps), (12, 7, 5));
+}

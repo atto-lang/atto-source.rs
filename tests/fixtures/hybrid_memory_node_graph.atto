@@ -7,7 +7,7 @@ define class Node as
 end
 
 define actor HeapGraphProbe as
-    receive(ActorMail<int> message) -> void {
+    receive(ActorMail<int> message) {
         let first = new Node(42, none)
         let second = new Node(99, first)
         assert(second.next?.value == 42)

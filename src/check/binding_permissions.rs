@@ -17,9 +17,17 @@ impl BindingPermissions {
         if cfg!(feature = "local-owner-permissions") && class {
             // The parser already normalizes `const mut` and `val mut` to `val`.
             Self::new(rebind, matches!(kind, BindKind::Val | BindKind::LetMutOwner))
+        } else if class {
+            // `val` is `const mut`. Plain `let` keeps its older permission here.
+            Self::new(rebind, rebind || matches!(kind, BindKind::Val))
         } else {
             Self::legacy(rebind)
         }
+    }
+
+    // A method may write through its receiver, never rebind self.
+    pub(super) const fn receiver(writable: bool) -> Self {
+        Self::new(false, writable)
     }
 
     pub(super) const fn legacy(mutable: bool) -> Self {

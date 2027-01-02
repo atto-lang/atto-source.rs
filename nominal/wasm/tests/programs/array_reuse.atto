@@ -1,0 +1,27 @@
+// Replacing and growing arrays reuses their memory; other arrays must keep their values.
+define pub class Box as
+  let mut Array<int> items = new Array<int>();
+  pub fill(mut self)(int from, int count): void {
+    let mut Array<int> fresh = new Array<int>();
+    for (let int i = 0; i < count; set i <- i + 1) { fresh.add(from + i); }
+    self.items = take! fresh;
+    return;
+  }
+  pub sum(): int {
+    let mut int all = 0;
+    for (let int i = 0; i < self.items.size; set i <- i + 1) { set all <- all + self.items.get(i); }
+    return all;
+  }
+end
+pub fnc main(): int {
+  let mut a = new Box();
+  let mut b = new Box();
+  b.fill(1000, 9);
+  for (let int i = 1; i < 200; set i <- i + 1) { a.fill(i, i); }
+  stdio.println(a.sum());
+  stdio.println(b.sum());
+  b.fill(5, 70);
+  stdio.println(a.sum());
+  stdio.println(b.sum());
+  return 0;
+}

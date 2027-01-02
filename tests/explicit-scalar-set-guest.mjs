@@ -20,7 +20,6 @@ const positives = [
   ['compound-add', 'let mut x = 10; let y = set x += 5; return y * 100 + x;', 1515n],
   ['compound-sub', 'let mut x = 10; let y = set x -= 5; return y * 100 + x;', 505n],
   ['compound-mul', 'let mut x = 7; let y = set x *= 2; return y * 100 + x;', 1414n],
-  ['compound-div', 'let mut x = 15; let y = set x /= 2; return y * 100 + x;', 707n],
   ['arrow', 'let mut x = 10; let y = set x <- 14; return y * 100 + x;', 1414n],
   ['arrow-self', 'let mut x = 10; let y = set x <- x + 1; return y * 100 + x;', 1111n],
   ['explicit-equals', 'let mut x = 10; let y = set x = 14; return y * 100 + x;', 1414n],
@@ -44,6 +43,17 @@ const positives = [
   ['nested-return-lazy', 'let mut x = 10; return true ? 42 : (set x++);', 42n],
   ['nested-return-read-after', 'let mut x = 10; return (set x++) * 100 + x;', 1011n],
 ];
+// A method that writes its object, once per way to write the receiver or the set.
+const counter = method => 'define class Counter as let int count = 9; ' + method +
+  ' bump(): void { set self.count++; return; } pub read(): int { return self.count; } end ' +
+  'pub fnc main(): int { let mut c = new Counter(); let r = c.hit(4); return r * 100 + c.read(); }\n';
+const fields = [
+  ['field-arrow', 'pub hit(int n): int { set self.count <- n; return 1; }', 104n],
+  ['field-compound', 'pub hit(int n): int { set self.count -= n; return self.count; }', 505n],
+  ['field-loop', 'pub hit(mut self, int n): int { for (let i = 0; i < n; i++) { set self.count += i; } return 2; }', 215n],
+  ['field-renamed-receiver', 'pub hit(mut this)(int n): int { this.count = this.count * n; return n; }', 436n],
+  ['field-through-a-method', 'pub hit(int n): int { self.bump(); self.bump(); return n; }', 411n],
+];
 const negatives = [
   ['fixed', 'const x = 10; let y = set x++; return y;', 'E_IMMUTABLE'],
   ['fixed-statement', 'val x = 10; set x += 1; return x;', 'E_IMMUTABLE'],
@@ -54,8 +64,9 @@ const negatives = [
   ['moved-arrow', 'let mut x = 1; val old = take! x; let y = set x <- 2; return y;', 'E_MOVED'],
   ['rhs-moves-target', 'let mut x = 1; let y = set x <- take! x; return y;', 'E_MOVED'],
   ['arrow-bool', 'let mut x = true; let y = set x <- 1; return y;', 'E_TYPE'],
-  ['zero-divisor', 'let mut x = 10; let y = set x /= 0; return y;', 'E_UNSUPPORTED'],
-  ['unproven-divisor', 'let mut x = 10; let d = 2; let y = set x /= d; return y;', 'E_UNSUPPORTED'],
+  // `/` on two ints gives a double, which an int cannot hold.
+  ['int-divided', 'let mut x = 15; let y = set x /= 2; return y;', 'E_TYPE'],
+  ['int-divided-by-a-local', 'let mut x = 10; let d = 2; let y = set x /= d; return y;', 'E_TYPE'],
   ['bare-postfix', 'let mut x = 10; let y = x++; return y;', null],
   ['bare-prefix', 'let mut x = 10; let y = ++x; return y;', null],
   ['spaced-operator', 'let mut x = 10; set x - = 1; return x;', null],
@@ -104,8 +115,7 @@ function nativeCompile(id, s) {
   }
   return {ok:true, wasm:readFileSync(out)};
 }
-function compiled(id, body) {
-  const s = source(body);
+function compiled(id, body, s = source(body)) {
   const n = nativeCompile(id, s), b = browserCompile(s);
   assert.equal(n.ok, true, id + ': ' + n.diagnostic);
   assert.equal(b.ok, true, id + ': ' + b.diagnostic);
@@ -120,6 +130,9 @@ try {
     const e = compiled(id, body);
     assert.equal(e.main(), expected, id);
     assert.equal(e.panic_code.value, 0, id);
+  }
+  for (const [id, method, expected] of fields) {
+    assert.equal(compiled(id, '', counter(method)).main(), expected, id);
   }
   for (const [id, body, code] of negatives) {
     const s = source(body), n = nativeCompile(id, s), b = browserCompile(s);
@@ -138,7 +151,7 @@ try {
   }
   const recovered = compiled('recovery', 'return 42;');
   assert.equal(recovered.main(), 42n);
-  console.log('PASS', positives.length, 'guest value controls;', negatives.length,
+  console.log('PASS', positives.length + fields.length, 'guest value controls;', negatives.length,
     'source denials;', failures.length, 'checked overflow traps; compiler recovery');
 } finally {
   rmSync(tmp, {recursive:true, force:true});

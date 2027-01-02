@@ -37,7 +37,7 @@ fn query_body(indices: impl Iterator<Item = usize>, value: Expr, pos: Pos) -> Ve
 }
 fn param(n: String, pos: Pos) -> Param {
     Param { name: n, pos, ty: Type::Int, mutable: false, omittable: false,
-        none_default: None, omission_default: None }
+        none_default: None, receives: None, omission_default: None }
 }
 
 // Closed scalar expressions only. A set may occur exclusively as a query
@@ -73,10 +73,10 @@ fn storage(n: usize, pos: Pos) -> ClassDecl {
     for i in 0..n {
         fields.push(Field { name: format!("v{i}"), pos, ty: Type::Int,
             visibility: FieldVisibility::Private, mode: FieldMode::Final,
-            binding: FieldBinding::Final, referent_mutable: false, init: None });
+            binding: FieldBinding::Final, implicit_binding: false, referent_mutable: false, init: None });
         params.push(param(format!("p{i}"), pos));
         body.push(Stmt::FieldAssign { target: expr(ExprKind::SelfRef, pos),
-            field: format!("v{i}"), value: var(&format!("p{i}"), pos), pos });
+            field: format!("v{i}"), value: var(&format!("p{i}"), pos), arrow: false, pos });
     }
     let mut count = int(0, pos);
     let mut contains = expr(ExprKind::Bool(false), pos);
@@ -95,9 +95,9 @@ fn storage(n: usize, pos: Pos) -> ClassDecl {
     ClassDecl { bases: Vec::new(), implements: Vec::new(), name: CLASS.into(), pos, public: false, state_container: false,
         fields, ctor: Some(Constructor { pos, params, body }),
         methods: vec![
-            Method { override_member: false, name: "len".into(), pos, public: true, is_static: false,
+            Method { mutable_receiver: false, readonly_receiver: false, override_member: false, name: "len".into(), pos, public: true, is_static: false,
                 params: vec![], ret: Type::Int, body: query_body(0..n, count, pos) },
-            Method { override_member: false, name: "contains".into(), pos, public: true, is_static: false,
+            Method { mutable_receiver: false, readonly_receiver: false, override_member: false, name: "contains".into(), pos, public: true, is_static: false,
                 params: vec![param("needle".into(), pos)], ret: Type::Bool,
                 body: query_body(0..n, contains, pos) },
         ] }
@@ -211,12 +211,12 @@ fn map_storage(n: usize, pos: Pos) -> ClassDecl {
         lookup = choose(test, slot(2*i+1, pos), lookup, pos);
     }
     c.methods = vec![
-        Method { override_member: false, name: "len".into(), pos, public: true, is_static: false,
+        Method { mutable_receiver: false, readonly_receiver: false, override_member: false, name: "len".into(), pos, public: true, is_static: false,
             params: vec![], ret: Type::Int, body: vec![Stmt::Return(Some(int(n as u64, pos)), pos)] },
-        Method { override_member: false, name: "contains_key".into(), pos, public: true, is_static: false,
+        Method { mutable_receiver: false, readonly_receiver: false, override_member: false, name: "contains_key".into(), pos, public: true, is_static: false,
             params: vec![param("needle".into(), pos)], ret: Type::Bool,
             body: query_body((0..2*n).step_by(2), contains, pos) },
-        Method { override_member: false, name: "get_or".into(), pos, public: true, is_static: false,
+        Method { mutable_receiver: false, readonly_receiver: false, override_member: false, name: "get_or".into(), pos, public: true, is_static: false,
             params: vec![param("needle".into(), pos), param("fallback".into(), pos)], ret: Type::Int,
             body: query_body(0..2*n, lookup, pos) },
     ];
@@ -318,7 +318,7 @@ pub(crate) fn lower_map(p: &mut Program) {
         }
         for (index, owner, cell, value, write_pos) in writes {
             f.body[index]=Stmt::FieldAssign {
-                target:var(&owner,write_pos), field:format!("v{cell}"), value, pos:write_pos,
+                target:var(&owner,write_pos), field:format!("v{cell}"), value, arrow:false, pos:write_pos,
             };
         }
     }
@@ -329,7 +329,7 @@ pub(crate) fn lower_map(p: &mut Program) {
         let query=ExprKind::MethodCall(Box::new(var(&owner,at)),"contains_key".into(),vec![var(&kn,at)]);
         let arms=keys.iter().enumerate().map(|(i,key)|(
             binary(BinOp::Eq,var(&kn,at),key.clone(),at),
-            vec![Stmt::FieldAssign{target:var(&owner,at),field:format!("v{}",2*i+1),value:var(&vn,at),pos:at}]
+            vec![Stmt::FieldAssign{target:var(&owner,at),field:format!("v{}",2*i+1),value:var(&vn,at),arrow:false,pos:at}]
         )).collect();
         f.body.splice(index..=index,[
             Stmt::Bind{kind:BindKind::Val,name:kn,ty:Some(Type::Int),init:k,pos:at},
@@ -391,17 +391,16 @@ mod map_copy_guest_tests {
         }
         execute("pub fnc main(): int { let mut m=Map.of(Entry.of(-1,10)); let mut a=copy! m; let mut b=copy!! a; a.insert(-1,12); b.insert(-1,20); return m.get_or(-1,0)+a.get_or(-1,0)+b.get_or(-1,0); }",42);
     }
-    // With local-owner-permissions `val` may write and plain `let` may not.
+    // `const` may not write. With local-owner-permissions plain `let` may not either.
     #[cfg(not(feature = "local-owner-permissions"))]
-    const READ_ONLY_INSERT: &str = "val c=copy! m; c.insert(1,22); return c.get_or(1,0);";
+    const READ_ONLY_INSERT: &str = "const c=copy! m; c.insert(1,22); return c.get_or(1,0);";
     #[cfg(feature = "local-owner-permissions")]
     const READ_ONLY_INSERT: &str = "let c=copy! m; c.insert(1,22); return c.get_or(1,0);";
     #[cfg(not(feature = "local-owner-permissions"))]
-    const READ_ONLY_UPDATE: &str = "val c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);";
+    const READ_ONLY_UPDATE: &str = "const c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);";
     #[cfg(feature = "local-owner-permissions")]
     const READ_ONLY_UPDATE: &str = "let c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);";
 
-    #[cfg(feature = "local-owner-permissions")]
     #[test]
     fn fixed_map_owner_can_change_its_contents() {
         for binding in ["val", "const mut", "val mut"] {

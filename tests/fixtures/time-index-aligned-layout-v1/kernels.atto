@@ -21,13 +21,13 @@ pub fnc time_layout_storage_bytes(int count, int size, int alignment, int budget
   if count < 0 || budget < 0 || !time_layout_valid(size, alignment) then return None; fi
   const int stride = time_layout_stride_checked(size, alignment);
   if stride eq 0 then return None; fi
-  if count > budget / stride then return None; fi
+  if count > Integer.div_trunc(budget, stride) then return None; fi
   return Some(count * stride);
 }
 pub fnc time_layout_node_offset(int count, int node, int size, int alignment, int budget) -> Option<int> {
   if count <= 0 || node <= 0 || node > count || budget < 0 || !time_layout_valid(size, alignment) then return None; fi
   const int stride = time_layout_stride_checked(size, alignment);
   if stride eq 0 then return None; fi
-  if count > budget / stride then return None; fi
+  if count > Integer.div_trunc(budget, stride) then return None; fi
   return Some((node - 1) * stride);
 }

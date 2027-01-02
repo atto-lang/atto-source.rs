@@ -1,0 +1,3 @@
+// expect-error: E_UNSUPPORTED
+define class P as pub let int x = 0; end
+pub fnc main(): int { let a = [new P()]; return a.size; }

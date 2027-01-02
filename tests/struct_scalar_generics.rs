@@ -54,9 +54,7 @@ fn reject_invalid_parameters_and_bound_expansion() {
     ] {
         reject(&format!("define struct A {{int n;}} with {{mtd f<{params}>(T x):T{{return x;}}}} fnc main():int{{return 0;}}"), code);
     }
-    let owners = (0..9)
-        .map(|n| format!("define struct A{n}<T>{{T n;}}"))
-        .collect::<String>();
+    let owners = (0..9).fold(String::new(), |out, n| out + &format!("define struct A{n}<T>{{T n;}}"));
     reject(&(owners + "fnc main():int{return 0;}"), "E_SOURCE_LIMIT");
 }
 

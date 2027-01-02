@@ -1,7 +1,8 @@
-//! Opt-in, closed scalar typed recovery profile. This is not the ordinary
-//! browser panic ABI: private routines return (i64, i32), where 0=success,
-//! 1=overflow, 2=divide-zero. No imports, heap allocation or global error state.
+//! Closed scalar typed recovery. Private routines return (i64, i32), with
+//! status 0 for success, 1 for overflow and 2 for division by zero.
+//! Only an unmatched status reaches the browser panic_code export.
 use crate::diag::{Diagnostic, Pos};
+use crate::lexer::{Tok, Token};
 use crate::wasm::{name, section, sleb, uleb};
 
 type R<T> = Result<T, Diagnostic>;
@@ -14,7 +15,9 @@ enum Expr {
     Literal(i64), Param(u32), Binary(Op, Box<Expr>, Box<Expr>),
     Call(u32, Vec<Expr>),
 }
-struct Function { name: String, params: usize, result: Expr, fallback: Option<i64> }
+#[derive(Clone, Copy)]
+struct Handler { status: i32, value: i64 }
+struct Function { name: String, params: usize, result: Expr, fallback: Option<Handler> }
 struct Parser<'a> {
     tokens: Vec<&'a str>, at: usize, functions: Vec<Function>,
     params: Vec<String>, nodes: usize,
@@ -33,7 +36,7 @@ impl<'a> Parser<'a> {
                 i+=1;while i<bytes.len()&&(bytes[i].is_ascii_alphanumeric()||bytes[i]==b'_'){i+=1}
             }else if c.is_ascii_digit(){
                 i+=1;while i<bytes.len()&&bytes[i].is_ascii_digit(){i+=1}
-            }else if b"(){};,:+-*/".contains(&c){i+=1}
+            }else if b"(){};,:+-*/.".contains(&c){i+=1}
             else{return Err(error("unsupported token"))}
             if tokens.len()>=4096{return Err(error("token budget"))}
             tokens.push(&source[start..i]);
@@ -46,7 +49,8 @@ impl<'a> Parser<'a> {
     fn ident(&mut self)->R<String>{
         let s=self.peek();
         if !s.as_bytes().first().is_some_and(|c|c.is_ascii_alphabetic()||*c==b'_') ||
-            matches!(s,"pub"|"fnc"|"int"|"return"|"throw"|"try"|"catch"|"finally"|"if"|"else"|"fi"|"is"|"type"|"ArithmeticOverflowError"|"Error"|"true"|"false"|"main"){
+            s == "_" || crate::parser::is_reserved(s) ||
+            matches!(s,"pub"|"fnc"|"int"|"return"|"throw"|"try"|"catch"|"finally"|"if"|"else"|"fi"|"is"|"type"|"ArithmeticOverflowError"|"DivisionByZeroError"|"Error"|"true"|"false"|"main"){
             return Err(error("invalid identifier"))
         }
         self.at+=1;Ok(s.to_owned())
@@ -69,6 +73,7 @@ impl<'a> Parser<'a> {
         }
         if self.take("("){let e=self.expr(depth+1)?;self.need(")")?;return Ok(e)}
         if self.peek().as_bytes().first().is_some_and(u8::is_ascii_digit){return Ok(Expr::Literal(self.literal(false)?))}
+        if self.peek()=="Integer"&&self.tokens.get(self.at+1)==Some(&"."){return self.div_trunc(depth)}
         let n=self.ident()?;
         if self.take("("){
             if self.params.contains(&n){return Err(error("callee shadowed by parameter"))}
@@ -88,11 +93,26 @@ impl<'a> Parser<'a> {
         let idx=self.params.iter().position(|p|p==&n).ok_or_else(||error("unbound scalar"))?;
         Ok(Expr::Param(idx as u32))
     }
+    /// `Integer.div_trunc(a, b)`, the whole-number division. It throws
+    /// DivisionByZeroError and ArithmeticOverflowError; `/` is a double.
+    fn div_trunc(&mut self,depth:usize)->R<Expr>{
+        if self.params.iter().any(|p|p=="Integer")||self.functions.iter().any(|f|f.name=="Integer"){
+            return Err(error("Integer intrinsic is shadowed"))
+        }
+        self.at+=1;self.need(".")?;self.need("div_trunc")?;self.need("(")?;
+        let left=self.expr(depth+1)?;self.need(",")?;
+        let right=self.expr(depth+1)?;self.need(")")?;
+        Ok(Expr::Binary(Op::Div,Box::new(left),Box::new(right)))
+    }
     fn product(&mut self,depth:usize)->R<Expr>{
         let mut lhs=self.primary(depth)?;
         loop{
-            let op=if self.take("*"){Op::Mul}else if self.take("/"){Op::Div}else{break};
-            self.node()?;lhs=Expr::Binary(op,Box::new(lhs),Box::new(self.primary(depth)?));
+            if self.peek()=="/"{
+                return Err(Diagnostic::new(Pos::default(),"E_INT_DIVISION",
+                    "'/' on two ints gives a double, which this profile does not have; whole-number division is Integer.div_trunc(a, b)"))
+            }
+            if !self.take("*"){break}
+            self.node()?;lhs=Expr::Binary(Op::Mul,Box::new(lhs),Box::new(self.primary(depth)?));
         }
         Ok(lhs)
     }
@@ -128,15 +148,19 @@ impl<'a> Parser<'a> {
             self.need("}")?;self.need("catch")?;self.need("(")?;
             let binding=self.ident()?;if self.params.contains(&binding){return Err(error("catch shadow"))}
             self.need(")")?;self.need("{")?;self.need("if")?;self.need(&binding)?;
-            self.need("is")?;self.need("type")?;self.need("ArithmeticOverflowError")?;
+            self.need("is")?;self.need("type")?;
+            let status = if self.take("DivisionByZeroError") { 2 } else {
+                self.need("ArithmeticOverflowError")?;
+                1
+            };
             self.need("{")?;self.need("return")?;let neg=self.take("-");let value=self.literal(neg)?;
             self.need(";")?;self.need("}")?;self.need("else")?;self.need("{")?;
-            // This restricted emitter propagates non-overflow statuses. An
+            // This restricted emitter propagates unmatched statuses. An
             // explicit return in the unmatched branch has different semantics
             // and must never be consumed and discarded.
             self.need("throw")?;self.need(&binding)?;
             self.need(";")?;self.need("}")?;self.take("fi");self.need("}")?;
-            self.need("finally")?;self.need("{")?;self.need("}")?;Some(value)
+            self.need("finally")?;self.need("{")?;self.need("}")?;Some(Handler { status, value })
         }else{None};
         self.need("}")?;
         self.functions.push(Function{name:n,params:self.params.len(),result,fallback});Ok(())
@@ -159,11 +183,11 @@ fn set(c:&mut Vec<u8>,n:u32){op_index(c,0x21,n)}
 fn body(out:&mut Vec<u8>,locals:Vec<u8>,code:Vec<u8>){
     uleb(out,(locals.len()+code.len()) as u64);out.extend(locals);out.extend(code);
 }
-struct Emit { c:Vec<u8>, status:u32, next:u32, fallback:Option<i64> }
+struct Emit { c:Vec<u8>, status:u32, next:u32, fallback:Option<Handler> }
 impl Emit {
     fn slot(&mut self)->u32{let n=self.next;self.next+=1;n}
     fn fail_const(&mut self,status:i32){
-        let value=if status==1{self.fallback}else{None};
+        let value = self.fallback.filter(|handler| handler.status == status).map(|handler| handler.value);
         i64_const(&mut self.c,value.unwrap_or(0));
         i32_const(&mut self.c,if value.is_some(){0}else{status});self.c.push(0x0f);
     }
@@ -173,9 +197,9 @@ impl Emit {
     fn call_failure(&mut self){
         get(&mut self.c,self.status);
         self.c.extend([0x04,0x40]);
-        if let Some(v)=self.fallback{
-            get(&mut self.c,self.status);i32_const(&mut self.c,1);self.c.extend([0x46,0x04,0x40]);
-            i64_const(&mut self.c,v);i32_const(&mut self.c,0);self.c.extend([0x0f,0x0b]);
+        if let Some(handler)=self.fallback{
+            get(&mut self.c,self.status);i32_const(&mut self.c,handler.status);self.c.extend([0x46,0x04,0x40]);
+            i64_const(&mut self.c,handler.value);i32_const(&mut self.c,0);self.c.extend([0x0f,0x0b]);
         }
         i64_const(&mut self.c,0);get(&mut self.c,self.status);self.c.extend([0x0f,0x0b]);
     }
@@ -232,6 +256,15 @@ pub fn compile(source:&str)->R<Vec<u8>>{ compile_profile(source,false) }
 /// All other source is rejected; the scalar-slot profile is unchanged.
 pub fn compile_browser(source:&str)->R<Vec<u8>>{
     compile_profile(source,true).map_err(|mut diagnostic| { diagnostic.pos=Pos {line:1,col:1}; diagnostic })
+}
+
+/// Select the fully checked closed profile for an explicit division error
+/// handler. Other source uses the normal frontend and keeps its diagnostics.
+pub(crate) fn division_handler(tokens: &[Token]) -> bool {
+    tokens.windows(3).any(|part| {
+        part.iter().zip(["is", "type", "DivisionByZeroError"])
+            .all(|(token, word)| matches!(&token.tok, Tok::Ident(name) if name == word))
+    }) && tokens.iter().any(|token| matches!(&token.tok, Tok::Ident(name) if name == "catch"))
 }
 
 fn compile_profile(source:&str,browser:bool)->R<Vec<u8>>{

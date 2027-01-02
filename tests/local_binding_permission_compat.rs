@@ -1,4 +1,5 @@
-//! Compatibility behavior must not change while local permissions are split.
+//! The default build: `val` is `const mut`, so its object may change. Plain
+//! `let` still may change its object too, unlike in the opt-in profile.
 use atto_compiler::compile;
 
 const DECL: &str = r#"
@@ -13,11 +14,15 @@ fn check(body: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
 // The opt-in profile makes plain `let` owners read-only; see local_owner_permissions.rs.
 #[cfg(not(feature = "local-owner-permissions"))]
 #[test]
-fn existing_legacy_binding_behavior_is_preserved() {
+fn default_bindings_write_through_let_and_val_but_not_const() {
     assert!(check("let c = new Cell(); c.value = 42; return c.value;").is_ok());
     assert!(check("let c = new Cell(); c = new Cell(); return c.value;").is_ok());
     assert_eq!(check("val c = new Cell(); c = new Cell(); return c.value;").unwrap_err().code, "E_IMMUTABLE");
-    assert_eq!(check("val c = new Cell(); c.value = 42; return c.value;").unwrap_err().code, "E_OWNERSHIP");
+    for fixed in ["val", "val mut", "const mut"] {
+        assert!(check(&format!("{fixed} c = new Cell(); c.value = 42; return c.value;")).is_ok(), "{fixed}");
+    }
+    assert_eq!(check("const c = new Cell(); c.value = 42; return c.value;").unwrap_err().code, "E_OWNERSHIP");
+    assert_eq!(check("const c = new Cell(); val w = borrow! mut c; w.value = 42; return 0;").unwrap_err().code, "E_IMMUTABLE");
 }
 #[test]
 fn permissions_do_not_replace_owner_and_field_checks() {

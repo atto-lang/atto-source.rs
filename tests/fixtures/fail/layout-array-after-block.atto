@@ -1,0 +1,11 @@
+// expect-error: E_UNBOUND
+define struct Cell {
+  n: int;
+  m: int;
+}
+pub fnc main(): int {
+  if 1 > 0 do
+    let a: Array<Cell, layout=soa> = [Cell{n: 1, m: 2}];
+  fi
+  return a[0].n;
+}

@@ -1,0 +1,2 @@
+fnc d(int a, int b): int { return Integer.div_trunc(a, b); }
+pub fnc main(): int { return d(-9223372036854775807 - 1, -1); }

@@ -1,0 +1,28 @@
+// expect-exit: 42
+// Vectors 49-64 from contracts/atto-core-borrow-ranges-v1.json.
+import module borrow_ranges from "atto.core/borrow_ranges";
+
+pub fnc main(): int {
+  if !borrow_ranges.write_loan_slot_admissible(0, false) then return 149; fi // CBR-049
+  if borrow_ranges.write_loan_slot_admissible(1, false) then return 150; fi // CBR-050
+  if borrow_ranges.write_loan_slot_admissible(-1, false) then return 151; fi // CBR-051
+  if borrow_ranges.write_loan_slot_admissible(0, true) then return 152; fi // CBR-052
+  if borrow_ranges.write_loan_slot_admissible(1, true) then return 153; fi // CBR-053
+  if borrow_ranges.write_loan_slot_admissible(-1, true) then return 154; fi // CBR-054
+  if borrow_ranges.write_loan_slot_admissible(1024, false) then return 155; fi // CBR-055
+  if borrow_ranges.write_loan_slot_admissible(2147483647, true) then return 156; fi // CBR-056
+  if !borrow_ranges.owner_move_slot_admissible(true, 0, false) then return 157; fi // CBR-057
+  if borrow_ranges.owner_move_slot_admissible(true, 1, false) then return 158; fi // CBR-058
+  if borrow_ranges.owner_move_slot_admissible(true, 0, true) then return 159; fi // CBR-059
+  if borrow_ranges.owner_move_slot_admissible(false, 0, false) then return 160; fi // CBR-060
+  if borrow_ranges.owner_move_slot_admissible(false, 1, false) then return 161; fi // CBR-061
+  if borrow_ranges.owner_move_slot_admissible(false, 0, true) then return 162; fi // CBR-062
+  if borrow_ranges.owner_move_slot_admissible(true, -1, false) then return 163; fi // CBR-063
+  if borrow_ranges.owner_move_slot_admissible(true, 2147483647, false) then return 164; fi // CBR-064
+  val int maximum = 9223372036854775807;
+  if borrow_ranges.range_fits(maximum, maximum, 1) then return 165; fi
+  if !borrow_ranges.range_fits(maximum, maximum, 0) then return 166; fi
+  if borrow_ranges.ranges_overlap(maximum, maximum - 2, 1, maximum - 1, 1) then return 167; fi
+  if !borrow_ranges.mutable_split_admissible(maximum, maximum - 2, 1, maximum - 1, 1) then return 168; fi
+  return 42;
+}

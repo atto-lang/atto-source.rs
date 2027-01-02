@@ -52,7 +52,7 @@ fn block(body: &[TStmt], count: usize, calls: &mut Vec<usize>, slots: usize) -> 
             && block(body, count, calls, slots))
             && fallback.as_ref().is_none_or(|body| block(body, count, calls, slots)),
         TStmt::Block(body) => block(body, count, calls, slots),
-        TStmt::Unreachable => true,
+        TStmt::Unreachable | TStmt::Panic(_) => true,
         _ => false,
     })
 }
@@ -302,7 +302,7 @@ mod tests {
         ] {
             assert!(memoryless_sections(&crate::compile(source).unwrap()), "{source}");
         }
-        assert!(crate::compile("@noalloc\nfnc f(int x):int { return x / 2; } pub fnc main():int { return f(1); }").is_err());
+        assert!(crate::compile("@noalloc\nfnc f(int x):int { return Integer.div_trunc(x, 2); } pub fnc main():int { return f(1); }").is_err());
     }
     #[test]
     fn rejects_forbidden_sections_and_truncation() {

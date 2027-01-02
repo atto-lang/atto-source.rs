@@ -92,12 +92,16 @@ fn value(expr: &Expr, bindings: &BTreeMap<String, Binding>) -> R<TE> {
         ExprKind::Binary(op, a, b) => {
             let left = value(a, bindings)?;
             let right = value(b, bindings)?;
+            // `^^` on two bools is the Boolean operator, as in ordinary functions.
+            let op = if *op == BinOp::BitXor && left.ty == Type::Bool && right.ty == Type::Bool {
+                &BinOp::Xor
+            } else { op };
             let (operand, result) = match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul =>
                     (Type::Int, Type::Int),
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le |
                 BinOp::Gt | BinOp::Ge => (Type::Int, Type::Bool),
-                BinOp::And | BinOp::Or => (Type::Bool, Type::Bool),
+                BinOp::And | BinOp::Or | BinOp::Xor => (Type::Bool, Type::Bool),
                 // This continuation path emits a restricted typed-CFG profile.
                 // Refuse bitwise operations here until that distinct generator
                 // guest-emission path is explicitly verified; ordinary scalar

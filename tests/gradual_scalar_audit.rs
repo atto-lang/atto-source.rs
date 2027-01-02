@@ -1,4 +1,4 @@
-use atto_compiler::{compile_with_gradual_scalar_audit, compile_with_scalar_cfg};
+use atto_compiler::{compile, compile_with_gradual_scalar_audit, compile_with_scalar_cfg};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -60,19 +60,21 @@ pub fnc main(): int { return bounded(43); }
 }
 
 #[test]
-fn unsupported_dynamic_division_preserves_original_compiler_rejection() {
+fn audit_refuses_a_checked_division_like_the_scalar_index() {
     let source=r#"
 pub fnc guarded(int a, int b): int {
-    if (b > 0) { return a / b; }
-    else { return a / b; }
+    if (b > 0) { return Integer.div_trunc(a, b); }
+    else { return Integer.div_trunc(a, b); }
 }
 pub fnc main(): int { return guarded(84, 2); }
 "#;
+    // The program is valid. Neither record can describe its division yet.
+    assert!(compile(source).is_ok());
     let ordinary=compile_with_scalar_cfg(source,"division.atto").unwrap_err();
     let audited=compile_with_gradual_scalar_audit(source,"division.atto","guarded").unwrap_err();
     assert_eq!(ordinary.code,audited.code);
     assert_eq!(ordinary.message,audited.message);
-    assert_eq!(ordinary.code,"E_UNSUPPORTED");
+    assert_eq!(ordinary.code,"E_INDEX_CFG_UNSUPPORTED");
 }
 
 #[test]

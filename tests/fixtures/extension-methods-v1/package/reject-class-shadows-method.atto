@@ -1,0 +1,5 @@
+// expect-error: E_EXTENSION_SHADOWS_MEMBER
+import class Point from "./support/shapes.atto";
+
+extension mtd (Point self) get(): int { return 1; }
+pub fnc main(): int { return 1; }

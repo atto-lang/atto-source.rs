@@ -1,0 +1,97 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_actor.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_actor.rs
+@@ -4,52 +4,52 @@
+ 
+-pub(crate) const MAIL_SCHEMA: i64 = (1 << 25) + 4;
+-pub(crate) const REQUEST_ERROR_SCHEMA: i64 = (1 << 25) + 5;
+-pub(crate) const REPLY_ERROR_SCHEMA: i64 = (1 << 25) + 6;
+-pub(crate) const PIPE_ERROR_SCHEMA: i64 = (1 << 25) + 7;
++pub const MAIL_SCHEMA: i64 = (1 << 25) + 4;
++pub const REQUEST_ERROR_SCHEMA: i64 = (1 << 25) + 5;
++pub const REPLY_ERROR_SCHEMA: i64 = (1 << 25) + 6;
++pub const PIPE_ERROR_SCHEMA: i64 = (1 << 25) + 7;
+ #[derive(Clone, Copy)]
+-pub(crate) struct ActorValueShape {
+-    pub(crate) schema: i64,
+-    pub(crate) fields: u64,
+-    pub(crate) text_mask: u64,
+-    pub(crate) bool_mask: u64,
+-    pub(crate) kind: u32,
++pub struct ActorValueShape {
++    pub schema: i64,
++    pub fields: u64,
++    pub text_mask: u64,
++    pub bool_mask: u64,
++    pub kind: u32,
+ }
+ #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+-pub(crate) struct ActorValueNode {
+-    pub(crate) kind: u32,
+-    pub(crate) schema: i64,
+-    pub(crate) child_begin: u64,
+-    pub(crate) child_count: u64,
+-    pub(crate) writable_fields: u64,
++pub struct ActorValueNode {
++    pub kind: u32,
++    pub schema: i64,
++    pub child_begin: u64,
++    pub child_count: u64,
++    pub writable_fields: u64,
+ }
+ #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+-pub(crate) struct ActorValueLayout {
+-    pub(crate) nodes: Vec<ActorValueNode>,
+-    pub(crate) edges: Vec<u64>,
+-    pub(crate) root: u64,
++pub struct ActorValueLayout {
++    pub nodes: Vec<ActorValueNode>,
++    pub edges: Vec<u64>,
++    pub root: u64,
+ }
+-pub(crate) struct ActorProtocol {
+-    pub(crate) message: usize,
+-    pub(crate) reply: Ty,
+-    pub(crate) payload_layout: ActorValueLayout,
+-    pub(crate) reply_layout: ActorValueLayout,
++pub struct ActorProtocol {
++    pub message: usize,
++    pub reply: Ty,
++    pub payload_layout: ActorValueLayout,
++    pub reply_layout: ActorValueLayout,
+ }
+-pub(crate) struct GenericActorSignature {
+-    pub(crate) message: Ty,
+-    pub(crate) reply: Ty,
+-    pub(crate) payload_shape: Option<ActorValueShape>,
+-    pub(crate) reply_shape: Option<ActorValueShape>,
+-    pub(crate) protocols: Vec<ActorProtocol>,
+-    pub(crate) init_types: Vec<Ty>,
+-    pub(crate) init_layouts: Vec<ActorValueLayout>,
+-    pub(crate) v2: bool,
++pub struct GenericActorSignature {
++    pub message: Ty,
++    pub reply: Ty,
++    pub payload_shape: Option<ActorValueShape>,
++    pub reply_shape: Option<ActorValueShape>,
++    pub protocols: Vec<ActorProtocol>,
++    pub init_types: Vec<Ty>,
++    pub init_layouts: Vec<ActorValueLayout>,
++    pub v2: bool,
+ }
+-pub(crate) struct PipeActorSignature {
+-    pub(crate) input: Ty,
+-    pub(crate) output: Ty,
+-    pub(crate) input_layout: ActorValueLayout,
+-    pub(crate) output_layout: ActorValueLayout,
+-    pub(crate) init_types: Vec<Ty>,
+-    pub(crate) init_layouts: Vec<ActorValueLayout>,
+-    pub(crate) init_actor_mask: u64,
++pub struct PipeActorSignature {
++    pub input: Ty,
++    pub output: Ty,
++    pub input_layout: ActorValueLayout,
++    pub output_layout: ActorValueLayout,
++    pub init_types: Vec<Ty>,
++    pub init_layouts: Vec<ActorValueLayout>,
++    pub init_actor_mask: u64,
+ }

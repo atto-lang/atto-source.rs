@@ -7,6 +7,11 @@ on:
     paths: ['src/actor_slab_heap.rs', 'formal/ActorSlabRefWidthV2.smt2', '.github/workflows/actor-slab-ref-width-v2.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-slab-ref-width-v2-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   host-width:
     runs-on: ubuntu-24.04
@@ -43,6 +48,8 @@ jobs:
           done
       - name: Verify full-width arithmetic abstraction
         if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git hash-object formal/ActorSlabRefWidthV2.smt2)" = 6e8a5a0490516757ba64324439777fc1040df0ea

@@ -98,7 +98,7 @@ fn typed_generator_rejects_scope_escape_immutable_mutation_and_wrong_types() {
             pub fnc main(): int { return 0; }"#, "E_UNSUPPORTED"),
         (r#"fnc *gen bad(): Generator<int> {
               let a = 2;
-              yield a / 3;
+              yield Integer.div_trunc(a, 3);
             }
             pub fnc main(): int { return 0; }"#, "E_UNSUPPORTED"),
     ];

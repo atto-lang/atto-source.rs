@@ -43,6 +43,8 @@ pub enum Type {
     GenericResult(u32),
     /// Result<int,int>: integer error codes (core/result v1).
     ResultIntInt,
+    /// Result<T,Error>: Err keeps the identity of the Error that was caught.
+    ResultError(ErrorOk),
     /// First nested ADT profile: Some(Result<int,string>) or None.
     /// Generic ADT instantiations remain deliberately restricted.
     OptionResultIntStr,
@@ -53,6 +55,33 @@ pub enum Type {
     FutureInt,
     /// Compiler-internal immutable Error identity; source value admission is gated.
     Error,
+}
+
+/// The payloads that Result<T,Error> can carry in this compiler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ErrorOk { Int, Bool, Float, Str, Void }
+
+impl ErrorOk {
+    pub fn of(ty: Type) -> Option<Self> {
+        Some(match ty {
+            Type::Int => Self::Int,
+            Type::Bool => Self::Bool,
+            Type::Float => Self::Float,
+            Type::Str => Self::Str,
+            Type::Void => Self::Void,
+            _ => return None,
+        })
+    }
+
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Int => Type::Int,
+            Self::Bool => Type::Bool,
+            Self::Float => Type::Float,
+            Self::Str => Type::Str,
+            Self::Void => Type::Void,
+        }
+    }
 }
 
 impl Type {
@@ -70,6 +99,13 @@ impl Type {
             Type::ResultIntStr => "Result<int,string>",
             Type::GenericResult(_) => "Result<T,E>",
             Type::ResultIntInt => "Result<int,int>",
+            Type::ResultError(ok) => match ok {
+                ErrorOk::Int => "Result<int,Error>",
+                ErrorOk::Bool => "Result<bool,Error>",
+                ErrorOk::Float => "Result<float,Error>",
+                ErrorOk::Str => "Result<string,Error>",
+                ErrorOk::Void => "Result<void,Error>",
+            },
             Type::OptionResultIntStr => "Option<Result<int,string>>",
             Type::GeneratorInt => "Generator<int>",
             Type::FutureInt => "Future<int>",
@@ -105,12 +141,34 @@ pub struct Program {
     pub type_names: Vec<(String, Pos)>,
     /// Interned Array specializations shared by all ordinary declarations.
     pub array_types: Vec<ArrayType>,
+    /// The `crate::scalar_array` types that the source names, as bits.
+    pub scalar_arrays: u8,
+    /// The `crate::pair_value` types that this program may use, as bits.
+    pub pairs: u8,
+    pub has_array_literal: bool,
+    /// `import extension` bindings resolved by the file linker.
+    pub(crate) extension_imports: Vec<crate::extension_methods::Activation>,
     /// Real nominal declarations retained by the regular production AST
     /// instead of being silently reinterpreted as scalar classes.
     pub newtypes: Vec<NewtypeDecl>,
     /// Canonically interned parameterized Result types; each argument is a
     /// real AST Type and retains the source position for diagnostics.
     pub generic_results: Vec<GenericResultType>,
+    /// What bases and interfaces that were lowered before parsing require of
+    /// a method's receiver. Checked once the bodies show which methods write.
+    pub receiver_rules: Vec<ReceiverRule>,
+}
+
+/// `class.method` stands in for `origin.method`, whose receiver is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiverRule {
+    pub class: String,
+    pub method: String,
+    pub origin: String,
+    /// An interface method states its receiver exactly. An inherited method
+    /// only has a rule when it is written `(self)`.
+    pub interface: bool,
+    pub mutable: bool,
 }
 
 /// Bounded opaque i64 newtype descriptor. Physical guest layout and an
@@ -192,6 +250,12 @@ impl FieldBinding {
     pub fn rebindable(self) -> bool {
         matches!(self, Self::Let | Self::ActorState)
     }
+
+    /// Whether a class field with this binding may omit its initializer and
+    /// be assigned in the constructor instead.
+    pub fn may_defer(self) -> bool {
+        matches!(self, Self::Final | Self::Val | Self::Let)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -203,6 +267,9 @@ pub struct Field {
     pub mode: FieldMode,
     /// Binding mode is independent of primitive/nonprimitive field type.
     pub binding: FieldBinding,
+    /// Declared without let, val, final or const. A method may not write it
+    /// (atto-spec decisions/2026-12-31-method-receivers-and-field-writes.md).
+    pub implicit_binding: bool,
     /// Requests writes through the referent; does not grant name rebinding.
     pub referent_mutable: bool,
     /// Initializer is optional only for a class `final` field whose exact
@@ -213,6 +280,11 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct Method {
+    /// The method changes its object, so a call needs a writable owner.
+    /// Written as `(mut self)` or worked out by check::receiver_effects.
+    pub mutable_receiver: bool,
+    /// Written as `(self)`: a checked promise not to change the object.
+    pub readonly_receiver: bool,
     pub override_member: bool,
     pub name: String,
     pub pos: Pos,
@@ -256,12 +328,16 @@ pub struct EnumDecl {
     pub variants: Vec<(String, Pos)>,
 }
 
-/// One sealed actor ingress with an explicit ActorMail<T> parameter.
+/// One sealed actor ingress. Its single parameter is always ActorMail<T>.
 #[derive(Clone, Debug)]
 pub struct Receive {
     pub pos: Pos,
     pub mail: String,
+    /// The T of the ActorMail<T> parameter.
     pub payload: Type,
+    /// Declared `susp`/`suspends` and able to await. `desugar` clears it when
+    /// the body never suspends: such a receive runs in one turn.
+    pub suspends: bool,
     pub body: Vec<Stmt>,
 }
 
@@ -356,8 +432,17 @@ pub enum DefaultLiteral {
     None,
 }
 
+/// `mut` or `rebind` in front of a parameter: the caller may write `take!`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Receives {
+    pub rebind: bool,
+    /// `mut`: the body may write through the parameter.
+    pub writes: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Param {
+    pub receives: Option<Receives>,
     /// Independent name-position omission marker; never an Option type tag.
     pub omittable: bool,
     pub none_default: Option<DefaultLiteral>,
@@ -412,6 +497,8 @@ pub enum Stmt {
         target: Expr,
         field: String,
         value: Expr,
+        /// Written `set target.field <- value`, where `=` may mean something else.
+        arrow: bool,
         pos: Pos,
     },
     Expr(Expr),
@@ -560,6 +647,9 @@ pub enum BinOp {
     And,
     /// `|` inside an if/while condition: eager, left-to-right OR
     Or,
+    /// `xor`: eager Boolean exclusive or, bool operands only. `^^` parses as
+    /// `BitXor` and the checker selects its meaning from the operand types.
+    Xor,
 }
 
 impl BinOp {
@@ -571,7 +661,8 @@ impl BinOp {
             BinOp::Div => "/",
             BinOp::BitAnd => "&",
             BinOp::BitOr => "|",
-            BinOp::BitXor => "^",
+            BinOp::BitXor => "^^",
+            BinOp::Xor => "xor",
             BinOp::Shl => "<<<",
             BinOp::LShr => ">>>",
             BinOp::AShr => "ashr",
@@ -614,8 +705,8 @@ pub enum ExprKind {
     Str(String),
     Var(String),
     Unary(UnOp, Box<Expr>),
-    /// Unary call-site trap: evaluates its operand once and wraps only
-    /// an ordinary guest throw into None, preserving all successful values.
+    /// `trap! x` or `trap x`, which mean the same: evaluates its operand once,
+    /// catches only an ordinary guest throw and gives a Result<T,Error>.
     Trap(Box<Expr>),
     /// Prefix ownership: borrow! x, borrow! mut x, copy! x, copy!! x,
     /// take! x, share! x, freeze! x, weak! x, pin! x, drop! x.
@@ -641,8 +732,8 @@ pub enum ExprKind {
     StateRead(String),
     /// `new Class(args)`
     New(String, Vec<Expr>),
-    /// `spawn Actor()`
-    Spawn(String),
+    /// `spawn Actor()`, and whether it names its supervisor (`under workers`).
+    Spawn(String, bool),
     /// `base.name`: field read, `Enum.Variant`, or `mail.value`.
     Member(Box<Expr>, String),
     /// `base.name(args)`: method, `Class.static(args)` or `ref.send(v)`.
@@ -693,6 +784,22 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// The operands of `Integer.div_trunc`, `Integer.rem` or `Integer.mod`.
+    pub(crate) fn integer_operation(&self) -> Option<(&Expr, &Expr)> {
+        match &self.kind {
+            ExprKind::MethodCall(base, name, args)
+                if matches!(&base.kind, ExprKind::Var(n) if n == "Integer")
+                    && matches!(name.as_str(), "div_trunc" | "rem" | "mod") =>
+            {
+                match args.as_slice() {
+                    [a, b] => Some((a, b)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// The parser spells `x && y` as `x ? y : false` and `x || y` as
     /// `x ? true : y`, giving the literal the position of the whole
     /// expression. A literal written in source has a position of its own.

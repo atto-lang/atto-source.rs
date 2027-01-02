@@ -1,0 +1,7 @@
+// expect-exit: 43
+import const BASE as step, extension step, fnc from_base from "./support/constants.atto";
+
+pub fnc main(): int {
+    if from_base() != 41 { return 1; }
+    return 2.step() + step;
+}

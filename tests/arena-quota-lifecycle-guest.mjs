@@ -9,14 +9,22 @@ import {spawnSync} from 'node:child_process';
 const root=new URL('../',import.meta.url);
 const compiler=resolve(process.env.ATTOC||'target/release/attoc');
 const files=[
- ['stdlib/policy/core/arena_limits.atto','96d14731780b041d92ff518ca9c6c125bcd3d4c7'],
- ['stdlib/policy/alloc/arena_lifecycle.atto','e4795c6d4bd561be3d913cdc617d103d0e2828c8'],
+ ['stdlib/policy/core/arena_limits.atto','993e8f38823c45fec1f1d64354d80540bf53070a'],
+ ['vendor/atto-stdlib/upstream/stdlib/alloc/policy/arena_lifecycle.atto','1e95189c87762a4698f6da2a040dbacd2b14a7fa'],
  ['tests/fixtures/arena-quota-lifecycle-guest.atto','2b1eb28f07b792f2727abe9a5691849f024e304a']
 ];
 const bodies=files.map(([path,pin])=>{
  const bytes=readFileSync(new URL(path,root));
  assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),pin,path);
- return bytes.toString('utf8');
+ const text=bytes.toString('utf8');
+ if(path==='stdlib/policy/core/arena_limits.atto'){
+   const prefix='define module arena_limits as\n';
+   assert.ok(text.startsWith(prefix)&&text.endsWith('end\n'));
+   const raw=text.slice(prefix.length,-'end\n'.length);
+   assert.equal(createHash('sha256').update(raw).digest('hex'),'27586381eb9a0c3a36dd71ebb6157e3c52728804cd2d04702e5136ea00965b45');
+   return raw;
+ }
+ return text;
 });
 const dir=mkdtempSync(join(tmpdir(),'atto-arena-'));
 function compileAndRun(source,name){

@@ -1,0 +1,10 @@
+// expect-error: E_UNSUPPORTED
+define struct Cell {
+  n: int;
+  m: int;
+}
+fnc use_it(int n): int { return n; }
+pub fnc main(): int {
+  let a: Array<Cell, layout=soa> = [Cell{n: 1, m: 2}];
+  return use_it(a);
+}

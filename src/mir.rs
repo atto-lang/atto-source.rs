@@ -161,6 +161,91 @@ mod tests {
         lower(crate::frontend::parse(source).unwrap())
     }
     #[test]
+    fn checked_constant_rebinding_forwardport_preserves_admission() {
+        for source in [
+            "fnc f(): int { return 9223372036854775807 + 1; }",
+            "fnc f(): int { const a: int = 9223372036854775807; return a + 1; }",
+            "fnc f(): int { return (-9223372036854775807 - 1) - 1; }",
+            "fnc f(): int { return 9223372036854775807 * 2; }",
+            "fnc f(): int { return -(-9223372036854775807 - 1); }",
+            "fnc f(): int { const a: int = 9223372036854775807 + 1; return 0; }",
+            "fnc f(int x): int { return x * (9223372036854775807 + 1); }",
+            "fnc ignore(int x): int { return 0; } fnc f(): int { return ignore(9223372036854775807 + 1); }",
+        ] {
+            assert_eq!(check(source).unwrap_err().class, "checked_overflow", "{source}");
+        }
+        check("fnc f(int x): int { return x + 1; }").unwrap();
+        check("fnc f(): int { return 9223372036854775807 - 1; }").unwrap();
+    }
+
+    // Independent wide-integer oracle, directly exercising the real MIR
+    // validator without depending on literal spelling or parser normalization.
+    #[test]
+    fn checked_i64_wide_oracle_and_unknown_operand_order() {
+        let values = [
+            i64::MIN, i64::MIN + 1, -(1_i64 << 62), -3037000500,
+            -3037000499, -2, -1, 0, 1, 2, 3037000499, 3037000500,
+            1_i64 << 62, i64::MAX - 1, i64::MAX,
+        ];
+        let signatures = HashMap::from([("callee".to_owned(), 1_usize)]);
+        let mut vars = HashMap::from([("dynamic".to_owned(), None)]);
+        fn oracle(result: i128) -> Result<Option<i64>, &'static str> {
+            i64::try_from(result).map(Some).map_err(|_| "checked_overflow")
+        }
+        for a in values {
+            vars.insert("a".to_owned(), Some(a));
+            let negate = Expr::Negate(Box::new(Expr::Name("a".into())));
+            assert_eq!(
+                validate_expr(&negate, &vars, &signatures).map_err(|e| e.class),
+                oracle(-i128::from(a))
+            );
+            for b in values {
+                vars.insert("b".to_owned(), Some(b));
+                let x = i128::from(a);
+                let y = i128::from(b);
+                let pair = || (Box::new(Expr::Name("a".into())), Box::new(Expr::Name("b".into())));
+                let (l, r) = pair();
+                let add = Expr::Add(l, r);
+                let (l, r) = pair();
+                let sub = Expr::Subtract(l, r);
+                let (l, r) = pair();
+                let mul = Expr::Multiply(l, r);
+                for (expr, wide) in [(add, x + y), (sub, x - y), (mul, x * y)] {
+                    let expected = oracle(wide);
+                    assert_eq!(validate_expr(&expr, &vars, &signatures).map_err(|e| e.class), expected);
+                    // A dynamic operand or opaque call cannot hide a known
+                    // overflow in an eagerly evaluated nested operand.
+                    let left = Expr::Multiply(Box::new(Expr::Name("dynamic".into())), Box::new(expr.clone()));
+                    let right = Expr::Multiply(Box::new(expr.clone()), Box::new(Expr::Name("dynamic".into())));
+                    let call = Expr::Call { name: "callee".into(), args: vec![expr] };
+                    for wrapped in [left, right, call] {
+                        assert_eq!(
+                            validate_expr(&wrapped, &vars, &signatures).map_err(|e| e.class),
+                            expected.map(|_| None)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checked_forwardport_retains_current_export_and_reserved_names() {
+        let source = "export pub[pkg] fnc helper; fnc helper(): int { return 42; }";
+        let program = crate::frontend::parse(source).unwrap();
+        let expected = program.exports.clone();
+        assert_eq!(expected.len(), 1);
+        let module = lower(program).unwrap();
+        assert_eq!(module.exports, expected);
+        assert!(!module.functions[0].exported);
+        for name in RESERVED_COLLECTION_NAMES {
+            let mut p = crate::frontend::parse("fnc helper(): int { return 42; }").unwrap();
+            p.functions[0].name = name.to_owned();
+            assert_eq!(lower(p).unwrap_err().class, "reserved_collection_name");
+        }
+    }
+
+    #[test]
     fn managed_reference_layout_is_preserved_in_mir() {
         let program = crate::frontend::parse("pub fnc main(): int { return 42; }").unwrap();
         let module =

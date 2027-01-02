@@ -1,0 +1,5 @@
+fnc f(): int { try { return 1; } finally { stdio.println("first"); throw! new Error("late"); } }
+pub fnc main(): int {
+  try { stdio.println(to_string(f())); } catch (e) { stdio.println("not caught"); } finally { stdio.println("main"); }
+  return 1;
+}
