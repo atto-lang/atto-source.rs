@@ -22,7 +22,9 @@ fn struct_entry(source: &str) -> bool {
     if source.len() > atto_compiler::SOURCE_CAP {
         return false;
     }
-    let Ok(tokens) = lex(source) else { return false };
+    let Ok(tokens) = lex(source) else {
+        return false;
+    };
     let word = |i: usize| match tokens.get(i).map(|t| &t.tok) {
         Some(Tok::Ident(s)) => Some(s.as_str()),
         _ => None,
