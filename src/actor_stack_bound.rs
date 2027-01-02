@@ -127,30 +127,31 @@ fn inspect<'a>(mut work: Vec<Work<'a>>, seen: &mut dyn FnMut(&Work<'a>)) -> Vec<
 
 /// What a statement or expression does that a function may not do for an actor.
 ///
-/// An actor turn has no rule yet for an ordinary throw, and a panic in an actor
-/// runs no cleanup. State containers would outlive the memory of the turn.
+/// A panic in an actor runs no cleanup, and state containers would outlive the
+/// memory of the turn. An error matters only where it leaves the function that
+/// the actor calls, so `check::escaping_errors` decides that.
 fn effect(item: &Work<'_>) -> Option<&'static str> {
     match item {
         Work::Stmt(stmt) => match stmt {
-            TStmt::Throw(_) | TStmt::Raise(_) => Some("can throw an error"),
-            TStmt::Try { .. } | TStmt::Recover { .. } | TStmt::RecoverNext => Some("handles errors"),
-            TStmt::Defer { .. } | TStmt::UnwindFrame { .. } => Some("has cleanup to run"),
+            TStmt::Defer { .. } | TStmt::Recover { .. } | TStmt::RecoverNext
+            | TStmt::Try { finally: Some(_), .. } => Some("has cleanup to run"),
             TStmt::Suspend { .. } => Some("can wait"),
             TStmt::ForIn { .. } => Some("reads from a generator"),
             TStmt::StateRegister(_) | TStmt::StateFieldWrite { .. } | TStmt::StateCriticalWrite(_) =>
                 Some("uses a class with guarded state"),
-            TStmt::Set(..) | TStmt::CollectionStore { .. } | TStmt::FieldSet { .. } | TStmt::GlobalSet(..)
+            TStmt::Throw(_) | TStmt::Raise(_) | TStmt::Try { finally: None, .. } | TStmt::UnwindFrame { .. }
+            | TStmt::Set(..) | TStmt::CollectionStore { .. } | TStmt::FieldSet { .. } | TStmt::GlobalSet(..)
             | TStmt::Expr(_) | TStmt::Return(_) | TStmt::If(..) | TStmt::Loop { .. } | TStmt::Break
             | TStmt::Continue | TStmt::Block(_) | TStmt::Panic(_) | TStmt::Unreachable => None,
         },
         Work::Expr(expr) => match &expr.e {
-            TExpr::Trap { .. } | TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
-            | TExpr::ErrorSameIdentity(..) => Some("handles errors"),
             TExpr::Spawn(_) => Some("starts an actor"),
             TExpr::Send { .. } | TExpr::RemoteActor(_) => Some("sends to an actor"),
             TExpr::StateFieldRead { .. } => Some("uses a class with guarded state"),
             TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } => Some("writes a trace"),
-            TExpr::I64(_) | TExpr::RefinementCheck(..) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::StrConst(..)
+            TExpr::Trap { .. } | TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
+            | TExpr::ErrorSameIdentity(..)
+            | TExpr::I64(_) | TExpr::RefinementCheck(..) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::StrConst(..)
             | TExpr::IntToFloat(_) | TExpr::FNeg(_) | TExpr::Str(..) | TExpr::PrintStrVal { .. } | TExpr::Local(_)
             | TExpr::Neg(_) | TExpr::Not(_) | TExpr::Bin(..) | TExpr::Sequence(..) | TExpr::Ternary(..)
             | TExpr::Call(..) | TExpr::Builtin(..) | TExpr::Print { .. } | TExpr::PrintStr { .. }
@@ -281,10 +282,10 @@ mod tests {
             tasks: vec![], task_main: false,
             funcs: bodies.into_iter().map(function).collect(),
             generators: vec![], main: 0, imports: vec![], data: vec![],
-            heap: false, globals: vec![], strings: false, guest_eh: false,
+            heap: false, globals: vec![], state_records: Default::default(), strings: false, guest_eh: false,
             raise_tag: false, catch_depth: false, arith_errors: None,
             actors: vec![TActor { name: "Worker".into(), kind: crate::ast::ActorKind::Default,
-                                 payload: Type::Int, payload_values: None, inits: vec![], state: vec![],
+                                 payload: Type::Int, payload_values: None, inits: vec![], init_locals: vec![], state: vec![],
                                  receive: Some(root) }],
         }
     }
