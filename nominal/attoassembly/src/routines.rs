@@ -68,6 +68,8 @@ pub enum Routine {
     Slid,
     /// The message of an error with this code word, which the second operand is unless that is the number of a `Fault`.
     FaultText,
+    /// The first slot whose bit is not set.
+    FreeSlot,
 }
 
 /// Parameters, locals, result and body.
@@ -481,6 +483,16 @@ impl Routine {
                  r",
             ),
             Routine::Slid => ("text from by", "r", I64, "text =r text off from >= if text by - =r else end r"),
+            Routine::FreeSlot => (
+                "used",
+                "slot",
+                I64,
+                "loop
+                   used slot >> 1 & 0 == leave?
+                   slot 1 + =slot
+                 end
+                 slot",
+            ),
             Routine::FaultText => (
                 "code text",
                 "at n",

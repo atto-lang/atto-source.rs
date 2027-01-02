@@ -150,6 +150,10 @@ pub(crate) struct Met {
     text: Flag<bool>,
     /// The code and the message of errors.
     errors: Flag<bool>,
+    /// How many places hold a reference while others choose a slot, if the state has references.
+    holders: Flag<usize>,
+    /// Whether the state can lose a reference that a value from it still names.
+    rebinds: Flag<bool>,
 }
 
 impl Met {
@@ -262,6 +266,8 @@ pub(crate) struct Cell {
     pub text: bool,
     /// Its word is that of the bytes of the elements. While a turn runs it is where the header lies, and that never changes.
     pub array: bool,
+    /// The number of a slot, or 0.
+    pub reference: bool,
 }
 
 pub(crate) struct Compiled {
@@ -308,10 +314,13 @@ pub(crate) struct Module<'a> {
     pub known: BTreeMap<function::Callee, usize>,
     /// Functions being written, to notice recursion.
     pub open: Vec<usize>,
+    /// Whether the start step is being written.
+    pub starting: bool,
 }
 
 fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, errors: bool, met: &Met) -> Result<Actor, String> {
     let widths = if errors { &program.widths_with_errors } else { &program.widths };
+    let general = matches!(interface.kind, ActorKind::Mail(_));
     // The host has nowhere to keep such a state, and an actor that only looks saved would lose it without a word.
     if let ActorKind::Mail(mail) = interface.kind {
         let mail = &program.mail_actors[mail];
@@ -332,9 +341,13 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
     for field in &signature.fields {
         let kept = |word: &Ty| match word {
             Ty::Array(_) => matches!(elements(widths, *word), [Ty::Int | Ty::Bool | Ty::Enum(_)]),
+            Ty::ActorRef(_) => general,
             word => sums::kept(*word),
         };
         if let Some(word) = widths.words(field.ty).iter().find(|word| !kept(word)) {
+            if *word == Ty::Void {
+                return unsupported("a state field that holds a reference in some cases and a number in others");
+            }
             return unsupported(&format!("a state field that holds {} ({})", function::type_name(*word), field.name));
         }
     }
@@ -351,12 +364,14 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                         first: *first,
                         text: false,
                         array: false,
+                        reference: false,
                     }),
                     (Ty::Bool, Source::Int(first)) => Ok(Cell {
                         ty: Type::I32,
                         first: *first,
                         text: false,
                         array: false,
+                        reference: false,
                     }),
                     // Without a first value it stays empty until the start step.
                     (Ty::Array(_), _) => Ok(Cell {
@@ -364,6 +379,7 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                         first: 0,
                         text: false,
                         array: true,
+                        reference: false,
                     }),
                     (Ty::Text, Source::Text(first)) => {
                         if !first.is_empty() {
@@ -374,6 +390,7 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                             first: 0,
                             text: true,
                             array: false,
+                            reference: false,
                         })
                     }
                     _ => unsupported(&format!("this state field of an actor that replies ({})", field.name)),
@@ -398,10 +415,10 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         }
         ActorKind::Mail(mail) => {
             let hooks = &program.mail_actors[mail];
-            let start = start_types(program, mail);
+            let start = start_types(program, mail, widths);
             let state = match start {
-                Some(_) => cells(program, mail)?,
-                None => first_state(program, mail)?,
+                Some(_) => cells(program, mail, widths)?,
+                None => first_state(program, mail, widths)?,
             };
             let message = program.tasks[hooks.receive].captures[0].1;
             let start = start.map(|types| (function::Callee::Start(hooks.start), types));
@@ -428,7 +445,11 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         functions: Vec::new(),
         known: BTreeMap::new(),
         open: Vec::new(),
+        starting: false,
     };
+    if module.has_references() {
+        module.text()?;
+    }
     if module.message.has_tail() || module.reply.has_tail() || module.has_text_state() {
         module.text()?;
     }
@@ -437,9 +458,14 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         if arguments.has_tail() {
             module.text()?;
         }
+        module.starting = true;
         module.start = Some((module.start_step(callee, &arguments)?, arguments));
+        module.starting = false;
     }
     module.function(entry)?;
+    if module.has_references() {
+        met.holders.set(module.slots);
+    }
     // Turns overlap only where nothing is shared: the actor slots and the state are. And one has to be first.
     let serial = signature.serial || !module.state.is_empty() || module.slots > 0 || module.start.is_some();
     Ok(Actor {
@@ -454,38 +480,54 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
 }
 
 /// A cell for each state field of a general actor, and for an enum with fields one for each of its words.
-fn cells(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
+fn cells(program: &Program, mail: usize, widths: &Widths) -> Result<Vec<Cell>, String> {
     let kinds = program.mail_actors[mail].state_kinds.iter();
-    kinds
+    let cells = kinds
         .map(|kind| match primitive(*kind as u32) {
             Some(ty) => Ok(Cell {
                 ty,
                 first: 0,
                 text: *kind == 3,
                 array: false,
+                reference: false,
             }),
             None if *kind == 4 => Ok(Cell {
                 ty: Type::I64,
                 first: 0,
                 text: false,
                 array: true,
+                reference: false,
             }),
             None => unsupported("a state field that is not an int, bool, String or array of numbers"),
         })
-        .collect()
+        .collect::<Result<Vec<Cell>, String>>();
+    let mut cells = cells?;
+    // The checker counts a reference as a number.
+    let signature = program.actors.iter().filter(|actor| actor.mail.is_some()).nth(mail);
+    let fields = signature.ok_or("E_NOMINAL_ATTOASSEMBLY_ACTORS")?.fields.iter();
+    let words: Vec<Ty> = fields.flat_map(|field| widths.words(field.ty)).collect();
+    if words.iter().any(|word| matches!(word, Ty::ActorRef(_))) {
+        if words.len() != cells.len() {
+            return unsupported("a state with references to actors and with such fields");
+        }
+        for (cell, _) in cells.iter_mut().zip(words).filter(|(_, word)| matches!(word, Ty::ActorRef(_))) {
+            (cell.ty, cell.reference) = (Type::I32, true);
+        }
+    }
+    Ok(cells)
 }
 
 /// The types of the arguments of `init`, if the actor needs a start step.
-fn start_types(program: &Program, mail: usize) -> Option<Vec<Ty>> {
+fn start_types(program: &Program, mail: usize, widths: &Widths) -> Option<Vec<Ty>> {
     let captures = &program.tasks[program.mail_actors[mail].start].captures;
-    let needed = !captures.is_empty() || first_state(program, mail).is_err();
+    let needed = !captures.is_empty() || first_state(program, mail, widths).is_err();
     needed.then(|| captures.iter().map(|(_, ty)| *ty).collect())
 }
 
 /// A general actor gives its fields their first values in its start hook. Only constants can become part of the code.
-fn first_state(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
+fn first_state(program: &Program, mail: usize, widths: &Widths) -> Result<Vec<Cell>, String> {
     let hooks = &program.mail_actors[mail];
-    let mut state = cells(program, mail)?;
+    let mut state = cells(program, mail, widths)?;
     let body = program.tasks[hooks.start].function.body.as_slice();
     let body = match body {
         [first @ .., Instruction::Return(None)] => first,
@@ -583,6 +625,15 @@ impl Module<'_> {
         self.state.len()
     }
 
+    pub(crate) fn has_references(&self) -> bool {
+        self.state.iter().any(|cell| cell.reference)
+    }
+
+    /// The word with the slot that such a place uses now. They come behind all others, and nobody reads them in a later turn.
+    pub(crate) fn holder(&self, place: usize) -> usize {
+        self.state.len() + usize::from(self.has_text_state()) + place - 1
+    }
+
     /// The word of the state with this array.
     pub(crate) fn array_cell(&self, array: usize) -> usize {
         let mut cells = self.state.iter().enumerate().filter(|(_, cell)| cell.array);
@@ -605,7 +656,7 @@ impl Module<'_> {
 
     /// What a general actor is started with, if it has a start step.
     pub(crate) fn mail_start(&self, actor: usize) -> Result<Option<Mail>, String> {
-        let types = start_types(self.program, actor);
+        let types = start_types(self.program, actor, self.widths);
         types
             .map(|types| Mail::of(self.widths, self.met, &types, "an argument of init"))
             .transpose()
@@ -614,8 +665,10 @@ impl Module<'_> {
     /// A slot that nothing else uses.
     pub(crate) fn slot(&mut self) -> Result<usize, String> {
         self.slots += 1;
-        if self.slots > MAX_SLOTS {
-            return limit("places that start or receive an actor", self.slots, MAX_SLOTS);
+        // One for each reference of the state too, so that a place always finds a free slot.
+        let needed = self.slots + self.state.iter().filter(|cell| cell.reference).count();
+        if needed > MAX_SLOTS {
+            return limit("places that start, receive or keep an actor", needed, MAX_SLOTS);
         }
         Ok(self.slots)
     }
@@ -642,7 +695,8 @@ impl Module<'_> {
     }
 
     fn assemble(self, serial: bool) -> Result<Vec<u8>, String> {
-        let kept = 8 * (self.state.len() + usize::from(self.has_text_state()));
+        let holders = if self.has_references() { self.slots } else { 0 };
+        let kept = 8 * (self.state.len() + usize::from(self.has_text_state()) + holders);
         if kept > MAX_KEPT {
             return limit("bytes of state", kept, MAX_KEPT);
         }

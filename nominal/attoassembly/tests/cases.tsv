@@ -45,3 +45,6 @@ init-of-an-actor-that-replies	begins	0	2000	1,'a start:3,[4],'ab start:3,[4],'ab
 init-that-goes-on	begins	0	2000	start:101,[],' 0,'	- 1000106,1,3,'first-,[0;101;106]	2 0
 init-that-returns-early	begins	0	2000	start:-5,[],'q 0,'	- 0,1,3,'first-q,[0;-5;0]	2 0
 on-start-of-an-actor-that-replies	begins	1	2000	start:- 5,' -1,' 1,' -1,' 1,'	- 12,1,3,'s,[1;2;5] ActorRestarted 13,2,4,'ss,[1;2;5;1] ActorRestarted 14,3,5,'sss,[1;2;5;1;1]	-
+references-in-the-state	ties	2	20000	9 1 4 0 3	- - - - -	96 1
+references-in-the-state-for-long	ties	2	20000	9 2 3 1 1	- - - - -	91 0
+a-reference-that-the-state-lost	ties	3	20000	0 4 1	- - -	30 0
