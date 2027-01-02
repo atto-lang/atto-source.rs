@@ -1,0 +1,16 @@
+[package]
+name = "atto-checkpoint-postgres"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+oreslang-source-rs = { path = "..", default-features = false }
+tokio = { version = "1", features = ["net", "rt", "time"] }
+tokio-postgres = { version = "0.7.19", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }

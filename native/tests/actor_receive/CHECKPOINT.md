@@ -42,6 +42,14 @@ gets a split acknowledgement and resumes compiled code. It then sends a
 stale key to the first actor. The controlled peer proves transport progress
 and rejection behavior only.
 
+The optional [PostgreSQL provider](../../persistence_postgres/README.md)
+accepts requests directly from the same driver. Each lane uses a
+nonblocking local database connection. Activation advances a durable
+incarnation and publication checks it together with the next version.
+An uncertain outcome requires reconciliation and fencing before another
+turn. The provider retains one supervisor-validated snapshot per actor.
+The host must opt in and supply a bounded set of lanes.
+
 The old synchronous filesystem oracle lives in `qualification/checkpoint_fixture.rs`
 and runs only in the standalone crash and codec tests. It uses a trusted private
 directory and known incarnation numbers. The runtime no longer exports
