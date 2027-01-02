@@ -1,0 +1,8 @@
+// expect: 33
+
+define module Sizes as
+  define const int small = 3;
+  define pub const int large as small * 10;
+  pub fnc least(): int { return small; }
+end
+pub fnc main(): int { return Sizes.large + Sizes.least(); }

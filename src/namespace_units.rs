@@ -72,6 +72,8 @@ struct Decl {
     internal_at: Option<usize>,
     /// The types of a function's parameters, as written.
     params: String,
+    /// Written by the linker for an `import const`.
+    imported: bool,
 }
 
 impl Decl {
@@ -101,8 +103,8 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
                 let named = NAMED.contains(&word.as_str());
                 let constant = word == "const" && !loose;
                 let name_at = if constant {
-                    // `const Type name = …`
-                    (i + 1..t.len()).find(|&at| matches!(t[at].tok, Tok::Assign | Tok::Semi)).map_or(t.len(), |at| at - 1)
+                    // `const Type name = …` or `const Type name as …`
+                    (i + 1..t.len()).find(|&at| matches!(t[at].tok, Tok::Assign | Tok::Semi) || text(t, at) == Some("as")).map_or(t.len(), |at| at - 1)
                 } else if function && is(t, i + 1, &Tok::Star) && text(t, i + 2) == Some("gen") {
                     i + 3
                 } else if word == "state" && text(t, i + 1) == Some("container") {
@@ -118,7 +120,9 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
                 let public_at = has("pub");
                 let scoped = public_at.is_some_and(|at| is(t, at + 1, &Tok::LBracket));
                 let internal_at = has("internal");
-                let access = if internal_at.is_some() { Access::Internal }
+                // A name that `import const` binds belongs to its file.
+                let imported = constant && text(t, i + 1) == Some(linker::CONSTANT_IMPORT);
+                let access = if internal_at.is_some() || imported { Access::Internal }
                     else if public_at.is_some() && !scoped { Access::Public }
                     else { Access::Shared };
                 let (mut full, mut end) = (name.to_owned(), name_at + 1);
@@ -128,7 +132,7 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
                     end += 2;
                 }
                 out.push(Decl { name: full, kind: word.clone(), access, at: name_at, public_at, internal_at,
-                    params: if function { parameter_types(t, end) } else { String::new() } });
+                    params: if function { parameter_types(t, end) } else { String::new() }, imported });
                 i = end;
                 if function { loose = !braced_body(t, i); }
                 if named { i = skip_body(t, i, word); head = i; }
@@ -139,6 +143,12 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
         i += 1;
     }
     out
+}
+
+/// A file that declares a type, a module or a constant, or imports one by its kind.
+pub(crate) fn names_types(source: &str) -> bool {
+    lexer::lex(source).is_ok_and(|t| declarations(&t).iter().any(|d| d.kind == "const" || NAMED.contains(&d.kind.as_str()))
+        || (1..t.len()).any(|i| text(&t, i) == Some("const") && text(&t, i - 1) == Some("import")))
 }
 
 /// The body of the function whose parameters start at `i` is `{ … }`.
@@ -163,8 +173,9 @@ fn skip_body(t: &[Token], mut i: usize, kind: &str) -> usize {
     while i < t.len() {
         // A type in a module has an `end` of its own.
         if kind == "module" && depth == 0 && matches!(text(t, i), Some("define" | "pub")) {
-            if let Some(inner) = text(t, i + 1).filter(|word| NAMED.contains(word)) {
-                i = skip_body(t, i + 2, inner);
+            let next = if is(t, i + 1, &Tok::LBracket) { i + 4 } else { i + 1 }; // after `pub[pkg]`
+            if let Some(inner) = text(t, next).filter(|word| NAMED.contains(word)) {
+                i = skip_body(t, next + 1, inner);
                 continue;
             }
         }
@@ -178,6 +189,86 @@ fn skip_body(t: &[Token], mut i: usize, kind: &str) -> usize {
         i += 1;
     }
     i
+}
+
+/// Every `pub[pkg]` on a declaration of this file or on a member of one of its
+/// modules: the token of `pub`, the name as an importer writes it, and whether
+/// it is a member. Fields of classes have their own rules.
+fn package_marks(t: &[Token]) -> Vec<(usize, String, bool)> {
+    let mut out = Vec::new();
+    for decl in declarations(t) {
+        let marked = |d: &Decl, from: usize| d.public_at.map(|at| from + at).filter(|&at| is(t, at + 1, &Tok::LBracket)
+            && text(t, at + 2) == Some("pkg") && is(t, at + 3, &Tok::RBracket)
+            // `export pub[pkg] module M;` is a line of its own, which the linker checks.
+            && (at == 0 || !matches!(text(t, at - 1), Some("export" | "pub")))
+            // A second visibility is an error, which a later step reports.
+            && !matches!(text(t, at + 4), Some("internal" | "external" | "pub")));
+        if let Some(at) = marked(&decl, 0) { out.push((at, decl.name.clone(), false)); }
+        if decl.kind != "module" { continue; }
+        let end = skip_body(t, decl.at, &decl.kind);
+        let Some(from) = (decl.at..end).find(|&i| is(t, i, &Tok::LBrace) || text(t, i) == Some("as")) else { continue };
+        for member in declarations(&t[from + 1..end.saturating_sub(1).max(from + 1)]) {
+            if let Some(at) = marked(&member, from + 1) { out.push((at, format!("{}.{}", decl.name, member.name), true)); }
+        }
+    }
+    out
+}
+
+/// A file by itself has no package around it: `pub[pkg]` says nothing there,
+/// except that the rest of the file can use a member of a module.
+pub(crate) fn without_package_marks(mut t: Vec<Token>) -> Vec<Token> {
+    if !(0..t.len()).any(|i| text(&t, i) == Some("pkg")) { return t; }
+    for (at, _, member) in package_marks(&t).into_iter().rev() { t.drain(at + usize::from(member)..at + 4); }
+    t
+}
+
+/// The same files with `pub[pkg]` written as what it means inside its package
+/// (atto-spec decisions/2026-12-31-module-import-visibility.md), after a check
+/// of every import by another package. Positions stay as they are.
+pub(crate) fn open_package_marks(files: &BTreeMap<String, String>, entry: &str, graph: &PackageGraph) -> R<BTreeMap<String, String>> {
+    let mut out = files.clone();
+    let mut marked: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (path, source) in files.iter().filter(|(_, source)| source.contains("pkg")) {
+        // Every other step reports a file that cannot be read.
+        let Ok(t) = lexer::lex(source) else { continue };
+        let at = offsets(source, &t);
+        for (pub_at, name, member) in package_marks(&t) {
+            let (start, end) = (at[pub_at], at[pub_at + 3] + 1);
+            // The program's own file must not export it from the program.
+            let keep = if path == entry && !member { "" } else { "pub" };
+            if let Some(text) = out.get_mut(path) { text.replace_range(start..end, &format!("{keep:0$}", end - start)); }
+            marked.entry(path).or_default().insert(name);
+        }
+    }
+    if marked.is_empty() { return Ok(out); }
+    let package = |path: &str| graph.owner(path).0.manifest.name.as_str();
+    for (path, source) in files {
+        let Ok(header) = linker::header(source, path) else { continue };
+        let allowed = |target: &str, name: &str, pos: Pos| match marked.get(target) {
+            Some(names) if package(target) != package(path) && names.contains(name) => Err(err(pos, "E_PRIVATE", format!(
+                "'{name}' in '{target}' is pub[pkg]: only files of its own package can use it")).in_file(path)),
+            _ => Ok(()),
+        };
+        for (target, name, _, pos) in &header.selected { allowed(target, name, *pos)?; }
+        for (target, name, pos) in &header.braced { allowed(target, name, *pos)?; }
+        let Ok(t) = lexer::lex(&header.body) else { continue };
+        for import in &header.imports {
+            if !marked.contains_key(import.path.as_str()) { continue; }
+            if !import.namespace { allowed(&import.path, &import.name, import.pos)?; }
+            for (at, count) in qualified(&t, &import.local) {
+                let mut name = if import.namespace { String::new() } else { import.name.clone() };
+                let mut next = at + count + 1;
+                while let Some(part) = text(&t, next) {
+                    if !name.is_empty() { name.push('.'); }
+                    name.push_str(part);
+                    allowed(&import.path, &name, t[at].pos)?;
+                    if !is(&t, next + 1, &Tok::Dot) { break; }
+                    next += 2;
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Two functions of one name clash when these are equal.
@@ -271,7 +362,7 @@ pub(crate) fn check_names(files: &BTreeMap<String, String>, graph: &PackageGraph
         // Every other step reports a file that cannot be read.
         let Ok(file) = File::read(path, source, graph) else { continue };
         if file.scope.is_none() { continue; }
-        for decl in &file.decls {
+        for decl in file.decls.iter().filter(|d| !d.imported) {
             let others = seen.entry((file.scope.clone(), decl.name.clone())).or_default();
             let clash = others.iter().find(|(other, d)| other != path
                 && !(d.access == Access::Internal && decl.access == Access::Internal)
@@ -287,12 +378,22 @@ pub(crate) fn check_names(files: &BTreeMap<String, String>, graph: &PackageGraph
     Ok(())
 }
 
-/// An extension may not target a type of its own namespace, also when the type
+/// One file declares one extension method of a name. An extension may not
+/// target a type of its own namespace, also when the type
 /// comes from another file by an import (atto-spec extension-methods-v1, D2).
 pub(crate) fn check_extension_owners(files: &BTreeMap<String, String>, graph: &PackageGraph) -> R<()> {
     for (path, source) in files {
         // Every other step reports a file that cannot be read.
         let Ok(file) = File::read(path, source, graph) else { continue };
+        // Joining files tells equal names apart, so look at the file as written.
+        let mut extensions = BTreeSet::new();
+        for (at, token) in file.tokens.iter().enumerate() {
+            if !crate::extension_methods::is_header_name(&file.tokens, at) { continue; }
+            let name = text(&file.tokens, at).unwrap_or_default();
+            if !extensions.insert(name) {
+                return Err(err(token.pos, "E_DUPLICATE", format!("this file already declares an extension method named '{name}'")).in_file(path));
+            }
+        }
         if file.scope.is_none() { continue; }
         for import in &file.header.imports {
             let Some(target) = files.get(&import.path) else { continue };
@@ -414,12 +515,14 @@ fn check_imports(path: &str, files: &BTreeMap<&str, File>) -> R<()> {
     let allowed = |target: &str, name: &str, kind: Option<Kind>, pos: Pos| -> R<()> {
         let Some(other) = files.get(target) else { return Ok(()) };
         let same = other.scope.is_some() && other.scope == file.scope;
-        let what = match kind { Some(Kind::Class) => "class", Some(Kind::Type) => "struct", Some(Kind::Fnc) => "function", _ => "declaration" };
+        let what = match kind { Some(Kind::Class) => "class", Some(Kind::Type) => "struct", Some(Kind::Enum) => "enum",
+            Some(Kind::Const) => "constant", Some(Kind::Fnc) => "function", _ => "declaration" };
         let Some(decl) = other.decls.iter().find(|d| d.name == name) else {
             return Err(err(pos, "E_UNBOUND", format!("'{target}' declares no {what} '{name}'")));
         };
-        let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Type) => decl.kind == "struct", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
-        if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not a {what}"))); }
+        let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Type) => decl.kind == "struct", Some(Kind::Enum) => decl.kind == "enum",
+            Some(Kind::Const) => decl.kind == "const", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
+        if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not {} {what}", if what == "enum" { "an" } else { "a" }))); }
         match decl.access {
             Access::Internal => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' is internal to '{target}'"))),
             Access::Shared if !same => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' in '{target}' is not public"))),
@@ -473,7 +576,10 @@ struct Joiner<'a> {
 /// `None` when no file needs another one of its namespace.
 pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &PackageGraph) -> R<Option<Joined>> {
     let mut files = BTreeMap::new();
-    for (path, source) in sources { files.insert(path.as_str(), File::read(path, source, graph)?); }
+    for (path, source) in sources {
+        linker::refuse_hidden_names(source, true).map_err(|d| d.in_file(path))?;
+        files.insert(path.as_str(), File::read(path, source, graph)?);
+    }
     let related = files.iter().any(|(path, file)| file.scope.is_some() && files.iter().any(|(other_path, other)|
         path != other_path && other.scope == file.scope
             && (file.needs(other) || file.header.imports.iter().any(|i| i.path == *other_path))));
@@ -576,8 +682,12 @@ impl<'a> Joiner<'a> {
                     let name_at = start + count + 1;
                     let name = if import.namespace { text(t, name_at).unwrap_or_default() } else { import.name.as_str() };
                     let first = name.split('.').next().unwrap_or(name);
-                    let own = target != Some(unit) && file.declares(first);
-                    if let Some(clash) = (0..t.len()).find(|&i| bare(t, i) && text(t, i) == Some(first) && binds(t, i)).filter(|_| import.namespace || first != import.local) {
+                    // `define const AttoConstImport limit = Edge.limit;` stands
+                    // outside every function, where no local can hide a name.
+                    let constant = start >= 3 && text(t, start - 3) == Some(linker::CONSTANT_IMPORT);
+                    let own = target != Some(unit) && file.declares(first) && !constant;
+                    if let Some(clash) = (0..t.len()).find(|&i| bare(t, i) && text(t, i) == Some(first) && binds(t, i))
+                        .filter(|_| !constant && (import.namespace || first != import.local)) {
                         return Err(taken(t[clash].pos, first, &import.path));
                     }
                     if own { return Err(taken(t[start].pos, first, &import.path)); }
@@ -658,6 +768,11 @@ impl<'a> Joiner<'a> {
         }
         let at = offsets(&file.header.body, t);
         for decl in file.decls.iter().filter(|d| d.access == Access::Internal) {
+            // `limit = Edge.limit`, where the edge leads into this unit: the
+            // name means the same thing in every file of it.
+            let edge = file.header.imports.iter().find(|import| text(t, decl.at + 2) == Some(import.local.as_str()));
+            if decl.imported && edge.is_some_and(|edge| paths.contains(&edge.path.as_str()))
+                && text(t, decl.at + 4) == Some(decl.first()) { continue; }
             let seen = paths.iter().any(|other| *other != path && {
                 let t = &self.files[other].tokens;
                 (0..t.len()).any(|i| bare(t, i) && text(t, i) == Some(decl.first()))

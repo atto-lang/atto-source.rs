@@ -1,0 +1,4 @@
+// expect: E_SYNTAX
+
+import const * as limits from "./support/limits.atto";
+pub fnc main(): int { return 0; }

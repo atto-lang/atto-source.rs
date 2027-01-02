@@ -1,0 +1,3 @@
+// expect-error: E_PRIVATE
+import namespace paint from "./support/paint.atto";
+pub fnc main(): int { val h = paint.Hidden.Only; return 0; }

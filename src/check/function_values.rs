@@ -12,6 +12,7 @@
 use super::callable_ir::CallableSignature;
 use super::lambda_types::declared_parameter_types;
 use crate::ast::*;
+use crate::file_constants;
 use crate::diag::{Diagnostic, Pos};
 use crate::parser::{APPLY_TUPLE_LITERAL_NAME, SIGNED_BARE_CALL};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +72,10 @@ struct Lower {
     generated: Vec<Func>,
     /// Linked file of the code being lowered; empty for the entry file.
     file: String,
+    /// A lambda leaves its place, so its constants get their values here.
+    constants: file_constants::Table,
+    const_scope: file_constants::Scope,
+    in_lambda: bool,
     lambdas: usize,
     depth: usize,
 }
@@ -90,7 +95,7 @@ pub(super) fn is_dispatcher(name: &str) -> bool {
     name.starts_with("$call_")
 }
 
-pub(super) fn lower(input: &Program, starters: &super::task_desugar::Starters) -> R<Program> {
+pub(super) fn lower(input: &Program, starters: &super::task_desugar::Starters, constants: file_constants::Table) -> R<Program> {
     let mut program = input.clone();
     let mut functions = BTreeMap::<String, Vec<Target>>::new();
     for f in &program.funcs {
@@ -131,22 +136,29 @@ pub(super) fn lower(input: &Program, starters: &super::task_desugar::Starters) -
         dispatched: BTreeSet::new(),
         generated: Vec::new(),
         file: String::new(),
+        constants,
+        const_scope: file_constants::Scope::File,
+        in_lambda: false,
         lambdas: 0,
         depth: 0,
     };
     for f in &mut program.funcs {
         lower.file = crate::import_link::file_scope(&f.name).unwrap_or_default();
+        lower.const_scope = file_constants::Scope::of(&f.name);
         lower.body(&mut f.params, &mut f.ret, &mut f.body, BTreeSet::new())?;
     }
     lower.file = String::new();
     for class in &mut program.classes {
+        lower.const_scope = file_constants::Scope::of(&class.name);
         if let Some(ctor) = &mut class.ctor {
             lower.body(&mut ctor.params, &mut Type::Void, &mut ctor.body, BTreeSet::new())?;
         }
         for m in &mut class.methods {
+            lower.const_scope = lower.constants.method_scope(&class.name, m.pos);
             lower.body(&mut m.params, &mut m.ret, &mut m.body, BTreeSet::new())?;
         }
     }
+    lower.const_scope = file_constants::Scope::File;
     for actor in &mut program.actors {
         if let Some(receive) = &mut actor.receive {
             let mut scope = Scope { frames: vec![BTreeMap::new()], ..Scope::default() };
@@ -262,6 +274,7 @@ impl Lower {
 
     fn statement(&mut self, stmt: &mut Stmt, scope: &mut Scope, top: bool) -> R<()> {
         let is_lambda = matches!(stmt, Stmt::Bind { init, .. } if matches!(init.kind, ExprKind::Lambda { .. }));
+        if let Stmt::Bind { init, .. } = stmt { if is_lambda { self.fill_lambda(init, scope); } }
         if is_lambda && self.stays_direct(stmt, scope, top) {
             if let Stmt::Bind { name, .. } = stmt {
                 scope.define(name, None);
@@ -486,6 +499,7 @@ impl Lower {
             return Ok(found);
         }
         if !self.functions.contains_key(name.as_str()) {
+            if let Some(literal) = self.constants.literal(&self.const_scope, name, e.pos).filter(|_| self.in_lambda) { *e = literal; }
             return Ok(None);
         }
         let (index, variant) = self.named(name, expected, e.pos)?;
@@ -593,6 +607,52 @@ impl Lower {
         Ok(expected)
     }
 
+    /// Put the constants into a lambda before its type is worked out. Later
+    /// steps, `direct_lambda` too, read every name that is left as a capture.
+    fn fill_lambda(&self, lambda: &mut Expr, scope: &Scope) {
+        let ExprKind::Lambda { params, body, .. } = &mut lambda.kind else { return };
+        let mut own: BTreeSet<String> = params.iter().cloned().collect();
+        match body {
+            LambdaBody::Expression(value) => self.put_constants(value, &own, scope, 0),
+            LambdaBody::Statement(statement) => self.put_constants_in(std::slice::from_mut(statement), &mut own, scope, 0),
+            LambdaBody::Block(body) => self.put_constants_in(body, &mut own, scope, 0),
+        }
+    }
+
+    /// The statements that `lambda_types` admits. A name that one of them
+    /// declares hides a constant from there on.
+    fn put_constants_in(&self, body: &mut [Stmt], own: &mut BTreeSet<String>, scope: &Scope, depth: usize) {
+        if depth >= MAX_DEPTH { return; }
+        for statement in body {
+            match statement {
+                Stmt::Bind { name, init, .. } => {
+                    self.put_constants(init, own, scope, depth);
+                    own.insert(name.clone());
+                }
+                Stmt::Assign { value: e, .. } | Stmt::Expr(e) | Stmt::Return(Some(e), _) => self.put_constants(e, own, scope, depth),
+                Stmt::Block(body) => self.put_constants_in(body, &mut own.clone(), scope, depth + 1),
+                Stmt::If { arms, otherwise, .. } => {
+                    for (condition, body) in arms {
+                        self.put_constants(condition, own, scope, depth);
+                        self.put_constants_in(body, &mut own.clone(), scope, depth + 1);
+                    }
+                    if let Some(body) = otherwise { self.put_constants_in(body, &mut own.clone(), scope, depth + 1); }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn put_constants(&self, e: &mut Expr, own: &BTreeSet<String>, scope: &Scope, depth: usize) {
+        if depth >= MAX_DEPTH || matches!(e.kind, ExprKind::Sequence(..)) { return; }
+        if let ExprKind::Var(name) = &e.kind {
+            if own.contains(name) || scope.outer.contains(name) || scope.lookup(name).is_some() { return; }
+            if let Some(literal) = self.constants.literal(&self.const_scope, name, e.pos) { *e = literal; }
+            return;
+        }
+        for child in children(&mut e.kind) { self.put_constants(child, own, scope, depth + 1); }
+    }
+
     fn sequence(&mut self, e: &mut Expr, expected: Option<Signature>, scope: &mut Scope) -> R<Option<Signature>> {
         let ExprKind::Sequence(steps, tail) = &mut e.kind else { unreachable!("checked sequence") };
         scope.frames.push(BTreeMap::new());
@@ -668,7 +728,9 @@ impl Lower {
         }
         self.lambdas += 1;
         let mut ret = want.result;
+        let around = std::mem::replace(&mut self.in_lambda, true);
         self.body(&mut params, &mut ret, &mut body, outer)?;
+        self.in_lambda = around;
         self.generated.push(function(name.clone(), params, ret, body, false, pos));
         self.members.entry(index).or_default().insert(name.clone(), (name.clone(), false));
         Ok(name)

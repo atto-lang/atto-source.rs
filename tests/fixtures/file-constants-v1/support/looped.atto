@@ -1,0 +1,3 @@
+use namespace looped;
+define pub const int a = b;
+define pub const int b = a;

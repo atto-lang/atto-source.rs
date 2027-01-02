@@ -1,0 +1,4 @@
+// expect-error: E_DUPLICATE
+import enum Color from "./support/paint.atto";
+define enum Color as Red end
+pub fnc main(): int { return 0; }
