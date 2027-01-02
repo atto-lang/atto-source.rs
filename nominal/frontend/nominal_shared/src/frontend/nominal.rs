@@ -13271,6 +13271,57 @@ mod library_checks {
     }
 
     #[test]
+    fn a_result_shares_no_word_between_text_and_a_number() {
+        let source = "fnc number(): Result<int, String> { return Ok(1); }
+fnc text(): Result<String, int> { return Ok(\"\"); }
+fnc texts(): Result<String, String> { return Ok(\"\"); }
+fnc checked(): Result<String, Error> { return Ok(\"\"); }
+fnc inner(): Option<Result<Option<String>, int>> { return None; }
+pub fnc main(): int { return 0; }";
+        let program = parse(source, &[]).unwrap();
+        let of = |index: usize| program.functions[index].result;
+        let (int, text) = (Ty::Int, Ty::Text);
+        let words: Vec<Vec<Ty>> = (0..5)
+            .map(|index| program.widths.words(of(index)))
+            .collect();
+        let expected = [
+            vec![int, int, text],
+            vec![int, text, int],
+            vec![int, text],
+            vec![int, text],
+            vec![int, int, int, text],
+        ];
+        // In the last one the `int` shares the word that says whether there is a string.
+        assert_eq!(words, expected);
+        let schema = Declarations::sum_schema(of(0)).unwrap();
+        // First `Err` and then `Ok`.
+        assert_eq!(
+            [0, 1].map(|case| program.widths.part(schema, case)),
+            [(2, 1), (1, 1)]
+        );
+    }
+
+    #[test]
+    fn the_words_of_an_array_and_of_its_elements() {
+        let source = "define class Row as pub val int at; pub val String name; end
+fnc rows(): Array<Row> { let Array<Row> rows = []; return rows; }
+fnc found(): Result<Array<int>, String> { return Err(\"\"); }
+pub fnc main(): int { return 0; }";
+        let program = parse(source, &[]).unwrap();
+        let widths = &program.widths;
+        let (rows, found) = (program.functions[0].result, program.functions[1].result);
+        assert_eq!(widths.element(rows), Some([Ty::Int, Ty::Text].as_slice()));
+        // An array and a string have no word in common.
+        let [Ty::Int, numbers @ Ty::Array(_), Ty::Text] = widths.words(found)[..] else {
+            panic!("{:?}", widths.words(found));
+        };
+        assert_eq!(widths.element(numbers), Some([Ty::Int].as_slice()));
+        assert_eq!(widths.element(Ty::Int), None);
+        let schema = Declarations::sum_schema(found).unwrap();
+        assert_eq!(widths.word_of_schema(schema, 1), Some(numbers));
+    }
+
+    #[test]
     fn a_type_has_a_word_for_its_case_and_each_cell() {
         let source = "define enum Color { Red, Green }
 define enum Shape { Dot, Box { wide: int, high: int }, Line { size: int, color: Color } }

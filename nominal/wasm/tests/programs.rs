@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs")
+fn folder(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name)
 }
 
 fn compile(source: &Path) -> Result<Vec<u8>, String> {
@@ -33,15 +33,19 @@ fn run(source: &Path) -> Result<String, String> {
     Ok(printed)
 }
 
-#[test]
-fn programs_print_what_the_native_compiler_prints() {
-    let mut sources: Vec<PathBuf> = std::fs::read_dir(root())
-        .expect("programs")
+fn sources(name: &str) -> Vec<PathBuf> {
+    let mut sources: Vec<PathBuf> = std::fs::read_dir(folder(name))
+        .expect(name)
         .map(|entry| entry.expect("entry").path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "atto"))
         .collect();
     sources.sort();
-    assert!(sources.len() >= 22, "only {} programs", sources.len());
+    sources
+}
+
+fn prints_what_it_should(name: &str, at_least: usize) {
+    let sources = sources(name);
+    assert!(sources.len() >= at_least, "only {} programs", sources.len());
     let wrong: Vec<String> = sources
         .iter()
         .filter_map(|source| {
@@ -75,7 +79,7 @@ fn host_features_are_refused_by_name() {
 
 #[test]
 fn output_is_the_same_every_time() {
-    let source = root().join("interfaces.atto");
+    let source = folder("programs").join("interfaces.atto");
     assert_eq!(compile(&source), compile(&source));
 }
 
@@ -116,4 +120,111 @@ fn local_request_turns_return_their_own_receipts() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn programs_print_what_the_native_compiler_prints() {
+    prints_what_it_should("programs", 22);
+}
+
+#[test]
+fn programs_that_wait_print_what_the_native_compiler_prints() {
+    prints_what_it_should("waits", 26);
+}
+
+/// What the first lines of a program from atto-source.llvm say about `word`.
+fn said<'a>(source: &'a str, word: &str) -> Vec<&'a str> {
+    let start = format!("// {word}: ");
+    source.lines().filter_map(|line| line.strip_prefix(&start)).collect()
+}
+
+/// `before` and `after` run in the folder of the program, a new one. Lines of `order` come in that order, with others in between.
+#[test]
+fn files_are_read_and_written_where_the_options_allow_it() {
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../run.mjs");
+    let names = ["copy", "denied", "errors"];
+    for (number, name) in names.iter().enumerate() {
+        let source = folder("files").join(format!("{name}.atto"));
+        let text = std::fs::read_to_string(&source).expect("source");
+        let module = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("files-{name}.wasm"));
+        std::fs::write(&module, compile(&source).expect("compiles")).expect("module");
+        let unique = format!("files-{}-{number}", std::process::id());
+        let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join(unique);
+        std::fs::create_dir(&place).expect("a new folder");
+        let shell = |word: &str| {
+            let script = said(&text, word).join("\n");
+            let done = Command::new("bash")
+                .args(["-euo", "pipefail", "-c", &script])
+                .current_dir(&place)
+                .output();
+            let done = done.expect("bash");
+            assert!(done.status.success(), "{name}: {word}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        shell("before");
+        let options = said(&text, "flags").first().map_or("", |line| *line).split_whitespace();
+        let done = Command::new("node")
+            .arg(&host)
+            .arg(&module)
+            .args(options)
+            .current_dir(&place)
+            .output()
+            .expect("node");
+        let printed = String::from_utf8(done.stdout).expect("text");
+        let failed = !said(&text, "exit").is_empty();
+        assert_eq!(done.status.success(), !failed, "{name}: {}", String::from_utf8_lossy(&done.stderr));
+        for order in said(&text, "order") {
+            let mut lines = printed.lines();
+            for wanted in order.split(" | ") {
+                assert!(lines.any(|line| line == wanted), "{name}: no {wanted:?} in its place in\n{printed}");
+            }
+        }
+        shell("after");
+        std::fs::remove_dir_all(&place).expect("its own folder");
+    }
+}
+
+/// A program that waits still does one thing at a time.
+#[test]
+fn what_would_run_beside_a_waiting_program_is_refused() {
+    let later = "fnc only(int n): int { return n; }\n\
+                 susp fnc later(): int { await process.sleep_async(1); return 1; }\n";
+    for (name, body, what) in [
+        (
+            "task",
+            "val work = task<int> { return await later(); }; return await work;",
+            "a task or channel",
+        ),
+        ("thread", "return await thread.create(only, 1).run().join();", "a thread"),
+    ] {
+        let error = refusal(
+            &format!("beside_{name}.atto"),
+            &format!("{later}pub susp fnc main(): int {{ {body} }}\n"),
+        );
+        assert!(error.contains(&format!("E_NOMINAL_WASM_UNSUPPORTED: {what}")), "{name}: {error}");
+    }
+}
+
+/// The host grants nothing by itself, and an option that it does not know stops it.
+#[test]
+fn an_unknown_option_is_an_error() {
+    let source = folder("files").join("copy.atto");
+    let module = Path::new(env!("CARGO_TARGET_TMPDIR")).join("files-options.wasm");
+    std::fs::write(&module, compile(&source).expect("compiles")).expect("module");
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../run.mjs");
+    for option in ["--allow-read", "--allow-read=../up", "--allow-write=/", "--allow-all"] {
+        let done = Command::new("node").arg(&host).arg(&module).arg(option).output().expect("node");
+        let errors = String::from_utf8_lossy(&done.stderr);
+        assert!(!done.status.success() && errors.contains(option), "{option}: {errors}");
+    }
+}
+
+/// Its turn ends before the sender goes on, so nothing could run while it waits.
+#[test]
+fn an_actor_of_a_program_cannot_wait() {
+    let source = std::fs::read_to_string(folder("actor-api-v1").join("mailbox.atto")).expect("source");
+    let wait = "susp receive(ActorMail<int> mail) -> void { await process.sleep_async(1);";
+    let changed = source.replace("receive(ActorMail<int> mail) -> void {", wait);
+    assert_ne!(source, changed);
+    let error = refusal("waiting_actor.atto", &changed);
+    assert!(error.contains("E_NOMINAL_WASM_UNSUPPORTED: an actor that waits"), "{error}");
 }
