@@ -180,6 +180,16 @@ pub(crate) struct Module<'a> {
 }
 
 fn actor(program: &Program, interface: &ActorInterface) -> Result<Actor, String> {
+    // The host has nowhere to keep such a state, and an actor that only looks saved would lose it without a word.
+    if let ActorKind::Mail(mail) = interface.kind {
+        let mail = &program.mail_actors[mail];
+        if mail.outputs {
+            return unsupported("self.send");
+        }
+        if mail.hosted {
+            return unsupported("a durable actor");
+        }
+    }
     let signature = &program.actors[interface.actor];
     if signature.retire.is_some() {
         return unsupported("tear_down");
@@ -316,6 +326,12 @@ fn first_state(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
 fn first_values(default: &Source, state: &mut [Cell]) -> Result<(), String> {
     const WHAT: &str = "a first value of a state field that is not a constant";
     let computed = || unsupported(WHAT);
+    // An `Option` can only start as `None`, and its cells are 0 then, as every cell is that has no first value.
+    if let Source::Block(code, _) = default
+        && let [Instruction::Let(_, Source::Sum(_, 0, None)), Instruction::If(..)] = code.as_slice()
+    {
+        return Ok(());
+    }
     let (cells, writes) = match default {
         Source::Cli(..) => (None, vec![default]),
         Source::Block(code, last) => {

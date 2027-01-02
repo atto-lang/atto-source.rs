@@ -1,0 +1,12 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_messages.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_messages.rs
+@@ -73,3 +73,3 @@
+ /// The `outside` of each general actor, empty for `-`.
+-pub(crate) fn actor_outside(program: &Program) -> Vec<&'static str> {
++pub fn actor_outside(program: &Program) -> Vec<&'static str> {
+     let bodies = Bodies::of(program);
+@@ -81,3 +81,3 @@
+ 
+-pub(crate) fn actor_messages(program: &Program) -> String {
++pub fn actor_messages(program: &Program) -> String {
+     let bodies = Bodies::of(program);

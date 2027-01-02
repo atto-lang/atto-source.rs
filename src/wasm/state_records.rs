@@ -19,7 +19,7 @@ const HEAP: u32 = 1;
 pub(super) fn names(p: &TProgram) -> Vec<String> {
     if !super::keeps_state_records(p) { return Vec::new(); }
     std::iter::once("atto.keep_text".into())
-        .chain(p.state_records.keys().map(|i| format!("atto.keep_record.{i}"))).collect()
+        .chain(p.records.state.keys().map(|i| format!("atto.keep_record.{i}"))).collect()
 }
 
 /// The function that keeps a value of type `ty`, if it can refer to memory.
@@ -27,7 +27,7 @@ fn keeper(p: &TProgram, l: &Layout, ty: Type) -> Option<u32> {
     match ty {
         Type::Str => Some(l.state_records_base),
         Type::Data(i) => {
-            let at = p.state_records.keys().position(|k| *k == i).expect("every enum in state is listed");
+            let at = p.records.state.keys().position(|k| *k == i).expect("every enum in state is listed");
             Some(l.state_records_base + 1 + at as u32)
         }
         _ => None,
@@ -63,7 +63,7 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.op(0x0B);
     out.push((Sig(vec![I64, I32, I32], vec![I64]), e.code));
 
-    for variants in p.state_records.values() {
+    for variants in p.records.state.values() {
         let to = 3;
         let mut e = make(&[Type::Bool]);
         e.get(0); e.get(mark); e.op(0x49);

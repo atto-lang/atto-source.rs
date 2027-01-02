@@ -32,3 +32,4 @@ a-restart-runs-only-on-start	starts	0	2000	start:5,1,7 27,1,f 28,1,f 0,0,t 29,2,
 nothing-before-the-start	starts	0	2000	18,1,f start:4,0 start:4,0,0 start:4,0,0 1018,1,f	GuestError GuestError - GuestError -	-
 a-start-that-always-fails	starts	0	2000	start:1,1,1 13,1,f 13,1,f 13,1,f	ActorRestarted ActorRestarted ActorRestarted ActorTerminated	-
 a-result-with-a-wide-error	wide	0	2000	5 0 12 -1 9	1,5,3,7585 1,0,3,7080 ActorRestarted ActorRestarted 1,9,3,7989	3 2
+options-in-the-state	slots	0	2000	9999000 3 303060 5 303060 303061 0 9999000 1 101010 8 808170 6 608130	- - - ActorRestarted - ActorRestarted - - - - - - - -	12 2
