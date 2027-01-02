@@ -4,8 +4,8 @@
 // Failures throw an Error whose message starts with the error name of
 // atto-spec language/byte-buffer-v1.md.
 import module io from core.io;
-import module string_growth from core.string_growth;
-import module unicode from core.unicode;
+import namespace string_growth from core.string_growth;
+import namespace unicode from core.unicode;
 import module byte_region from alloc.byte_region;
 
 define pub module string_builder as
