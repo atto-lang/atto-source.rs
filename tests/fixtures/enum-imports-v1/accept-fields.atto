@@ -1,0 +1,13 @@
+// expect-exit: 25
+import enum Level, enum Shape, class Crate, fnc area, fnc after from "./support/shapes.atto";
+fnc high(Level l): int {
+  match l over
+    on Level.Low -> { return 0; }
+    on Level.High { by } -> { return by; }
+  end
+}
+pub fnc main(): int {
+  let Crate one = new Crate(4);
+  let Shape s = Shape.Many { all: Shape.Two { left: take! one, right: new Crate(5) }, extra: 7 };
+  return area(s) + high(Level.High { by: 8 }) + after();
+}

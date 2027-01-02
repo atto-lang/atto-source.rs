@@ -1,0 +1,3 @@
+// expect-error: E_TYPE
+import enum Shape from "./support/shapes.atto";
+pub fnc main(): int { let Shape s = Shape.One { crate: 4 }; return 1; }
