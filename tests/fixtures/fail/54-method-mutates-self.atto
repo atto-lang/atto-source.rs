@@ -1,5 +1,5 @@
 // A const object refuses a method that changes it.
-// expect-error: E_OWNERSHIP
+// expect-error: E_IMMUTABLE
 // java: rejects
 define class Counter as
     mut int n = 0;

@@ -20,7 +20,7 @@ fn source(body: &str) -> String {
 #[test]
 fn qualified_and_prefix_constructor_compile() {
     for init in ["Controller.new(Capability.Dynamic)", "new Controller(Capability.Dynamic)"] {
-        let bytes = compile(&source(&format!("let c = {init}; c.count = 42; return c.count;"))).unwrap();
+        let bytes = compile(&source(&format!("val c = {init}; c.count = 42; return c.count;"))).unwrap();
         assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
     }
 }
@@ -60,7 +60,7 @@ fn all_constructor_spellings_share_checked_constructor_path() {
         "Controller.make(Capability.Dynamic)",
         "Controller(Capability.Dynamic)",
     ] {
-        let bytes = compile(&source(&format!("let c = {init}; c.count = 42; return c.count;"))).unwrap();
+        let bytes = compile(&source(&format!("val c = {init}; c.count = 42; return c.count;"))).unwrap();
         assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
     }
 }

@@ -4,7 +4,7 @@ use atto_compiler::compile;
 const PERSON: &str = "define class Person as\n pub let int age = 30;\n pub let int size = 1;\n pub get(): int { return self.age; }\nend\nfnc id(int x): int { return x; }\n";
 
 fn code(body: &str) -> &'static str {
-    match compile(&format!("{PERSON}pub fnc main(): int {{\n let person = new Person();\n{body}\n}}")) {
+    match compile(&format!("{PERSON}pub fnc main(): int {{\n val person = new Person();\n{body}\n}}")) {
         Ok(_) => "ok",
         Err(d) => d.code,
     }

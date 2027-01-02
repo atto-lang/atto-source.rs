@@ -137,7 +137,7 @@ fn the_error_names_the_variable_and_what_to_write() {
            pub clear(): void {{ self.value = 0; return; }}
          end
          fnc fill(mut Cell c): void {{ c.put(3); return; }}
-         pub extension mtd (mut self: Cell) double(): void {{ self.value = self.value + self.value; return; }}
+         pub mtd (mut self: Cell) double(): void {{ self.value = self.value + self.value; return; }}
          pub fnc main(): int {{ {binding} cell = new Cell(); {write} return cell.value; }}");
     let writes = ["cell.value = 2;", "set cell.value <- 2;", "set cell.value += 2;", "cell.put(2);", "cell.clear();",
         "fill(borrow! cell);", "block { val w = borrow! mut cell; w.value = 2; }", "cell.double();"];
@@ -155,7 +155,7 @@ fn the_error_names_the_variable_and_what_to_write() {
 
 #[test]
 fn array_elements_follow_the_same_rule() {
-    for write in ["xs[0] = 42;", "set xs[0] <- 42;", "xs.add(42);", "xs.set(0, 42);"] {
+    for write in ["xs[0] = 42;", "xs[0] += 2;", "xs.add(42);", "xs.set(0, 42);"] {
         let program = |binding: &str| format!("pub fnc main(): int {{ {binding} xs = [3, 1]; {write} return xs[0]; }}");
         for binding in ["val", "const mut", "let mut"] {
             compile(&program(binding)).unwrap_or_else(|e| panic!("{binding} {write}: {e}"));

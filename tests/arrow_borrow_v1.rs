@@ -617,7 +617,7 @@ end
 fnc poke(mut Parcel p): void { p.value = 1; }
 fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
-  let b = new Parcel(); val a <- take! b; a.value = 7; return a.value;
+  let b = new Parcel(); let mut a <- take! b; a.value = 7; return a.value;
 }"#),
     ("set-take-write", Runs(7), r#"define class Parcel as
   pub let int value = 42;

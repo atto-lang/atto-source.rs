@@ -121,7 +121,7 @@ fn a_name_counts_only_in_its_own_callable() {
            pub plus(mut self)(int foo) -> int { return self.count + foo; }\n\
            pub path(mut self)() -> int { return self.count + foo.bar.one(); }\n\
          end\n\
-         pub fnc main(): int { let c = new Counter(); return c.plus(1) + foo.bar.one(); }\n",
+         pub fnc main(): int { val c = new Counter(); return c.plus(1) + foo.bar.one(); }\n",
         "fnc foo(): int { return 41; }\npub fnc main(): int { return foo() + foo.bar.one(); }\n",
     ] {
         if let Err(error) = compile(&format!("{PATH}{source}")) {
