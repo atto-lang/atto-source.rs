@@ -78,7 +78,7 @@ pub fnc main(): int { return Point{x: 40, y: 2}.sum(); }
 | Enum and record receivers, which cannot be imported from another file yet | `E_UNSUPPORTED` or an import error |
 | Receivers from the entry file's own namespace, used by a file in another namespace | `E_UNSUPPORTED` |
 | Generic, generator, suspending or omittable-parameter extensions | `E_UNSUPPORTED` |
-| Calls from inside an actor | `E_ISOLATION`, as for any file-level function |
+| Calls from inside an actor | `E_ISOLATION` |
 
 `self` cannot be captured by a lambda in an extension body.
 

@@ -103,11 +103,10 @@ fn explicit_contract_scalar_profile_and_ordinary_helper_controls() {
     ] {
         assert!(compile(&source).unwrap().starts_with(b"\0asm"), "{source}");
     }
-    // Explicit outbound effects do not grant ambient access to file-level
-    // functions. Preserve current actor isolation, including pure helpers.
+    // A function of the actor's file counts toward its outbound effects.
     let ambient = format!("fnc helper(): int {{ return 42; }}\n{}",
         BASE.replace("mail): void { return; }", "mail): void { val value = helper(); return; }"));
-    assert_eq!(compile(&ambient).unwrap_err().code, "E_ISOLATION");
+    assert!(compile(&ambient).unwrap().starts_with(b"\0asm"));
     let legacy_missing = BASE.replace(" receives int sends never", "")
         .replace("receive(ActorMail<int> mail): void { return; }", "");
     assert_eq!(compile(&legacy_missing).unwrap_err().code, "E_TYPE");

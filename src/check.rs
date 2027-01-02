@@ -722,6 +722,8 @@ struct Globals<'a> {
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     extension_imports: &'a [crate::extension_methods::Activation],
+    /// Where each actor first calls each function of its file, for reports.
+    actor_calls: std::cell::RefCell<BTreeMap<(String, String), Pos>>,
 }
 
 /// Where the code being checked lives.
@@ -2381,6 +2383,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         actors,
         type_names: tn,
         extension_imports: &p.extension_imports,
+        actor_calls: Default::default(),
         suspending: p.funcs.iter().filter(|f| f.is_suspending)
             .map(|f| (f.name.clone(), f.params.len())).collect(),
         starters,
@@ -2887,6 +2890,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         || tactors.iter().any(|a| a.inits.iter().any(|(_, e)| any_in(e, &uses_str)));
     for f in &funcs { audit_cleanup_slots(f)?; }
     audit_cleanup_call_effects(&funcs, &p.funcs)?;
+    audit_actor_calls(&g, p, &funcs, main)?;
     let concat = funcs.iter().any(|f| any_in_stmts(&f.body, &uses_concat));
     // Even uncalled match-only functions emit tag and payload loads.
     // The module's memory must not depend on a call constructing an ADT.
@@ -3394,12 +3398,7 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
 
 /// Infer escaping effects by monotone fixed point, so recursion and
 /// mutually recursive call groups converge without unsound assumptions.
-/// Validate each cleanup body with those exact effects. A callee that
-/// catches its own throw, or a call wrapped in \`trap\`, can now be used
-/// safely within cleanup; an escaping raise can never be suppressed by
-/// an ordinary catch/trap. Unreachable-code precision remains deliberately
-/// conservative until the CFG effect solver is complete.
-fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
+fn escape_effects(funcs: &[TFunc]) -> Vec<EscapeEffects> {
     let mut effects = vec![EscapeEffects::default(); funcs.len()];
     loop {
         let mut changed = false;
@@ -3410,8 +3409,79 @@ fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
                 changed = true;
             }
         }
-        if !changed { break; }
+        if !changed { return effects; }
     }
+}
+
+/// An actor may call the functions of its own file (atto-spec decision
+/// 2027-01-01-actors-call-functions-of-their-file). Such a function runs as
+/// part of the turn, so everything it reaches has to keep the limits that this
+/// compiler has for the body of an actor:
+///
+/// * no ordinary throw leaves it: a throw in an actor turn is not lowered yet;
+/// * no `defer`, `recover` or `finally`: a panic inside an actor has to skip
+///   them (defer-recover-unwind-v1, "Panic cleanup scope");
+/// * no class object: `reclaims_after_receive` in src/wasm.rs relies on it.
+///
+/// The functions that a `susp` receive awaits are not checked here.
+fn audit_actor_calls(g: &Globals<'_>, p: &Program, funcs: &[TFunc], main: u32) -> R<()> {
+    if g.actor_calls.borrow().is_empty() { return Ok(()); }
+    let effects = escape_effects(funcs);
+    let calls = |index: u32| {
+        let found = std::cell::RefCell::new(BTreeSet::new());
+        any_in_stmts(&funcs[index as usize].body, &|e| {
+            if let TExpr::Call(callee, _) = &e.e { found.borrow_mut().insert(*callee); }
+            false
+        });
+        found.into_inner()
+    };
+    let object = |t: Type| matches!(t, Type::Class(_))
+        && scalar_arrays::is_array(g, t).is_none() && pairs::is_pair(g, t).is_none();
+    let refused = |index: u32| -> Option<&'static str> {
+        let (f, effects) = (&funcs[index as usize], effects[index as usize]);
+        let declared = p.funcs.get(index as usize);
+        if index == main { Some("starts the program") }
+        else if declared.is_none() { Some("belongs to a class") }
+        else if declared.is_some_and(|d| d.is_suspending || d.is_generator) { Some("can suspend") }
+        else if effects.throws || effects.raises { Some("can end with an error that it does not catch") }
+        else if stmt_exists(&f.body, &|s| matches!(s, TStmt::Defer { .. } | TStmt::Recover { .. }
+            | TStmt::Try { finally: Some(_), .. })) { Some("uses defer, recover or finally") }
+        else if f.params.iter().chain(&f.locals).chain([&f.ret]).any(|t| object(*t))
+            || any_in_stmts(&f.body, &|e| object(e.ty)) { Some("uses an object of a class") }
+        else if any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Spawn(_))) { Some("spawns an actor") }
+        else if stmt_exists(&f.body, &|s| matches!(s, TStmt::ForIn { .. })) { Some("uses a generator") }
+        else { None }
+    };
+    for actor in &g.actors {
+        let own: BTreeSet<u32> = actor.receive_idx.into_iter().chain(actor.methods.iter().map(|m| m.idx)).collect();
+        for first in own.iter().flat_map(|root| calls(*root)).filter(|callee| !own.contains(callee)) {
+            let (mut seen, mut todo) = (BTreeSet::from([first]), vec![first]);
+            while let Some(index) = todo.pop() {
+                let Some(why) = refused(index) else {
+                    todo.extend(calls(index).into_iter().filter(|callee| seen.insert(*callee)));
+                    continue;
+                };
+                let name = &funcs[first as usize].name;
+                let pos = g.actor_calls.borrow().get(&(actor.name.clone(), name.clone())).copied()
+                    .or_else(|| p.funcs.get(first as usize).map(|f| f.pos)).unwrap_or_default();
+                let (name, reached) = (crate::module_lower::written_name(name),
+                    crate::module_lower::written_name(&funcs[index as usize].name));
+                let what = if index == first { "it".to_string() } else { format!("'{reached}', which it reaches,") };
+                return Err(Diagnostic::new(pos, "E_ISOLATION",
+                    format!("actor '{}' cannot call '{name}': {what} {why}", actor.name)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate each cleanup body with those exact effects. A callee that
+/// catches its own throw, or a call wrapped in \`trap\`, can now be used
+/// safely within cleanup; an escaping raise can never be suppressed by
+/// an ordinary catch/trap. Unreachable-code precision remains deliberately
+/// conservative until the CFG effect solver is complete.
+fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
+    let effects = escape_effects(funcs);
     // A clause list asserts an upper bound on the ordinary exceptional
     // channels, not merely an annotation for documentation. Omission of a
     // clause inside an explicit list means that effect cannot escape.
@@ -4648,8 +4718,8 @@ impl<'a> FnCx<'a> {
 
     /// Allocate the function's unwind slots once (top-level `fnc` only).
     ///
-    /// Lifting this gate for actor methods (or E_ISOLATION for callables
-    /// reached from actors) must also implement atto-spec
+    /// Lifting this gate for actor methods (or the same rule for functions
+    /// reached from actors, `audit_actor_calls`) must also implement atto-spec
     /// defer-recover-unwind-v1 "Panic cleanup scope": a panic inside an actor
     /// runs no `defer`/`finally`. Pinned by
     /// tests/actor-panic-skips-cleanup-guest.test.mjs.
@@ -4777,9 +4847,9 @@ impl<'a> FnCx<'a> {
     /// Whether an ordinary throw may leave this body. A class constructor or
     /// method passes it to its caller, like a function does: objects need no
     /// cleanup here, and no actor turn can reach it: an actor cannot use a
-    /// class, a function or a module member from outside itself, imported or
-    /// not. Whoever lifts that has to decide first what a throw means in an
-    /// actor turn; tests/cross_file_linking.rs pins it for imports.
+    /// class, and `audit_actor_calls` refuses a function that can throw. Whoever
+    /// lifts that has to decide first what a throw means in an actor turn;
+    /// tests/cross_file_linking.rs pins it for imports.
     /// Protected state stays out as a precaution.
     fn may_throw(&self) -> bool {
         match self.owner {
@@ -9958,7 +10028,17 @@ impl<'a> FnCx<'a> {
         }
         if let Some(me) = self.actor_name() {
             if self.g.names.contains_key(name) {
-                return Err(isolation(pos, me, "file/module callable", name));
+                use crate::module_lower::{member_owner, written_name};
+                if function_values::is_dispatcher(name) {
+                    return Err(Diagnostic::new(pos, "E_ISOLATION",
+                        format!("actor '{me}' cannot call a function value yet; call the function by its name")));
+                }
+                if member_owner(name) != member_owner(me) {
+                    return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
+                        "actor '{me}' cannot call '{}' yet: this compiler lets an actor call only the functions of its own file", written_name(name))));
+                }
+                // audit_actor_calls checks what the function does.
+                self.g.actor_calls.borrow_mut().entry((me.to_owned(), name.to_owned())).or_insert(pos);
             }
         }
         // A nominal class name may denote direct construction only when no

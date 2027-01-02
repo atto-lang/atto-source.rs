@@ -1,0 +1,19 @@
+// An actor calls plain functions of its file, which may call others
+// (atto-spec decisions/2027-01-01-actors-call-functions-of-their-file.md).
+// expect-exit: 0
+// expect-stdout: 42
+// expect-stdout: 43
+// java: target-only
+fnc helper(int v): int { return v + 2; }
+fnc twice(int v): int { return helper(helper(v)) - 2; }
+define actor W as
+    let int total = 0;
+    receive(ActorMail<int> mail): void {
+        stdio.println(helper(mail.value));
+        val next = twice(mail.value + 1);
+        self.handle_state(critical-write |s| -> { s.total = next; });
+        stdio.println(self.handle_state(critical-read |s| -> s.total));
+        return;
+    }
+end
+pub fnc main(): int { val w = spawn W(); w.send(40); return 0; }

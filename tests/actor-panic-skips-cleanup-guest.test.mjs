@@ -3,8 +3,8 @@
 // no guest `defer` or `finally`; outside an actor it runs them.
 //
 // This backend meets the actor half by construction today: cleanup is only
-// admitted in top-level functions (`unwind_frame` in src/check.rs), and actor
-// code cannot call file/module callables (E_ISOLATION). These tests pin both
+// admitted in top-level functions (`unwind_frame` in src/check.rs), and an actor
+// cannot call one that has it (`audit_actor_calls`). These tests pin both
 // gates so lifting either one fails here first and forces the runtime rule
 // (skip guest cleanup on a panic inside an actor) to be implemented with it.
 // Oracles come from the spec, not from compiler output.
