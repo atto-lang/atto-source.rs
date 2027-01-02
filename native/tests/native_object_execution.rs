@@ -420,7 +420,7 @@ fn mutable_locals_preserve_immutable_and_version_boundaries() {
         );
     }
     assert!(oreslang_source_rs::compile_explicit_ssa_i64(
-        "pub fnc main(): int { mut int x = 1; set x <- 2; return x; }"
+        "pub fnc main(): int { mut int x = 1; x = 2; return x; }"
     )
     .is_err());
 }
