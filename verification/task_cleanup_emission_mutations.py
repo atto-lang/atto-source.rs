@@ -13,8 +13,8 @@ MUTANTS = [
      "        e.i32c(0); e.op(0x0F);", "cleanup order or count"),
     ("skip_return_cleanup", "                if cleanup { task_defers(e, body, r.fp); }",
      "                // mutant: omit normal-return cleanup", "cleanup order or count"),
-    ("skip_close_scrub", "    clear(&mut e, 1);\n    e.get(1); e.i32c(0); e.store_i32(4);\n    e.get(1); e.i32c(CLOSED);",
-     "    e.get(1); e.i32c(0); e.store_i32(4);\n    e.get(1); e.i32c(CLOSED);", "request/result not scrubbed"),
+    ("skip_close_scrub", "            e.get(1); e.i64c(0); e.store_i64(slot_offset(n as usize));",
+     "            let _ = slot_offset(n as usize); // mutant: keep the old slots", "request/result not scrubbed"),
 ]
 
 def require(condition, message):
