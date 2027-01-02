@@ -23,6 +23,8 @@ fn not_compiles_like_the_sign() {
         "if NOT f.on eq b { return 1; } return 0;",
         "let i = 0; while NOT (i eq 3) { set i <- i + 1; } return i;",
         "val c = NOT b; val d = NOT false; return c eq d ? 1 : 0;",
+        "val bool c = NOT big(n); return NOT c ? 1 : 2;",
+        "let c = b; set c <- NOT c; return NOT c ? 1 : 2;",
         "return NOT b ? 1 : 2;",
         "return big(NOT b ? 1 : 2) ? 1 : 0;",
     ] {
@@ -51,5 +53,5 @@ fn not_needs_a_bool_and_names_nothing_of_its_own() {
 
 #[test]
 fn a_method_may_be_called_not() {
-    compile(&main("return f.not() ? 1 : 0;")).unwrap();
+    compile(&main("if f.not() { return 1; } return 0;")).unwrap();
 }
