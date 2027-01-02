@@ -52,19 +52,62 @@ fn suspension_marker_and_nested_conditional_forwardport() {
     assert!(compile("pub fnc main(): int { if true then return 42; }").is_err());
 }
 #[test]
-fn both_named_argument_spellings_fail_closed_until_checked_lowering() {
-    use atto_compiler::{lexer, parser::Parser};
+fn direct_calls_accept_labels_without_changing_positional_arguments() {
+    let source = |args: &str| format!(
+        "fnc f(int a, int b): int {{ return a*10+b; }} pub fnc main(): int {{ return f({args}); }}");
+    let positional = compile(&source("4, 2")).unwrap();
     for args in [
         "a: 4, b: 2", "a = 4, b = 2", "a: 4, b = 2",
-        "4, b = 2", "a /* label gap */ = 4, b: 2",
-        "a = set x <- 4, b: 2",
+        "4, b = 2", "4, b: 2", "a /* label gap */ = 4, b: 2",
     ] {
-        let source = format!("fnc f(int a, int b): int {{ return a*10+b; }} pub fnc main(): int {{ return f({args}); }}");
-        let error = Parser::new(lexer::lex(&source).unwrap()).parse_program().expect_err("named calls must not lower as positional calls");
-        assert_eq!(error.code, "E_UNSUPPORTED", "{args}: {error}");
-        assert!(error.to_string().contains("named arguments"), "{args}: {error}");
-        assert!(compile(&source).is_err(), "compiler accepted {args}");
+        assert_eq!(compile(&source(args)).unwrap(), positional, "{args}");
     }
+    for (args, code) in [
+        ("a: 4, other: 2", "E_ARGUMENT_LABEL"),
+        ("a: 4, a = 2", "E_DUPLICATE"),
+        ("4, a: 2", "E_DUPLICATE"),
+        ("b: 2, 4", "E_SYNTAX"),
+        ("b: 2", "E_ARITY"),
+        ("b: true, a = 4", "E_TYPE"),
+    ] {
+        assert_eq!(compile(&source(args)).unwrap_err().code, code, "{args}");
+    }
+    assert!(compile(&source("a = set x <- 4, b: 2")).is_err());
+    let mixed = "fnc value(int n, bool ok): int { if ok { return n; } return 0; }
+        pub fnc main(): int { return value(ok: true, n = 42); }";
+    compile(mixed).unwrap();
+}
+
+#[test]
+fn named_arguments_check_permissions_and_moves_in_source_order() {
+    let inspect = |params: &str, args: &str| format!(
+        "define class ValueCell as pub let int value = 21; end
+         fnc inspect({params}): int {{ return first.value + second.value; }}
+         pub fnc main(): int {{ val x = new ValueCell(); return inspect({args}); }}");
+    for (params, args, code) in [
+        ("ValueCell first, rebind ValueCell second", "second: take! x, first: x", "E_MOVED"),
+        ("rebind ValueCell first, ValueCell second", "second: x, first: take! x", "E_BORROW"),
+        ("ValueCell first, rebind ValueCell second", "x, second = take! x", "E_BORROW"),
+    ] {
+        assert_eq!(compile(&inspect(params, args)).unwrap_err().code, code, "{args}");
+    }
+    compile(&inspect("ValueCell first, rebind ValueCell second",
+        "second: take! x, first: new ValueCell()")).unwrap();
+}
+
+#[test]
+fn reordered_named_effects_can_borrow_the_same_counter_in_successive_calls() {
+    let source = "define class Counter as pub let int value = 0; end
+        fnc step(mut Counter counter, int digit): int {
+            set counter.value <- counter.value * 10 + digit;
+            return counter.value;
+        }
+        fnc combine(int first, int second): int { return first * 2 + second; }
+        pub fnc main(): int {
+            val c = new Counter();
+            return combine(second: step(borrow! c, 2), first = step(borrow! c, 0));
+        }";
+    compile(source).unwrap();
 }
 
 #[test]

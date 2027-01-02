@@ -20,7 +20,8 @@ mod wait;
 
 use asm::{Function, Import, Kind, Module, Signature};
 use atto_nominal_source::{
-    Binary, CliOp, DoubleOp, ERROR_SCHEMA, Instruction, LoopScratch, NioOp, ProcessOp, Program, RESULT_SCHEMAS, TrapLayers, Ty, Unary, Value,
+    Binary, CliOp, DoubleOp, ERROR_SCHEMA, Instruction, LoopScratch, NioOp, ProcessOp, Program, RESULT_SCHEMAS, TrapLayers, Ty, Unary,
+    Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;

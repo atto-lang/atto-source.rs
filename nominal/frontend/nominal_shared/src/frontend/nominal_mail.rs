@@ -7,6 +7,11 @@ use super::*;
 
 /// Runtime kind of an array in actor state (NativeSourceMailActorsV1.h).
 pub const STATE_ARRAY: u64 = 4;
+/// The same for an array of text, which the actor keeps a copy of.
+pub const STATE_TEXT_ARRAY: u64 = 5;
+pub fn is_state_array(kind: u64) -> bool {
+    matches!(kind, STATE_ARRAY | STATE_TEXT_ARRAY)
+}
 
 pub struct MailActorSignature {
     mailbox_capacity: Option<u32>,
@@ -29,6 +34,10 @@ pub struct MailActorSignature {
     on_start: Option<(RawFunction, (bool, bool))>,
     /// The start hook is `init`, which a restart does not run again.
     init_once: bool,
+    /// The host stores its state.
+    durable: bool,
+    /// Calls `self.send`.
+    outputs: bool,
     /// Methods are ordinary functions, checked even when nothing calls them.
     methods: HashMap<usize, (bool, bool)>,
 }
@@ -46,6 +55,9 @@ pub struct MailActorProgram {
     pub serial: bool,
     /// Runs on a carrier of its own.
     pub isolated: bool,
+    /// Only a host may start it: it is durable or has outputs.
+    pub hosted: bool,
+    pub outputs: bool,
     pub messages: Vec<ActorValueLayout>,
     pub init: Vec<ActorValueLayout>,
     /// "customer:String,number:int" for an operator who chooses a rollout's
@@ -75,13 +87,13 @@ impl MailActorSignature {
     /// Position among all arrays of the actor of the one in `cell`.
     fn state_array(&self, cell: usize) -> usize {
         let before = &self.state_kinds[..cell];
-        before.iter().filter(|kind| **kind == STATE_ARRAY).count()
+        before.iter().filter(|kind| is_state_array(**kind)).count()
     }
 }
 impl MailActorProgram {
     pub fn state_arrays(&self) -> usize {
         let kinds = self.state_kinds.iter();
-        kinds.filter(|kind| **kind == STATE_ARRAY).count()
+        kinds.filter(|kind| is_state_array(**kind)).count()
     }
 }
 
@@ -116,14 +128,18 @@ impl Parser {
             op @ ("+" | "-" | "*" | "/") if token(self.at + 4) == "=" => Some(op.to_owned()),
             _ => return Ok(None),
         };
+        let head = self.at;
         let binding = self.name()?;
         self.need(".")?;
-        let target = Expr::Member(Box::new(Expr::Name(binding)), self.name()?);
+        let field = self.name()?;
+        let target = Expr::Member(Box::new(Expr::Name(binding)), field.clone());
         if operator.is_some() {
             self.at += 1;
         }
         self.need("=")?;
+        let start = self.at;
         let value = self.expr(0, 0)?;
+        self.names_field(head, &field, start, operator.is_some());
         self.need(";")?;
         let value = match operator {
             Some(op) => Expr::Binary(op, Box::new(target.clone()), Box::new(value)),
@@ -470,9 +486,12 @@ impl Declarations {
         self.mail_actors.contains(&actor)
     }
     /// The arrays a state field of type `ty` owns: one, or one per column.
-    /// The actor keeps them apart from the memory of its messages, so an
-    /// element cannot refer to anything.
     pub(super) fn state_arrays(&self, ty: Ty) -> Result<usize, String> {
+        Ok(self.state_array_kinds(ty)?.len())
+    }
+    /// The runtime kind of each of them. The actor keeps them apart from the
+    /// memory of its messages, so an element cannot refer to anything there.
+    fn state_array_kinds(&self, ty: Ty) -> Result<Vec<u64>, String> {
         let elements: Vec<Ty> = match ty {
             Ty::Array(element) => vec![self.array_element(element)],
             Ty::Class(store) => match self.classes[store].rows {
@@ -480,22 +499,43 @@ impl Declarations {
                     let fields = self.classes[class].fields.iter();
                     fields.map(|field| field.ty).collect()
                 }
-                None => return Ok(0),
+                None => return Ok(vec![]),
             },
-            _ => return Ok(0),
+            _ => return Ok(vec![]),
         };
-        if elements
-            .iter()
-            .any(|ty| !matches!(ty, Ty::Int | Ty::Double | Ty::Bool | Ty::Enum(_)))
-        {
-            return Err(error(
-                "E_STATE: an array in actor state holds int, double, bool or plain enum values",
-            ));
+        let kind = |ty: &Ty| match ty {
+            Ty::Int | Ty::Double | Ty::Bool | Ty::Enum(_) => Ok(STATE_ARRAY),
+            Ty::Text => Ok(STATE_TEXT_ARRAY),
+            _ => Err(error(
+                "E_STATE: an array in actor state holds int, double, bool, String or plain enum values",
+            )),
+        };
+        elements.iter().map(kind).collect()
+    }
+    /// Whether a value of this type names a running actor.
+    fn holds_actor(&self, ty: Ty) -> bool {
+        let (mut open, mut seen) = (vec![ty], HashSet::new());
+        while let Some(ty) = open.pop() {
+            match ty {
+                Ty::ActorRef(_) => return true,
+                _ if self.target_message(ty).is_some() => return true,
+                Ty::Enum(id) | Ty::Data(id) if seen.insert(id) => open.extend(self.enum_fields(id)),
+                _ => {}
+            }
         }
-        Ok(elements.len())
+        false
     }
     pub(super) fn mail(&self, actor: usize) -> Option<&MailActorSignature> {
         self.actors.get(actor)?.mail.as_ref()
+    }
+    /// Can an ownership graph show this actor's hooks and methods? State that owns
+    /// objects or arrays is not in a graph.
+    pub(super) fn records_actor(&self, actor: usize) -> bool {
+        self.mail(actor).is_some()
+            && !self.actors[actor]
+                .fields
+                .iter()
+                .any(|field| field.ty.owner())
     }
     /// Runtime kind of every cell of a state field.
     pub(super) fn state_kinds(&self, ty: Ty) -> Result<Vec<u64>, String> {
@@ -522,12 +562,22 @@ impl Declarations {
         actor: RawActor,
     ) -> Result<(), String> {
         let id = self.actors.len();
+        if actor.durable && !actor.has_state {
+            return Err(error(
+                "E_STATE: a durable actor needs a state block: state { let int count = 0; }",
+            ));
+        }
+        if (actor.durable || actor.outputs) && actor.mailbox_capacity.is_some() {
+            return Err(error(format!(
+                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
+            )));
+        }
         let mut receive = actor.receive;
         let message = receive.params.pop().expect("classified mail parameter");
         if receive.result.name.as_slice() != ["void"] {
             return Err(error("E_TYPE: actor receive returns void"));
         }
-        let payload = self.resolve_member(unit, &message.ty.args[0])?;
+        let payload = self.resolve_sent(unit, &message.ty.args[0])?;
         let messages = self.union_members(payload);
         if messages.iter().any(|ty| {
             !matches!(
@@ -571,7 +621,7 @@ impl Declarations {
             .0
             .params
             .iter()
-            .map(|param| self.resolve_member(unit, &param.ty))
+            .map(|param| self.resolve_sent(unit, &param.ty))
             .collect::<Result<Vec<_>, _>>()?;
         let init_layouts = layouts(&init_types)?;
         let init_names = first.0.params.iter().map(|param| param.name.clone());
@@ -605,16 +655,29 @@ impl Declarations {
         let (mut fields, mut defaults) = (vec![], vec![]);
         let (mut state_kinds, mut slots, mut literals) = (vec![], vec![], vec![]);
         for field in actor.fields {
-            let ty = self.resolve_member(unit, &field.ty)?;
+            let ty = self.resolve_sent(unit, &field.ty)?;
+            if actor.durable && self.holds_actor(ty) {
+                return Err(error(format!(
+                    "E_NON_PERSISTABLE_STATE: an ActorRef cannot be stored, because the actor it names may be gone: {}",
+                    field.name
+                )));
+            }
             slots.push(StateSlot {
                 name: field.name.clone(),
                 ty,
                 cell: state_kinds.len(),
             });
-            match self.state_arrays(ty)? {
-                0 => state_kinds.extend(self.state_kinds(ty)?),
-                arrays => state_kinds.extend(std::iter::repeat_n(STATE_ARRAY, arrays)),
+            let mut kinds = self.state_array_kinds(ty)?;
+            if actor.durable && kinds.contains(&STATE_TEXT_ARRAY) {
+                return Err(error(format!(
+                    "E_NON_PERSISTABLE_STATE: an array of String cannot be stored yet: {}",
+                    field.name
+                )));
             }
+            if kinds.is_empty() {
+                kinds = self.state_kinds(ty)?;
+            }
+            state_kinds.extend(kinds);
             let kept = field
                 .init
                 .as_ref()
@@ -695,6 +758,8 @@ impl Declarations {
                 defaults,
                 on_start,
                 init_once,
+                durable: actor.durable,
+                outputs: actor.outputs,
                 methods,
             }),
             isolated: actor.isolated,
@@ -752,6 +817,72 @@ impl Checker<'_> {
         }
         Ok(Some(Expr::Name(target)))
     }
+    /// `self.send(value)`: an output for the host that runs the actor, which
+    /// stores it together with the state. An actor may have its own `send`.
+    pub(super) fn mail_output(
+        &mut self,
+        scope: &mut Scope,
+        callee: &Expr,
+        args: &[Expr],
+    ) -> Result<Option<TypedValue>, String> {
+        let Expr::Member(receiver, name) = callee else {
+            return Ok(None);
+        };
+        if name != "send" || !matches!(receiver.as_ref(), Expr::Name(alias) if alias == "self") {
+            return Ok(None);
+        }
+        if !self.mail_actor().is_some_and(|mail| mail.outputs) {
+            return Ok(None);
+        }
+        if self.state_guard.is_some() {
+            return Err(error("E_STATE: self.send inside a critical state loan"));
+        }
+        if self.mail_hook() {
+            return Err(error(
+                "E_STATE: self.send belongs to receive; a lifecycle hook has no output",
+            ));
+        }
+        let [value] = args else {
+            return Err(error("E_TYPE: self.send takes one value"));
+        };
+        let value = self.expression(scope, value)?;
+        let (ty, kind) = match value.ty {
+            ty @ Ty::Int => (ty, 1),
+            ty @ Ty::Bool => (ty, 2),
+            ty @ Ty::Text => (ty, 3),
+            _ => {
+                return Err(error(
+                    "E_TYPE: self.send supports int, bool and String in this version",
+                ));
+            }
+        };
+        let value = value.expect(ty, false)?;
+        Ok(Some(self.cli_value(
+            Ty::Void,
+            CliOp::MailOutput(kind),
+            vec![value],
+        )))
+    }
+    /// Whether this is the body of init, on_start, tear_down or a migration.
+    fn mail_hook(&self) -> bool {
+        ["$actor_init_", "$actor_retire_", "$actor_migrate_"]
+            .iter()
+            .any(|hook| self.signature.name.starts_with(hook))
+    }
+    /// Spec chapter 22: a durable actor never falls back to memory, and an
+    /// output always has somebody who takes it.
+    pub(super) fn spawned_without_host(&self, id: usize) -> Result<(), String> {
+        let name = &self.declarations.actors[id].name;
+        match self.declarations.mail(id) {
+            Some(mail) if mail.durable => Err(error(format!(
+                "E_PERSISTENCE_IO: spawn has no storage for the durable actor {name}; the host runs it, one actor per key"
+            ))),
+            Some(mail) if mail.outputs => Err(error(format!(
+                "E_ACTOR: nothing would take the output of self.send in {name}: only a host can run this actor, as a saved actor"
+            ))),
+            _ => Ok(()),
+        }
+    }
     pub(super) fn mail_actor(&self) -> Option<&MailActorSignature> {
         let actor = self.signature.actor?;
         self.declarations.mail(actor)
@@ -763,6 +894,12 @@ impl Checker<'_> {
         let declared = &self.declarations.actors[actor];
         let mail = declared.mail.as_ref().expect("mail actor hook");
         let start = self.signature.name.starts_with("$actor_init_");
+        let outside = self.signature.params.iter().any(|formal| formal.ty.owner())
+            || start && mail.on_start.is_some()
+            || self.declarations.migration_of(self.signature).is_some();
+        if let Some(audit) = self.audit.as_mut().filter(|_| outside) {
+            audit.unsupported("actor hook outside bounded ownership observation");
+        }
         if let Some(body) = self.migration_body()? {
             return self.mail_task(actor, vec![], body);
         }
@@ -785,6 +922,12 @@ impl Checker<'_> {
                 [message] => *message,
                 _ => Ty::Int,
             };
+            if let Some(audit) = &mut self.audit {
+                match mail.messages.as_slice() {
+                    [message] => audit.message(0, *message),
+                    _ => audit.unsupported("mail of several types outside ownership observation"),
+                }
+            }
             self.local_types.extend([Ty::Int, Ty::Int]);
             self.locals += 2;
             captures.extend((0..3).map(|index| (index, self.local_types[index])));
@@ -825,6 +968,9 @@ impl Checker<'_> {
         if once {
             if on_start.is_none() && !returned {
                 code.push(Instruction::Return(None));
+                if let Some(audit) = &mut self.audit {
+                    audit.return_scope(scope);
+                }
             }
             let first = self.unless_restarted(code);
             code = first;
@@ -847,6 +993,9 @@ impl Checker<'_> {
         }
         if !returned {
             code.push(Instruction::Return(None));
+            if let Some(audit) = self.audit.as_mut().filter(|_| !once) {
+                audit.return_scope(scope);
+            }
         }
         self.mail_task(actor, captures, code)
     }
@@ -902,6 +1051,13 @@ impl Checker<'_> {
                     [message] => *message,
                     members => self.union_type(members),
                 };
+                if let Some(audit) = &mut self.audit {
+                    if take {
+                        audit.take_message();
+                    } else {
+                        audit.read_message();
+                    }
+                }
                 if moved {
                     return Err(error("use after move: mail.value was taken"));
                 }
@@ -1304,6 +1460,7 @@ impl Checker<'_> {
         if self.state_guard.is_some() {
             return Err(error("E_STATE: spawn inside a critical state loan"));
         }
+        self.spawned_without_host(id)?;
         if capacity.is_some() {
             return Err(error(
                 "mailbox resource policy not supported on general actors",
@@ -1548,6 +1705,8 @@ impl Declarations {
                     name: actor.name.clone(),
                     serial: actor.serial,
                     isolated: actor.isolated,
+                    hosted: mail.durable || mail.outputs,
+                    outputs: mail.outputs,
                     messages: mail.message_layouts.clone(),
                     init: mail.init_layouts.clone(),
                     arguments: mail.arguments(),
@@ -1587,6 +1746,28 @@ pub(super) fn contains_return(body: &[Stmt]) -> bool {
         _ => false,
     })
 }
+pub(super) fn one_persistence_modifier() -> String {
+    error("E_ACTOR_PERSISTENCE_MODIFIER: an actor has at most one of `persistent` and `durable`")
+}
+impl Parser {
+    /// `durable`, or a refusal of `persistent`, which needs hooks of its own.
+    pub(super) fn durable_modifier(&mut self) -> Result<bool, String> {
+        let durable = self.eat("durable");
+        if !durable && !self.eat("persistent") {
+            return Ok(false);
+        }
+        if matches!(self.peek(), "durable" | "persistent") {
+            return Err(one_persistence_modifier());
+        }
+        if !durable {
+            return Err(error(
+                "persistent actors, with their own load_state and save_state, are not supported yet; the runtime stores the state of a `durable actor`",
+            ));
+        }
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::parse;

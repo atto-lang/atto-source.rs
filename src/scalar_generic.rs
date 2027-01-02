@@ -77,8 +77,7 @@ fn scalar(t: &Token) -> Option<&'static str> {
     }
 }
 
-// Only this bounded signature profile is understood. Even a proven direct
-// return is rejected until typed loan lowering and actual guest emission exist.
+// Diagnostic fallback for signatures outside the closed shared-return profile.
 // This runs on lexed tokens (never raw text or a string/comment payload).
 fn explicit_lifetime_signature(tokens: &[Token], begin: usize, end: usize) -> Diagnostic {
     let pos = tokens[begin].pos;
@@ -117,17 +116,26 @@ fn explicit_lifetime_signature(tokens: &[Token], begin: usize, end: usize) -> Di
     if regions.len() > 64 || types.len() > 4 {
         return error(pos, "E_SOURCE_LIMIT", "too many lifetime/type binders");
     }
-    // Deliberately admit only simple Borrow<T, lt=a> type syntax for this
-    // diagnostic profile. All other types/body forms remain unsupported.
+    // Preserve nominal identity in diagnostic-only checks. This path never
+    // emits code, but must not mask a lifetime error behind a missing type
+    // parameter when the pointee was declared as a class.
+    let classes: std::collections::BTreeSet<_> = tokens[..begin].windows(3)
+        .filter(|t| word(&t[0]) == Some("define") && word(&t[1]) == Some("class"))
+        .filter_map(|t| word(&t[2])).collect();
     let at = |j: usize| tokens.get(j).map(|t| &t.tok);
     let w = |j: usize| tokens.get(j).and_then(word);
-    let borrow = |j: usize| -> Result<(usize, usize), Diagnostic> {
+    let borrow = |j: usize| -> Result<(&str, usize), Diagnostic> {
+        if w(j) == Some("Borrow") && at(j+1) == Some(&Tok::Lt)
+            && at(j+3) == Some(&Tok::Comma) && at(j+5) == Some(&Tok::Gt)
+            && w(j+4).is_some_and(|id| regions.contains(&id)) {
+            return Err(error(tokens[j+4].pos, "E_SYNTAX", "use a named lifetime argument such as lt=a"));
+        }
         if w(j) != Some("Borrow") || at(j+1) != Some(&Tok::Lt)
             || at(j+3) != Some(&Tok::Comma) || w(j+4) != Some("lt")
             || at(j+5) != Some(&Tok::Assign) || at(j+7) != Some(&Tok::Gt) {
             return Err(unsupported());
         }
-        let ty = w(j+2).and_then(|v| types.iter().position(|x| *x == v))
+        let ty = w(j+2).filter(|v| types.contains(v) || classes.contains(v) || *v == "int")
             .ok_or_else(|| invalid("unknown generic pointee type"))?;
         let lt = w(j+6).and_then(|v| regions.iter().position(|x| *x == v))
             .ok_or_else(|| invalid("unbound lifetime or unproved static lifetime"))?;
@@ -136,7 +144,7 @@ fn explicit_lifetime_signature(tokens: &[Token], begin: usize, end: usize) -> Di
     p = end + 1;
     if at(p) != Some(&Tok::LParen) { return unsupported(); }
     p += 1;
-    let mut params = Vec::<(&str, usize, usize)>::new();
+    let mut params = Vec::<(&str, &str, usize)>::new();
     loop {
         let (ty, lt) = match borrow(p) { Ok(x) => x, Err(e) => return e };
         let Some(name) = w(p+8) else { return unsupported(); };
@@ -843,169 +851,7 @@ fn mixed_nominal_value_diagnostic(tokens: &[Token], templates: &[Template]) -> O
     }
 }
 
-/// Rewrites direct generic invocations into source-local monomorphic instances.
-/// Underconstrained calls and unverified uninstantiated bodies fail closed.
-// Closed whole-unit pilot: private one-input generic shared identity plus
-// direct-new scalar-field classes and a straight-line main. Inline only the
-// proved, effect-free identity; let the actual checker create a lexical loan.
-// This deliberately does not implement a general generic callable ABI.
-fn lower_shared_identity_guest(tokens: &[Token]) -> Option<Vec<Token>> {
-    use std::collections::BTreeSet;
-    let w = |i:usize| tokens.get(i).and_then(word);
-    let at = |i:usize| tokens.get(i).map(|t| &t.tok);
-    let identifier = |i:usize| -> Option<&str> {
-        let id=w(i)?;
-        (!crate::parser::is_reserved(id) && scalar(&tokens[i]).is_none()).then_some(id)
-    };
-    let mut p=0;
-    let mut classes=BTreeMap::<&str,&str>::new();
-    // Keep all class declarations verbatim for actual parser and checker.
-    // One public scalar field, no constructor effects or callable shadowing.
-    while w(p)==Some("define") && w(p+1)==Some("class") {
-        let class=identifier(p+2)?;
-        let field=identifier(p+7)?;
-        if w(p+3)!=Some("as") || w(p+4)!=Some("pub") || w(p+5)!=Some("let")
-            || w(p+6)!=Some("int") || at(p+8)!=Some(&Tok::Assign)
-            || !matches!(at(p+9),Some(Tok::Int(Some(_))))
-            || at(p+10)!=Some(&Tok::Semi) || w(p+11)!=Some("end")
-            || classes.len()>=16 || classes.insert(class,field).is_some() { return None; }
-        p+=12;
-    }
-    if classes.is_empty() { return None; }
-    let start=p;
-    let name=identifier(p+1)?;
-    let type_name=identifier(p+3)?;
-    let lifetime=identifier(p+7)?;
-    if w(p)!=Some("fnc") || at(p+2)!=Some(&Tok::Lt) || at(p+4)!=Some(&Tok::Comma)
-        || !matches!(w(p+5),Some("lt"|"lifetime")) || at(p+6)!=Some(&Tok::Bang)
-        || at(p+8)!=Some(&Tok::Gt) || at(p+9)!=Some(&Tok::LParen)
-        || name=="main" || lifetime=="static" || classes.contains_key(name) || type_name==name {
-        return None;
-    }
-    let bang=tokens.get(p+6)?.pos;
-    let marker=tokens.get(p+5)?.pos;
-    let id_pos=tokens.get(p+7)?.pos;
-    if bang.line!=marker.line || bang.col!=marker.col+w(p+5)?.len() as u32
-        || (id_pos.line==bang.line && id_pos.col<=bang.col+1) {return None;}
-    let is_borrow=|j:usize| w(j)==Some("Borrow") && at(j+1)==Some(&Tok::Lt)
-        && w(j+2)==Some(type_name) && at(j+3)==Some(&Tok::Comma)
-        && w(j+4)==Some("lt") && at(j+5)==Some(&Tok::Assign)
-        && w(j+6)==Some(lifetime) && at(j+7)==Some(&Tok::Gt);
-    // Only literal-Boolean calls to the closed selector are supported. The
-    // whole unit has no moving/rebinding owners and all roots remain live.
-    // Both possible body origins must pass the same universal region bound.
-    let selector=w(p+10)==Some("bool");
-    if selector {
-        let flag=identifier(p+11)?;
-        let left=identifier(p+21)?;
-        let right=identifier(p+31)?;
-        if [flag,left,right].iter().any(|x|*x==name||*x==type_name)
-            || flag==left||flag==right||left==right
-            || at(p+12)!=Some(&Tok::Comma) || !is_borrow(p+13)
-            || at(p+22)!=Some(&Tok::Comma) || !is_borrow(p+23)
-            || at(p+32)!=Some(&Tok::RParen)
-            || !matches!(at(p+33),Some(Tok::Colon|Tok::Arrow))
-            || !is_borrow(p+34) || at(p+42)!=Some(&Tok::LBrace)
-            || w(p+43)!=Some("if") || w(p+44)!=Some(flag)
-            || at(p+45)!=Some(&Tok::LBrace) || w(p+46)!=Some("return")
-            || w(p+47)!=Some(left) || at(p+48)!=Some(&Tok::Semi)
-            || at(p+49)!=Some(&Tok::RBrace) || w(p+50)!=Some("return")
-            || w(p+51)!=Some(right) || at(p+52)!=Some(&Tok::Semi)
-            || at(p+53)!=Some(&Tok::RBrace) {return None;}
-        p+=54;
-    } else {
-        let param=identifier(p+18)?;
-        if !is_borrow(p+10) || at(p+19)!=Some(&Tok::RParen)
-            || !matches!(at(p+20),Some(Tok::Colon|Tok::Arrow)) || !is_borrow(p+21)
-            || at(p+29)!=Some(&Tok::LBrace) || w(p+30)!=Some("return")
-            || w(p+31)!=Some(param) || at(p+32)!=Some(&Tok::Semi) || at(p+33)!=Some(&Tok::RBrace)
-            || param==name || param==type_name {return None;}
-        if explicit_lifetime_signature(tokens,p+3,p+8).code!="E_LIFETIME_GUEST_UNSUPPORTED" {return None;}
-        p+=34;
-    }
-    if w(p)!=Some("pub") || w(p+1)!=Some("fnc") || w(p+2)!=Some("main")
-        || at(p+3)!=Some(&Tok::LParen) || at(p+4)!=Some(&Tok::RParen)
-        || !matches!(at(p+5),Some(Tok::Colon|Tok::Arrow)) || w(p+6)!=Some("int")
-        || at(p+7)!=Some(&Tok::LBrace) { return None; }
-    let mut out=tokens[..start].to_vec();
-    out.extend_from_slice(&tokens[p..p+8]); p+=8;
-    let mut owners=BTreeMap::<&str,&str>::new();
-    let mut locals=BTreeSet::<&str>::new();
-    let mut calls=0;
-    loop {
-        // Optional initialization writes before any loan exists; no later
-        // mutation, shadowing, moves or observable side-effectful argument.
-        if selector && calls==0 && at(p+1)==Some(&Tok::Dot) {
-            let owner=w(p)?;
-            let class=owners.get(owner)?;
-            if w(p+2)!=classes.get(class).copied() || at(p+3)!=Some(&Tok::Assign)
-                || !matches!(at(p+4),Some(Tok::Int(Some(_)))) || at(p+5)!=Some(&Tok::Semi) {return None;}
-            out.extend_from_slice(&tokens[p..p+6]);p+=6;continue;
-        }
-        // Preserve the qualifier through selector lowering. The ordinary
-        // checker still decides whether the initialization write is legal.
-        if selector && matches!(w(p), Some("let" | "val")) && w(p+1)==Some("mut") && w(p+4)==Some("new") {
-            out.push(tokens[p].clone());
-            p+=1;
-        } else if w(p)!=Some("val") && !(selector && w(p)==Some("let") && w(p+3)==Some("new")){break;}
-        let local=identifier(p+1)?;
-        if local==name || classes.contains_key(local) || !locals.insert(local)
-            || locals.len()>64 || at(p+2)!=Some(&Tok::Assign) { return None; }
-        if w(p+3)==Some("new") {
-            let class=w(p+4)?;
-            if !classes.contains_key(class) || at(p+5)!=Some(&Tok::LParen)
-                || at(p+6)!=Some(&Tok::RParen) || at(p+7)!=Some(&Tok::Semi) { return None; }
-            owners.insert(local,class);
-            out.extend_from_slice(&tokens[p..p+8]); p+=8;
-        } else {
-            if w(p+3)!=Some(name) || at(p+4)!=Some(&Tok::LParen) { return None; }
-            use crate::lifetime_regions_v1::{instantiate_shared_return,InputLoanRegion,SharedReturnSignature};
-            let (owner_at,semi)=if selector {
-                let selected=match w(p+5)? {"true"=>0,"false"=>1,_=>return None};
-                if at(p+6)!=Some(&Tok::Comma)||at(p+8)!=Some(&Tok::Comma)
-                    ||at(p+10)!=Some(&Tok::RParen)||at(p+11)!=Some(&Tok::Semi){return None;}
-                let a=owners.get(w(p+7)?)?;
-                let b=owners.get(w(p+9)?)?;
-                if a!=b{return None;}
-                let sig=SharedReturnSignature{binders:1,input_binders:&[0,0],result_binder:0,result_origins:&[0,1],outlives:&[]};
-                let proof=instantiate_shared_return(1,&sig,&[InputLoanRegion{required:1,allowed:1};2],1).ok()?;
-                if proof.original_parameter_slots!=3{return None;}
-                (p+7+2*selected,p+11)
-            }else{
-                if at(p+6)!=Some(&Tok::RParen)||at(p+7)!=Some(&Tok::Semi){return None;}
-                owners.get(w(p+5)?)?;
-                let sig=SharedReturnSignature{binders:1,input_binders:&[0],result_binder:0,result_origins:&[0],outlives:&[]};
-                instantiate_shared_return(1,&sig,&[InputLoanRegion{required:1,allowed:1}],1).ok()?;
-                (p+5,p+7)
-            };
-            out.extend_from_slice(&tokens[p..p+3]);
-            let pos=tokens[p+3].pos;
-            out.push(Token{tok:Tok::Ident("borrow".into()),pos});
-            out.push(Token{tok:Tok::Bang,pos:Pos{line:pos.line,col:pos.col+6}});
-            out.push(tokens[owner_at].clone());
-            out.push(tokens[semi].clone());
-            calls+=1;p=semi+1;
-        }
-    }
-    if calls==0 || w(p)!=Some("return") { return None; }
-    // No other executable expression, call, escape, mutation or nested scope.
-    // The ordinary parser still checks the arithmetic grammar and field types.
-    let mut j=p+1;
-    while at(j)!=Some(&Tok::Semi) {
-        match at(j)? {
-            Tok::Int(Some(_))|Tok::Plus|Tok::Minus|Tok::Star|Tok::Slash|Tok::LParen|Tok::RParen => j+=1,
-            Tok::Ident(id) if locals.contains(id.as_str()) && at(j+1)==Some(&Tok::Dot) => {
-                let field=identifier(j+2)?;
-                if !classes.values().any(|&x|x==field) {return None;}
-                j+=3;
-            },
-            _=>return None,
-        }
-    }
-    if at(j+1)!=Some(&Tok::RBrace)||at(j+2)!=Some(&Tok::Eof)||j+3!=tokens.len(){return None;}
-    out.extend_from_slice(&tokens[p..]);
-    Some(out)
-}
+mod shared_return;
 
 // Closed, effect-free readonly forwarding pilot. The entire unit must fit
 // this grammar. Only inline the call chain after verifying all formals,
@@ -1116,15 +962,17 @@ fn lower_readonly_forwarding_guest(tokens: &[Token]) -> Option<Vec<Token>> {
 /// Compatibility diagnostic witness for the two closed whole-unit
 /// specialization pilots only. Do not fall back to general generic lowering.
 pub(crate) fn closed_loan_witness_tokens(tokens:&[Token])->Option<Vec<Token>>{
-    lower_shared_identity_guest(tokens).or_else(||lower_readonly_forwarding_guest(tokens))
+    shared_return::lower(tokens).or_else(||lower_readonly_forwarding_guest(tokens))
 }
 
 pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
-    if let Some(lowered)=lower_shared_identity_guest(&tokens).or_else(|| lower_readonly_forwarding_guest(&tokens)) {
-        // These inline whole functions away before the checker sees them, so a
-        // coverage map would silently omit them.
+    if let Some(lowered) = closed_loan_witness_tokens(&tokens) {
         if crate::coverage_export::enabled() { return Err(crate::coverage_unsupported()); }
         return Ok(lowered);
+    }
+    if let Some(pos) = shared_return::invalid_elision(&tokens) {
+        return Err(error(pos, "E_LIFETIME",
+            "a borrowed return needs exactly one inferred class input or a named lifetime"));
     }
     let mut templates = Vec::<Template>::new();
     let mut i = 0;
@@ -1647,8 +1495,6 @@ mod generic_lifetime_source_tests {
     #[test]
     fn explicit_lifetime_signatures_fail_closed_with_precise_origin_diagnostics() {
         for (decl, code) in [
-            ("fnc id<T, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }", "E_LIFETIME_GUEST_UNSUPPORTED"),
-            ("fnc id<T, lifetime! a>(Borrow<T, lt=a> x) -> Borrow<T, lt=a> { return x; }", "E_LIFETIME_GUEST_UNSUPPORTED"),
             ("fnc id<T, lt! a, lt! b>(Borrow<T, lt=a> x, Borrow<T, lt=b> y): Borrow<T, lt=a> { return y; }", "E_LIFETIME"),
             ("fnc id<T, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=static> { return x; }", "E_LIFETIME"),
             ("fnc id<T, lt! a, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }", "E_LIFETIME"),
@@ -1699,7 +1545,7 @@ mod shared_identity_guest_tests {
             "val x = new Left(); val a = identity(x); x.value = 3; return a.value;",
             "val x = new Left(); val a = identity(x); val b = take! x; return a.value;",
             "val x = new Left(); val a = identity(x); return a;",
-            "val x = new Left(); return identity(x).value;",
+            "val x = new Left(); return identity(x);",
             "val x = new Left(); val identity = identity(x); return identity.value;",
             "val x = new Left(); val a = identity(new Left()); return a.value;",
             "val x = new Left(); val a = identity(x); val x = new Right(); return a.value;",

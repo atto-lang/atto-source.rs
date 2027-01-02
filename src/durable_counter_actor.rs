@@ -57,11 +57,52 @@ fn append_schema(module: &mut Vec<u8>, schema: &crate::actor_persistence::ActorS
     Ok(())
 }
 
+// The ordinary parser lowers both assignment spellings and discards the
+// receive effect clause. Keep those distinctions in the opt-in ABI only.
+fn check_counter_spelling(tokens: &[crate::lexer::Token]) -> Result<(), Diagnostic> {
+    use crate::lexer::Tok::*;
+    let word = |t: &crate::lexer::Tok, name: &str| matches!(t, Ident(s) if s == name);
+    let Some(field) = tokens.windows(4).find(|w| {
+        word(&w[0].tok, "let") && word(&w[1].tok, "int") && w[3].tok == Colon
+    }) else {
+        return Ok(()); // Original equals-initialized broker profile.
+    };
+    let Some(header) = tokens.windows(8).find(|w| w[0].tok == RParen) else {
+        return Err(denied(field[0].pos));
+    };
+    if header[1].tok != Colon || !word(&header[2].tok, "void")
+        || !word(&header[3].tok, "using") || !word(&header[4].tok, "state")
+        || header[5].tok != Dot || !word(&header[6].tok, "write") || header[7].tok != LBrace {
+        return Err(denied(header[0].pos));
+    }
+    // This profile admits a single synchronous write. Diagnose suspension
+    // here before the general browser parser reports unsupported syntax.
+    if let Some(token) = tokens.iter().find(|t| word(&t.tok, "await")) {
+        return Err(Diagnostic::new(token.pos, "E_STATE_BORROW",
+            "a durable Counter state loan cannot cross await"));
+    }
+    if let Some(access) = tokens.windows(3).find(|w| word(&w[0].tok, "self")
+        && w[1].tok == Dot && w[2].tok == field[2].tok) {
+        return Err(Diagnostic::new(access[0].pos, "E_STATE_ACCESS",
+            "access durable state through the critical-write binder"));
+    }
+    // Lowering rewrites the loan binder to SelfRef. Check the actual target
+    // before that rewrite, including reads in the expanded assignment.
+    if !tokens.windows(11).any(|w| w[0].tok == Pipe && w[2].tok == Pipe
+        && w[3].tok == Arrow && w[4].tok == LBrace && word(&w[5].tok, "set")
+        && w[6].tok == w[1].tok && w[7].tok == Dot && w[8].tok == field[2].tok
+        && (w[9].tok == PlusAssign || (w[9].tok == LeftArrow && w[10].tok == w[1].tok))) {
+        return Err(denied(field[2].pos));
+    }
+    Ok(())
+}
+
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     if source.len() > crate::SOURCE_CAP {
         return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "durable actor source exceeds cap"));
     }
     let tokens = crate::lexer::lex(source)?;
+    check_counter_spelling(&tokens)?;
     let mut program = crate::parser::Parser::new(tokens).parse_program()?;
     if program.actors.len() != 1 || !program.funcs.is_empty() ||
        !program.contracts.is_empty() || !program.newtypes.is_empty() ||
