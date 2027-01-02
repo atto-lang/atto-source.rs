@@ -26,7 +26,8 @@ DELTA = CRATE / "upstream-delta"
 FRONTEND = ("nominal", "nominal_http", "nominal_nio", "nominal_cli",
             "nominal_actor", "nominal_generics", "nominal_enum", "nominal_error", "nominal_mail", "nominal_migration",
             "nominal_migration_test", "nominal_stream", "nominal_targets", "nominal_purity",
-            "nominal_coverage", "nominal_inverted", "nominal_columns", "nominal_function", "nominal_held", "nominal_alias", "nominal_arrow", "nominal_double", "nominal_thread", "nominal_inference", "nominal_namespace", "nominal_export", "nominal_interface", "nominal_liveness", "nominal_const", "nominal_pair")
+            "nominal_coverage", "nominal_inverted", "nominal_columns", "nominal_function", "nominal_held", "nominal_alias", "nominal_arrow", "nominal_double", "nominal_thread", "nominal_inference", "nominal_namespace", "nominal_export", "nominal_interface", "nominal_liveness", "nominal_const", "nominal_pair", "nominal_protocol",
+            "nominal_messages", "nominal_messages_test", "nominal_extension", "nominal_names", "nominal_borrow_audit", "nominal_borrow_cells")
 PLANNER = ("nominal_native", "nominal_http_native", "nominal_http_program",
            "nominal_cli_native", "nominal_actor_native",
            "nominal_actor_v2_native", "nominal_control_native", "nominal_mail_native", "nominal_mail_schema_native", "nominal_nio_native", "nominal_thread_native", "nominal_array_lifetime", "nominal_array_programs")

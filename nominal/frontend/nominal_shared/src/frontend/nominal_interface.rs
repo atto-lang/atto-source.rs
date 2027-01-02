@@ -32,6 +32,7 @@ pub struct ActorInterface {
 /// an enum with fields one for each cell, and everything else one.
 #[derive(Default)]
 pub struct Widths(BTreeMap<i64, usize>);
+#[allow(dead_code)]
 impl Widths {
     pub fn of(&self, ty: Ty) -> usize {
         match ty {
@@ -63,7 +64,8 @@ impl Declarations {
         let sums = options
             .chain(results)
             .filter_map(|ty| Some((Self::sum_schema(ty)?, self.width(ty))));
-        let enums = (0..self.enums.len()).map(|id| (Self::enum_schema(id), self.width(Ty::Data(id))));
+        let enums =
+            (0..self.enums.len()).map(|id| (Self::enum_schema(id), self.width(Ty::Data(id))));
         Widths(sums.chain(enums).collect())
     }
     fn actor_type(&self, ty: Ty) -> Result<ActorType, String> {
@@ -103,5 +105,25 @@ impl Declarations {
             });
         }
         Ok(interfaces)
+    }
+    pub(super) fn local_layouts(
+        &self,
+        functions: &[Function],
+        tasks: &[TaskSignature],
+    ) -> Vec<Vec<Option<ActorValueLayout>>> {
+        let layouts = |function: &Function| {
+            let locals = function.local_types.iter();
+            locals.map(|ty| self.value_layout(*ty, true).ok()).collect()
+        };
+        (functions.iter())
+            .map(|function| {
+                if function.suspends {
+                    layouts(function)
+                } else {
+                    vec![]
+                }
+            })
+            .chain(tasks.iter().map(|task| layouts(&task.function)))
+            .collect()
     }
 }
