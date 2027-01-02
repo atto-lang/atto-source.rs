@@ -123,6 +123,25 @@ fn an_actor_reads_what_it_catches() {
     }
 }
 
+/// What the same functions answer as WebAssembly: `what n|answer`.
+const GRIDS: &str = include_str!("actors/grids.out");
+
+#[test]
+fn arrays_hold_arrays() {
+    assert_eq!(GRIDS.lines().count(), 56);
+    let little = Limits { turn: 1 << 14, ..LITTLE };
+    for limits in [Limits::default(), little] {
+        let actors = actors("grids", &limits);
+        for line in GRIDS.lines() {
+            let (asked, answer) = line.split_once('|').expect("an answer");
+            let (actor, plan) = &actors[usize::from(asked.as_bytes()[0] >= b'7')];
+            let message: Vec<Item> = asked.split(' ').map(|n| n.parse::<i64>().expect("a number").into()).collect();
+            let given = strings::ask(plan, &actor.reply_words, &mut strings::nothing(plan), &message, 50_000_000);
+            assert_eq!(given, Ok(vec![answer.into()]), "{asked}");
+        }
+    }
+}
+
 #[test]
 fn an_actor_gets_and_gives_arrays() {
     for limits in [Limits::default(), LITTLE] {

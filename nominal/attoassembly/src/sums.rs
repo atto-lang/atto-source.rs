@@ -254,13 +254,8 @@ pub fn apart(module: &Module<'_>, function: &Function, callee: Callee) -> Result
         if *ty != Ty::Void && refers(&words) && (sets > 0 || lets > 1 && !(lets == 2 && chosen(&function.body, index))) {
             return unsupported("a variable reference to an actor");
         }
-        if let Some(word) = words
-            .iter()
-            .flat_map(|word| widths.element(*word))
-            .flatten()
-            .find(|word| !kept(**word))
-        {
-            return unsupported(&format!("an array of values that hold {}", type_name(*word)));
+        if let Some(word) = words.iter().find_map(|word| not_held(widths, *word, &mut Vec::new())) {
+            return unsupported(&format!("an array of values that hold {}", type_name(word)));
         }
         if words.len() == 1 {
             // An object with nothing but a string is that string.
@@ -457,6 +452,10 @@ impl Apart<'_> {
             Source::Choose(_, value, _) | Source::Block(_, value) | Source::StateGuard(_, value) => return self.array_type(value),
             Source::ActorInline(_, value) | Source::ArrayView(value) => return self.array_type(value),
             Source::Cli(CliOp::ActorStateGet(field, ..), _) => self.state_field(*field).map(|field| field.ty),
+            Source::ArrayGet(outer, _) => self
+                .widths
+                .element(self.array_type(outer)?)
+                .and_then(|words| words.first().copied()),
             _ => None,
         };
         match found {
@@ -1285,6 +1284,19 @@ fn loaded(address: usize, word: usize) -> Source {
 /// Whether an array can have such a word in its elements.
 pub(crate) fn kept(word: Ty) -> bool {
     matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_) | Ty::Text)
+}
+
+/// What an array cannot hold, if this is an array with such a thing at any depth. A class can have an array of itself.
+fn not_held(widths: &Widths, array: Ty, known: &mut Vec<Ty>) -> Option<Ty> {
+    if known.contains(&array) {
+        return None;
+    }
+    known.push(array);
+    let mut words = widths.element(array)?.iter();
+    words.find_map(|word| match word {
+        Ty::Array(_) => not_held(widths, *word, known),
+        word => (!kept(*word)).then_some(*word),
+    })
 }
 
 /// Whether the value is there without any work.

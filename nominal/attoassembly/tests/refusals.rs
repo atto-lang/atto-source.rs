@@ -121,14 +121,19 @@ fn unsupported_parts_are_refused_by_name() {
             "mail.sequence",
         ),
         (
-            "array_of_arrays",
+            "array_of_arrays_in_a_message",
+            "define class Big as pub val Array<Array<int>> all; end\n".to_string() + &actor(quiet, "Big", "", ""),
+            "a message with an array of values that hold Array",
+        ),
+        (
+            "array_of_arrays_of_doubles",
             actor(
                 quiet,
                 "int",
-                "val Array<Array<int>> a = []; if a.size > mail.value do return; fi",
+                "val Array<Array<double>> a = []; if a.size > mail.value do return; fi",
                 "",
             ),
-            "an array of values that hold Array",
+            "an array of values that hold double",
         ),
         (
             "array_of_doubles_in_a_message",
