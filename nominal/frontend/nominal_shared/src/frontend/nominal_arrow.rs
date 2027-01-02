@@ -143,6 +143,7 @@ impl Binding {
     }
     pub(super) fn end_loans(&mut self) {
         self.loan_root = None;
+        self.loan_field = None;
         self.lenders.clear();
     }
     /// This local holds what it holds on either of two paths. A loan that is
@@ -157,6 +158,7 @@ impl Binding {
             || self.loan_root != other.loan_root
             || self.lenders != other.lenders
         {
+            self.loan_field = None;
             self.lenders = self.lent_by().chain(other.lent_by()).collect();
             self.loan_root = (!self.lenders.is_empty()).then_some(self.index);
             self.access = Access::Read;
@@ -164,6 +166,7 @@ impl Binding {
     }
     /// Before a loop: this may also borrow from `lenders` at the start of a round.
     pub(super) fn widen(&mut self, lenders: impl Iterator<Item = usize>) {
+        self.loan_field = None;
         self.lenders = self.lent_by().chain(lenders).collect();
         self.loan_root = (!self.lenders.is_empty()).then_some(self.index);
         self.access = Access::Read;
@@ -273,6 +276,17 @@ impl Checker<'_> {
                 "E_BORROW: {name} cannot be set while {borrower} borrows it"
             )));
         }
+        // `f(b, try set b <- c; 1 catch (e) 2 end)`: the call already holds the old
+        // value, and setting an array frees it.
+        let (reads, fields, writes) = &self.enclosing_loans;
+        if reads.contains(&index)
+            || writes.contains(&index)
+            || fields.iter().any(|(root, _)| *root == index)
+        {
+            return Err(error(format!(
+                "E_BORROW: {name} cannot be set here, because the expression around this try still uses it; bind the value of the try to a local first"
+            )));
+        }
         let root = match value.access {
             Access::Own => None,
             Access::Read if matches!(&value.value, Value::Call(..)) => {
@@ -308,14 +322,12 @@ impl Checker<'_> {
         }
         if matches!(ty, Ty::Array(_)) && old.access == Access::Own && !old.moved {
             // The right side may still read the old array.
-            let new = self.bind(
-                &mut Scope::new(),
-                "$new".into(),
-                ty,
-                Access::Own,
-                BindingFlavor::Read,
-                None,
-            )?;
+            let new = self.locals;
+            if new >= MAX_LOCALS {
+                return Err(error("excessive local"));
+            }
+            self.locals += 1;
+            self.local_types.push(ty);
             code.push(Instruction::Let(new, value));
             code.push(Instruction::DropArray(Value::Local(index)));
             value = Value::Local(new);
@@ -374,7 +386,7 @@ impl Checker<'_> {
         value: &Expr,
         ty: Ty,
     ) -> Result<Value, String> {
-        let owner = ty.owner();
+        let owner = ty.owner() && !self.declarations.copy_sum(ty);
         if owner && names_a_place(value) && !self.function_literal(scope, value) {
             return Err(field_transfer(field));
         }

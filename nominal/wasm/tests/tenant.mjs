@@ -541,6 +541,35 @@ const checks = {
     same(said(8), ['1008 n33 é8 even']);
   },
 
+  'arrays move to the next version and back, as they are'() {
+    const [vm, v1, v2] = ['lists', 'lists', 'lists_blocks'].map(name => new Tenant(join(folder, `${name}.wasm`)));
+    const log = vm.start('Log'), lists = vm.start('Lists', log);
+    const said = n => { vm.ask(lists, 0, n); return vm.sent('Log').at(-1); };
+    same(said(-1), ['   0']);
+    upgrade(vm, v2, lists); // without elements
+    same(said(-1), ['    0']);
+    upgrade(vm, v1, lists);
+    same(said(4), ['4, é4, y 4']);
+    same(said(7), ['4,7, é4,é7, yn 11']);
+    same(vm.ask(lists, 0, 13), 'failed');
+    upgrade(vm, v2, lists);
+    same(said(-1), ['4,7, 4,7, é4,é7,  110']);
+    same(said(1), ['4,7, 4,7,1, é4,é7, +1, 110']); // the copy is another array
+    upgrade(vm, v1, lists);
+    same(said(-1), ['4,7,1, é4,é7,  11']);
+    same(said(2), ['4,7,1,2, é4,é7,é2, y 13']);
+  },
+
+  'an array is carried by name, and a new one has no elements'() {
+    const [vm, more] = ['lists', 'lists_more'].map(name => new Tenant(join(folder, `${name}.wasm`)));
+    const log = vm.start('Log'), lists = vm.start('Lists', log);
+    const said = n => { vm.ask(lists, 0, n); return vm.sent('Log').at(-1); };
+    same(said(300), ['300, é300, y 300']);
+    upgrade(vm, more, lists); // in another order
+    same(said(-1), ['300, é300, y 300 ']);
+    same(said(5), ['300,5, é300,é5, yn 305 5,']);
+  },
+
   'fields are carried by name, and new ones start from their literals'() {
     const [vm, v3] = ['store', 'store_more'].map(name => new Tenant(join(folder, `${name}.wasm`)));
     const log = vm.start('Log'), store = vm.start('Store', log);

@@ -9,3 +9,7 @@
 -            pub(super) fn references(&self, module: &mut ObjectModule, ctx: &mut cranelift_codegen::Context) -> CliImports<FuncRef> {
 +            pub(super) fn references(&self, module: &mut IrModule, ctx: &mut cranelift_codegen::Context) -> CliImports<FuncRef> {
                  CliImports { $($field: module.declare_func_in_func(self.$field, &mut ctx.func),)+ get_text:module.declare_func_in_func(self.get_text,&mut ctx.func), set_scalar:module.declare_func_in_func(self.set_scalar,&mut ctx.func) }
+@@ -29,2 +29,3 @@
+     cleanup_failed: "ores_source_cli_cleanup_failed", 1;
++    panicked: "ores_source_cli_panicked", 1;
+     args_count: "ores_source_cli_args_count", 1;

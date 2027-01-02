@@ -157,6 +157,7 @@ impl Parser {
     pub(super) fn catches(
         &mut self,
         guarded: Vec<Stmt>,
+        form: attempts::Form,
         head: usize,
         depth: usize,
     ) -> Result<Stmt, String> {
@@ -174,21 +175,24 @@ impl Parser {
             let mut ty = None;
             let mut name = hidden.clone();
             if self.eat("(") {
-                if self
-                    .tokens
-                    .get(self.at + 1)
-                    .is_none_or(|token| token != ")")
-                {
-                    ty = Some(self.ty(0)?);
+                // `catch ()` names nothing.
+                if form == attempts::Form::Braces || self.peek() != ")" {
+                    if self
+                        .tokens
+                        .get(self.at + 1)
+                        .is_none_or(|token| token != ")")
+                    {
+                        ty = Some(self.ty(0)?);
+                    }
+                    let at = self.at;
+                    name = self.name()?;
+                    self.names_caught(at, &name);
                 }
-                let at = self.at;
-                name = self.name()?;
-                self.names_caught(at, &name);
                 self.need(")")?;
+            } else if form != attempts::Form::Braces {
+                self.need("(")?;
             }
-            self.need("{")?;
-            let mut body = self.statements(&["}"], depth + 1)?;
-            self.need("}")?;
+            let mut body = self.try_body(form, &["catch", "finally", "end"], depth)?;
             self.names_end(names);
             // A single clause is reported at its `try`, as in atto-source.rs.
             let only = clauses.is_empty() && self.peek() != "catch";

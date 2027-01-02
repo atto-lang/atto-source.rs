@@ -86,8 +86,7 @@ fn parts(value: &Value) -> Vec<&Value> {
         | ArrayGet(a, b)
         | ArrayGetCopy(_, a, b)
         | ArrayAdd(a, b, _)
-        | FlatArrayAdd(_, a, b)
-        | SumUnwrapOr(_, a, b) => vec![a, b],
+        | FlatArrayAdd(_, a, b) => vec![a, b],
         Choose(a, b, c) | Replace(a, b, c) | ArraySet(a, b, c, _) | FlatArraySet(_, a, b, c) => vec![a, b, c],
         New(_, _, all) | Call(_, all) | CallOrdered(_, all, _) | ArrayNew(all) | Product(_, all) | Cli(_, all) | SuspCall(_, all) => {
             all.iter().collect()
