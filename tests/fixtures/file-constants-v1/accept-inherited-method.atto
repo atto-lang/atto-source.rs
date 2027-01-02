@@ -10,5 +10,7 @@ end
 pub fnc main(): int {
   val crate = new Crate();
   val plain = new Plain();
-  return crate.measured() and crate.own() eq plain.own() ? crate.scaled(14) : 0;
+  if not crate.measured() { return 1; }
+  if crate.own() neq plain.own() { return 2; }
+  return crate.scaled(14);
 }
