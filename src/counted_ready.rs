@@ -6,6 +6,7 @@ use std::collections::{BTreeMap,BTreeSet};
 type Code=Vec<u8>;
 type R<T>=Result<T,Diagnostic>;
 fn bad(s:impl Into<String>)->Diagnostic{Diagnostic::new(Pos{line:1,col:1},"E_COUNTED_READY_PROFILE",s)}
+fn needs_arrow(name:&str)->Diagnostic{crate::parser::assign_needs_arrow(Pos{line:1,col:1},name)}
 fn u(c:&mut Code,mut n:u32){loop{let b=(n&127) as u8;n>>=7;c.push(if n==0{b}else{b|128});if n==0{break;}}}
 fn s(c:&mut Code,mut n:i64){loop{let b=(n&127)as u8;n>>=7;let end=(n==0&&b&64==0)||(n == -1&&b&64!=0);c.push(if end{b}else{b|128});if end{break;}}}
 fn num(n:i64)->Code{let mut c=vec![0x42];s(&mut c,n);c}

@@ -7,15 +7,16 @@ use std::{collections::BTreeSet, fs};
 /// array in a class field, or a generic Result. The class compiler in
 /// `nominal/` takes them. Remove a name here when its file moves to src/shared_units.rs.
 const NOT_YET: &[&str] = &[
-    "actor/actor_heap", "actor/code_lease", "actor/deployment", "alloc/allocator", "alloc/arc",
+    "actor/actor_heap", "actor/code_lease", "actor/deployment", "alloc/allocator", "alloc/arc", "alloc/bigint",
     "alloc/bitset", "alloc/box", "alloc/byte_array", "alloc/byte_region", "alloc/callable", "alloc/dag_plan",
-    "alloc/deque", "alloc/drop", "alloc/incremental/zset_int", "alloc/io_copy", "alloc/linked_list",
-    "alloc/map", "alloc/net/http", "alloc/option_with", "alloc/path_lexical", "alloc/perf_trace_buffer",
-    "alloc/policy/vec", "alloc/pool", "alloc/result_with", "alloc/secure", "alloc/set", "alloc/slab",
-    "alloc/small_ascii_builder", "alloc/string", "alloc/string_builder", "alloc/string_methods",
-    "alloc/text_convert", "alloc/text_fmt", "alloc/weak", "core/byte_ops", "core/collection", "core/convert",
+    "alloc/decimal", "alloc/deque", "alloc/drop", "alloc/incremental/zset_int",
+    "alloc/io_copy", "alloc/linked_list", "alloc/map", "alloc/net/http", "alloc/option_with",
+    "alloc/path_lexical", "alloc/perf_trace_buffer", "alloc/policy/vec", "alloc/pool", "alloc/replay_stream",
+    "alloc/result_with", "alloc/secure", "alloc/set", "alloc/slab", "alloc/small_ascii_builder", "alloc/string",
+    "alloc/string_builder", "alloc/string_methods", "alloc/text_convert", "alloc/text_fmt", "alloc/weak",
+    "core/byte_ops", "core/collection", "core/convert",
     "core/incremental/single_key_transaction", "core/int_methods", "core/io", "core/iter", "core/measure",
-    "core/ordering", "core/types", "std/assert", "std/buffer", "std/collections", "std/env",
+    "core/ordering", "core/property", "core/types", "std/assert", "std/buffer", "std/collections", "std/env",
     "std/fs_path_policy", "std/future", "std/http_wire", "std/json", "std/json_text_object", "std/log_buffer",
     "std/metrics", "std/observable", "std/perf", "std/policy/io", "std/reflect", "std/stream",
     "std/string_builder", "std/test_assert", "std/time", "std/timer", "std/zorde",

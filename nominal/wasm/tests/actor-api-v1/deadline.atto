@@ -1,0 +1,20 @@
+define class Add implements UnaryRequest<int> as
+    pub val int n;
+end
+
+define serial actor Calculator receives Add sends int as
+    receive(ActorMail<Add> mail) -> void {
+        mail.reply(mail.value.n + 1).unwrap();
+    }
+end
+
+pub susp fnc main() -> int {
+    val calculator = await spawn Calculator();
+    val expired = await calculator.ask(new Add(100), timeout_ms: 0);
+    if !expired.is_err() do return 9; fi
+    val first = await calculator.ask(new Add(40), timeout_ms: 5000);
+    val second = await calculator.ask(new Add(first.unwrap()));
+    stop! calculator;
+    await calculator.get_done();
+    return second.unwrap();
+}
