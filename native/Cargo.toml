@@ -33,5 +33,6 @@ name = "ci_verify"
 path = "src/bin/ci_verify.rs"
 
 [features]
+default = ["struct-values"]
 struct-values = ["dep:atto-compiler-browser"]
 native-session-v1 = []
