@@ -75,9 +75,12 @@ fn check_counter_spelling(tokens: &[crate::lexer::Token]) -> Result<(), Diagnost
         || header[5].tok != Dot || !word(&header[6].tok, "write") || header[7].tok != LBrace {
         return Err(denied(header[0].pos));
     }
-    if !tokens.windows(6).any(|w| w[0].tok == LBrace && word(&w[1].tok, "set")
-        && w[3].tok == Dot && w[4].tok == field[2].tok
-        && matches!(w[5].tok, PlusAssign | LeftArrow)) {
+    // Lowering rewrites the loan binder to SelfRef. Check the actual target
+    // before that rewrite, including reads in the expanded assignment.
+    if !tokens.windows(11).any(|w| w[0].tok == Pipe && w[2].tok == Pipe
+        && w[3].tok == Arrow && w[4].tok == LBrace && word(&w[5].tok, "set")
+        && w[6].tok == w[1].tok && w[7].tok == Dot && w[8].tok == field[2].tok
+        && (w[9].tok == PlusAssign || (w[9].tok == LeftArrow && w[10].tok == w[1].tok))) {
         return Err(denied(field[2].pos));
     }
     Ok(())

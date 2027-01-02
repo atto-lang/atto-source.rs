@@ -60,7 +60,7 @@ function compile(text,mode,positive,field='count') {
         {cwd:dir,encoding:'utf8',timeout:30000,maxBuffer:1<<20});
     assert.equal(result.error,undefined);
     if(!positive) {
-        assert.equal(result.status,1,result.stderr);
+        assert.equal(result.status,1,result.stderr || text);
         assert.ok(result.stderr.trim());
         assert.equal(existsSync(output),false);
         return;
