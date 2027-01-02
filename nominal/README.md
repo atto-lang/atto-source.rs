@@ -61,7 +61,7 @@ union, a string, an array, a number or a reference to another actor.
   another version. Fields that both versions have, and new ones with a literal, need no block. An actor with an array in
   its state cannot change its fields yet, and neither can one that answers requests.
 
-Refused by name: `await`, `tear_down`, printing, clocks, channels, and streaming or HTTP actors. The sequence
+Refused by name: `await`, `tear_down`, printing, clocks, channels, `durable` actors, `self.send`, and streaming or HTTP actors. The sequence
 number that `send` returns is always 0.
 
 Compiling a program this way does not make it safe to run code from strangers. That also needs the VM, and no
@@ -98,7 +98,7 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   little-endian bytes each. This is not the frame that the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
 - Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: strings, arrays, `double`,
-  fields that change, `init` of an actor that replies, `tear_down`, `await`, and recursion, unless a function returns the call
+  fields that change, `init` of an actor that replies, `tear_down`, `await`, `durable` actors, `self.send`, and recursion, unless a function returns the call
   of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 64 values at a time in one function, 16 functions, 15 places in an actor that start one or get one in a
   message, and 4,096 steps with all calls expanded. A program that
