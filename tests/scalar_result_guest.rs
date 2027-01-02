@@ -1,5 +1,6 @@
 //! `Result<T,E>` with every pair of scalar types, run as real Wasm guests.
 use atto_compiler::compile;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -16,8 +17,12 @@ fn run_guests(programs: &[(String, String)]) {
     let mut input = String::new();
     for (name, source) in programs {
         let wasm = compile(source).unwrap_or_else(|e| panic!("{name}: {e}\n{source}"));
-        let hex: String = wasm.iter().map(|b| format!("{b:02x}")).collect();
-        input.push_str(&format!("{name}\t{hex}\n"));
+        input.push_str(name);
+        input.push('\t');
+        for byte in wasm {
+            write!(input, "{byte:02x}").unwrap();
+        }
+        input.push('\n');
     }
     let script = r#"
       const lines = require('node:fs').readFileSync(0, 'utf8').trim().split('\n');

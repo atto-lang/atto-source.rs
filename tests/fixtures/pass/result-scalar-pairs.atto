@@ -1,12 +1,12 @@
 // expect-exit: 42
-// expect-stdout: odd
+// expect-stdout: not four
 // expect-stdout: half
 // expect-stdout: 7
 // expect-stdout: 0.5
 // A Result may hold any two scalar types.
-fnc even(int n): Result<bool,string> {
+fnc is_four(int n): Result<bool,string> {
   if n < 0 then return Err("negative"); fi
-  return Ok(n rem 2 == 0);
+  return Ok(n == 4);
 }
 fnc flag(int n): Result<bool,int> {
   if n > 1 then return Err(n); fi
@@ -25,11 +25,11 @@ fnc count(bool present): Result<int,float> {
   return Err(0.5);
 }
 pub fnc main(): int {
-  match even(3) over
-    on Ok(yes) -> { if yes then return 1; fi stdio.println("odd"); }
+  match is_four(3) over
+    on Ok(yes) -> { if yes then return 1; fi stdio.println("not four"); }
     on Err(why) -> { return 2; }
   end
-  match even(-1) over
+  match is_four(-1) over
     on Ok(yes) -> { return 3; }
     on Err(why) -> { if why != "negative" then return 4; fi }
   end
