@@ -1,0 +1,73 @@
+// Strings in a request, a reply and the state, and everything that can be done with one.
+define class Ask implements UnaryRequest<Answer> as
+  pub val int what;
+  pub val String text;
+  pub val String other;
+end
+define class Answer as
+  pub val String text;
+  pub val int number;
+  pub val String all;
+end
+fnc joined(String a, String b): String { return a == "" ? b : a + ",_" + b; }
+fnc number(String text): Result<int, String> {
+  if text == "one" do return Ok(1); fi
+  if text.starts_with("two") do return Ok(2); fi
+  return Err("no_number:_" + text);
+}
+// Makes far more strings than a turn has memory for, but never wants many of them at once.
+fnc long(String part, int times): String {
+  let String out = "";
+  let String last = "-";
+  for (let int i = 0; i < times; i++) {
+    val String line = to_string(i) + part;
+    if line.contains_literal("7") do continue; fi
+    set out <- Integer.mod(i, 100) == 0 ? line : out + line;
+    set last <- line;
+  }
+  return out + "|" + last;
+}
+fnc again(String made, int n): String {
+  if n == 0 do return made; fi
+  return again((made + to_string(n)).replace_literal("0", ""), n - 1);
+}
+define serial actor Notes receives Ask sends Answer as
+  state { let String log = "log:_ä"; let int turns = 0; let String last = ""; let bool quiet = true; }
+  receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val int what = mail.value.what;
+    val String text = mail.value.text;
+    val String other = mail.value.other;
+    let String out = "";
+    let int found = 0;
+    self.handle_state(critical-write |s| -> { s.turns += 1; });
+    if what == 1 {
+      self.handle_state(critical-write |s| -> { set s.log <- joined(s.log, text); set s.last <- other; });
+      set out <- "kept";
+    }
+    if what == 2 { set out <- text + other + text; set found <- out.length; }
+    if what == 3 { set out <- text.replace_literal(other, "<>"); set found <- text.contains_literal(other) ? 1 : 0; }
+    if what == 4 {
+      do match number(text) over
+        on Ok(n) -> { set found <- n; }
+        on Err(why) -> { set out <- why + other; }
+      end
+    }
+    if what == 5 { set out <- to_string(text == other) + to_string(0 - 9223372036854775807 - 1) + to_string(text.length); }
+    if what == 6 { set out <- long(text, 3000); set found <- out.length; }
+    if what == 7 { set out <- again(text, 300); set found <- out.length; set out <- ""; }
+    if what == 8 {
+      self.handle_state(critical-write |s| -> { set s.log <- "gone"; });
+      panic! new Error("not kept: " + text);
+    }
+    if what == 9 {
+      for (let int i = 0; i < 2000; i++) {
+        self.handle_state(critical-write |s| -> { set s.last <- text + to_string(i); });
+      }
+      set out <- "many";
+    }
+    val String all = self.handle_state(critical-read |s| -> s.log + "/" + s.last);
+    mail.respond_with(new Answer(out, found, all)).unwrap();
+    return;
+  }
+end
+pub fnc main(): int { return 0; }

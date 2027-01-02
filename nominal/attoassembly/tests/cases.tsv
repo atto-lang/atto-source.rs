@@ -1,5 +1,5 @@
 # Columns are separated by one tab. guest: a file in actors. kind: position of the actor in it. messages: for each its words
-# with commas between them, `t` and `f` for 1 and 0, `-` for a message without words, `start:` before what an actor is started
+# with commas between them, `t` and `f` for 1 and 0, `-` for a message without words, ' before a string, `start:` before what an actor is started
 # with, or `empty` and `bytes:N` for what is no message. answers: the words of each reply, `-` if it has none. end: good turns
 # and restarts of the whole tenant after a shutdown, `-` if not checked. The first rows come from
 # tests/tenant-vm/atto-suite/cases.tsv in atto-source.llvm, with the same answers.
@@ -32,3 +32,6 @@ a-restart-runs-only-on-start	starts	0	2000	start:5,1,7 27,1,f 28,1,f 0,0,t 29,2,
 nothing-before-the-start	starts	0	2000	18,1,f start:4,0 start:4,0,0 start:4,0,0 1018,1,f	GuestError GuestError - GuestError -	-
 a-start-that-always-fails	starts	0	2000	start:1,1,1 13,1,f 13,1,f 13,1,f	ActorRestarted ActorRestarted ActorRestarted ActorTerminated	-
 a-result-with-a-wide-error	wide	0	2000	5 0 12 -1 9	1,5,3,7585 1,0,3,7080 ActorRestarted ActorRestarted 1,9,3,7989	3 2
+strings	notes	0	20000	2,'añb,'€𝄞 3,'abcabcab,'ab 3,'abc,' 4,'tw,'! 5,'x0123456789,'x 7,'x0y,' 1,'more,'last 8,'why,' 9,'round,' 0,','	'añb€𝄞añb,8,'log:_ä/ '<>c<>c<>,1,'log:_ä/ ActorRestarted 'no_number:_tw!,0,'log:_ä/ 'false-922337203685477580811,0,'log:_ä/ ',743,'log:_ä/ 'kept,0,'log:_ä,_more/last ActorRestarted 'many,0,'log:_ä,_more/round1999 ',0,'log:_ä,_more/round1999	8 2
+strings-between-actors	letters	2	2000	'Ann ' 'a-name-that-is-rather-long	- - -	18 0
+a-string-that-is-not-there	letters	0	2000	4294967296 'copy_of_x 'x	GuestError - ActorRestarted	-

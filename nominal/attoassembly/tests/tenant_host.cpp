@@ -1,5 +1,5 @@
 // Runs one actor of the linked guest in many tenants of one process at the same time, and prints what each message gave.
-// Arguments: kind, deadline in ms, and the messages as in cases.tsv. The last line is good turns and restarts.
+// Arguments: kind, deadline in ms, what the words of a reply are as in actors.tsv, and the messages as in cases.tsv. The last line is good turns and restarts.
 #include "oreslang/runtime/TenantVm.hpp"
 #include <chrono>
 #include <cstdio>
@@ -12,7 +12,7 @@
 using namespace oreslang::runtime::vm;
 extern "C" const OresVmGuestModule ores_vm_guest_module;
 
-/// A message of words with commas between them, `t` and `f` for 1 and 0, or `-` for no words. `start:` marks what an actor
+/// A message of words with commas between them, `t` and `f` for 1 and 0, or `-` for no words. A string has ' before it. `start:` marks what an actor
 /// is started with.
 static std::vector<std::uint8_t> message(std::string text) {
     if (text == "empty") return {};
@@ -20,15 +20,25 @@ static std::vector<std::uint8_t> message(std::string text) {
     const bool start = text.rfind("start:", 0) == 0;
     if (start) text = text.substr(6);
     std::vector<std::int64_t> words{0}; // the first says what the message is
+    std::string strings;
+    bool tail = false;
     std::stringstream parts(text == "-" ? "" : text);
-    for (std::string part; std::getline(parts, part, ',');)
+    for (std::string part; std::getline(parts, part, ',');) {
+        if (part[0] == '\'') {
+            words.push_back(static_cast<std::int64_t>(strings.size() | (part.size() - 1) << 32));
+            strings += part.substr(1);
+            tail = true;
+            continue;
+        }
         words.push_back(part == "t" ? 1 : part == "f" ? 0 : std::strtoll(part.c_str(), nullptr, 10));
-    words[0] = static_cast<std::int64_t>(words.size() - 1) | std::int64_t{start} << 16;
+    }
+    words[0] = static_cast<std::int64_t>(words.size() - 1) | std::int64_t{start} << 16 | std::int64_t{tail} << 17;
     std::vector<std::uint8_t> bytes(8 * words.size()); // little endian
     std::memcpy(bytes.data(), words.data(), bytes.size());
+    bytes.insert(bytes.end(), strings.begin(), strings.end());
     return bytes;
 }
-static std::string answer(const TurnResult& r) {
+static std::string answer(const TurnResult& r, const std::string& kinds) {
     switch (r.status) {
         case Status::GuestError: return "GuestError";
         case Status::ActorRestarted: return "ActorRestarted";
@@ -36,11 +46,20 @@ static std::string answer(const TurnResult& r) {
         case Status::Ok: break;
         default: return "status " + std::to_string(static_cast<int>(r.status));
     }
-    if (r.payload.size() % 8 != 0) return "a reply of " + std::to_string(r.payload.size()) + " bytes";
-    std::vector<std::int64_t> words(r.payload.size() / 8);
-    if (!words.empty()) std::memcpy(words.data(), r.payload.data(), r.payload.size());
+    const std::size_t behind = 8 * kinds.size();
+    const bool strings = kinds.find('s') != std::string::npos;
+    if (r.payload.size() < behind || (!strings && r.payload.size() > behind)) return "a reply of " + std::to_string(r.payload.size()) + " bytes";
+    std::vector<std::int64_t> words(kinds.size());
+    if (!words.empty()) std::memcpy(words.data(), r.payload.data(), behind);
+    const std::string tail(r.payload.begin() + static_cast<std::ptrdiff_t>(behind), r.payload.end());
     std::string all;
-    for (std::int64_t word : words) all += (all.empty() ? "" : ",") + std::to_string(word);
+    for (std::size_t at = 0; at < words.size(); ++at) {
+        if (at > 0) all += ",";
+        if (kinds[at] != 's') { all += std::to_string(words[at]); continue; }
+        const auto from = static_cast<std::uint64_t>(words[at]) & 0xffffffffu, length = static_cast<std::uint64_t>(words[at]) >> 32;
+        if (from + length > tail.size()) return "a string outside the reply";
+        all += "'" + tail.substr(from, length);
+    }
     return words.empty() ? "-" : all;
 }
 
@@ -69,12 +88,13 @@ int main(int argc, char** argv) {
         vms.push_back(opened.handle);
         auto spawned = host.spawn_actor(opened.handle, static_cast<std::uint32_t>(std::stoul(argv[1])));
         if (spawned.status != Status::Ok) { std::puts("the actor does not start"); return 1; }
-        for (int i = 3; i < argc; ++i) turns[t].push_back(host.call(spawned.actor, message(argv[i])));
+        for (int i = 4; i < argc; ++i) turns[t].push_back(host.call(spawned.actor, message(argv[i])));
     }
+    const std::string kinds = argv[3];
     std::string first;
     for (int t = 0; t < tenants; ++t) {
         std::string all;
-        for (auto& turn : turns[t]) all += answer(turn.get()) + " ";
+        for (auto& turn : turns[t]) all += answer(turn.get(), kinds) + " ";
         if (!settled(host, vms[t])) { std::puts("the tenant does not come to rest"); return 1; }
         host.begin_shutdown(vms[t]);
         const VmTerminal end = host.wait_closed(vms[t]);

@@ -1,7 +1,7 @@
 //! AttoAssembly for the actors of a checked Atto program.
 //!
 //! `atto-nominal-source` reads and checks the program, with the same rules as the Cranelift and LLVM compilers; this
-//! crate only writes code. Every actor becomes one version 8 module, which an AttoAssembly backend compiles to native
+//! crate only writes code. Every actor becomes one module, which an AttoAssembly backend compiles to native
 //! code for a tenant VM. What a module cannot express is refused by name.
 //!
 //! An `int` is an i64 and a `bool` an i32. A message, a reply and what an actor is started with are words: an i64 for each
@@ -11,27 +11,68 @@
 //! State fields lie in the kept part of the memory, eight bytes each. The memory of a new actor is zero, so each field
 //! is stored combined with its first value by exclusive or. Then no turn has to find out whether it is the first. An actor
 //! with `init`, `on_start` or a first value that has to be computed gets a start step instead.
+//!
+//! An actor that has to do with strings is a version 9 module, which has memory for each turn, and any other a version 8 one.
+//! A string is a word that says where its bytes are in that memory. They travel behind the words of a message, a reply or the
+//! state, and the words then count from the first of those bytes.
 mod code;
 mod copies;
 mod function;
+mod routines;
 mod sums;
 
 pub use code::{Type, listing};
 
 use atto_nominal_source::{ActorInterface, ActorKind, CliOp, Instruction, Program, Ty, Value as Source};
 use code::{Code, END};
+use std::cell::Cell as Flag;
 use std::collections::BTreeMap;
 
-const VERSION: u8 = 8;
 const MAX_FUNCTIONS: usize = 16;
 pub(crate) const MAX_LOCALS: usize = 64;
 pub(crate) const MAX_BLOCKS: usize = 32;
 const MAX_STEPS: usize = 4096;
+/// The same in version 9.
+const MAX_FUNCTIONS_WITH_MEMORY: usize = 64;
+const MAX_STEPS_WITH_MEMORY: usize = 16384;
 const MAX_HEIGHT: usize = 256;
 const MAX_KEPT: usize = 4096;
 const MAX_WORDS: usize = 16;
 /// Slot 0 stays empty, for a reference that is not there, so there is one less than the format has.
 const MAX_SLOTS: usize = 15;
+
+/// Bytes for the strings of an actor that has some. Each is a power of two.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// All strings of one turn, with those that it makes on the way: 4 KiB to 1 MiB. A tenant pays three times this much for
+    /// every such actor.
+    pub turn: usize,
+    /// The strings in its state: 64 bytes to 64 KiB, and no more than a turn has.
+    pub state: usize,
+    /// The strings that it is started with, the same.
+    pub start: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            turn: 1 << 16,
+            state: 1 << 14,
+            start: 1 << 14,
+        }
+    }
+}
+
+impl Limits {
+    fn check(&self) -> Result<(), String> {
+        let fits = |bytes: usize, most: usize| bytes.is_power_of_two() && (64..=most.min(1 << 16)).contains(&bytes);
+        let turn = self.turn.is_power_of_two() && (1 << 12..=1 << 20).contains(&self.turn);
+        if turn && fits(self.state, self.turn) && fits(self.start, self.turn) {
+            return Ok(());
+        }
+        Err("E_NOMINAL_ATTOASSEMBLY_LIMITS: a turn has 4096 to 1048576 bytes, state and start 64 to 65536 and no more than a turn, all powers of two".into())
+    }
+}
 
 /// One actor of the program. Its position in the list is the kind that other actors start it by.
 pub struct Actor {
@@ -43,7 +84,7 @@ pub struct Actor {
     /// The words of a message, of what the actor is started with if it has a start step, and of a reply.
     pub message_words: Vec<Word>,
     pub start_words: Option<Vec<Word>>,
-    pub reply_words: usize,
+    pub reply_words: Vec<Word>,
 }
 
 /// What a word of a message is.
@@ -52,6 +93,8 @@ pub enum Word {
     /// An int, a bool as 0 or 1, or the number of a case.
     Number,
     Actor,
+    /// A string: its first byte behind the words, and above 32 bits how many there are.
+    Text,
 }
 
 pub(crate) fn unsupported<T>(what: &str) -> Result<T, String> {
@@ -67,6 +110,11 @@ pub(crate) fn limit<T>(what: &str, needed: usize, most: usize) -> Result<T, Stri
 }
 
 pub fn compile(program: &Program) -> Result<Vec<Actor>, String> {
+    compile_within(program, &Limits::default())
+}
+
+pub fn compile_within(program: &Program, limits: &Limits) -> Result<Vec<Actor>, String> {
+    limits.check()?;
     let interfaces = &program.actor_interfaces;
     if interfaces.len() != program.actors.len() {
         return unsupported("an actor that streams or serves HTTP");
@@ -75,13 +123,22 @@ pub fn compile(program: &Program) -> Result<Vec<Actor>, String> {
         return Err("E_NOMINAL_ATTOASSEMBLY_ACTORS: the program declares no actor".into());
     }
     (interfaces.iter())
-        .map(|interface| actor(program, interface).map_err(|error| format!("{error} (in actor {})", interface.name)))
+        .map(|interface| {
+            let met_text = Flag::new(false);
+            let without = actor(program, interface, None, &met_text);
+            let compiled = if met_text.get() {
+                actor(program, interface, Some(*limits), &met_text)
+            } else {
+                without
+            };
+            compiled.map_err(|error| format!("{error} (in actor {})", interface.name))
+        })
         .collect()
 }
 
 fn primitive(kind: u32) -> Option<Type> {
     match kind {
-        1 => Some(Type::I64),
+        1 | 3 => Some(Type::I64),
         2 => Some(Type::I32),
         _ => None,
     }
@@ -125,7 +182,7 @@ impl Mail {
         if let Some(word) = mail
             .words
             .iter()
-            .find(|word| !matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_) | Ty::ActorRef(_)))
+            .find(|word| !matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_) | Ty::ActorRef(_) | Ty::Text))
         {
             return unsupported(&format!("{what} that holds {}", function::type_name(*word)));
         }
@@ -134,6 +191,20 @@ impl Mail {
             return limit(&format!("values in {what}"), count, MAX_WORDS);
         }
         Ok(mail)
+    }
+
+    pub fn has_text(&self) -> bool {
+        self.words.contains(&Ty::Text)
+    }
+
+    /// What to tell the host about each word.
+    fn described(&self) -> Vec<Word> {
+        let word = |(at, reference)| match self.words.get(at) {
+            Some(Ty::Text) => Word::Text,
+            _ if reference => Word::Actor,
+            _ => Word::Number,
+        };
+        self.sent().enumerate().map(word).collect()
     }
 
     /// The words of the message, and whether each is a reference.
@@ -148,6 +219,7 @@ impl Mail {
 pub(crate) struct Cell {
     pub ty: Type,
     pub first: i64,
+    pub text: bool,
 }
 
 pub(crate) struct Compiled {
@@ -159,16 +231,24 @@ pub(crate) struct Compiled {
     pub height: usize,
     pub host: bool,
     pub throws: bool,
+    /// Whether it takes memory for strings, and whether it has to do with strings in the state.
+    pub takes: bool,
+    pub text_state: bool,
 }
 
 /// The module being written: one actor and the functions it reaches.
 pub(crate) struct Module<'a> {
     pub program: &'a Program,
+    /// Only a module for version 9 has them. Without them the first string ends the attempt, and is noted here.
+    pub limits: Option<Limits>,
+    pub met_text: &'a Flag<bool>,
     /// Number of each kind of general actor.
     pub kinds: Vec<usize>,
     pub message: Mail,
     pub reply: Mail,
     pub state: Vec<Cell>,
+    /// Strings that the state starts with, other than empty ones.
+    pub first_texts: Vec<(usize, String)>,
     /// How many actor slots the turns use.
     pub slots: usize,
     /// The step that starts the actor, and the words that it takes.
@@ -179,7 +259,7 @@ pub(crate) struct Module<'a> {
     pub open: Vec<usize>,
 }
 
-fn actor(program: &Program, interface: &ActorInterface) -> Result<Actor, String> {
+fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, met_text: &Flag<bool>) -> Result<Actor, String> {
     let signature = &program.actors[interface.actor];
     if signature.retire.is_some() {
         return unsupported("tear_down");
@@ -188,27 +268,44 @@ fn actor(program: &Program, interface: &ActorInterface) -> Result<Actor, String>
         return unsupported("an actor with more than one message type");
     };
     for field in &signature.fields {
-        let kept = |word: &Ty| matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_));
+        let kept = |word: &Ty| matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_) | Ty::Text);
         if let Some(word) = program.widths.words(field.ty).iter().find(|word| !kept(word)) {
             return unsupported(&format!("a state field that holds {} ({})", function::type_name(*word), field.name));
         }
     }
+    let mut first_texts = Vec::new();
     let (state, message, reply, entry, start) = match interface.kind {
         ActorKind::Request => {
             if signature.init.is_some() {
                 return unsupported("init or on_start of an actor that replies");
             }
-            let fields = signature.fields.iter().map(|field| match (field.ty, &field.initial) {
-                (Ty::Int | Ty::Enum(_), Source::Int(first)) => Ok(Cell {
-                    ty: Type::I64,
-                    first: *first,
-                }),
-                (Ty::Bool, Source::Int(first)) => Ok(Cell {
-                    ty: Type::I32,
-                    first: *first,
-                }),
-                _ => unsupported(&format!("this state field of an actor that replies ({})", field.name)),
-            });
+            let fields = signature
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(at, field)| match (field.ty, &field.initial) {
+                    (Ty::Int | Ty::Enum(_), Source::Int(first)) => Ok(Cell {
+                        ty: Type::I64,
+                        first: *first,
+                        text: false,
+                    }),
+                    (Ty::Bool, Source::Int(first)) => Ok(Cell {
+                        ty: Type::I32,
+                        first: *first,
+                        text: false,
+                    }),
+                    (Ty::Text, Source::Text(first)) => {
+                        if !first.is_empty() {
+                            first_texts.push((at, first.clone()));
+                        }
+                        Ok(Cell {
+                            ty: Type::I64,
+                            first: 0,
+                            text: true,
+                        })
+                    }
+                    _ => unsupported(&format!("this state field of an actor that replies ({})", field.name)),
+                });
             let protocol = signature.generic.as_ref().and_then(|generic| generic.protocols.first());
             let protocol = protocol.ok_or("E_NOMINAL_ATTOASSEMBLY_ACTORS: an actor without messages")?;
             let reply = Mail::of(program, &[protocol.reply], "a reply")?;
@@ -239,34 +336,39 @@ fn actor(program: &Program, interface: &ActorInterface) -> Result<Actor, String>
         (program.actor_interfaces.iter().enumerate()).filter_map(|(kind, actor)| matches!(actor.kind, ActorKind::Mail(_)).then_some(kind));
     let mut module = Module {
         program,
+        limits,
+        met_text,
         kinds: kinds.collect(),
         message: Mail::of(program, &[message], "a message")?,
         reply,
         state,
+        first_texts,
         slots: 0,
         start: None,
         functions: Vec::new(),
         known: BTreeMap::new(),
         open: Vec::new(),
     };
+    if module.message.has_text() || module.reply.has_text() || module.has_text_state() {
+        module.text()?;
+    }
     if let Some((task, types)) = start {
         let arguments = Mail::of(program, &types, "an argument of init")?;
+        if arguments.has_text() {
+            module.text()?;
+        }
         module.start = Some((module.start_step(task, &arguments)?, arguments));
     }
     module.function(entry)?;
-    // Turns overlap only where nothing is shared: the actor slots are, like all of the memory. And one has to be first.
+    // Turns overlap only where nothing is shared: the actor slots and the state are. And one has to be first.
     let serial = signature.serial || !module.state.is_empty() || module.slots > 0 || module.start.is_some();
-    let of = |mail: &Mail| {
-        let word = |reference| if reference { Word::Actor } else { Word::Number };
-        mail.sent().map(word).collect()
-    };
     Ok(Actor {
         name: interface.name.clone(),
         message: message_type.name.clone(),
         reply: interface.replies.first().map(|reply| reply.name.clone()),
-        message_words: of(&module.message),
-        start_words: module.start.as_ref().map(|(_, arguments)| of(arguments)),
-        reply_words: module.reply.words.len(),
+        message_words: module.message.described(),
+        start_words: module.start.as_ref().map(|(_, arguments)| arguments.described()),
+        reply_words: module.reply.described(),
         module: module.assemble(serial)?,
     })
 }
@@ -276,8 +378,12 @@ fn cells(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
     let kinds = program.mail_actors[mail].state_kinds.iter();
     kinds
         .map(|kind| match primitive(*kind as u32) {
-            Some(ty) => Ok(Cell { ty, first: 0 }),
-            None => unsupported("a state field that is not an int or bool"),
+            Some(ty) => Ok(Cell {
+                ty,
+                first: 0,
+                text: *kind == 3,
+            }),
+            None => unsupported("a state field that is not an int, bool or String"),
         })
         .collect()
 }
@@ -344,13 +450,36 @@ fn first_values(default: &Source, state: &mut [Cell]) -> Result<(), String> {
             ([value], _) => value,
             _ => return computed(),
         };
-        let Source::Int(first) = value else { return computed() };
-        state[*index].first = *first;
+        match value {
+            Source::Int(first) => state[*index].first = *first,
+            Source::Text(text) if text.is_empty() => {}
+            _ => return computed(),
+        }
     }
     Ok(())
 }
 
 impl Module<'_> {
+    /// Says that there are strings. Without memory for them that is an error.
+    pub(crate) fn text(&self) -> Result<(), String> {
+        self.met_text.set(true);
+        if self.limits.is_some() {
+            Ok(())
+        } else {
+            unsupported("a string without memory")
+        }
+    }
+
+    pub(crate) fn has_text_state(&self) -> bool {
+        self.state.iter().any(|cell| cell.text)
+    }
+
+    /// A word of the state behind the fields: 0 if nothing ever looked at the strings, 2 once a turn has changed one, and 1
+    /// when that is stored.
+    pub(crate) fn text_mark(&self) -> usize {
+        self.state.len()
+    }
+
     /// What a general actor of the program takes.
     pub(crate) fn mail_message(&self, actor: usize) -> Result<Mail, String> {
         let hooks = &self.program.mail_actors[actor];
@@ -377,6 +506,7 @@ impl Module<'_> {
 
     pub(crate) fn ty(&self, ty: Ty) -> Option<Type> {
         match ty {
+            Ty::Text => self.text().ok().map(|()| Type::I64),
             // An enum without fields is the number of its case.
             Ty::Int | Ty::Enum(_) => Some(Type::I64),
             // What a function returns of one comes last. No local holds one.
@@ -394,27 +524,49 @@ impl Module<'_> {
     }
 
     fn assemble(self, serial: bool) -> Result<Vec<u8>, String> {
-        let kept = 8 * self.state.len();
+        let kept = 8 * (self.state.len() + usize::from(self.has_text_state()));
         if kept > MAX_KEPT {
             return limit("bytes of state", kept, MAX_KEPT);
         }
         let (entry, called) = self.functions.split_last().expect("the entry");
         let start = self.start.as_ref().map(|(step, _)| step);
         let functions: Vec<&Compiled> = called.iter().chain(start).chain([entry]).collect();
-        if functions.len() > MAX_FUNCTIONS {
-            return limit("functions that the actor uses", functions.len(), MAX_FUNCTIONS);
+        let (most_functions, most_steps) = match self.limits {
+            Some(_) => (MAX_FUNCTIONS_WITH_MEMORY, MAX_STEPS_WITH_MEMORY),
+            None => (MAX_FUNCTIONS, MAX_STEPS),
+        };
+        if functions.len() > most_functions {
+            return limit("functions that the actor uses", functions.len(), most_functions);
         }
-        let memory = kept.next_power_of_two().max(256).ilog2() as u8;
+        let log2 = |bytes: usize| bytes.ilog2() as u8;
+        let (version, memory) = match self.limits {
+            Some(limits) => (9, limits.turn),
+            None => (8, kept.next_power_of_two().max(256)),
+        };
         let mut out = b"ATAB".to_vec();
-        out.extend([VERSION, memory, u8::from(serial)]);
+        out.extend([version, log2(memory), u8::from(serial)]);
         out.extend((kept as u16).to_le_bytes());
+        if let Some(limits) = self.limits {
+            out.push(if self.has_text_state() { log2(limits.state) } else { 0 });
+            out.push(u8::from(self.message.has_text()) | u8::from(self.reply.has_text()) << 1);
+        }
         out.extend(function::shape(&self.message));
-        out.push(u8::from(start.is_some()));
-        out.extend(self.start.iter().flat_map(|(_, arguments)| function::shape(arguments)));
+        match (&self.start, self.limits) {
+            (None, _) => out.push(0),
+            (Some((_, arguments)), Some(limits)) if arguments.has_text() => {
+                out.push(2);
+                out.extend(function::shape(arguments));
+                out.push(log2(limits.start));
+            }
+            (Some((_, arguments)), _) => {
+                out.push(1);
+                out.extend(function::shape(arguments));
+            }
+        }
         out.push(functions.len() as u8);
         for function in functions {
-            if function.steps() > MAX_STEPS {
-                return limit("steps of one function with its calls expanded", function.steps(), MAX_STEPS);
+            if function.steps() > most_steps {
+                return limit("steps of one function with its calls expanded", function.steps(), most_steps);
             }
             if function.height > MAX_HEIGHT {
                 return limit("values on the stack", function.height, MAX_HEIGHT);

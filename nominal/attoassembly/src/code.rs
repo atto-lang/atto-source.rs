@@ -59,8 +59,29 @@ pub const SEND: u8 = 0x41;
 pub const STOP: u8 = 0x42;
 /// Whether the start step runs for the first time.
 pub const FIRST: u8 = 0x47;
+/// The rest is only in version 9. Takes memory, and says where it begins.
+pub const TAKE: u8 = 0x48;
+/// How much memory is in use.
+pub const USED: u8 = 0x49;
+pub const RELEASE: u8 = 0x4a;
+pub const LOAD8: u8 = 0x76;
+pub const STORE8: u8 = 0x77;
+pub const COPY: u8 = 0x78;
+pub const COMPARE: u8 = 0x79;
+/// The length of the tail of the message.
+pub const TAIL: u8 = 0x4b;
+pub const SEND_TAIL: u8 = 0x4c;
+pub const SPAWN_TAIL: u8 = 0x4d;
+pub const REPLY_TAIL: u8 = 0x4e;
+/// A word of the state, by its number in two bytes.
+pub const KEPT_GET: u8 = 0x54;
+pub const KEPT_SET: u8 = 0x55;
+pub const KEPT_TAIL: u8 = 0x56;
+pub const KEEP_TAIL: u8 = 0x57;
 pub const FAIL: u8 = 0x7f;
 pub const END: u8 = 0xff;
+/// The half of the word of a string that says where it begins.
+pub const LOW: i64 = 0xffff_ffff;
 
 #[derive(Clone, Debug, Default)]
 pub struct Code {
@@ -122,6 +143,17 @@ impl Code {
 
     pub fn break_if(&mut self) {
         self.op(0x28);
+    }
+
+    pub fn kept(&mut self, op: u8, word: usize) {
+        self.op(op);
+        self.bytes.extend((word as u16).to_le_bytes());
+    }
+
+    /// Writes instructions at a place where the stack is empty.
+    pub fn insert(&mut self, at: usize, other: Code) {
+        self.bytes.splice(at..at, other.bytes);
+        self.steps += other.steps;
     }
 
     pub fn append(&mut self, other: &Code) {
@@ -187,7 +219,8 @@ const NAMES64: [&str; 17] = [
 
 /// One line per instruction of a whole module, indented by block.
 pub fn listing(module: &[u8]) -> String {
-    let mut at = 9;
+    let memory = module[4] == 9;
+    let mut at = if memory { 11 } else { 9 };
     // A count and that many types.
     let types = |at: &mut usize| {
         let count = module[*at] as usize;
@@ -199,9 +232,11 @@ pub fn listing(module: &[u8]) -> String {
     };
     let mut out = format!("message ({})\n", types(&mut at).join(" "));
     at += 1;
-    if module[at - 1] == 1 {
+    let start = module[at - 1];
+    if start > 0 {
         out += &format!("start ({})\n", types(&mut at).join(" "));
     }
+    at += usize::from(start == 2);
     at += 1;
     for function in 0..module[at - 1] {
         let (parameters, locals) = (module[at] as usize, module[at + 1] as usize);
@@ -258,6 +293,24 @@ pub fn listing(module: &[u8]) -> String {
                 WORD => format!("word {}", number(1)),
                 RECEIVE => format!("receive {}", number(1)),
                 SEND => format!("send ({})", types(&mut at).join(" ")),
+                SEND_TAIL => format!("send ({}) with a tail", types(&mut at).join(" ")),
+                SPAWN_TAIL => {
+                    at += 2;
+                    format!("spawn {} with ({}) and a tail", module[at - 2], types(&mut at).join(" "))
+                }
+                KEPT_GET => format!("kept {}", number(2)),
+                KEPT_SET => format!("keep {}", number(2)),
+                KEPT_TAIL => "kept_tail".into(),
+                KEEP_TAIL => "keep_tail".into(),
+                REPLY_TAIL => "reply_tail".into(),
+                TAIL => "tail".into(),
+                TAKE => "take".into(),
+                USED => "used".into(),
+                RELEASE => "release".into(),
+                LOAD8 => "i64.load8".into(),
+                STORE8 => "i64.store8".into(),
+                COPY => "copy".into(),
+                COMPARE => "compare".into(),
                 FIRST => "first".into(),
                 STOP => "stop".into(),
                 FAIL => "fail".into(),

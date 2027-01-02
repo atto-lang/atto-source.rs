@@ -8,10 +8,13 @@
 //! becomes a loop that runs once, and a return leaves it. A function that calls itself last goes round again.
 use crate::code::*;
 use crate::copies;
+use crate::routines::Routine;
 use crate::sums::{self, Part};
 use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, Mail, Module, limit, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Unary, Value as Source};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod text;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Callee {
@@ -28,6 +31,8 @@ pub enum Callee {
     Modulo,
     /// Whether a product does not fit.
     LargeProduct,
+    /// What strings need.
+    Text(Routine),
 }
 
 impl Callee {
@@ -72,6 +77,10 @@ impl Module<'_> {
         let compiled = match callee {
             Callee::Modulo => modulo(),
             Callee::LargeProduct => large_product(),
+            Callee::Text(routine) => {
+                let inner = routine.calls().map(|inner| self.function(Callee::Text(inner))).transpose()?;
+                routine.write(inner.map(|inner| (inner, self.functions[inner].steps())))
+            }
             Callee::Receive(index) => self.write(&program.functions[index], callee, &message)?,
             Callee::Hook(task) | Callee::Start(task) => self.write(&program.tasks[task].function, callee, &message)?,
             Callee::Plain(index) | Callee::Caught(index) => {
@@ -152,6 +161,8 @@ fn modulo() -> Compiled {
         height: 2,
         host: false,
         throws: false,
+        takes: false,
+        text_state: false,
     }
 }
 
@@ -198,6 +209,8 @@ fn large_product() -> Compiled {
         height: 4,
         host: false,
         throws: false,
+        takes: false,
+        text_state: false,
     }
 }
 
@@ -261,9 +274,10 @@ pub(crate) fn parts(value: &Source) -> Vec<&Source> {
         return part.inside().into_iter().collect();
     }
     match value {
-        Source::Unary(_, operand) | Source::Field(_, _, operand) => vec![operand],
-        Source::Binary(_, left, right) => vec![left, right],
-        Source::Choose(condition, yes, no) => vec![condition, yes, no],
+        Source::Unary(_, operand) | Source::Field(_, _, operand) | Source::TextField(_, _, operand) => vec![operand],
+        Source::TextLength(operand) | Source::ToText(_, operand) => vec![operand],
+        Source::Binary(_, left, right) | Source::StartsWith(left, right) | Source::TextContains(left, right) => vec![left, right],
+        Source::Choose(one, two, three) | Source::Replace(one, two, three) => vec![one, two, three],
         Source::New(_, _, values) | Source::Call(_, values) | Source::CallOrdered(_, values, _) | Source::Cli(_, values) => {
             values.iter().collect()
         }
@@ -404,6 +418,13 @@ struct Writer<'a, 'p> {
     last: Option<Value>,
     height: usize,
     host: bool,
+    /// Whether it took memory so far, and whether it had to do with strings in the state.
+    takes: bool,
+    text_state: bool,
+    /// Where the strings of the state begin in the memory of the turn, if this starts or ends it.
+    base: Option<usize>,
+    /// How much memory was in use before a function that calls itself went round.
+    round: Option<usize>,
 }
 
 impl<'a, 'p> Writer<'a, 'p> {
@@ -438,6 +459,10 @@ impl<'a, 'p> Writer<'a, 'p> {
             last: None,
             height: 1,
             host: false,
+            takes: false,
+            text_state: false,
+            base: None,
+            round: None,
         };
         match callee {
             Callee::Plain(_) | Callee::Caught(_) => {
@@ -455,7 +480,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                     return refuse("mail.sequence");
                 }
             }
-            Callee::Start(_) | Callee::Receive(_) | Callee::Modulo | Callee::LargeProduct => {}
+            Callee::Start(_) | Callee::Receive(_) | Callee::Modulo | Callee::LargeProduct | Callee::Text(_) => {}
         }
         Ok(writer)
     }
@@ -466,10 +491,14 @@ impl<'a, 'p> Writer<'a, 'p> {
             return Ok(limit("parameters of one function", parameters, MAX_LOCALS)?);
         }
         let result = self.result_type()?;
+        if self.is_turn() && self.module.has_text_state() {
+            self.base = Some(self.local(Type::I64)?);
+        }
         self.take_inputs()?;
         let function = self.function;
         let body: Vec<&Instruction> = function.body.iter().collect();
         if self.wrapped {
+            self.begin_rounds()?;
             self.begin_loop()?;
             self.statements(&body, true)?;
             self.end_loop();
@@ -493,6 +522,9 @@ impl<'a, 'p> Writer<'a, 'p> {
                 last
             });
         }
+        if self.is_turn() {
+            results = self.end_turn(results)?;
+        }
         results.extend(self.threw.map(|threw| self.read(threw)));
         for (below, value) in results.iter().enumerate() {
             self.height = self.height.max(below + value.height);
@@ -508,6 +540,8 @@ impl<'a, 'p> Writer<'a, 'p> {
             height: self.height,
             host: self.host,
             throws: self.threw.is_some(),
+            takes: self.takes,
+            text_state: self.text_state,
         })
     }
 
@@ -559,6 +593,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             self.blocks -= 1;
             self.mixed.insert(*word, local);
         }
+        self.check_texts()?;
         match self.callee {
             // It sees them as its first locals.
             Callee::Hook(_) | Callee::Start(_) => {
@@ -1008,6 +1043,7 @@ impl<'a, 'p> Writer<'a, 'p> {
     }
 
     fn repeat(&mut self, condition: Option<&Source>, step: &[Instruction], body: &[Instruction]) -> Step<()> {
+        let round = self.begin_round()?;
         self.begin_loop()?;
         let end = self.loops.len();
         if let Some(condition) = condition {
@@ -1025,7 +1061,10 @@ impl<'a, 'p> Writer<'a, 'p> {
             self.begin_loop()?;
         }
         if !inner && continues(body) {
-            return self.repeat_plain(end, body);
+            self.repeat_plain(end, body)?;
+            self.end_round(round, condition, &[body])?;
+            self.end_loop();
+            return Ok(());
         }
         self.targets.push(Targets {
             end,
@@ -1039,11 +1078,12 @@ impl<'a, 'p> Writer<'a, 'p> {
             self.end_loop();
         }
         self.block(step)?;
+        self.end_round(round, condition, &[body, step])?;
         self.end_loop();
         Ok(())
     }
 
-    /// A loop without a step whose body has a `continue`.
+    /// The body of a loop without a step, if it has a `continue`.
     fn repeat_plain(&mut self, end: usize, body: &[Instruction]) -> Step<()> {
         self.begin_loop()?;
         self.targets.push(Targets {
@@ -1054,7 +1094,6 @@ impl<'a, 'p> Writer<'a, 'p> {
         self.targets.pop();
         self.code.constant(Type::I32, 1);
         self.break_if();
-        self.end_loop();
         self.end_loop();
         Ok(())
     }
@@ -1108,7 +1147,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             self.code.append(&value.code);
         }
         (0..arguments.len()).rev().for_each(|at| self.code.set(place(at)));
-        Ok(())
+        self.collect_arguments()
     }
 
     fn assign(&mut self, index: usize, value: &Source, kept: &mut Vec<usize>) -> Step<()> {
@@ -1169,9 +1208,10 @@ impl<'a, 'p> Writer<'a, 'p> {
             },
             Source::Unary(op, _) => Some(if *op == Unary::Not { Type::I32 } else { Type::I64 }),
             Source::Binary(op, _, _) => Some(match op {
-                Eq | Ne | Lt | Le | Gt | Ge | And | Or => Type::I32,
+                Eq | Ne | Lt | Le | Gt | Ge | And | Or | TextEq | TextNe => Type::I32,
                 _ => Type::I64,
             }),
+            Source::Text(_) | Source::ToText(..) | Source::Replace(..) | Source::TextLength(_) => Some(Type::I64),
             Source::Choose(_, yes, no) => self.type_of(yes).or_else(|| self.type_of(no)),
             Source::Field(_, 1, mail) if self.is_mail(mail) => Some(self.input_type(0)),
             Source::Field(_, 2, mail) if self.is_mail(mail) => Some(Type::I64),
@@ -1202,7 +1242,9 @@ impl<'a, 'p> Writer<'a, 'p> {
             Source::Choose(..) => true,
             Source::Binary(And | Or, _, right) => !simple(right),
             // Where an error is caught, a fault has to be found before it happens.
-            Source::Binary(op, _, _) => self.catches() && !matches!(op, Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitOr | BitXor),
+            Source::Binary(op, _, _) => {
+                self.catches() && !matches!(op, Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitOr | BitXor | Concat | TextEq | TextNe)
+            }
             Source::Unary(Unary::Negate, _) => self.catches(),
             // Nothing or several words: that is no value for the next instruction.
             Source::Call(function, _) | Source::CallOrdered(function, _, _) => {
@@ -1316,16 +1358,16 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.operand(result, wanted, kept)?
             }
             Source::Cli(op, arguments) => self.actor_operation(op, arguments, kept)?,
-            Source::Text(_)
-            | Source::TextField(..)
-            | Source::Replace(..)
-            | Source::TextLength(_)
-            | Source::TextCodepoints(_)
-            | Source::TextFromCodepoints(..)
-            | Source::StartsWith(..)
-            | Source::TextContains(..)
-            | Source::TextSplit(..)
-            | Source::ToText(..) => return refuse("a string"),
+            Source::Text(text) => self.literal(text)?,
+            Source::Replace(text, old, new) => self.text_routine(Routine::Replace, &[text, old, new], kept)?,
+            Source::TextLength(text) => self.text_routine(Routine::Length, &[text], kept)?,
+            Source::StartsWith(text, start) => self.text_routine(Routine::StartsWith, &[text, start], kept)?,
+            Source::TextContains(text, part) => self.text_routine(Routine::Contains, &[text, part], kept)?,
+            Source::ToText(Ty::Int, value) => self.text_routine(Routine::FromInt, &[value], kept)?,
+            Source::ToText(Ty::Bool, value) => self.text_routine(Routine::FromBool, &[value], kept)?,
+            Source::ToText(..) => return refuse("a double"),
+            Source::TextField(..) => return refuse("a string in this object"),
+            Source::TextCodepoints(_) | Source::TextFromCodepoints(..) | Source::TextSplit(..) => return refuse("an array"),
             Source::Product(..) | Source::ProductIndex(..) => return refuse("a tuple or error"),
             Source::Sum(..) | Source::SumTest(..) | Source::SumUnwrap(..) | Source::SumUnwrapOr(..) => {
                 return refuse("an enum, Option or Result");
@@ -1393,6 +1435,12 @@ impl<'a, 'p> Writer<'a, 'p> {
                 code.op(if op == Binary::And { AND } else { OR })
             }));
         }
+        match op {
+            Binary::Concat => return self.text_routine(Routine::Concat, &[left, right], kept),
+            Binary::TextEq => return self.text_routine(Routine::Equal, &[left, right], kept),
+            Binary::TextNe => return Ok(negated(self.text_routine(Routine::Equal, &[left, right], kept)?)),
+            _ => {}
+        }
         let compares = matches!(op, Binary::Eq | Binary::Ne);
         let operand = match compares {
             true => self.type_of(left).or_else(|| self.type_of(right)).unwrap_or(Type::I64),
@@ -1426,7 +1474,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 let function = self.module.function(Callee::Modulo)?;
                 return Ok(self.called(function, &both));
             }
-            _ => return refuse("a string"),
+            _ => return refuse("this operation"),
         };
         Ok(Value::apply(&both, ty, |out| out.op(code)))
     }
@@ -1571,6 +1619,8 @@ impl<'a, 'p> Writer<'a, 'p> {
     fn called(&mut self, function: usize, arguments: &[Value]) -> Value {
         let callee = &self.module.functions[function];
         self.host |= callee.host;
+        self.takes |= callee.takes;
+        self.text_state |= callee.text_state;
         let last = callee.results.last().copied().unwrap_or(Type::I32);
         let mut value = Value::apply(arguments, last, |code| code.call(function, callee.steps()));
         value.height = value.height.max(callee.height).max(callee.results.len());
@@ -1582,13 +1632,20 @@ impl<'a, 'p> Writer<'a, 'p> {
     fn actor_operation(&mut self, op: &CliOp, arguments: &[Source], kept: &mut Vec<usize>) -> Step<Value> {
         let nothing = Value::constant(Type::I32, 0);
         Ok(match op {
-            CliOp::ActorStateGet(index, ..) | CliOp::MailStateGet(index) => self.state(*index),
+            CliOp::ActorStateGet(index, ..) | CliOp::MailStateGet(index) => {
+                self.text_state |= self.module.state[*index].text;
+                self.state(*index)
+            }
             CliOp::ActorStateSet(index, _) | CliOp::ActorScalarStateSet(index) | CliOp::MailStateSet(index) => {
                 let [value] = arguments else {
                     return Err(Stop::Refused("E_NOMINAL_ATTOASSEMBLY_STATE".into()));
                 };
                 let cell = self.module.state[*index];
                 let value = self.operand(value, Some(cell.ty), kept)?;
+                if self.module.limits.is_some() {
+                    self.keep_word(*index, value);
+                    return Ok(nothing);
+                }
                 let (store, place) = (if cell.ty == Type::I64 { STORE64 } else { STORE }, place(*index));
                 let stored = mixed(value, cell.first);
                 let both = Value::apply(&[place, stored], cell.ty, |code| code.op(store));
@@ -1608,9 +1665,22 @@ impl<'a, 'p> Writer<'a, 'p> {
             }
             CliOp::MailSend(actor, _, _, _) => {
                 let mail = self.module.mail_message(*actor)?;
+                if mail.has_text() {
+                    self.module.text()?;
+                }
                 let wanted = [Type::I32].into_iter().chain(mail.sent().map(sent_as));
                 let wanted: Vec<_> = arguments.iter().zip(wanted.map(Some)).collect();
                 let all = self.operands(&wanted, kept)?;
+                if mail.has_text() {
+                    let (all, block) = self.packed(all, 1, &mail, kept)?;
+                    let last = |code: &mut Code| {
+                        code.op(SEND_TAIL);
+                        code.bytes.extend(shape(&mail));
+                    };
+                    let sent = self.host(all, last, kept)?;
+                    self.release(block);
+                    return Ok(sent);
+                }
                 let last = |code: &mut Code| {
                     code.op(SEND);
                     code.bytes.extend(shape(&mail));
@@ -1634,9 +1704,23 @@ impl<'a, 'p> Writer<'a, 'p> {
                 let slot = Value::constant(Type::I32, slot as i64);
                 let mut all = vec![slot.clone()];
                 all.append(&mut self.operands(&wanted, kept)?);
+                let tail = match start.as_ref().filter(|start| start.has_text()) {
+                    Some(start) => {
+                        self.module.text()?;
+                        let (packed, _) = self.packed(all, 1, start, kept)?;
+                        all = packed;
+                        self.module.limits.map(|limits| limits.start.ilog2() as u8)
+                    }
+                    None => None,
+                };
                 let started = Value::apply(&all, Type::I32, |code| {
-                    code.op(if start.is_some() { SPAWN_WITH } else { SPAWN });
+                    code.op(match (&start, tail) {
+                        (_, Some(_)) => SPAWN_TAIL,
+                        (Some(_), _) => SPAWN_WITH,
+                        (None, _) => SPAWN,
+                    });
                     code.bytes.push(kind as u8);
+                    code.bytes.extend(tail);
                     if let Some(start) = &start {
                         code.bytes.extend(shape(start));
                     }
@@ -1672,6 +1756,9 @@ impl<'a, 'p> Writer<'a, 'p> {
 
     fn state(&self, index: usize) -> Value {
         let cell = self.module.state[index];
+        if self.module.limits.is_some() {
+            return mixed(self.kept_word(index), cell.first);
+        }
         let load = if cell.ty == Type::I64 { LOAD64 } else { LOAD };
         mixed(Value::apply(&[place(index)], cell.ty, |code| code.op(load)), cell.first)
     }

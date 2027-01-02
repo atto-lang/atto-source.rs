@@ -40,7 +40,8 @@ struct Record {
     words: Vec<Ty>,
     /// For each word that holds something else in other cases.
     references: Vec<Reference>,
-    /// First word and number of words of each field or cell, or of the content.
+    /// First word and number of words of each field or cell. For an `Option` or a
+    /// `Result` those of the content in each case: first `None` or `Err`.
     parts: Vec<(usize, usize)>,
 }
 /// A class that needs more is left as it is, and so is one that holds itself.
@@ -71,7 +72,7 @@ impl Widths {
         let record = Self::schema(ty).and_then(|schema| self.0.get(&schema));
         record.map_or(&[], |record| &record.references)
     }
-    /// The first word of this field, cell or content, and how many it has.
+    /// The first word of this field, cell or case, and how many it has.
     pub fn part(&self, schema: i64, at: usize) -> (usize, usize) {
         let part = self.0.get(&schema).and_then(|record| record.parts.get(at));
         part.copied().unwrap_or((0, 1))
@@ -92,6 +93,9 @@ impl Declarations {
             Ty::Result(index) => {
                 let (ok, err) = self.result_types.borrow()[index];
                 let (ok, err) = (self.words(ok, inside), self.words(err, inside));
+                if text_apart(&ok, &err) {
+                    return self.leave([vec![Ty::Int], ok, err].concat(), inside);
+                }
                 let shared = ok.iter().zip(&err).map(|(ok, err)| either(*ok, *err));
                 let longer = if ok.len() > err.len() { &ok } else { &err };
                 let rest = &longer[ok.len().min(err.len())..];
@@ -108,11 +112,26 @@ impl Declarations {
                 None => vec![ty],
             },
         };
-        inside.pop();
+        self.leave(words, inside)
+    }
+    fn leave(&self, words: Vec<Ty>, inside: &mut Vec<Ty>) -> Vec<Ty> {
+        let ty = inside.pop().expect("a type");
         if inside.is_empty() && words.len() > MAX_WORDS {
             return vec![ty];
         }
         words
+    }
+    /// Where the content of each case is.
+    fn cases(&self, ty: Ty, words: &[Ty]) -> Vec<(usize, usize)> {
+        let all = (1, words.len() - 1);
+        if let Ty::Result(index) = ty {
+            let (ok, err) = self.result_types.borrow()[index];
+            let (ok, err) = (self.words(ok, &mut vec![ty]), self.words(err, &mut vec![ty]));
+            if text_apart(&ok, &err) {
+                return vec![(1 + ok.len(), err.len()), (1, ok.len())];
+            }
+        }
+        vec![all, all]
     }
     /// Every cell that a case uses, and whether as a reference.
     fn enum_uses(&self, id: usize) -> Vec<(Reference, bool)> {
@@ -191,7 +210,7 @@ impl Declarations {
                     };
                     parts.iter().map(place).collect()
                 }
-                None => vec![(1, words.len() - 1)],
+                None => self.cases(ty, &words),
             };
             let references = if words == [ty] { vec![] } else { self.references(ty) };
             Some((Widths::schema(ty)?, Record { words, references, parts }))
@@ -236,6 +255,13 @@ impl Declarations {
         }
         Ok(interfaces)
     }
+}
+
+/// Whether the cases of a `Result` have words of their own. Whoever copies text has to
+/// find it, so no word is text in one case and something else in the other.
+fn text_apart(ok: &[Ty], err: &[Ty]) -> bool {
+    let error = |ty: &Ty| matches!(ty, Ty::Error | Ty::ErrorClass(_));
+    (ok.iter().zip(err)).any(|(ok, err)| (*ok == Ty::Text) != (*err == Ty::Text) && !error(ok) && !error(err))
 }
 
 /// A word that two cases of a `Result` share. Nobody can look into an error.

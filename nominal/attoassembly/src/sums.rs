@@ -2,7 +2,7 @@
 //!
 //! Such a value becomes several words, each an i64. An `Option`, a `Result` and an enum start with the number of the case,
 //! which is 1 for `Some` and `Ok`. Then comes the content, which can be such a value itself, or the cells that the cases of
-//! an enum share. What a case does not use is 0, and so is an error. An object has the words of its fields. No field of it
+//! an enum share. `Ok` and `Err` share theirs too, unless only one of them has a string there. What a case does not use is 0, and so is an error. An object has the words of its fields. No field of it
 //! ever changes, so a copy is as good as the object. A reference to an actor is the number of its slot, and slot 0 is empty.
 //!
 //! A local of such a type becomes one local for each word, a parameter one parameter and a result one result. What is left
@@ -21,7 +21,7 @@ const MESSAGE: i64 = -5;
 
 /// A form that only this pass makes.
 pub enum Part<'a> {
-    /// An int, a bool or a reference as an i64.
+    /// An int, a bool, a reference or a string as an i64.
     Content(&'a Source),
     /// An i64 as what it was.
     ContentOf(&'a Source),
@@ -83,13 +83,13 @@ struct Words {
 }
 
 impl Words {
-    fn all(self) -> impl DoubleEndedIterator<Item = usize> {
+    fn all(self) -> std::ops::Range<usize> {
         self.first..self.first + self.count
     }
 
     /// Those behind the case.
-    fn content(self) -> Words {
-        self.part((1, self.count - 1))
+    fn content(self) -> impl Iterator<Item = usize> {
+        self.all().skip(1)
     }
 
     fn part(self, (first, count): (usize, usize)) -> Words {
@@ -137,17 +137,22 @@ pub fn apart(module: &Module<'_>, function: &Function, callee: Callee) -> Result
             return unsupported("a variable reference to an actor");
         }
         if words.len() == 1 {
-            locals.push(*ty);
+            // An object with nothing but a string is that string.
+            locals.push(if words[0] == Ty::Text { Ty::Text } else { *ty });
             continue;
         }
         let strange = |word: &&Ty| {
             use Ty::*;
-            !matches!(word, Int | Bool | Void | Enum(_) | ActorRef(_) | SendAck | SendError | ReplyError) && !is_error(**word)
+            !matches!(
+                word,
+                Int | Bool | Text | Void | Enum(_) | ActorRef(_) | SendAck | SendError | ReplyError
+            ) && !is_error(**word)
         };
         if let Some(word) = words.iter().find(strange) {
             return unsupported(&format!("a value of type {}", type_name(*word)));
         }
-        locals.extend(vec![Ty::Int; words.len()]);
+        // Whoever moves strings has to find them.
+        locals.extend(words.iter().map(|word| if *word == Ty::Text { Ty::Text } else { Ty::Int }));
     }
     if function.result != Ty::Void && refers(&widths.words(function.result)) {
         return unsupported("a function that returns a reference to an actor");
@@ -198,7 +203,7 @@ impl Apart<'_> {
 
     /// What an actor that replies got.
     fn is_payload(&self, value: &Source) -> bool {
-        matches!((self.callee, value), (Callee::Receive(_), Source::Field(_, 1, mail)) if matches!(mail.as_ref(), Source::Local(0)))
+        matches!((self.callee, value), (Callee::Receive(_), Source::Field(_, 1, mail) | Source::TextField(_, 1, mail)) if matches!(mail.as_ref(), Source::Local(0)))
     }
 
     /// The first word of it in the message, if the value is the message or a part of it. Only for one of several words.
@@ -208,7 +213,7 @@ impl Apart<'_> {
         }
         match value {
             value if self.is_payload(value) => Some(0),
-            Source::Field(class, at, object) => {
+            Source::Field(class, at, object) | Source::TextField(class, at, object) => {
                 let object = self.in_message(object)?;
                 Some(object + self.widths.part(class_schema(*class), *at).0)
             }
@@ -239,7 +244,8 @@ impl Apart<'_> {
                 self.widths.of_schema(*schema)
             }
             Source::Sum(schema, ..) | Source::Product(schema, _) => self.widths.of_schema(*schema),
-            Source::SumUnwrap(schema, ..) | Source::SumUnwrapOr(schema, ..) => self.widths.of_schema(*schema).max(2) - 1,
+            Source::SumUnwrap(schema, case, _) => self.widths.part(*schema, *case as usize).1,
+            Source::SumUnwrapOr(schema, ..) => self.widths.part(*schema, 1).1,
             Source::TrapCall(_, true, operand) => self.width(operand),
             Source::TrapCall(_, false, operand) => 1 + self.width(operand),
             Source::TrapFlat(_, trapped) => match trapped.as_ref() {
@@ -254,6 +260,13 @@ impl Apart<'_> {
             Source::Block(_, result) | Source::StateGuard(_, result) | Source::ActorInline(_, result) => self.width(result),
             _ => 1,
         }
+    }
+
+    /// The words of the content in this case. The errors of a `Result` can have no place where nobody may look at them.
+    fn case(&self, held: Words, schema: i64, case: i64) -> Words {
+        let (first, count) = self.widths.part(schema, case as usize);
+        let count = count.min(held.count.saturating_sub(first));
+        held.part((first, count))
     }
 
     fn calls_itself(&self, value: &Source) -> bool {
@@ -332,11 +345,18 @@ impl Apart<'_> {
     /// Finds the value, and then stores all of its words.
     fn assign(&mut self, to: Words, value: &Source, first: bool, out: &mut Vec<Instruction>) -> Result<(), String> {
         match value {
-            Source::Sum(_, case, content) => {
+            Source::Sum(schema, case, content) => {
+                let mut own = self.case(to, *schema, *case);
                 match content {
-                    Some(content) => self.assign_content(to.content(), content, first, out)?,
-                    None => out.extend(to.content().all().map(|word| store(first, word, Source::Int(0)))),
+                    Some(content) if own.count > 0 => self.assign_content(own, content, first, out)?,
+                    Some(content) => {
+                        let found = self.content(content)?;
+                        out.push(Instruction::Eval(found));
+                    }
+                    None => own.count = 0,
                 }
+                let rest = to.content().filter(|word| !own.all().contains(word));
+                out.extend(rest.map(|word| store(first, word, Source::Int(0))));
                 out.push(store(first, to.first, Source::Int(*case)));
             }
             Source::Product(schema, cells) => {
@@ -389,11 +409,16 @@ impl Apart<'_> {
                     out.push(Instruction::Eval(done));
                     out.push(store(first, to.first, Source::Int(1)));
                 }
-                out.extend(to.content().all().map(|word| store(first, word, Source::Int(0))));
+                out.extend(to.content().map(|word| store(first, word, Source::Int(0))));
             }
             Source::Local(index) => {
                 let from = self.of_local(*index);
                 out.extend(to.all().zip(from.all()).map(|(to, from)| store(first, to, Source::Local(from))));
+            }
+            // An error has more words than anyone wants here.
+            Source::Call(..) | Source::CallOrdered(..) if self.width(value) > to.count => {
+                let held = self.held(value, out)?;
+                out.extend(to.all().zip(held.all()).map(|(to, from)| store(first, to, Source::Local(from))));
             }
             Source::Call(..) | Source::CallOrdered(..) => {
                 let call = self.value(value)?;
@@ -412,21 +437,26 @@ impl Apart<'_> {
                 out.extend(self.code(code, false)?);
                 self.assign(to, result, first, out)?;
             }
-            Source::SumUnwrap(_, case, sum) => {
-                let held = self.opened(sum, *case, out)?;
+            Source::SumUnwrap(schema, case, sum) => {
+                let held = self.opened(*schema, sum, *case, out)?;
                 out.extend(to.all().zip(held.all()).map(|(to, from)| store(first, to, Source::Local(from))));
             }
-            Source::SumUnwrapOr(_, sum, other) => {
-                let found = self.opened_or(sum, other, out)?;
+            Source::SumUnwrapOr(schema, sum, other) => {
+                let found = self.opened_or(*schema, sum, other, out)?;
                 out.extend(to.all().zip(found).map(|(to, found)| store(first, to, found)));
             }
             // Both layers have the same numbers for their cases, and an absent value and an error the same content. So the
             // joined value is the inner one, or an error.
             Source::TrapFlat(_, trapped) => match trapped.as_ref() {
-                Source::TrapCall(_, false, operand) => self.trap(to, operand, true, first, out)?,
+                Source::TrapCall(_, false, operand) => self.trap(to, operand, None, first, out)?,
                 trapped => self.assign(to, trapped, first, out)?,
             },
-            Source::TrapCall(_, whole, operand) => self.trap(to, operand, *whole, first, out)?,
+            Source::TrapCall(schema, whole, operand) => {
+                let content = (!whole)
+                    .then(|| self.case(to, *schema, 1))
+                    .map(|own| (own.first - to.first, own.count));
+                self.trap(to, operand, content, first, out)?
+            }
             _ => return unsupported("this kind of enum, Option or Result"),
         }
         Ok(())
@@ -446,16 +476,24 @@ impl Apart<'_> {
         Ok(())
     }
 
-    /// `whole` says that the operand is an `Option` or a `Result` itself, and the answer if it does not throw.
-    fn trap(&mut self, to: Words, operand: &Source, whole: bool, first: bool, out: &mut Vec<Instruction>) -> Result<(), String> {
+    /// `content` is the place of the operand in the answer, or nothing if it is an `Option` or a `Result` itself, and the
+    /// answer if it does not throw.
+    fn trap(
+        &mut self,
+        to: Words,
+        operand: &Source,
+        content: Option<(usize, usize)>,
+        first: bool,
+        out: &mut Vec<Instruction>,
+    ) -> Result<(), String> {
         // What is thrown must not leave half a value, so the words are only stored when all are known.
         let found = self.words(to.count);
         let mut body = Vec::new();
-        if whole {
-            self.assign(found, operand, false, &mut body)?;
-        } else {
-            self.assign_content(found.content(), operand, false, &mut body)?;
+        if let Some(content) = content {
+            self.assign_content(found.part(content), operand, false, &mut body)?;
             body.push(Instruction::Set(found.first, Source::Int(1)));
+        } else {
+            self.assign(found, operand, false, &mut body)?;
         }
         let failed = found.all().rev().map(|word| Instruction::Set(word, Source::Int(0))).collect();
         let error = self.fresh(Ty::Error);
@@ -505,28 +543,29 @@ impl Apart<'_> {
     }
 
     /// The content of the value. It throws if the value is in another case.
-    fn opened(&mut self, sum: &Source, case: i64, out: &mut Vec<Instruction>) -> Result<Words, String> {
+    fn opened(&mut self, schema: i64, sum: &Source, case: i64, out: &mut Vec<Instruction>) -> Result<Words, String> {
         let held = self.held(sum, out)?;
         if !matches!(sum, Source::Local(index) if self.known.contains(&(*index, case))) {
             let wrong = vec![Instruction::Throw(Source::Int(0))];
             out.push(Instruction::If(is_case(held, case, Binary::Ne), wrong, vec![]));
         }
-        Ok(held.content())
+        Ok(self.case(held, schema, case))
     }
 
     /// The words of the content, or of the other value.
-    fn opened_or(&mut self, sum: &Source, other: &Source, out: &mut Vec<Instruction>) -> Result<Vec<Source>, String> {
+    fn opened_or(&mut self, schema: i64, sum: &Source, other: &Source, out: &mut Vec<Instruction>) -> Result<Vec<Source>, String> {
         // Kept apart from the local, which the other value may change.
         let held = self.words(self.width(sum));
         self.assign(held, sum, true, out)?;
+        let content = self.case(held, schema, 1);
         if at_hand(other) {
             // Nobody sees whether it was found, so it takes the place of what is missing.
             let mut missing = Vec::new();
-            self.assign_content(held.content(), other, false, &mut missing)?;
+            self.assign_content(content, other, false, &mut missing)?;
             out.push(Instruction::If(is_case(held, 1, Binary::Ne), missing, vec![]));
-            return Ok(held.content().all().map(Source::Local).collect());
+            return Ok(content.all().map(Source::Local).collect());
         }
-        let fallback = self.words(held.count - 1);
+        let fallback = self.words(content.count);
         self.assign_content(fallback, other, true, out)?;
         let choose = |(word, other)| {
             Source::Choose(
@@ -535,7 +574,7 @@ impl Apart<'_> {
                 Box::new(Source::Local(other)),
             )
         };
-        Ok(held.content().all().zip(fallback.all()).map(choose).collect())
+        Ok(content.all().zip(fallback.all()).map(choose).collect())
     }
 
     fn values(&mut self, values: &[Source]) -> Result<Vec<Source>, String> {
@@ -546,7 +585,7 @@ impl Apart<'_> {
         Ok(Box::new(self.value(value)?))
     }
 
-    /// An int, a bool, or nothing at all.
+    /// An int, a bool, a string, or nothing at all.
     fn value(&mut self, value: &Source) -> Result<Source, String> {
         if let Some(word) = self.in_message(value) {
             return Ok(part(CONTENT_OF, 0, word_of_message(word)));
@@ -565,12 +604,19 @@ impl Apart<'_> {
                 Source::Choose(found, yes, no)
             }
             Source::New(class, mask, fields) => Source::New(*class, *mask, self.values(fields)?),
-            Source::Field(class, field, object) if self.object_words(*class, object) > 1 => {
+            Source::Field(class, field, object) | Source::TextField(class, field, object) if self.object_words(*class, object) > 1 => {
                 let mut code = Vec::new();
                 let held = self.held(object, &mut code)?.part(self.widths.part(class_schema(*class), *field));
                 after(code, part(CONTENT_OF, 0, Source::Local(held.first)))
             }
-            Source::Field(class, field, object) => Source::Field(*class, *field, self.boxed(object)?),
+            Source::Field(class, field, object) | Source::TextField(class, field, object) => {
+                Source::Field(*class, *field, self.boxed(object)?)
+            }
+            Source::TextLength(text) => Source::TextLength(self.boxed(text)?),
+            Source::ToText(ty, operand) => Source::ToText(*ty, self.boxed(operand)?),
+            Source::StartsWith(text, start) => Source::StartsWith(self.boxed(text)?, self.boxed(start)?),
+            Source::TextContains(text, other) => Source::TextContains(self.boxed(text)?, self.boxed(other)?),
+            Source::Replace(text, old, new) => Source::Replace(self.boxed(text)?, self.boxed(old)?, self.boxed(new)?),
             Source::Cli(op @ CliOp::MailSend(actor, ..), operands) => {
                 let [target, message] = operands.as_slice() else {
                     return Err("E_NOMINAL_ATTOASSEMBLY_SEND".into());
@@ -613,14 +659,14 @@ impl Apart<'_> {
                 let held = self.held(sum, &mut code)?;
                 Source::Block(code, Box::new(is_case(held, *case, Binary::Eq)))
             }
-            Source::SumUnwrap(_, case, sum) => {
+            Source::SumUnwrap(schema, case, sum) => {
                 let mut code = Vec::new();
-                let held = self.opened(sum, *case, &mut code)?;
+                let held = self.opened(*schema, sum, *case, &mut code)?;
                 Source::Block(code, Box::new(part(CONTENT_OF, 0, Source::Local(held.first))))
             }
-            Source::SumUnwrapOr(_, sum, other) => {
+            Source::SumUnwrapOr(schema, sum, other) => {
                 let mut code = Vec::new();
-                let mut found = self.opened_or(sum, other, &mut code)?;
+                let mut found = self.opened_or(*schema, sum, other, &mut code)?;
                 Source::Block(code, Box::new(part(CONTENT_OF, 0, found.remove(0))))
             }
             Source::ProductIndex(schema, _, record, at) if self.widths.of_schema(*schema) > 1 => {
@@ -707,7 +753,7 @@ impl Apart<'_> {
 /// Whether the value is there without any work.
 fn at_hand(value: &Source) -> bool {
     match value {
-        Source::Int(_) | Source::Local(_) => true,
+        Source::Int(_) | Source::Local(_) | Source::Text(_) => true,
         Source::Sum(_, _, content) => content.as_deref().is_none_or(at_hand),
         Source::Product(_, cells) => cells.iter().all(at_hand),
         _ => false,
