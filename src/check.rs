@@ -550,6 +550,9 @@ pub struct TActor {
     pub payload_values: Option<u32>,
     /// `(state global, initializer)` in declaration order.
     pub inits: Vec<(u32, TE)>,
+    /// What the initializers need, in the slots after the actor type and the
+    /// locals of earlier actors.
+    pub init_locals: Vec<Type>,
     /// The same fields by name, for the hot-upgrade state manifest.
     pub state: Vec<crate::actor_state_manifest_v1::StateField>,
     /// Function index of `receive(value: i64, sequence: i64)`.
@@ -582,6 +585,8 @@ pub struct TProgram {
     pub heap: bool,
     /// Types of the actor-state globals, indexed by `TExpr::GlobalGet`.
     pub globals: Vec<Type>,
+    /// The fields of every variant, for each `Type::Data` that actor state can reach.
+    pub state_records: BTreeMap<u32, Vec<Vec<Type>>>,
     pub actors: Vec<TActor>,
     /// String values exist: the module carries memory and the string helpers.
     pub strings: bool,
@@ -2199,9 +2204,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
             let ok = match ty {
                 Type::Int | Type::Bool | Type::Float | Type::Str => true,
                 Type::Enum(_) => true,
-                // The memory of a turn is given back after it, and a record
-                // lies in that memory.
-                Type::Data(_) => !actor,
+                Type::Data(_) => true,
                 Type::Class(child) => !actor && !f.referent_mutable && f.binding != FieldBinding::Const &&
                     f.mode != FieldMode::ActorState && immutable_copy_leaves[child as usize] &&
                     matches!(f.init.as_ref().map(|e| &e.kind), Some(ExprKind::New(name, args))
@@ -2214,11 +2217,11 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
                     f.pos,
                     "E_UNSUPPORTED_TYPE",
                     format!(
-                        "field '{owner}.{}' has type {}; {} fields may be int, bool, float{} in the browser compiler",
+                        "field '{owner}.{}' has type {}; {} fields may be int, bool, float, string or an enum{} in the browser compiler",
                         f.name,
                         tn_plain(ty, tn, &class_names, enums, &actor_names),
                         if actor { "actor" } else { "class" },
-                        if actor { ", string or an enum without fields" } else { ", string or an enum" }
+                        if actor { " of plain values" } else { "" }
                     ),
                 ));
             }
@@ -2634,7 +2637,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         let mut new_locals = vec![me];
         for (f, fi) in c.fields.iter().zip(&info.fields) {
             let first = (info.ctor_params.len() + new_locals.len()) as u32;
-            if let Some(v) = field_init(&g, f, fi.ty, &c.name, Some((first, &mut new_locals)), &mut imports, &mut data)? {
+            if let Some(v) = field_init(&g, f, fi.ty, &c.name, false, (first, &mut new_locals), &mut imports, &mut data)? {
                 field_inits.push((fi.slot, fi.ty, v));
             }
         }
@@ -2797,8 +2800,11 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         let info = &g.actors[ai];
         let owner = Owner::Actor { a: ai as u32 };
         let mut inits = Vec::new();
+        let mut init_locals = Vec::new();
+        let earlier: usize = tactors.iter().map(|a: &TActor| a.init_locals.len()).sum();
         for (f, fi) in a.fields.iter().zip(&info.fields) {
-            inits.push((fi.slot, field_init(&g, f, fi.ty, &a.name, None, &mut imports, &mut data)?
+            let first = (1 + earlier + init_locals.len()) as u32;
+            inits.push((fi.slot, field_init(&g, f, fi.ty, &a.name, true, (first, &mut init_locals), &mut imports, &mut data)?
                 .ok_or_else(|| Diagnostic::new(f.pos, "E_INIT", "actor fields require initializers"))?));
         }
         if let (Some(r), Some(ridx)) = (&a.receive, info.receive_idx) {
@@ -2875,6 +2881,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
                 _ => None,
             },
             inits,
+            init_locals,
             state: a.fields.iter().zip(&info.fields).map(|(f, fi)| crate::actor_state_manifest_v1::StateField {
                 name: fi.name.clone(),
                 ty: fi.ty,
@@ -3018,17 +3025,27 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         }
         Some(ArithErrors::Records(packed))
     };
+    let mut state_records = BTreeMap::new();
+    let mut reached: Vec<Type> = globals.clone();
+    while let Some(ty) = reached.pop() {
+        let Type::Data(i) = ty else { continue };
+        if state_records.contains_key(&i) { continue; }
+        let variants: Vec<Vec<Type>> = g.data.get(i).fields().iter().map(|fields| fields.iter().map(|f| f.1).collect()).collect();
+        reached.extend(variants.iter().flatten());
+        state_records.insert(i, variants);
+    }
     globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
         funcs,
         main,
         imports,
         data,
-        heap: !p.classes.is_empty() || concat || adt_memory_access || matches!(arith_errors, Some(ArithErrors::Records(_))) || !generators.is_empty() || !tasks.is_empty(),
+        heap: !p.classes.is_empty() || !state_records.is_empty() || concat || adt_memory_access || matches!(arith_errors, Some(ArithErrors::Records(_))) || !generators.is_empty() || !tasks.is_empty(),
         generators,
         tasks,
         task_main,
         globals,
+        state_records,
         actors: tactors,
         strings,
         guest_eh,
@@ -3631,13 +3648,13 @@ fn may_defer(f: &Field) -> bool {
         && f.mode == if f.binding.rebindable() { FieldMode::Constructor } else { FieldMode::Final }
 }
 
-/// `locals` belongs to the function of a class that runs the initializers; its
-/// next slot comes first. An actor has none.
+/// `locals` belongs to the function that runs the initializers; its next slot
+/// comes first.
+#[allow(clippy::too_many_arguments)]
 fn field_init(
-    g: &Globals, f: &Field, ty: Type, owner: &str, locals: Option<(u32, &mut Vec<Type>)>,
+    g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, (first, locals): (u32, &mut Vec<Type>),
     imports: &mut Vec<Import>, data: &mut Vec<u8>,
 ) -> R<Option<TE>> {
-    let actor = locals.is_none();
     let Some(init) = f.init.as_ref() else {
         // Defense in depth: a missing value may only represent the checked
         // ordinary-class constructor obligation. Actor/state/const fields
@@ -3667,9 +3684,9 @@ fn field_init(
         ));
     }
     let mut cx = FnCx::new(g, Owner::FieldInit { actor }, Type::Void, imports, data);
-    if let Some((first, _)) = locals { cx.nparams = first; }
+    cx.nparams = first;
     let v = cx.consume_expected(init, ty)?;
-    if let Some((_, all)) = locals { all.append(&mut cx.locals); }
+    locals.append(&mut cx.locals);
     if v.ty != ty {
         return Err(type_err(
             init.pos,
@@ -4432,7 +4449,7 @@ fn leaves(body: &[TStmt]) -> bool {
 // Independently re-establish the parser's restricted critical-write profile.
 // Do not trust source rewrites or public AST construction to preserve it.
 // Bound traversal before ordinary recursive expression checking.
-fn state_write_ast(body: &[Stmt]) -> bool {
+fn state_write_ast(body: &[Stmt], is_enum: &dyn Fn(&str) -> bool) -> bool {
     let mut budget = 65536usize;
     for stmt in body {
         let Stmt::FieldAssign { target, value, .. } = stmt else { return false; };
@@ -4447,6 +4464,11 @@ fn state_write_ast(body: &[Stmt]) -> bool {
                 ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::SelfRef) => {},
                 ExprKind::Member(base, field) if field == "value"
                     && matches!(&base.kind, ExprKind::Var(mail) if mail != "s") => {},
+                // Building a variant reads nothing but its fields.
+                ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::Var(name) if is_enum(name)) => {},
+                ExprKind::New(name, args) if crate::ast::variant_parts(name).is_some_and(|(owner, ..)|
+                    is_enum(owner.split('#').next().unwrap_or(owner))) =>
+                    todo.extend(args.iter().rev().map(|arg| (arg, depth + 1))),
                 ExprKind::Unary(_, a) => todo.push((a.as_ref(), depth + 1)),
                 ExprKind::Binary(_, a, b) => {
                     todo.push((b.as_ref(), depth + 1));
@@ -5795,7 +5817,7 @@ impl<'a> FnCx<'a> {
             // A guard holds no lock: the runtime runs one turn of an actor at a
             // time, and the body has no call, suspension, loop or nested guard.
             Stmt::StateWrite { body, pos } if matches!(self.owner, Owner::Actor { .. }) => {
-                if self.state_write_scope || self.state_read_scope || !state_write_ast(body) {
+                if self.state_write_scope || self.state_read_scope || !state_write_ast(body, &|name| self.lookup(name).is_none() && self.g.enum_(name).is_some()) {
                     return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires non-nested pure state assignments"));
                 }
@@ -5811,7 +5833,7 @@ impl<'a> FnCx<'a> {
                     _ => return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires a protected state container method")),
                 };
-                if self.state_write_scope || self.state_read_scope || !state_write_ast(body) {
+                if self.state_write_scope || self.state_read_scope || !state_write_ast(body, &|name| self.lookup(name).is_none() && self.g.enum_(name).is_some()) {
                     return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires non-nested pure state assignments"));
                 }
