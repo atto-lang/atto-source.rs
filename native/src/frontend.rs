@@ -1130,7 +1130,8 @@ impl Parser {
                     }
                     _ => None,
                 };
-                if compound.is_none() && self.binding_arrow_at(self.cursor) {
+                // The opt-in SSA compatibility profile has its own frozen set grammar.
+                if !self.explicit_ssa && compound.is_none() && self.binding_arrow_at(self.cursor) {
                     self.cursor += 2;
                 } else {
                     self.expect(Kind::Equals)?;

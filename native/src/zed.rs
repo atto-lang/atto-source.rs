@@ -151,6 +151,26 @@ pub(super) fn compile(mode: &str, args: &[String]) -> Result<(), String> {
         }
         _ => return Err("expected SOURCE OUT LOCK MAP and ZED_HOME for offline builds".into()),
     };
+    let snapshots = load(mode, lock, map, home)?;
+    let inputs: Vec<_> = snapshots
+        .iter()
+        .map(|(pin, header, object)| PackageInput {
+            pin,
+            header,
+            object,
+        })
+        .collect();
+    publish_packages(source, out, &inputs)
+}
+
+pub(super) type Snapshot = (String, String, Vec<u8>);
+
+pub(super) fn load(
+    mode: &str,
+    lock: &str,
+    map: &str,
+    home: Option<&String>,
+) -> Result<Vec<Snapshot>, String> {
     let lock: Lock = toml::from_str(&bounded_read(lock)?).map_err(err)?;
     let map: Map = toml::from_str(&bounded_read(map)?).map_err(err)?;
     if lock.version != 1
@@ -243,13 +263,5 @@ pub(super) fn compile(mode: &str, args: &[String]) -> Result<(), String> {
             snapshots.push((pin.to_owned(), header, object));
         }
     }
-    let inputs: Vec<_> = snapshots
-        .iter()
-        .map(|(pin, header, object)| PackageInput {
-            pin,
-            header,
-            object,
-        })
-        .collect();
-    publish_packages(source, out, &inputs)
+    Ok(snapshots)
 }

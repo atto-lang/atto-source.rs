@@ -302,3 +302,122 @@ Results are sorted by export name.
 An empty diff can still mean a changed implementation. Verify the new
 artifact pin and relink when object bytes change. The reports provide
 inputs for an incremental driver and do not skip compilation by themselves.
+
+### Record direct calls for AttoIndex
+
+For flat SC-01 clients, pass the same header and client sources used by
+`--use-header`. Each source needs a unique build unit ID.
+
+```sh
+oresc --describe-header before/library.atto.h >before.json
+oresc --scalar-callers pkg:zed @acme.demo.math before/library.atto.h \
+  first first.atto second second.atto >callers.json
+```
+
+This checks each client through MIR and effect validation without emitting
+code. The atto-scalar-callers-v1 report binds sorted, deduplicated export
+uses to the exact declaration report bytes, including the final LF. All
+functions count, including helpers. The batch fails for duplicate IDs,
+invalid calls or units without an imported call. Limits are 4096 units,
+4 MiB total source, 16384 edges and 1 MiB output.
+
+The driver must supply every dependent unit from the same build. This
+command cannot detect omitted files, validate object provenance or track
+changes to the clients themselves. Declared v3 modules need separate
+package resolution and are rejected here.
+
+### Checked scalar package builds on Linux
+
+The experimental `oresc --build-scalar` driver emits and links declared
+SC-01 modules. All source and archive paths are relative to the working
+directory unless absolute. Use a trusted plan, workspace, compiler, PATH
+and host C linker. This command invokes `cc`, never the output program.
+
+For a minimal example, create `math.atto` and `app.atto` in an empty directory.
+
+```atto
+define module math {
+    pub fnc bump(int x): int { return x+1; }
+}
+```
+
+```atto
+import module math as m from pkg '@acme.demo.math';
+pub fnc main(): int { return m.bump(41); }
+```
+
+Use the following local build plan in `plan.toml`.
+
+```toml
+version = 1
+entry = "app.atto"
+[[library]]
+package = "@acme.demo.math"
+source = "math.atto"
+```
+
+```sh
+id=$(oresc --build-scalar plan.toml cold)
+oresc --build-scalar plan.toml warm cold "$id"
+```
+
+Keep the printed receipt SHA-256 in trusted build metadata. Each output
+directory must be new. The driver writes `program`, objects and compiled
+contracts before it publishes `receipt.json`. Ignore interrupted generations
+without a matching receipt. Prior directories remain untouched. A supplied
+receipt with the wrong digest or a mismatched reused object fails the build.
+Omit the previous directory and digest for a clean rebuild.
+
+List libraries in dependency order. The default provider is `zed`. Set
+`provider = "internal"` for a library imported with `pkg:internal`.
+The entry must reach the whole graph. The build admits up to 16 modules,
+16 MiB per object and 64 MiB of library objects in total. Every local
+source is checked on each build. Reuse skips code generation when the
+compiler executable, target, source, module linkage and all consumed
+signatures still match. Every successful build links the current objects.
+A private edit can refresh the pins of several modules without changing
+their object bytes. Inspect `units` in the receipt for the actual decisions.
+
+#### Standalone compiled distribution
+
+```sh
+pin=$(oresc --emit-library-v4 pkg @acme.demo.math math.atto dist)
+```
+
+The command accepts additional dependency triples of PIN CONTRACT OBJECT
+and emits `library.contract.json` and `library.o`. The v4 envelope is a
+canonical JSON projection of the declared v3 native header. The independent
+pair pin authenticates that header and the exact object against a trusted
+expected value. Obtain it from release policy. Never trust a pin merely
+because it accompanies an object. For a source-free build, replace the
+library section in the plan with the following block and substitute the
+trusted pin.
+
+```toml
+[[binary]]
+pin = "<64 lowercase hex digits>"
+contract = "dist/library.contract.json"
+object = "dist/library.o"
+```
+
+The profile allows checked synchronous i64 by value only. Contracts with
+borrows, callbacks, suspension, generics or unknown fields are rejected.
+This envelope is distinct from the semantic `.attoi` and C header formats.
+
+#### Frozen Zed dependencies
+
+A plan can combine local libraries and binaries with one frozen Zed store.
+
+```toml
+[zed]
+lock = ".zpkg.lock"
+mapping = "bindings.toml"
+home = ".zpkg"
+signed = true
+```
+
+Signed mode uses the existing trusted publisher mapping and offline
+attestations. Set `signed = false` only for trusted lock-based use.
+Archive validation runs even for a warm build. Existing Zed archives
+keep their original v3 member names. External modules carry no fabricated
+caller information. Their own immutable pins fix their dependency closure.

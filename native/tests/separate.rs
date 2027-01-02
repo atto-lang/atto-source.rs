@@ -46,3 +46,64 @@ fn source_deleted_static_link() {
         .unwrap()
         .success());
 }
+
+#[test]
+fn caller_records_cover_helpers_nested_calls_and_reject_incomplete_batches() {
+    use oreslang_source_rs::separate::scalar_callers;
+    let pkg = "@org.project.math";
+    let (h,_)=library("zed",pkg,"pub fnc a(int x): int { return x; } pub fnc b(): int { return 1; } pub fnc unused(): int { return 2; }").unwrap();
+    let run = |units: &[(&str, String)]| scalar_callers("zed", pkg, &h, units);
+    let src = "fnc helper(): int { return a(a(b())); } pub fnc main(): int { return helper(); }";
+    let report: serde_json::Value =
+        serde_json::from_str(&run(&[("app", src.into())]).unwrap()).unwrap();
+    assert_eq!(report["callers"], serde_json::json!({"app":["a","b"]}));
+    assert!(run(&[("app", src.into()), ("app", src.into())]).is_err());
+    for bad in ["a()", "unused_arg()", "1"] {
+        assert!(run(&[
+            ("app", src.into()),
+            ("bad", format!("pub fnc main(): int {{ return {bad}; }}"))
+        ])
+        .is_err());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn scalar_build_cold_incremental_and_rejections() {
+    assert!(std::process::Command::new("bash")
+        .env("CC_ATTO", env!("CARGO_BIN_EXE_oresc"))
+        .arg("tests/scalar-build.sh")
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn compiled_contract_has_one_exact_checked_scalar_projection() {
+    use oreslang_source_rs::separate::interface::{encode, recover};
+    let pkg = "@acme.math.base";
+    let (header, _) = library(
+        "zed",
+        pkg,
+        "define module math { pub fnc bump(int x): int { return x+1; } }",
+    )
+    .unwrap();
+    let text = encode(&header).unwrap();
+    assert_eq!(recover(&text).unwrap(), header);
+    for (from, to) in [
+        ("atto-native-contract-v4", "atto-native-contract-v5"),
+        ("synchronous", "suspending"),
+        ("\"heap\":false", "\"heap\":true"),
+        ("\"lifetimes\":[]", "\"lifetimes\":[0]"),
+        ("\"value\"", "\"borrowed\""),
+        ("\"callbacks\":[]", "\"callbacks\":[1]"),
+        ("\"generics\":[]", "\"generics\":[\"T\"]"),
+        ("target-default", "foreign"),
+        ("\"i64\"", "\"i32\""),
+    ] {
+        let bad = text.replacen(from, to, 1);
+        assert_ne!(bad, text);
+        assert!(recover(&bad).is_err(), "{from}");
+    }
+    assert!(recover(&(text + "\n")).is_err());
+}
