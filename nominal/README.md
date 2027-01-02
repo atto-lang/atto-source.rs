@@ -81,8 +81,9 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   and start, message and stop general actors.
 - `catch` takes what is thrown and every fault of arithmetic, here or in a function that is called. The handler cannot look at
   the error yet, and an error that something may catch has to be made of constants.
-- `trap!` and `trap!?` work, and `match` can take the value, but not look at the error. An enum with fields, an `Option` or a `Result`
-  cannot be in the state or in a message yet, and an enum with an `Option` in a field is refused.
+- `trap!` and `trap!?` work, and `match` can take the value, but not look at the error. An enum with fields can be in the state of a
+  general actor, but not in a message yet, and an enum with an `Option` in a field is refused. The checker takes no `Option`
+  in the state.
 - Such a value takes one of the 16 places for its case and one for each int, bool or plain enum in it. Cases share places.
 - A message is eight little-endian bytes for an `int` or an enum and four for a `bool`, without the frame
   the WebAssembly modules use.

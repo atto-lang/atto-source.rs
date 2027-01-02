@@ -226,15 +226,50 @@ fn first_state(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
         _ => return unsupported("init or on_start"),
     };
     for default in defaults {
-        match default {
-            Instruction::Eval(Source::Cli(CliOp::MailStateSet(index), values)) => match values.as_slice() {
-                [Source::Int(first)] => state[*index].first = *first,
-                _ => return unsupported("a first value of a state field that is not a constant"),
-            },
-            _ => return unsupported("init or on_start"),
-        }
+        let Instruction::Eval(default) = default else {
+            return unsupported("init or on_start");
+        };
+        first_values(default, &mut state)?;
     }
     Ok(state)
+}
+
+/// What one field starts with. An enum with fields has a cell for its case and for each place that its cases share.
+fn first_values(default: &Source, state: &mut [Cell]) -> Result<(), String> {
+    const WHAT: &str = "a first value of a state field that is not a constant";
+    let computed = || unsupported(WHAT);
+    let (cells, writes) = match default {
+        Source::Cli(..) => (None, vec![default]),
+        Source::Block(code, last) => {
+            let [Instruction::Let(local, value), writes @ ..] = code.as_slice() else {
+                return computed();
+            };
+            let Source::Product(_, cells) = value else { return computed() };
+            let writes = writes.iter().map(|write| match write {
+                Instruction::Eval(write) => Ok(write),
+                _ => unsupported(WHAT),
+            });
+            let writes = writes.chain([Ok(last.as_ref())]).collect::<Result<Vec<&Source>, _>>()?;
+            (Some((*local, cells)), writes)
+        }
+        _ => return unsupported("init or on_start"),
+    };
+    for write in writes {
+        let Source::Cli(CliOp::MailStateSet(index), values) = write else {
+            return unsupported("init or on_start");
+        };
+        let value = match (values.as_slice(), cells) {
+            ([Source::ProductIndex(_, _, record, at)], Some((local, cells))) => match (record.as_ref(), at.as_ref()) {
+                (Source::Local(known), Source::Int(at)) if *known == local => &cells[*at as usize],
+                _ => return computed(),
+            },
+            ([value], _) => value,
+            _ => return computed(),
+        };
+        let Source::Int(first) = value else { return computed() };
+        state[*index].first = *first;
+    }
+    Ok(())
 }
 
 impl Module<'_> {

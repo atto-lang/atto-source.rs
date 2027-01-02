@@ -6,7 +6,7 @@
 //! parameter. A function returns the last word and leaves the others in memory, behind the state, where its caller reads
 //! them at once. What is left is a function with ints and bools only, apart from the forms that `Part` recognises.
 use crate::{Module, unsupported};
-use atto_nominal_source::{Binary, Function, Instruction, Ty, Value as Source, Widths};
+use atto_nominal_source::{Binary, CliOp, Function, Instruction, Ty, Value as Source, Widths};
 
 // Schemas that the checker never uses. They mark the forms that only this pass makes, as a `SumUnwrap` of them.
 const CONTENT: i64 = -1;
@@ -253,11 +253,14 @@ impl Apart<'_> {
                 out.push(store(first, to.first, Source::Int(*case)));
             }
             Source::Product(_, cells) => {
-                // The checker has found every part already, so nothing can fail while only some words are stored.
-                if !cells
-                    .iter()
-                    .all(|cell| at_hand(cell) || matches!(cell, Source::ProductIndex(_, _, record, _) if at_hand(record)))
-                {
+                // The checker has found every part already, or it is a cell of the state. So nothing can fail while only some
+                // words are stored.
+                let found = |cell: &Source| match cell {
+                    Source::ProductIndex(_, _, record, _) => at_hand(record),
+                    Source::Cli(op, _) => matches!(op, CliOp::MailStateGet(_)),
+                    cell => at_hand(cell),
+                };
+                if !cells.iter().all(found) {
                     return unsupported("an enum made of this");
                 }
                 for (word, cell) in to.all().zip(cells) {
