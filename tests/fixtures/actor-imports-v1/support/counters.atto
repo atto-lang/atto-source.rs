@@ -1,13 +1,10 @@
 use namespace counters;
 define const int start = 1;
-fnc grow(int n): int { return n + start; }
-define class Step as
-  pub fnc width(): int { return 100; }
-end
+define const int width = 100;
 define pub serial actor Counter as
   state { let int total = 10; }
   receive(ActorMail<int> mail): void {
-    val int step = grow(mail.value);
+    val int step = mail.value + start;
     self.handle_state(critical-write |s| -> { s.total = s.total + step; });
     stdio.println(self.handle_state(critical-read |s| -> s.total));
     return;
@@ -15,10 +12,10 @@ define pub serial actor Counter as
 end
 define pub actor Stepper as
   receive(ActorMail<int> mail): void {
-    val Step step = new Step();
-    stdio.println(mail.value + step.width());
+    stdio.println(self.wide(mail.value));
     return;
   }
+  fnc wide(int n): int { return n + width; }
 end
 define actor Hidden as
   receive(ActorMail<int> mail): void { stdio.println(mail.value); return; }
