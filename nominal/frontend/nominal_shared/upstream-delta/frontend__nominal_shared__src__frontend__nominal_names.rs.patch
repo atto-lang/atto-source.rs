@@ -1,0 +1,129 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_names.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_names.rs
+@@ -10,11 +10,11 @@
+ /// Tokens from the first up to the second.
+-pub(crate) type Range = (usize, usize);
+-
+-pub(crate) struct Local {
+-    pub(crate) function: String,
+-    pub(crate) name: String,
++pub type Range = (usize, usize);
++
++pub struct Local {
++    pub function: String,
++    pub name: String,
+     /// How many locals of this name the function declares before.
+-    pub(crate) ordinal: usize,
++    pub ordinal: usize,
+     /// Parameters and `self` are listed with the signature of the function.
+-    pub(crate) declared: bool,
++    pub declared: bool,
+     mail: bool,
+@@ -22,3 +22,3 @@
+     site: Option<usize>,
+-    pub(crate) ty: Option<String>,
++    pub ty: Option<String>,
+     /// What the checker says about the type.
+@@ -26,5 +26,5 @@
+     module: Option<String>,
+-    pub(crate) mutable: bool,
+-    pub(crate) line: usize,
+-    pub(crate) column: usize,
++    pub mutable: bool,
++    pub line: usize,
++    pub column: usize,
+ }
+@@ -33,3 +33,3 @@
+ #[derive(Clone, PartialEq)]
+-pub(crate) struct Found {
++pub struct Found {
+     ty: String,
+@@ -44,3 +44,3 @@
+ #[derive(Clone, PartialEq)]
+-pub(crate) enum Place {
++pub enum Place {
+     /// An index of the locals.
+@@ -55,10 +55,10 @@
+ 
+-pub(crate) struct Use {
+-    pub(crate) function: String,
+-    pub(crate) place: Place,
+-    pub(crate) write: bool,
++pub struct Use {
++    pub function: String,
++    pub place: Place,
++    pub write: bool,
+     token: usize,
+-    pub(crate) line: usize,
+-    pub(crate) column: usize,
+-    pub(crate) guard: Option<usize>,
++    pub line: usize,
++    pub column: usize,
++    pub guard: Option<usize>,
+ }
+@@ -66,11 +66,11 @@
+ /// `to` gets the value of some tokens.
+-pub(crate) struct Flow {
+-    pub(crate) function: String,
+-    pub(crate) to: Place,
+-    pub(crate) from: Range,
++pub struct Flow {
++    pub function: String,
++    pub to: Place,
++    pub from: Range,
+     /// How a value that is only a name is passed on.
+     how: How,
+-    pub(crate) line: usize,
+-    pub(crate) column: usize,
+-    pub(crate) guard: Option<usize>,
++    pub line: usize,
++    pub column: usize,
++    pub guard: Option<usize>,
+ }
+@@ -93,10 +93,10 @@
+ #[derive(Default)]
+-pub(crate) struct Names {
+-    pub(crate) locals: Vec<Local>,
+-    pub(crate) uses: Vec<Use>,
+-    pub(crate) flows: Vec<Flow>,
++pub struct Names {
++    pub locals: Vec<Local>,
++    pub uses: Vec<Use>,
++    pub flows: Vec<Flow>,
+     /// What a function has that is not listed.
+-    pub(crate) missing: Vec<(String, &'static str)>,
++    pub missing: Vec<(String, &'static str)>,
+     /// The declared fields, as `Owner.field`.
+-    pub(crate) fields: HashSet<String>,
++    pub fields: HashSet<String>,
+     scope: Vec<(String, Bound)>,
+@@ -148,3 +148,3 @@
+     /// The locals that the tokens read, each once and in order.
+-    pub(crate) fn reads(&self, tokens: Range) -> Vec<usize> {
++    pub fn reads(&self, tokens: Range) -> Vec<usize> {
+         let mut found = Vec::new();
+@@ -160,3 +160,3 @@
+     /// The fields that the tokens read through `self`.
+-    pub(crate) fn own_fields(&self, tokens: Range) -> Vec<&str> {
++    pub fn own_fields(&self, tokens: Range) -> Vec<&str> {
+         let mut found = Vec::new();
+@@ -187,3 +187,3 @@
+     /// only what it returns does.
+-    pub(crate) fn counts(&self, (from, to): Range, part: Range) -> bool {
++    pub fn counts(&self, (from, to): Range, part: Range) -> bool {
+         let mut inside = self.inside.iter();
+@@ -195,3 +195,3 @@
+     /// The local that these tokens name and do nothing else with.
+-    pub(crate) fn only(&self, (from, to): Range) -> Option<usize> {
++    pub fn only(&self, (from, to): Range) -> Option<usize> {
+         match self.read_in((from, to)).next()? {
+@@ -202,3 +202,3 @@
+     /// How the value of a flow that is not a call comes from a local.
+-    pub(crate) fn relation(&self, flow: &Flow) -> &'static str {
++    pub fn relation(&self, flow: &Flow) -> &'static str {
+         let named = self.only(flow.from);
+@@ -213,3 +213,3 @@
+     /// The key of a field, if the source declares it.
+-    pub(crate) fn field(&self, place: &Place) -> Option<String> {
++    pub fn field(&self, place: &Place) -> Option<String> {
+         match place {

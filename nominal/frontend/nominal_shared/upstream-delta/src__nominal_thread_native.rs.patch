@@ -1,17 +1,40 @@
 --- a/src/nominal_thread_native.rs
 +++ b/src/nominal_thread_native.rs
-@@ -19,3 +19,3 @@
+@@ -13,9 +13,5 @@
+ const RESULT: usize = 48;
+-/// A call is taken to need 4096 bytes, as a shift, when the depth limit is fitted
+-/// to a small stack. The thread's own frames need the reserved bytes.
+-const CALL_BYTES_LOG2: i64 = 12;
+-const RESERVED_BYTES: i64 = 64 * 1024;
+ 
  pub(super) fn declare_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      program: &Program,
-@@ -36,3 +36,3 @@
+@@ -36,3 +32,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -63,3 +63,3 @@
+@@ -63,3 +59,3 @@
  fn emit_entry(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
+@@ -98,3 +94,4 @@
+     b.seal_block(entry);
+-    let (thread, stack) = (b.block_params(entry)[0], b.block_params(entry)[1]);
++    // The size of the stack comes second. Code asks for what is left of it instead.
++    let thread = b.block_params(entry)[0];
+     let mut words = |bytes: i32| {
+@@ -112,9 +109,3 @@
+     access.store(&mut b, context, table);
+-    // A small stack holds fewer calls, so the thread starts further down.
+-    let room = b.ins().iadd_imm_s(stack, -RESERVED_BYTES);
+-    let calls = b.ins().ushr_imm_u(room, CALL_BYTES_LOG2);
+-    let limit = constant(&mut b, MAX_NATIVE_CALL_DEPTH);
+-    let fits = b.ins().icmp(IntCC::UnsignedLessThan, calls, limit);
+-    let calls = b.ins().select(fits, calls, limit);
+-    let depth = b.ins().isub(limit, calls);
++    let depth = control::entry_depth(&mut b, &refs, 0);
+ 

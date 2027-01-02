@@ -1,6 +1,6 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_actor.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_actor.rs
-@@ -4,52 +4,52 @@
+@@ -4,52 +4,57 @@
  
 -pub(crate) const MAIL_SCHEMA: i64 = (1 << 25) + 4;
 -pub(crate) const REQUEST_ERROR_SCHEMA: i64 = (1 << 25) + 5;
@@ -94,4 +94,70 @@
 +    pub init_types: Vec<Ty>,
 +    pub init_layouts: Vec<ActorValueLayout>,
 +    pub init_actor_mask: u64,
++}
++fn no_control(name: &str, owner: &str) -> String {
++    error(format!(
++        "E_TASK_CONTROL_TARGET: a Future has no {name}; declare {owner} without a type, or as a TaskFuture"
++    ))
  }
+@@ -258,6 +263,6 @@
+             }
+-            if ty.owner() {
++            if self.declarations.state_cells(ty).is_none() {
+                 return self.mail_state_array(index, ty, mutable);
+             }
+-            return Ok(self.mail_state_read(index, ty));
++            return self.mail_state_read(index, ty);
+         }
+@@ -601,6 +606,4 @@
+                     .ok_or_else(|| error("task control requires owned handle"))?;
+-                if scope[&name_of_owner].task_as_future {
+-                    return Err(error(format!(
+-                        "a Future has no {name}; declare {name_of_owner} without a type, or as a TaskFuture"
+-                    )));
++                if scope[&name_of_owner].task_as_future && name != "cancel" {
++                    return Err(no_control(name, &name_of_owner));
+                 }
+@@ -619,3 +622,3 @@
+                     }
+-                    "cancel_task" => {
++                    "cancel" | "cancel_task" => {
+                         // Cancellation is part of the recursive value runtime,
+@@ -627,2 +630,18 @@
+                 }
++            }
++            // Where the Future comes from is known once every body is checked.
++            Ty::Future(_) => {
++                let owner = scope
++                    .iter()
++                    .find(|(_, b)| Some(b.index) == receiver.place && b.access == Access::Own)
++                    .map(|(name, _)| name.as_str())
++                    .ok_or_else(|| error("task control requires owned handle"))?;
++                if name != "cancel" {
++                    return Err(no_control(name, owner));
++                }
++                if !args.is_empty() {
++                    return Err(error("task control arity"));
++                }
++                self.uses_arrays = true;
++                Ok(self.cli_value(Ty::Void, CliOp::TaskCancel, vec![receiver.value]))
+             }
+@@ -749,3 +768,8 @@
+     ) -> Result<TypedValue, String> {
+-        if !self.can_suspend() || self.state_guard.is_some() {
++        // An ordinary function starts a task in the scope of its caller.
++        let ordinary = self.signature.actor.is_none()
++            && !self.signature.routine
++            && self.signature.constructor.is_none()
++            && self.member_suspends.is_none();
++        if !(self.can_suspend() || ordinary) || self.state_guard.is_some() {
+             return Err(error("task admission requires suspendable owner scope"));
+@@ -855,2 +879,4 @@
+             loan_control_depth: 0,
++            task_blocks: 0,
++            moves_controls: false,
+             temporary_loans: HashSet::new(),
+@@ -935,2 +961,3 @@
+             spawns_tasks,
++            gives_task: false,
+             actor: None,

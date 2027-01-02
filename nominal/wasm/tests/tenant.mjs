@@ -461,6 +461,21 @@ const checks = {
     same(vm.actors[store - 1].restarts, 0);
   },
 
+  'an Option is kept with its value, and a failed turn changes none'() {
+    const vm = new Tenant(join(folder, 'slots.wasm'));
+    const log = vm.start('Log'), keeper = vm.start('Keeper', log);
+    const said = n => { vm.ask(keeper, 0, n); return vm.sent('Log').at(-1); };
+    same(said(-1), ['-7 nobody unmarked never']);
+    same(said(3), ['3 n-50 é3 odd']);
+    same(vm.ask(keeper, 0, 5), 'failed');
+    same(said(-1), ['3 n-50 é3 odd']);
+    same(said(0), ['-7 nobody unmarked forgotten']);
+    same(said(1), ['1 n-25 plain odd']);
+    upgrade(vm, new Tenant(join(folder, 'slots_more.wasm')), keeper); // in another order
+    same(said(-1), ['1001 n-25 plain odd']);
+    same(said(8), ['1008 n33 é8 even']);
+  },
+
   'fields are carried by name, and new ones start from their literals'() {
     const [vm, v3] = ['store', 'store_more'].map(name => new Tenant(join(folder, `${name}.wasm`)));
     const log = vm.start('Log'), store = vm.start('Store', log);

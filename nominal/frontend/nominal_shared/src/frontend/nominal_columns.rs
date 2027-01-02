@@ -997,7 +997,7 @@ mod tests {
              end
              fnc sum(InvertedArray<P> ps): int {
                let int sum = 0;
-               for (let int i = 0; i < ps.size; i++) { sum = sum + ps[i].x; }
+               for (let int i = 0; i < ps.size; i++) { set sum <- sum + ps[i].x; }
                return sum;
              }
              pub fnc main(): int {
@@ -1025,7 +1025,7 @@ mod tests {
              }
              fnc sum(Array<int> xs): int {
                let int sum = 0;
-               for (const x of xs) { sum = sum + x; }
+               for (const x of xs) { set sum <- sum + x; }
                return sum;
              }
              pub fnc main(): int {

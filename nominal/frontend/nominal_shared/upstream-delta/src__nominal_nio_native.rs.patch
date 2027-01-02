@@ -6,11 +6,11 @@
 +use crate::nominal_frontend::{BytesOp, CliOp, NioOp, NIO_PAIR_SCHEMA};
  
 @@ -8,6 +8,6 @@
-         impl NioImports<FuncId> {
+         impl $imports<FuncId> {
 -            pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
 +            pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
                  Ok(Self { $($field: declare(module, $name, Linkage::Import, $arity, &[I32])?,)+ })
              }
--            pub(super) fn references(&self, module: &mut ObjectModule, ctx: &mut cranelift_codegen::Context) -> NioImports<FuncRef> {
-+            pub(super) fn references(&self, module: &mut IrModule, ctx: &mut cranelift_codegen::Context) -> NioImports<FuncRef> {
-                 NioImports { $($field: module.declare_func_in_func(self.$field, &mut ctx.func),)+ }
+-            pub(super) fn references(&self, module: &mut ObjectModule, ctx: &mut cranelift_codegen::Context) -> $imports<FuncRef> {
++            pub(super) fn references(&self, module: &mut IrModule, ctx: &mut cranelift_codegen::Context) -> $imports<FuncRef> {
+                 $imports { $($field: module.declare_func_in_func(self.$field, &mut ctx.func),)+ }
