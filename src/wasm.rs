@@ -3289,7 +3289,7 @@ mod generated_copy_wasm_tests {
                 TFunc {name:"fixture.copy$generated".into(),params:vec![root],ret:root,locals:vec![root],body:copy_body},
             ],
             generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
-            heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
+            heap:true,globals:vec![], state_records: Default::default(),actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
         };
         let wasm=emit(&p);
         // Five runtime helpers, main, then the copy function. No imports,
