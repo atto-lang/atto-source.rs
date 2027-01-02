@@ -722,6 +722,10 @@ struct Globals<'a> {
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     extension_imports: &'a [crate::extension_methods::Activation],
+    /// The declared functions. Methods have the indexes after them.
+    funcs: &'a [Func],
+    /// Calls from an actor to a function of another file: actor, function, place.
+    imported_calls: std::cell::RefCell<Vec<(u32, u32, Pos)>>,
 }
 
 /// Where the code being checked lives.
@@ -1043,6 +1047,12 @@ fn sealed_actor_state(actor: &ActorInfo, field: &str, pos: Pos) -> Diagnostic {
     Diagnostic::new(pos, "E_SEALED", format!(
         "state '{field}' of actor '{0}' cannot be read or written directly; use self.handle_state(critical-read |s| -> s.{field}) or self.handle_state(critical-write |s| -> {{ ... }})",
         actor.name))
+}
+
+/// Whether a function is declared in another file than the actor. A lambda that
+/// was lifted out of its function belongs to no file that is known here.
+fn in_other_file(actor: &str, function: &str) -> bool {
+    crate::import_link::file_scope(function).is_some_and(|file| Some(file) != crate::import_link::file_scope(actor))
 }
 
 fn isolation(pos: Pos, actor: &str, what: &str, name: &str) -> Diagnostic {
@@ -2381,6 +2391,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         actors,
         type_names: tn,
         extension_imports: &p.extension_imports,
+        funcs: &p.funcs,
+        imported_calls: Default::default(),
         suspending: p.funcs.iter().filter(|f| f.is_suspending)
             .map(|f| (f.name.clone(), f.params.len())).collect(),
         starters,
@@ -2814,6 +2826,15 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
+    for (actor, callee, pos) in g.imported_calls.take() {
+        let resumes = |at: usize| tasks.iter().any(|t| t.function as usize == at)
+            || p.funcs.get(at).is_some_and(|f| f.is_generator || f.is_suspending);
+        if let Some(why) = crate::actor_stack_bound::imported_effect(&funcs, resumes, callee as usize) {
+            return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
+                "actor '{}' cannot call imported '{}': it {why}",
+                g.actors[actor as usize].name, p.funcs[callee as usize].name)));
+        }
+    }
     // Explicit DATA effects must survive actual typed body lowering. Task
     // and generator bodies have separate IR; do not silently audit stubs.
     if p.actors.iter().any(|a| a.sends.is_some()) {
@@ -9529,9 +9550,7 @@ impl<'a> FnCx<'a> {
         if matches!(self.owner, Owner::FieldInit { .. }) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
         }
-        if let Some(me) = self.actor_name() {
-            return Err(isolation(pos, me, "file/module callable", name));
-        }
+        self.actor_call(idx, name, &params, ret, pos)?;
         self.arity(name, params.len() - 1, args.len(), pos)?;
         // A class receiver is lent until the last argument is evaluated.
         let g = self.g;
@@ -9959,7 +9978,7 @@ impl<'a> FnCx<'a> {
             ));
         }
         if let Some(me) = self.actor_name() {
-            if self.g.names.contains_key(name) {
+            if self.g.names.contains_key(name) && !in_other_file(me, name) {
                 return Err(isolation(pos, me, "file/module callable", name));
             }
         }
@@ -9992,6 +10011,7 @@ impl<'a> FnCx<'a> {
                 }, format!("omittable overload selection for '{name}' failed: {err:?}"))
             })?;
             let (idx, formals, ret) = family[plan.candidate].clone();
+            self.actor_call(idx, name, &formals.iter().map(|f| f.ty).collect::<Vec<_>>(), ret, pos)?;
             let mut typed = Vec::new();
             let mut provenance = Vec::new();
             for (j, (formal, slot)) in formals.iter().zip(&plan.slots).enumerate() {
@@ -10035,6 +10055,7 @@ impl<'a> FnCx<'a> {
                 }, format!("typed overload selection for '{name}' failed: {err:?}"))
             })?;
             let (idx, params, ret) = family[plan.candidate].clone();
+            self.actor_call(idx, name, &params, ret, pos)?;
             // The ordinary ownership/type checker still verifies every operand
             // against the selected signature, in source order, exactly once.
             let targs = self.args_of(idx, None, name, args, &params)?;
@@ -10064,11 +10085,32 @@ impl<'a> FnCx<'a> {
                 })
             }
         };
+        self.actor_call(idx, name, &params, ret, pos)?;
         let targs = self.args_of(idx, None, name, args, &params)?;
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: ret,
         })
+    }
+
+    /// An actor may call a function that its file imports. What the function
+    /// does is known once every body is checked; see `imported_effect`.
+    fn actor_call(&self, idx: u32, name: &str, params: &[Type], ret: Type, pos: Pos) -> R<()> {
+        let Owner::Actor { a } = self.owner else { return Ok(()) };
+        let me = self.g.actors[a as usize].name.as_str();
+        if !self.g.funcs.get(idx as usize).is_some_and(|f| in_other_file(me, &f.name)) {
+            return Err(isolation(pos, me, "file/module callable", name));
+        }
+        for &ty in params.iter().chain([&ret]) {
+            actor_type_ok(self.g, me, ty, pos)?;
+            if matches!(ty, Type::GeneratorInt | Type::FutureInt | Type::Callable(_) | Type::Error
+                | Type::ResultError(_) | Type::GenericResult(_)) {
+                return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
+                    "actor '{me}' cannot call imported '{name}': an actor does not pass or receive a {} here", self.tn(ty))));
+            }
+        }
+        self.g.imported_calls.borrow_mut().push((a, idx, pos));
+        Ok(())
     }
 
     /// The Java reference's string members (TypeChecker string member
