@@ -89,7 +89,7 @@ define module timer as
           return stream.late_until<T>(stream.earlier(quiet_until, step.again_ns));
         fi
         if step.late; do return step; fi
-        match step.item over
+        match take! step.item over
           on Some(v) -> {
             val older = held.pop();
             held.add(take! v);

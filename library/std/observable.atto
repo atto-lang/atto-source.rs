@@ -61,7 +61,7 @@ define module observable as
   pub fnc values<T: Sendable>(rebind Observation<T> source): stream.Stream<T> {
     return new stream.Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<T> -> {
       val (again_ns, signal) = await source.next_signal_for(due_ns, bell);
-      match signal over
+      match take! signal over
         on Some(given) -> { return value_step<T>(take! given); }
         on None -> { return stream.late_until<T>(again_ns); }
       end
@@ -69,15 +69,15 @@ define module observable as
   }
 
   fnc value_step<T>(rebind Result<Option<T>, Option<Error>> signal): stream.Step<T> {
-    match signal over
+    match take! signal over
       on Ok(item) -> {
-        match item over
+        match take! item over
           on Some(v) -> { return stream.yielded<T>(take! v); }
           on None -> { return stream.ended<T>(); }
         end
       }
       on Err(cause) -> {
-        match cause over
+        match take! cause over
           on Some(e) -> { throw! e; }
           on None -> { return stream.ended<T>(); }
         end
@@ -96,7 +96,7 @@ define module observable as
         try {
           val step = await source.next_for(due_ns, bell);
           if step.late; do return (step.again_ns, None); fi
-          match step.item over
+          match take! step.item over
             on Some(v) -> { return (0, Some(Ok(Some(take! v)))); }
             on None -> { set state <- 1; }
           end
@@ -165,9 +165,11 @@ define module observable as
     return new stream.Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<T> -> {
       while true {
         val step = await items.next_for(due_ns, bell);
-        match step.item over
+        val bool was_late = step.late;
+        val int again_ns = step.again_ns;
+        match take! step.item over
           on Some(v) -> { if keep(v); do return stream.yielded<T>(take! v); fi }
-          on None -> { return stream.no_item<T>(step.late, step.again_ns); }
+          on None -> { return stream.no_item<T>(was_late, again_ns); }
         end
       }
     });
