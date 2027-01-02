@@ -27,6 +27,8 @@ pub enum Callee {
     Hook(usize),
     /// The task that starts a general actor.
     Start(usize),
+    /// The function that starts an actor that replies.
+    Begin(usize),
     Plain(usize),
     /// The same function, for a caller that catches what it throws: it returns and says so.
     Caught(usize),
@@ -84,7 +86,7 @@ impl Module<'_> {
                 let inner = routine.calls().map(|inner| self.function(Callee::Text(inner))).transpose()?;
                 routine.write(inner.map(|inner| (inner, self.functions[inner].steps())))
             }
-            Callee::Receive(index) => self.write(&program.functions[index], callee, &message)?,
+            Callee::Receive(index) | Callee::Begin(index) => self.write(&program.functions[index], callee, &message)?,
             Callee::Hook(task) | Callee::Start(task) => self.write(&program.tasks[task].function, callee, &message)?,
             Callee::Plain(index) | Callee::Caught(index) => {
                 let function = &program.functions[index];
@@ -110,15 +112,25 @@ impl Module<'_> {
     }
 
     /// Writes the step that starts an actor. Nothing calls it, so it is not one of the functions yet.
-    pub(crate) fn start_step(&mut self, task: usize, arguments: &Mail) -> Result<Compiled, String> {
+    pub(crate) fn start_step(&mut self, callee: Callee, arguments: &Mail) -> Result<Compiled, String> {
         let program = self.program;
-        self.write(&program.tasks[task].function, Callee::Start(task), arguments)
+        let function = match callee {
+            Callee::Start(task) => &program.tasks[task].function,
+            Callee::Begin(index) => &program.functions[index],
+            _ => return Err("E_NOMINAL_ATTOASSEMBLY_START".into()),
+        };
+        self.write(function, callee, arguments)
     }
 
     /// `inputs` are the words that the function finds in the message.
     fn write(&mut self, function: &Function, callee: Callee, inputs: &Mail) -> Result<Compiled, String> {
         let mut function = sums::apart(self, function, callee)?;
         copies::share(&mut function);
+        // `on_start` runs at every start, and `init(...)` only at the first.
+        if matches!(callee, Callee::Begin(_)) && !self.starts_again {
+            let restarted = Source::Cli(CliOp::MailRestarted, vec![]);
+            function.body = vec![Instruction::If(restarted, vec![], function.body)];
+        }
         for wrapped in [false, true] {
             let slots = self.slots;
             match Writer::new(self, &function, callee, inputs, wrapped).and_then(Writer::finish) {
@@ -548,7 +560,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                     return refuse("mail.sequence");
                 }
             }
-            Callee::Start(_) | Callee::Receive(_) | Callee::Modulo | Callee::LargeProduct | Callee::Text(_) => {}
+            Callee::Start(_) | Callee::Begin(_) | Callee::Receive(_) | Callee::Modulo | Callee::LargeProduct | Callee::Text(_) => {}
         }
         Ok(writer)
     }
@@ -670,7 +682,7 @@ impl<'a, 'p> Writer<'a, 'p> {
         self.check_texts()?;
         match self.callee {
             // It sees them as its first locals.
-            Callee::Hook(_) | Callee::Start(_) => {
+            Callee::Hook(_) | Callee::Start(_) | Callee::Begin(_) => {
                 for word in 0..self.inputs.words.len() {
                     let Some(uses) = self.uses.get(&word).copied() else { continue };
                     let ty = self.local_type(word)?;

@@ -780,6 +780,7 @@ impl Declarations {
             function,
             fields,
             init: Some(init),
+            starts_again: true,
             retire,
             retire_effects,
             receive_effects: actor.receive_effects,

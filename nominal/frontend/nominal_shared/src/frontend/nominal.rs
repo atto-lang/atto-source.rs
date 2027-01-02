@@ -4459,6 +4459,9 @@ pub struct ActorSignature {
     pub function: usize,
     pub fields: Vec<ActorStateField>,
     pub init: Option<usize>,
+    /// Whether `init` runs each time the actor starts, as a lone `on_start`
+    /// does. In a general actor it always does and knows what to skip.
+    pub starts_again: bool,
     pub retire: Option<usize>,
     retire_effects: (bool, bool),
     receive_effects: (bool, bool),
@@ -6242,6 +6245,7 @@ impl Declarations {
                     unary: actor.unary,
                     function: index,
                     fields,
+                    starts_again: init.is_some() && !actor.init_written,
                     init,
                     retire,
                     retire_effects,

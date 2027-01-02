@@ -91,7 +91,7 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
 - The elements of an array are `int`, `bool`, `String`, enums, `Option` and `Result` of those, and objects made of them. An
   index that is not there is a panic, so no `catch` sees it. A message, a reply and what an actor is started with can
   have arrays as fields of their object; the elements travel behind the words, and a turn fails before it begins if they are
-  not what the type says. The state of a general actor can have arrays of `int`, `bool` and enums without fields. An array
+  not what the type says. The state can have arrays of `int`, `bool` and enums without fields. An array
   cannot be in another array yet, and no array can hold references.
 - The strings and arrays of one turn have 64 KiB, with all that it makes on the way, those in the state 16 KiB, and those of a start
   16 KiB. `--turn`, `--state` and `--start` change that. Every round of a loop gives back what nobody can reach any more.
@@ -100,8 +100,8 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   which start as `None`. It cannot hold a reference yet.
 - They may use functions, loops, conditions, errors, cleanups and `Result`, and start, message and stop general actors. An
   object never changes, and functions take and return copies of it.
-- `init` and `on_start` of a general actor run before its first message, and `on_start` also after a restart. A start that
-  fails is tried again before the next message.
+- `init` and `on_start` run before the first message, and `on_start` also after a restart. Then it does not touch the fields
+  that only it gives a first value. A start that fails is tried again before the next message.
 - `catch` takes what is thrown and every fault of arithmetic, here or in a function that is called. The handler, and whoever
   has the error of a `Result`, can read its code, its message and the fields of its class. Only then does an actor need memory
   for that.
@@ -111,7 +111,7 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   little-endian bytes each. This is not the frame that the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
 - Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: `double`,
-  fields that change, `init` of an actor that replies, `tear_down`, `await`, `durable` actors, `self.send`, and recursion, unless a function returns the call
+  fields that change, `tear_down`, `await`, `durable` actors, `self.send`, and recursion, unless a function returns the call
   of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 64 values at a time in one function, 16 functions, 15 places in an actor that start one or get one in a
   message, and 4,096 steps with all calls expanded. With strings or arrays it is 64 functions and 16,384 steps. A program that

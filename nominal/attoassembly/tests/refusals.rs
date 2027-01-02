@@ -139,6 +139,11 @@ fn unsupported_parts_are_refused_by_name() {
             "a durable actor",
         ),
         ("output", actor(quiet, "int", "self.send(mail.value);", ""), "self.send"),
+        (
+            "an_array_taken_out_of_the_state",
+            include_str!("actors/begins.atto").replace("s.all.add(s.total);", "let Array<int> a = take! s.all; set s.all <- take! a;"),
+            "an array that leaves the state",
+        ),
         ("none", main.to_string(), "declares no actor"),
     ];
     for (name, source, expected) in cases {
