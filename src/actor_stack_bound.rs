@@ -282,7 +282,7 @@ mod tests {
             tasks: vec![], task_main: false,
             funcs: bodies.into_iter().map(function).collect(),
             generators: vec![], main: 0, imports: vec![], data: vec![],
-            heap: false, globals: vec![], state_records: Default::default(), strings: false, guest_eh: false,
+            heap: false, globals: vec![], records: Default::default(), strings: false, guest_eh: false,
             raise_tag: false, catch_depth: false, arith_errors: None,
             actors: vec![TActor { name: "Worker".into(), kind: crate::ast::ActorKind::Default,
                                  payload: Type::Int, payload_values: None, inits: vec![], init_locals: vec![], state: vec![],

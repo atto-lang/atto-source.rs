@@ -13,7 +13,8 @@
 //! * imports, only those used, from module `atto`:
 //!   `print_i64(i64)`, `print_bool(i32)`, `print_str(i32 offset, i32 len)`,
 //!   `print_newline()`, `actor_spawn(i32 type) -> i32 ref`,
-//!   `actor_send(i32 ref, i64 value)`
+//!   `actor_send(i32 ref, i64 value)`, `actor_send_bytes(i32 ref, i64 bytes)`
+//!   for mail that is text or a record (docs/BYTE_MAIL_V1.md)
 //! * with actors, also export `actor_init(i32 type)` and
 //!   `actor_receive(i32 type, i64 value, i64 sequence)`, plus a custom section
 //!   `atto.actors` listing actor type names by type index. The host runs each
@@ -33,6 +34,7 @@
 use crate::ast::{ActorKind, BinOp, Type};
 use crate::check::{ArithErrors, Builtin, Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep, TProgram, TStmt, TE};
 
+mod byte_mail;
 mod generator_runtime;
 mod state_records;
 mod task_runtime;
@@ -165,6 +167,11 @@ struct Layout {
     mixed_used: std::cell::Cell<bool>,
     /// Index of the first function of `state_records`.
     state_records_base: u32,
+    /// Index of the first function of `byte_mail`, and its send functions by type.
+    byte_mail_base: u32,
+    mail_sends: std::collections::BTreeMap<u32, u32>,
+    /// Where allocations must end.
+    heap_limit: i32,
     /// helper index of `S_BYTES_EQ`
     str_base: u32,
     /// global index of actor-state global 0
@@ -1431,6 +1438,7 @@ impl Emit<'_> {
             TExpr::Send { target, value } => {
                 self.expr(target);
                 self.expr(value);
+                if byte_mail::kind(value.ty) != 0 { return byte_mail::send(self, value.ty); }
                 if matches!(value.ty, Type::Bool | Type::Enum(_)) {
                     self.op(0xAD); // i64.extend_i32_u
                 }
@@ -1787,7 +1795,7 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
 
 /// Whether everything a receive allocates is dead when it returns.
 ///
-/// Actor state is this instance's globals and mail is one number, so the
+/// Actor state is this instance's globals and mail was copied for the turn, so the
 /// only pointers that leave a receive are the texts of String fields, which
 /// `keep_state_text` saves, and enums with fields, for which see `state_records`. A receive that suspends keeps its frame across
 /// turns, so its memory is reclaimed when the last frame closes instead.
@@ -1808,7 +1816,7 @@ fn has_state_text(p: &TProgram) -> bool {
 
 /// An actor's field can hold an enum with fields.
 fn keeps_state_records(p: &TProgram) -> bool {
-    reclaims_after_receive(p) && !p.state_records.is_empty()
+    reclaims_after_receive(p) && !p.records.state.is_empty()
 }
 
 /// After a receive: keep what the fields of `actors` refer to, and set `KEPT`.
@@ -2419,11 +2427,18 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
             + 2 * u32::from(!p.actors.is_empty())
             + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(p, checked_wakes).len() as u32 })
-            + state_records::names(p).len() as u32 + coverage_count,
+            + (state_records::names(p).len() + byte_mail::names(p).len()) as u32 + coverage_count,
         state_records_base: p.imports.len() as u32 + helper_count
             + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
             + 2 * u32::from(!p.actors.is_empty())
             + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(p, checked_wakes).len() as u32 }),
+        byte_mail_base: p.imports.len() as u32 + helper_count
+            + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
+            + 2 * u32::from(!p.actors.is_empty())
+            + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(p, checked_wakes).len() as u32 })
+            + state_records::names(p).len() as u32,
+        mail_sends: byte_mail::sends(p),
+        heap_limit: byte_mail::heap_end(p) - if p.tasks.is_empty() { 0 } else { task_runtime::TASK_BITMAP_BYTES },
         mixed_used: std::cell::Cell::new(false),
         str_base,
         state_base: 1 + u32::from(p.heap),
@@ -2461,7 +2476,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::PrintNewline => Sig(vec![], vec![]),
             Import::PrintF64 => Sig(vec![F64], vec![]),
             Import::ActorSpawn => Sig(init_params.clone(), vec![I32]),
-            Import::ActorSend => Sig(vec![I32, I64], vec![]),
+            Import::ActorSend | Import::ActorSendBytes => Sig(vec![I32, I64], vec![]),
             Import::StateRegister => Sig(vec![I32], vec![]),
             Import::StateEnter => Sig(vec![I32, I32], vec![I64]),
             Import::StateLeave => Sig(vec![I64], vec![]),
@@ -2485,7 +2500,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     let mut bodies = Vec::new();
     let mut helpers = helper_bodies();
     if p.heap {
-        helpers.push(alloc_body(heap_global, if has_tasks { task_runtime::TASK_HEAP_LIMIT as i64 } else { (HEAP_PAGES * 65536) as i64 }));
+        helpers.push(alloc_body(heap_global, i64::from(layout.heap_limit)));
     }
     if p.strings {
         let alloc = p.heap.then(|| layout.helper(H_ALLOC));
@@ -2719,7 +2734,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                     c.extend_from_slice(&[0x5A, 0x04, 0x40, 0x00, 0x0B]); // value >=u values: unreachable
                 }
 
-                c.extend_from_slice(&[0x20, 1, 0x20, 2, 0x10]);
+                let mut e = state_emit(&layout, 0);
+                byte_mail::receive(&mut e, p, a, 1);
+                c.extend(e.code);
+                c.extend_from_slice(if matches!(a.payload, Type::Data(_)) { &[0x20, 1, 0xA7] } else { &[0x20, 1] });
+                c.extend_from_slice(&[0x20, 2, 0x10]);
                 uleb(&mut c, layout.func(r) as u64);
                 if reclaim {
                     if let Some(text) = state_text {
@@ -2745,6 +2764,14 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if keeps_state_records(p) {
         assert_eq!(layout.state_records_base, p.imports.len() as u32 + func_types.len() as u32);
         for (sig, code) in state_records::bodies(p, &layout) {
+            func_types.push(types.idx(sig));
+            bodies.push(code);
+        }
+    }
+
+    if byte_mail::used(p) {
+        assert_eq!(layout.byte_mail_base, p.imports.len() as u32 + func_types.len() as u32);
+        for (sig, code) in byte_mail::bodies(p, &layout) {
             func_types.push(types.idx(sig));
             bodies.push(code);
         }
@@ -3089,6 +3116,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         all.extend(task_runtime::runtime_names(p, checked_wakes).iter().map(|n| n.to_string()));
     }
     all.extend(state_records::names(p));
+    all.extend(byte_mail::names(p));
     for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
     if layout.mixed_used.get() {
         all.extend(["atto.cmp_i64_f64".into(), "atto.cmp_f64_i64".into()]);
@@ -3144,6 +3172,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         }
         section(&mut out, 0, modes);
     }
+    if let Some(s) = byte_mail::section(p) { section(&mut out, 0, s); }
     if function_coverage {
         let mut map=Vec::new();
         name(&mut map,"atto.coverage.functions.v1");
@@ -3289,7 +3318,7 @@ mod generated_copy_wasm_tests {
                 TFunc {name:"fixture.copy$generated".into(),params:vec![root],ret:root,locals:vec![root],body:copy_body},
             ],
             generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
-            heap:true,globals:vec![], state_records: Default::default(),actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
+            heap:true,globals:vec![], records: Default::default(),actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
         };
         let wasm=emit(&p);
         // Five runtime helpers, main, then the copy function. No imports,
