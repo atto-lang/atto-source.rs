@@ -70,7 +70,9 @@ impl Lower<'_, '_> {
                 self.all(args)?;
                 self.take(3);
                 put!(self, "local.get t0 i32.wrap_i64 local.tee p local.get t1 i64.store offset=72
-                    local.get p local.get t2 i64.const 1000000 i64.mul i64.store offset=80 local.get t0");
+                    local.get p local.get t2 i64.const 1000000 i64.mul i64.store offset=80
+                    local.get p global.get supervisor_children i32.store offset=88
+                    local.get p global.set supervisor_children local.get t0");
             }
             CliOp::MailObserve(mode) if args.len() == 1 => {
                 // A standalone actor has one incarnation. Each observer owns
@@ -83,6 +85,7 @@ impl Lower<'_, '_> {
                         self.object(-100, 3);
                     }
                     1 => {}
+                    8 => put!(self, "drop global.get supervisor_failed i64.extend_i32_u"),
                     2 => put!(self, "i32.wrap_i64 i64.load offset=96"),
                     4 => put!(self, "i32.wrap_i64 i64.load offset=24"),
                     3 => put!(self, "i32.wrap_i64 i64.load offset=8"),
