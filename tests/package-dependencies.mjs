@@ -389,6 +389,26 @@ add('a link above the last folder', 'E_PACKAGE_LOCK', { ...installed('deps:acme/
 add('a relative ATTO_HOME', 'E_PACKAGE_LOCK', installed('deps:acme/bar/baz/1.0.0'), { link, home: 'home' });
 add('an installed package that the manifest does not list', 'E_PACKAGE_UNDECLARED', { ...installed('deps:acme/bar/baz/1.0.0'), 'app/.atto.lock': undefined, 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }) }, { link });
 
+// A second file of a namespace is found through the names that it declares, also
+// when it imports from a package itself, and when it lies in the package's own folder.
+for (const [id, src] of [['in a folder', 'src/'], ['in the package folder', '']]) {
+  const one = (entry, text) => ({ [entry]: text });
+  const files = {
+    'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path: '../baz' } } }),
+    'app/src/main.atto': "import fnc answer from pkg '@acme.bar.baz';\npub fnc main(): int { return answer(); }\n",
+    'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: `${src}one.atto` }, dependencies: { '@acme.net.http': { path: '../net' } } }),
+    'net/.atto.pkg.toml': manifest({ name: '@acme.net.http', namespaces: { default: `${src}seven.atto` } }),
+    ...one(`net/${src}seven.atto`, 'use default namespace;\npub fnc seven(): int { return 7; }\n'),
+  };
+  const first = 'use default namespace;\npub fnc answer(): int { return ';
+  add(`a library ${id}`, 42, { ...files, ...one(`baz/${src}one.atto`, `${first}42; }\n`) });
+  add(`a second file ${id}`, 42, { ...files, ...one(`baz/${src}one.atto`, `${first}more(); }\n`), ...one(`baz/${src}two.atto`, 'use default namespace;\nfnc more(): int { return 42; }\n') });
+  add(`a second file that imports from a package, ${id}`, 42, { ...files, ...one(`baz/${src}one.atto`, `${first}more(); }\n`),
+    ...one(`baz/${src}two.atto`, "use default namespace;\nimport fnc seven from pkg '@acme.net.http';\nfnc more(): int { return seven() + 35; }\n") });
+  add(`a second file that imports what it may not, ${id}`, 'E_', { ...files, ...one(`baz/${src}one.atto`, `${first}more(); }\n`),
+    ...one(`baz/${src}two.atto`, "use default namespace;\nimport fnc seven from pkg '@acme.net.ghost';\nfnc more(): int { return seven() + 35; }\n") });
+}
+
 // 7. An error names the file, line and column that it is in, as the author wrote them.
 const place = (id, where, files) => add(`place: ${id}`, `${where}: E_`, files, { starts: true });
 place('in the entry', 'app/src/main.atto: 4:34', app("import default as baz from pkg '@acme.bar.baz';\nimport http\n  from pkg '@acme.bar.baz';\npub fnc main(): int { return 1 + oops; }\n"));
