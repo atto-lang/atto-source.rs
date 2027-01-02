@@ -7,11 +7,13 @@ on:
     paths:
       - tests/browser_project_v1.rs
       - tests/browser_project_v1_wasm.test.mjs
+      - tests/fixtures/enum-imports-v1/**
       - .github/workflows/browser-transitive-project.yml
   pull_request:
     paths:
       - tests/browser_project_v1.rs
       - tests/browser_project_v1_wasm.test.mjs
+      - tests/fixtures/enum-imports-v1/**
       - .github/workflows/browser-transitive-project.yml
   schedule:
     - cron: 57 4 * * *
