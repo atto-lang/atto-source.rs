@@ -6,6 +6,6 @@ end
 pub fnc main(): int {
   let person = new Person();
   let age_ref = borrow! mut person.age;
-  age_ref = 42;
+  set age_ref <- 42;
   return 0;
 }

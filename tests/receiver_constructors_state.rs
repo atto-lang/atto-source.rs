@@ -556,7 +556,7 @@ fn a_let_field_needs_a_value_before_any_read_and_may_change_again() {
         ("for (let i = 0; i < 3; i++) { self.a = i; }", "E_INIT"),
         ("for (let i = 0; i < 3; i++) { self.a = i; } self.a = self.a;", "E_INIT_READ"),
         // 'continue' reaches the update step without the write.
-        ("for (let i = 0; i < 3; i = i + 1 + self.a) { if i eq 0 then continue; fi self.a = 0; } self.a = y;",
+        ("for (let i = 0; i < 3; set i <- i + 1 + self.a) { if i eq 0 then continue; fi self.a = 0; } self.a = y;",
             "E_INIT_READ"),
     ] {
         assert_eq!(rejected(LET, body), code, "{body}");

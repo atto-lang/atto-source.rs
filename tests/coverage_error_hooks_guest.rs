@@ -20,9 +20,9 @@ fnc recovers(): int {
 fnc guarded(int v): int {
   let int out = 0;
   try {
-    out = throws(v);
+    set out <- throws(v);
   } catch (Error e) {
-    out = 2;
+    set out <- 2;
   } finally {
     stdio.println("finally");
   }
@@ -194,7 +194,7 @@ fn nested_branches_keep_their_own_guard_identity() {
     // The outer arm's probe is made after its body is checked; it must not
     // take the number of a guard nested in that body.
     let dir = temp("nested");
-    std::fs::write(dir.join("p.atto"), "fnc pick(int a): int {\n  let int w = 0;\n  if a > 3 {\n    if a > 5 { w = 1; } else { w = 2; }\n  } else {\n    if a > 1 { w = 3; }\n  }\n  return w;\n}\npub fnc main(): int { return pick(9) + pick(8) + pick(4) + pick(2) + pick(0); }\n").unwrap();
+    std::fs::write(dir.join("p.atto"), "fnc pick(int a): int {\n  let int w = 0;\n  if a > 3 {\n    if a > 5 { set w <- 1; } else { set w <- 2; }\n  } else {\n    if a > 1 { set w <- 3; }\n  }\n  return w;\n}\npub fnc main(): int { return pick(9) + pick(8) + pick(4) + pick(2) + pick(0); }\n").unwrap();
     ok(attoc(&dir, FULL));
     let counts = ok(Command::new("node").current_dir(&dir).args(["-e", r#"
 const fs=require('node:fs');const e=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('cov.wasm')),{}).exports;
@@ -222,7 +222,7 @@ fn a_staged_set_is_one_statement() {
     // The parser splits these forms into a capture and a store. Only the store
     // is a statement of the program.
     let dir = temp("staged-set");
-    std::fs::write(dir.join("p.atto"), "pub fnc main(): int {\n  let int n = 0;\n  for (let int i = 0; i < 4; set i <- i + 1) {\n    set n += i;\n  }\n  set n = n + 1;\n  return n;\n}\n").unwrap();
+    std::fs::write(dir.join("p.atto"), "pub fnc main(): int {\n  let int n = 0;\n  for (let int i = 0; i < 4; set i <- i + 1) {\n    set n += i;\n  }\n  set n <- n + 1;\n  return n;\n}\n").unwrap();
     ok(attoc(&dir, FULL));
     let script = r#"
 const fs=require('node:fs');const e=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('cov.wasm')),{}).exports;

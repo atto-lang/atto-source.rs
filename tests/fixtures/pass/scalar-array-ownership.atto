@@ -6,7 +6,7 @@
 // shares nothing with its source.
 fnc range(int n): Array<int> {
   let mut Array<int> out = new Array<int>();
-  for (let int i = 0; i < n; i = i + 1) { out.add(i); }
+  for (let int i = 0; i < n; set i <- i + 1) { out.add(i); }
   return out;
 }
 fnc with(mut Array<int> v, int x): Array<int> { v.add(x); return v; }
@@ -14,14 +14,14 @@ pub fnc main(): int {
   let r = range(4);
   r.add(100);
   let int t = 0;
-  for x in range(3) { t = t + x; }
-  for x in r { t = t + x; }
+  for x in range(3) { set t <- t + x; }
+  for x in r { set t <- t + x; }
   stdio.println(t);
   let one = [1];
   let two = with(take! one, 5);
   let three = with(take! two, 6);
   stdio.println(three[2] + three.size);
-  three = [4, 5];
+  set three <- [4, 5];
   three.add(6);
   stdio.println(three[2]);
   let a = [1, 2];

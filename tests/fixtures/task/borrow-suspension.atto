@@ -15,7 +15,7 @@ pub suspends fnc main(): int {
   let prior = 0;
   block {
     val view = borrow! payload;
-    prior = view.value;
+    set prior <- view.value;
   }
   val next = await next_value(); // no outstanding loan in this example
   // INVALID: val view = borrow! payload; await next_value(); use_later(view);

@@ -4,8 +4,8 @@ define actor CooperativeSum as {
         let total: int = 0;
         let i: int = 0;
         while (i < amount) {
-            total = total + i;
-            i = i + 1;
+            set total <- total + i;
+            set i <- i + 1;
             rt cooperate;
         }
         return total;

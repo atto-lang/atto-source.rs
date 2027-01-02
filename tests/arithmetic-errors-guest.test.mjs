@@ -102,8 +102,8 @@ pub fnc main(): int {
   let int i = 0;
   while i < 3 {
     try { val x = ${MAX} - 1 + i; stdio.println(x); }
-    catch (Error e) { caught = caught + 1; }
-    i = i + 1;
+    catch (Error e) { set caught <- caught + 1; }
+    set i <- i + 1;
   }
   return caught;
 }`, `9223372036854775806\n${MAX}\n`, 1n));

@@ -12,26 +12,26 @@ fnc filled(int n): Pair<Array<int>> {
 }
 fnc longest(Array<Pair<int>> items): int {
   let best = 0;
-  for (let int i = 0; i < items.size; i = i + 1) {
-    if items[i].value > best do best = items[i].value; fi
+  for (let int i = 0; i < items.size; set i <- i + 1) {
+    if items[i].value > best do set best <- items[i].value; fi
   }
   return best;
 }
 fnc boxes(): int {
   let sum = 0;
-  for (let int i = 0; i < 20; i = i + 1) {
+  for (let int i = 0; i < 20; set i <- i + 1) {
     val box := new Box(i);
-    sum = sum + unpack(take! box);
+    set sum <- sum + unpack(take! box);
   }
   return sum;
 }
 fnc frees(): int {
   let sum = 0;
-  for (let int i = 0; i < 100; i = i + 1) {
+  for (let int i = 0; i < 100; set i <- i + 1) {
     val p = filled(i);
     let Array<int> more = [i];
     val q := take! more;
-    sum = sum + p.value.size + q.value.size;
+    set sum <- sum + p.value.size + q.value.size;
   }
   return sum;
 }
@@ -43,7 +43,7 @@ pub fnc main(): int {
   let z = y := 5;
   stdio.println(z.key);
   stdio.println(z.value + y);
-  z = w := 6;
+  set z <- w := 6;
   stdio.println(z.key);
   let mut c = new Counter();
   const once := next(borrow! mut c);
