@@ -1,0 +1,4 @@
+// expect: E_DUPLICATE
+
+import const max as x, min as x from "./support/limits.atto";
+pub fnc main(): int { return 0; }

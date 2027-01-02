@@ -1,0 +1,24 @@
+use namespace support.paint;
+define pub enum Color as Red Green Blue end
+define pub enum Mood as Calm Color end
+define enum Hidden as Only end
+define pub class Dot as
+  pub let Color color = Color.Green;
+  pub let int size = 9;
+end
+pub fnc next(Color c): Color {
+  match c over
+    on Color.Red -> { return Color.Green; }
+    on Color.Green -> { return Color.Blue; }
+    on Color.Blue -> { return Color.Red; }
+  end
+}
+pub fnc score(Color c): int {
+  match c over
+    on Color.Red -> { return 1; }
+    on Color.Green -> { return 2; }
+    on Color.Blue -> { return 3; }
+  end
+}
+pub fnc is_calm(Mood m): bool { return m eq Mood.Calm; }
+pub fnc hidden(): int { val h = Hidden.Only; return h eq Hidden.Only ? 1 : 0; }

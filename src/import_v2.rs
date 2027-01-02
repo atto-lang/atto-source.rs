@@ -171,8 +171,9 @@ impl Cursor<'_> {
                 crate::library::Layer::Core => "core",
                 crate::library::Layer::Alloc => "alloc",
                 crate::library::Layer::Std => "std",
+                crate::library::Layer::Actor => "actor",
             };
-            return Ok(Source::Builtin(format!("{root}.{unit}")));
+            return Ok(Source::Builtin(format!("{root}.{}", unit.replace('/', "."))));
         }
         if text.starts_with("std/") || text.starts_with("atto.std/") {
             return Err(self.err("E_UNSUPPORTED",

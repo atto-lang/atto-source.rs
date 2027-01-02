@@ -1,0 +1,5 @@
+// expect: 20
+
+import * as limits from "./support/limits.atto";
+define const int both = limits.max + limits.min;
+pub fnc main(): int { return limits.strict ? both : 0; }

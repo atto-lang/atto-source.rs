@@ -718,6 +718,7 @@ struct Globals<'a> {
     names: BTreeMap<String, Vec<usize>>,
     classes: Vec<ClassInfo>,
     enums: &'a [EnumDecl],
+    consts: crate::file_constants::Table,
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     extension_imports: &'a [crate::extension_methods::Activation],
@@ -853,6 +854,8 @@ struct FnCx<'a> {
     /// Linked file whose extensions are active here; empty for the entry file.
     /// `None` for a lifted lambda, whose source file is not recorded.
     extension_scope: Option<String>,
+    /// Which constants this code can name.
+    const_scope: crate::file_constants::Scope,
     ret: Type,
     scopes: Vec<Vec<Local>>,
     locals: Vec<Type>,
@@ -1859,7 +1862,7 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
     let specialized = static_callback::specialize(p);
     let p = specialized.as_ref().unwrap_or(p);
     let (desugared, starters) = task_desugar::desugar(p)?;
-    let valued = function_values::lower(&desugared, &starters)?;
+    let valued = function_values::lower(&desugared, &starters, crate::file_constants::Table::read(&desugared)?)?;
     let lowered = direct_lambda::lower(&valued)?;
     let checked=check_lowered(&lowered,bodies,origin,queries,&starters)
         .map_err(crate::parser::without_inline_actor_names)?;
@@ -1874,6 +1877,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let installed = crate::scalar_array::install(p, p.scalar_arrays | scalar_arrays::literal_types(p));
     let installed = crate::pair_value::install(installed, p.pairs);
     let p = &*installed;
+    let consts = crate::file_constants::Table::read(p)?;
+    let in_fields;
+    let p = if p.consts.is_empty() { p } else { in_fields = consts.in_fields(p); &in_fields };
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -2380,6 +2386,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         names,
         classes,
         enums: &p.enums,
+        consts,
         actors,
         type_names: tn,
         extension_imports: &p.extension_imports,
@@ -4141,6 +4148,10 @@ fn body_check_with_return_origin(
     cx.nparams = named.len() as u32;
     if matches!(owner, Owner::TopLevel) {
         cx.extension_scope = crate::import_link::file_scope(label);
+        cx.const_scope = crate::file_constants::Scope::of(label);
+    }
+    if let Owner::Class { c, ctor: false, .. } = owner {
+        cx.const_scope = g.consts.method_scope(&g.classes[c as usize].name, pos);
     }
     cx.suspending = match owner {
         Owner::TopLevel => g.suspending.contains(&(label.to_string(), named.len())),
@@ -4588,6 +4599,10 @@ impl<'a> FnCx<'a> {
             g,
             owner,
             extension_scope: Some(String::new()),
+            const_scope: match owner {
+                Owner::Class { c, .. } => crate::file_constants::Scope::of(&g.classes[c as usize].name),
+                _ => crate::file_constants::Scope::File,
+            },
             ret,
             scopes: vec![Vec::new()],
             locals: Vec::new(),
@@ -4849,6 +4864,21 @@ impl<'a> FnCx<'a> {
         self.scopes.iter().rev().flat_map(|s| s.iter().rev()).find(|l| l.name == name)
     }
 
+    /// The value of the constant that `name` means here: a local hides it.
+    fn constant(&self, name: &str, pos: Pos) -> Option<Expr> {
+        if self.lookup(name).is_some() { return None; }
+        self.g.consts.literal(&self.const_scope, name, pos)
+    }
+
+    /// `name` stands where only a local can, and is none.
+    fn not_a_local(&self, name: &str, pos: Pos) -> Diagnostic {
+        if self.constant(name, pos).is_some() {
+            return Diagnostic::new(pos, "E_ASSIGN_CONST",
+                format!("'{}' is a constant and never changes", crate::module_lower::written_name(name)));
+        }
+        Diagnostic::new(pos, "E_UNBOUND", format!("unknown name '{name}'"))
+    }
+
     fn resolve(&self, t: Type, pos: Pos) -> R<Type> {
         let classes: Vec<String> = self.g.classes.iter().map(|c| c.name.clone()).collect();
         let actors: Vec<String> = self.g.actors.iter().map(|a| a.name.clone()).collect();
@@ -5077,8 +5107,7 @@ impl<'a> FnCx<'a> {
     // though it has a capture and store in the legacy statement IR. Check
     // the destination before evaluating the capture and again at commit.
     fn require_scalar_set_target(&self, name: &str, pos: Pos) -> R<()> {
-        let local = self.lookup(name).ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND",
-            format!("unknown name '{name}'")))?;
+        let local = self.lookup(name).ok_or_else(|| self.not_a_local(name, pos))?;
         if !local.permissions.can_rebind() || local.mail.is_some() {
             return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                 "explicit set requires a rebindable local"));
@@ -5563,7 +5592,7 @@ impl<'a> FnCx<'a> {
                 }
                 let (slot, ty, mutable, mail) = match self.lookup(name) {
                     Some(l) => (l.slot, l.ty, l.permissions.can_rebind(), l.mail.is_some()),
-                    None => return Err(Diagnostic::new(*pos, "E_UNBOUND", format!("unknown name '{name}'"))),
+                    None => return Err(self.not_a_local(name, *pos)),
                 };
                 if self.shared_handles.contains(&slot) {
                     return Err(Diagnostic::new(*pos, "E_SHARED_MUTATION",
@@ -5814,8 +5843,7 @@ impl<'a> FnCx<'a> {
                     };
                     let (slot, ty) = match self.lookup(name) {
                         Some(l) => (l.slot, l.ty),
-                        None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND",
-                            format!("unknown name '{name}'"))),
+                        None => return Err(self.not_a_local(name, inner.pos)),
                     };
                     if let Some(tr) = self.trace.as_mut() { tr.dropped(slot, e.pos); }
                     if self.moved.contains_key(&slot) {
@@ -7210,7 +7238,7 @@ impl<'a> FnCx<'a> {
     fn arrow_set_loan(&mut self, slot: u32, name: &str, ty: Type, place: &Expr, pos: Pos) -> R<TStmt> {
         let ExprKind::Var(source) = &place.kind else { return Err(arrow_field_loan(place.pos)) };
         let Some((owner, owner_ty)) = self.lookup(source).map(|l| (l.slot, l.ty)) else {
-            return Err(Diagnostic::new(place.pos, "E_UNBOUND", format!("unknown name '{source}'")));
+            return Err(self.not_a_local(source, place.pos));
         };
         if owner_ty != ty {
             return Err(type_err(place.pos,
@@ -7277,7 +7305,7 @@ impl<'a> FnCx<'a> {
         };
         let (owner, owner_ty, writable) = match self.lookup(owner_name) {
             Some(l) => (l.slot, l.ty, l.permissions.can_write_referent()),
-            None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND", format!("unknown name '{owner_name}'"))),
+            None => return Err(self.not_a_local(owner_name, inner.pos)),
         };
         if self.shared_handles.contains(&owner) {
             return Err(Diagnostic::new(pos, "E_SHARE",
@@ -8397,6 +8425,10 @@ impl<'a> FnCx<'a> {
             }
             ExprKind::Var(name) if name == "None" => {
                 return Err(type_err(pos, "None requires a contextual Option<int> type"))
+            }
+            ExprKind::Var(name) if self.constant(name, pos).is_some() => {
+                let literal = self.constant(name, pos).expect("just found");
+                self.value(&literal)?
             }
             ExprKind::Var(name) => match self.lookup(name) {
                 Some(l) if l.ty == Type::Error => {
@@ -9618,6 +9650,10 @@ impl<'a> FnCx<'a> {
             ExprKind::Float(_) => Type::Float,
             ExprKind::Str(_) => Type::Str,
             ExprKind::Var(name) if name == "None" => return Ok(Item::UntypedNone),
+            ExprKind::Var(name) if self.constant(name, arg.pos).is_some() => {
+                let literal = self.constant(name, arg.pos).expect("just found");
+                return self.overload_item(&literal);
+            }
             ExprKind::Var(name) => self.lookup(name)
                 .filter(|l| l.mail.is_none())
                 .map(|l| l.ty)
@@ -10029,6 +10065,8 @@ impl<'a> FnCx<'a> {
                         "E_NEW_REQUIRED",
                         format!("'{name}' is a class; create instances with new {name}(...)"),
                     ),
+                    None if self.constant(name, pos).is_some() =>
+                        type_err(pos, format!("'{}' is a constant, not a function", crate::module_lower::written_name(name))),
                     None => Diagnostic::new(pos, "E_UNBOUND", format!("unknown name '{name}'")),
                 })
             }

@@ -299,7 +299,8 @@ pub(crate) const SIGNED_TUPLE_CANDIDATE: &str = "$atto_signed_tuple:";
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
     let Tok::Ident(name) = &member.tok else { return false; };
-    if is_reserved(name) || name == "do" || name.ends_with('!') || first.pos.line < member.pos.line
+    // `not ready` negates: it is no call of a function `not`.
+    if is_reserved(name) || matches!(name.as_str(), "do" | "not") || name.ends_with('!') || first.pos.line < member.pos.line
         || (first.pos.line != member.pos.line && matches!(&first.tok, Tok::Ident(n) if n != "true" && n != "false"))
         || (first.pos.line == member.pos.line
             && first.pos.col <= member.pos.col.saturating_add(name.chars().count() as u32)) {
@@ -323,7 +324,7 @@ pub(crate) fn bare_direct_operand_start(tokens: &[Token]) -> bool {
 }
 
 pub(crate) fn bare_receiver(name: &str, member: bool) -> bool {
-    (member && name == "self") || (!is_reserved(name) && !name.ends_with('!'))
+    (member && name == "self") || (!is_reserved(name) && name != "not" && !name.ends_with('!'))
 }
 
 pub fn is_reserved(name: &str) -> bool {
@@ -1067,8 +1068,9 @@ impl Parser {
                 }
                 // Operator words may name a callable (`option.or`), never a
                 // variable or parameter: `a xor b` must not depend on scope.
-                if matches!(s.as_str(), "and" | "or" | "xor")
-                    && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w)) {
+                // Nor may a function be called `not`: `not (x)` negates.
+                if matches!(s.as_str(), "and" | "or" | "xor") && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w))
+                    || s == "not" && ["variable", "parameter", "binding", "local", "function"].iter().any(|w| what.contains(w)) {
                     return Err(Diagnostic::new(pos, "E_RESERVED",
                         format!("'{s}' is a Boolean operator and cannot be used as {what}")));
                 }
@@ -1505,6 +1507,11 @@ impl Parser {
                 self.parse_scalar_denotation()?;
                 continue;
             }
+            if let Some(value_at) = self.constant_ahead() {
+                self.i += value_at;
+                prog.consts.push(self.parse_file_constant()?);
+                continue;
+            }
             if denotation_prefix { self.resolve_scalar_denotations()?; }
             denotation_prefix = false;
             let public = self.is_word("pub");
@@ -1654,11 +1661,12 @@ impl Parser {
                     self.i += at + 2;
                     prog.newtypes.push(self.parse_newtype(public)?);
                 }
+                (Some("define"), Some("pub")) if !public && self.word_at(2) == Some("enum") => {
+                    self.i += 3;
+                    prog.enums.push(self.parse_enum()?);
+                }
                 (Some("define"), Some("enum")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' enums"));
-                    }
-                    self.i += 2;
+                    self.i += at + 2;
                     prog.enums.push(self.parse_enum()?);
                 }
                 (Some("define"), _) if Self::return_first_header_tokens(
@@ -2736,6 +2744,34 @@ impl Parser {
     }
 
     /// After `define enum`: `Name as Variant { Variant } end`.
+    /// `define const`, `define pub const` or `pub define const`: how many
+    /// tokens stand before the type. A module checks who may see it.
+    fn constant_ahead(&self) -> Option<usize> {
+        let words = [self.word_at(0), self.word_at(1), self.word_at(2)];
+        match words {
+            [Some("define"), Some("const"), _] => Some(2),
+            [Some("define"), Some("pub"), Some("const")] | [Some("pub"), Some("define"), Some("const")] => Some(3),
+            _ => None,
+        }
+    }
+
+    /// `T name = value;` or `T name as value;`
+    fn parse_file_constant(&mut self) -> R<ConstDecl> {
+        let at = self.pos();
+        if self.is_word("mut") {
+            return Err(Diagnostic::new(at, "E_GLOBAL_MUTABLE", "a file or namespace holds no variables: a constant cannot be 'mut'"));
+        }
+        let ty = if self.eat_word(crate::linker::CONSTANT_IMPORT) { None } else { Some(self.parse_type()?) };
+        if ty.is_some_and(|ty| !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str)) {
+            return Err(unsupported(at, "constants that are not int, bool, double or string"));
+        }
+        let (name, pos) = self.ident("a constant name")?;
+        if !self.eat(&Tok::Assign) && !self.eat_word("as") { return Err(self.expected("'=' or 'as' and the value of the constant")); }
+        let value = self.parse_expr()?;
+        if !self.eat(&Tok::Semi) { return Err(self.expected("';'")); }
+        Ok(ConstDecl { name, pos, ty, value })
+    }
+
     fn parse_enum(&mut self) -> R<EnumDecl> {
         let (name, pos) = self.ident("an enum name")?;
         reject_intrinsic_type_name(&name, pos)?;
@@ -3860,7 +3896,11 @@ impl Parser {
         // return-first declaration, never a name-first or receiver form.
         if !has_keyword && !self.is_return_first_header() {
             if let Some(w) = self.word_at(0) {
-                if UNSUPPORTED_STMT.contains(&w) || matches!(w, "val" | "let" | "const") {
+                if matches!(w, "val" | "let" | "var") {
+                    return Err(Diagnostic::new(self.pos(), "E_GLOBAL_MUTABLE", format!(
+                        "a file or namespace holds no variables, so '{w}' cannot stand here; write 'define const' for a value that never changes")));
+                }
+                if UNSUPPORTED_STMT.contains(&w) || w == "const" {
                     return Err(unsupported(self.pos(), &format!("top-level '{w}'")));
                 }
             }
@@ -9361,6 +9401,7 @@ impl Parser {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Plus,
             Tok::Bang | Tok::UnicodeNot => UnOp::Not,
+            Tok::Ident(word) if word == "not" => UnOp::Not,
             Tok::Tilde => UnOp::BitNot,
             Tok::Amp | Tok::Star => return Err(Diagnostic::new(
                 pos,

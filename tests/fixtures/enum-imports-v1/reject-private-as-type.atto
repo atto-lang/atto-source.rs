@@ -1,0 +1,4 @@
+// expect-error: E_PRIVATE
+import namespace paint from "./support/paint.atto";
+fnc f(paint.Hidden h): int { return 1; }
+pub fnc main(): int { return 0; }

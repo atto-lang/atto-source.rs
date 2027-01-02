@@ -1,0 +1,7 @@
+// expect: E_PRIVATE
+
+define module Sizes as
+  define const int small = 3;
+  pub fnc least(): int { return small; }
+end
+pub fnc main(): int { return Sizes.small; }

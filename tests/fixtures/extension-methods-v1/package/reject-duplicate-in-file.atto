@@ -1,0 +1,4 @@
+// expect-error: E_DUPLICATE
+import extension twice from "./support/repeated.atto";
+
+pub fnc main(): int { return 0; }

@@ -1,0 +1,4 @@
+// expect: 22
+define const int factor = 5;
+fnc apply(fnc(int) -> int f, int n): int { return f(n); }
+pub fnc main(): int { return apply(|int n| -> n * factor, 4) + 2; }

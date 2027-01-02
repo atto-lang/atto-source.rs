@@ -1,0 +1,3 @@
+// expect-error: E_IMPORT_KIND
+import enum next from "./support/paint.atto";
+pub fnc main(): int { return 0; }

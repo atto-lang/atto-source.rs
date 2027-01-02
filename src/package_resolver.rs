@@ -682,27 +682,6 @@ pub(crate) fn compile_local_snapshot(
     metadata.refuse_dependencies()?;
     metadata.check_project_entry(entry)?;
     let source = load(entry)?;
-    let tokens = crate::lexer::lex(&source)?;
-    if crate::const_import_link::has_selections(&tokens) {
-        // Reuse the checked one-hop literal and function linker. The editable
-        // manifest still authorizes each canonical source path and provider.
-        metadata.check_provider(entry, &source)?;
-        let mut provider_error = None;
-        let result = crate::compile_with_imports(&source, Path::new(entry), |path| {
-            let source = (|| {
-                let relative = path.to_str().ok_or_else(|| error("E_IMPORT_PATH", "invalid relative file path"))?;
-                metadata.check_project_source(relative)?;
-                let provider = load(relative)?;
-                metadata.check_provider(relative, &provider)?;
-                Ok(provider)
-            })();
-            source.map_err(|diagnostic| {
-                provider_error = Some(diagnostic);
-                std::io::Error::from(std::io::ErrorKind::InvalidData)
-            })
-        });
-        return provider_error.map_or(result, Err);
-    }
     // Resolve the entry's compiler-owned imports against the registry.
     // Provider source must not gain access to the entry's builtin modules
     // after the linker combines the graph.
@@ -744,9 +723,10 @@ fn compile_with_namespaces(
 ) -> R<Vec<u8>> {
     let mut loaded = Loaded::default();
     load_package_graph(graph, vec![entry.to_owned()], &mut loaded, &mut load)?;
-    namespace_units::check_names(&loaded.files, graph)?;
-    namespace_units::check_extension_owners(&loaded.files, graph)?;
-    let first = match accept(&loaded.files).and_then(|()| compile_package_graph(graph, entry, &loaded.files, &loaded.digests, None)) {
+    let files = namespace_units::open_package_marks(&loaded.files, entry, graph)?;
+    namespace_units::check_names(&files, graph)?;
+    namespace_units::check_extension_owners(&files, graph)?;
+    let first = match accept(&loaded.files).and_then(|()| compile_package_graph(graph, entry, &files, &loaded.digests, None)) {
         Ok(guest) => return Ok(guest),
         Err(first) => first,
     };
@@ -755,9 +735,10 @@ fn compile_with_namespaces(
         if !siblings.is_empty() { d.message = format!("{} (also read for the namespace: {})", d.message, siblings.join(", ")); }
         d
     };
-    namespace_units::check_names(&loaded.files, graph).map_err(also)?;
-    namespace_units::check_extension_owners(&loaded.files, graph).map_err(also)?;
-    let Some(joined) = namespace_units::join(&loaded.files, entry, graph).map_err(also)? else { return Err(first) };
+    let files = namespace_units::open_package_marks(&loaded.files, entry, graph).map_err(also)?;
+    namespace_units::check_names(&files, graph).map_err(also)?;
+    namespace_units::check_extension_owners(&files, graph).map_err(also)?;
+    let Some(joined) = namespace_units::join(&files, entry, graph).map_err(also)? else { return Err(first) };
     if crate::borrow_export::enabled() {
         return Err(error("E_UNSUPPORTED", "borrow facts are not recorded yet for a program that uses names of its namespace without an import"));
     }
