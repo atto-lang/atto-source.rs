@@ -97,6 +97,7 @@ pub mod coverage_export;
 pub mod actor_state_manifest_v1;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
+mod enum_scope;
 mod extension_methods;
 pub use index_scalar_cfg::compare_rewrite_v1 as compare_scalar_rewrite_v1;
 /// Bounded single-root partial AttoIndex interchange.
