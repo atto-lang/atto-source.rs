@@ -1293,7 +1293,6 @@ impl<'a, 'p> Writer<'a, 'p> {
         use Binary::*;
         let itself = match value {
             _ if matches!(Part::of(value), Some(Part::Return(..))) => true,
-            _ if matches!(Part::of(value), Some(Part::Array(Access::At | Access::Slot, ..))) => self.catches(),
             Source::Choose(..) | Source::ArraySet(..) => true,
             Source::Binary(And | Or, _, right) => !simple(right),
             // Where an error is caught, a fault has to be found before it happens.

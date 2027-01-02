@@ -315,7 +315,7 @@ fn an_actor_does_everything_with_arrays() {
         assert_eq!(ask(6, "", 40), answer("", pascal(40)));
         assert_eq!(ask(7, "", 4), answer("", 16));
         for outside in [5, -1, i64::MAX, i64::MIN] {
-            assert_eq!(ask(7, "", outside), answer(&format!("no_{outside}"), 0));
+            assert_eq!(ask(7, "", outside), Err(machine::Failure::Trap));
             assert_eq!(ask(8, "", outside), failed);
         }
         assert_eq!(ask(8, "", 3), answer("", 9));

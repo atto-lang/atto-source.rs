@@ -201,7 +201,7 @@ fn number(random: &mut Random, known: &Known, depth: usize) -> Number {
         0 | 1 => Number::Add(inner(random), inner(random)),
         2 => Number::Size((kind(random), array)),
         3 | 4 => Number::Near((numbers, array), inner(random)),
-        5 if known.in_try || random.one_in(12) => Number::At((numbers, array), inner(random)),
+        5 if random.one_in(12) => Number::At((numbers, array), inner(random)),
         6 => Number::Or(array, inner(random), random.below(9) as i64),
         8 if !known.lent => Number::Sent(inner(random)),
         7 => Number::Length(Box::new(text(random, known, depth - 1))),
@@ -222,7 +222,7 @@ fn text(random: &mut Random, known: &Known, depth: usize) -> Text {
     match random.below(8) {
         0..=2 => Text::Join(Box::new(text(random, known, depth)), Box::new(text(random, known, depth))),
         3 | 4 => Text::Near((texts, array), Box::new(number(random, known, depth))),
-        5 if known.in_try || random.one_in(12) => Text::At((texts, array), Box::new(number(random, known, depth))),
+        5 if random.one_in(12) => Text::At((texts, array), Box::new(number(random, known, depth))),
         6 => Text::Or(array, Box::new(number(random, known, depth)), Box::new(text(random, known, 0))),
         7 if !known.lent => Text::Sent(Box::new(number(random, known, depth))),
         _ => Text::Number(Box::new(number(random, known, depth))),
@@ -264,9 +264,7 @@ fn statement(random: &mut Random, known: &Known, depth: usize) -> Statement {
     match random.below(22) {
         0..=4 if free(&name) => Statement::Add(name, value(random, known, kind)),
         5 | 6 if free(&name) => Statement::Put(name, number(random, known, 1), value(random, known, kind)),
-        7 if free(&name) && (known.in_try || random.one_in(8)) => {
-            Statement::PutAt(name, number(random, known, 1), value(random, known, kind))
-        }
+        7 if free(&name) && (random.one_in(8)) => Statement::PutAt(name, number(random, known, 1), value(random, known, kind)),
         8 | 9 if free(&name) => Statement::Pop(name),
         10 if own(&name) => {
             let count = random.below(4);
@@ -614,7 +612,7 @@ impl Program {
         scope.p[0].clone_from(&sent.p);
         match run.all(&self.body, &mut scope) {
             Ok(()) => {}
-            Err(Exit::Thrown) => return Some(Err(())),
+            Err(Exit::Thrown | Exit::Panicked) => return Some(Err(())),
             Err(_) => return None,
         }
         let shown = |at: usize| {
@@ -646,6 +644,8 @@ enum Exit {
     Leave,
     Next,
     Thrown,
+    /// No `catch` sees it.
+    Panicked,
     Unclear,
 }
 
@@ -692,7 +692,7 @@ impl Scope {
 
     fn inside(&self, array: Name, place: i64) -> Result<usize, Exit> {
         let inside = usize::try_from(place).ok().filter(|place| *place < self.size(array));
-        inside.ok_or(Exit::Thrown)
+        inside.ok_or(Exit::Panicked)
     }
 }
 

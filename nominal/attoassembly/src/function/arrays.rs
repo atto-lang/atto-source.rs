@@ -42,15 +42,7 @@ impl Writer<'_, '_> {
             (Access::Pop, [array]) => self.routine(Routine::Pop, &[array.clone(), bytes])?,
             (Access::Inside, [array, index]) => inside(array.clone(), index.clone(), width),
             (Access::Maybe, [array, index]) => self.routine(Routine::Maybe, &[array.clone(), index.clone(), bytes])?,
-            (Access::At | Access::Slot, [array, index]) if self.catches() => {
-                // A fault of the machine could not be caught.
-                let array = self.repeatable(array.clone(), kept)?;
-                let index = self.repeatable(index.clone(), kept)?;
-                let test = |op, limit| Value::apply(&[index.clone(), limit], Type::I32, |code| code.op(op));
-                let wrong = [test(LT64, number(0)), test(GE64, count(array.clone(), width))];
-                self.throw_if(&Value::apply(&wrong, Type::I32, |code| code.op(OR)))?;
-                inside(array, index, width)
-            }
+            // A wrong index is a panic, which no `catch` sees.
             (Access::At | Access::Slot, [array, index]) => self.routine(Routine::At, &[array.clone(), index.clone(), bytes])?,
             _ => return Err(Stop::Refused("E_NOMINAL_ATTOASSEMBLY_ARRAY".into())),
         })

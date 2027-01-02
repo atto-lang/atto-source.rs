@@ -85,7 +85,7 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
 - A string is a word too, and its bytes come behind the words. Everything the language does with strings is there, except
   a `double` as text.
 - The elements of an array are `int`, `bool`, `String`, enums, `Option` and `Result` of those, and objects made of them. An
-  index that is not there is an error like a fault of arithmetic. A message, a reply and what an actor is started with can
+  index that is not there is a panic, so no `catch` sees it. A message, a reply and what an actor is started with can
   have arrays as fields of their object; the elements travel behind the words, and a turn fails before it begins if they are
   not what the type says. The state of a general actor can have arrays of `int`, `bool` and enums without fields. An array
   cannot be in another array yet, and no array can hold references.

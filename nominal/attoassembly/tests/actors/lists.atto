@@ -115,6 +115,7 @@ fnc picked(Array<int> numbers, int at): Result<int, String> {
   try {
     return Ok(numbers.get(at));
   } catch (e) {
+    // A wrong index is a panic and does not come here.
     return Err("no_" + to_string(at));
   }
 }
