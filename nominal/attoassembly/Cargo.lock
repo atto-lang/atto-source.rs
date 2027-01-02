@@ -28,7 +28,7 @@ source = "git+https://github.com/atto-lang/atto-assembly.rs?rev=2cedcde0e9d383df
 [[package]]
 name = "atto-assembly-cranelift"
 version = "0.0.1"
-source = "git+https://github.com/atto-lang/atto-assembly-aot.cranelift?rev=d12e67714ba3bd96dcf37948e3e448916cc975ee#d12e67714ba3bd96dcf37948e3e448916cc975ee"
+source = "git+https://github.com/atto-lang/atto-assembly-aot.cranelift?rev=cca53f5d3a114dd6e01d23bf69ef2423dc1dfd82#cca53f5d3a114dd6e01d23bf69ef2423dc1dfd82"
 dependencies = [
  "atto-assembly",
  "atto-assembly-validator",
@@ -43,7 +43,7 @@ dependencies = [
 [[package]]
 name = "atto-assembly-llvm"
 version = "0.0.1"
-source = "git+https://github.com/atto-lang/atto-assembly-aot.llvm?rev=3f5363a9252e6ce286fd0062490cf1ce3bae1fc1#3f5363a9252e6ce286fd0062490cf1ce3bae1fc1"
+source = "git+https://github.com/atto-lang/atto-assembly-aot.llvm?rev=28f72ad99f306367f63dfbd05522c4d38e2bdacb#28f72ad99f306367f63dfbd05522c4d38e2bdacb"
 dependencies = [
  "atto-assembly",
  "atto-assembly-validator",
@@ -53,7 +53,7 @@ dependencies = [
 [[package]]
 name = "atto-assembly-validator"
 version = "0.0.1"
-source = "git+https://github.com/atto-lang/atto-assembly-validator.rs?rev=8d75b0dda63988bbdbf6466ea26f285c749c4709#8d75b0dda63988bbdbf6466ea26f285c749c4709"
+source = "git+https://github.com/atto-lang/atto-assembly-validator.rs?rev=8b9ce95debfed42940de8dd03b2b8e50b5627de4#8b9ce95debfed42940de8dd03b2b8e50b5627de4"
 
 [[package]]
 name = "atto-nominal-attoassembly"
