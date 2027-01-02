@@ -590,16 +590,6 @@ impl Lower<'_, '_> {
                 self.fault_if(if *schema < RESULT_SCHEMAS { OPTION_UNWRAP } else { RESULT_UNWRAP });
                 put!(self, "local.get t0 i32.wrap_i64 i64.load offset=16");
             }
-            Value::SumUnwrapOr(_, sum, fallback) => {
-                self.value(sum)?;
-                self.value(fallback)?;
-                self.take(2);
-                put!(
-                    self,
-                    "local.get t0 i32.wrap_i64 i64.load offset=16 local.get t1 \
-                     local.get t0 i32.wrap_i64 i64.load offset=8 i64.const 1 i64.eq select"
-                );
-            }
             Value::InterfaceCast(object) => self.value(object)?,
             Value::InterfaceCall(targets, receiver, arguments) => {
                 self.value(receiver)?;

@@ -1,11 +1,21 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_migration.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_migration.rs
-@@ -70,3 +70,3 @@
+@@ -7,2 +7,5 @@
+ //! runtime can throw the new cells away and keep the old ones if it fails.
++//!
++//! An array is carried whole. Writing its cell means: the array in this cell of
++//! the running version goes here. One that is not written has no elements.
+ use super::generics::Node;
+@@ -70,5 +73,7 @@
  #[derive(Clone, Debug, PartialEq)]
 -pub(crate) enum MailDefault {
 +pub enum MailDefault {
      Word(i64),
-@@ -81,13 +81,13 @@
+     Text(String),
++    /// An array without elements.
++    Empty,
+ }
+@@ -81,13 +86,13 @@
  /// One field as another image can compare it: `name:type`.
 -pub(crate) struct MailField {
 -    pub(crate) text: String,
@@ -28,12 +38,160 @@
 -    pub(crate) task: usize,
 +    pub task: usize,
  }
-@@ -458,3 +458,3 @@
+@@ -174,3 +179,4 @@
+ /// Fields that a start hook may assign on some path, itself or through the
+-/// actor's methods. Their literal is not what a fresh actor ends up with.
++/// actor's methods, and those that it names at all. The literal of the first is
++/// not what a fresh actor ends up with; an array may have elements if it is named.
+ pub(super) fn start_may_assign(
+@@ -178,4 +184,5 @@
+     members: &[(RawFunction, (bool, bool))],
+-) -> HashSet<String> {
++) -> (HashSet<String>, HashSet<String>) {
+     let mut fields = HashSet::new();
++    let mut named = HashSet::new();
+     let mut called = HashSet::new();
+@@ -188,2 +195,6 @@
+                     fields.insert(name.clone());
++                    named.insert(name.clone());
++                }
++                Node::Expr(Expr::Member(_, name)) => {
++                    named.insert(name.clone());
+                 }
+@@ -209,3 +220,7 @@
+     }
+-    fields
++    (fields, named)
++}
++/// `new Array<T>()`, `new InvertedArray<T>()` or `[]`.
++pub(super) fn no_elements(value: &Expr) -> bool {
++    matches!(value, Expr::New(_, parts) | Expr::List(parts) if parts.is_empty())
+ }
+@@ -243,13 +258,2 @@
+         };
+-        if !blocks.is_empty() {
+-            for field in own {
+-                if self.state_arrays(field.ty)? != 0 {
+-                    return Err(error(format!(
+-                        "E_STATE: {}: an actor with an array in its state cannot have one yet, and '{}' is an array",
+-                        blocks[0].title(),
+-                        field.name
+-                    )));
+-                }
+-            }
+-        }
+         let mut migrations: Vec<Migration> = Vec::new();
+@@ -262,3 +266,6 @@
+                 header.push(StateSlot { name, ty, cell });
+-                cell += self.state_kinds(ty)?.len();
++                cell += match self.state_arrays(ty)? {
++                    0 => self.state_kinds(ty)?.len(),
++                    arrays => arrays,
++                };
+             }
+@@ -364,3 +371,5 @@
+                     if std::mem::replace(&mut dropped[at], true) {
+-                        return Err(error(format!("{title}: field '{name}' is dropped twice")));
++                        return Err(error(format!(
++                            "{title}: field '{name}' is dropped twice, or after take!"
++                        )));
+                     }
+@@ -375,4 +384,35 @@
+                     }
++                    let arrays = self.declarations.state_arrays(target[at].ty)?;
++                    if arrays != 0 {
++                        let Some((name, taken)) = self.old_array(raw, &target[at], value)? else {
++                            continue;
++                        };
++                        let from = find(source, name)?;
++                        if source[from].ty != target[at].ty {
++                            return failed(
++                                "E_TYPE",
++                                format!(
++                                    "field '{name}' has another type than '{}'",
++                                    target[at].name
++                                ),
++                            );
++                        }
++                        if dropped[from] {
++                            return failed(
++                                "E_UPGRADE_STATE_DUPLICATED",
++                                format!("field '{name}' is read after drop! or take!"),
++                            );
++                        }
++                        (read[from], dropped[from]) = (true, taken);
++                        carry_arrays(&mut code, &source[from], &target[at], arrays);
++                        continue;
++                    }
+                     for name in self.pure_reads(raw, value)? {
+                         let at = find(source, &name)?;
++                        if self.declarations.state_arrays(source[at].ty)? != 0 {
++                            return Err(error(format!(
++                                "E_UPGRADE_MIGRATE_IMPURE: {title}: field '{name}' is an array, and a block can only carry it whole: s.field = take! {}.{name};",
++                                raw.from
++                            )));
++                        }
+                         if dropped[at] {
+@@ -410,2 +450,7 @@
+                 read[from] = true;
++                let arrays = self.declarations.state_arrays(slot.ty)?;
++                if arrays != 0 {
++                    carry_arrays(&mut code, &source[from], slot, arrays);
++                    continue;
++                }
+                 let cells = self.declarations.state_cells(slot.ty);
+@@ -427,2 +472,3 @@
+                 Some(MailDefault::Text(value)) => Value::Text(value.clone()),
++                Some(MailDefault::Empty) => continue,
+                 None => {
+@@ -457,4 +503,45 @@
+ 
++    /// The old array that an array field is given and whether it moves there, or
++    /// `None` for a new array without elements.
++    fn old_array<'v>(
++        &self,
++        raw: &RawMigration,
++        slot: &StateSlot,
++        value: &'v Expr,
++    ) -> Result<Option<(&'v str, bool)>, String> {
++        let old = |value: &'v Expr| match value {
++            Expr::Member(receiver, name) => {
++                matches!(receiver.as_ref(), Expr::Name(binder) if *binder == raw.from)
++                    .then_some(name.as_str())
++            }
++            _ => None,
++        };
++        match value {
++            Expr::Prefix(op, place) if matches!(op.as_str(), "take!" | "copy!") => old(place)
++                .map(|name| Some((name, op == "take!")))
++                .ok_or_else(|| IMPURE.into()),
++            Expr::New(ty, _) if no_elements(value) => {
++                if self.declarations.resolve_type(self.signature.unit, ty)? != slot.ty {
++                    return Err(error(format!(
++                        "E_TYPE: {}: field '{}' has another type than its new array",
++                        raw.title(),
++                        slot.name
++                    )));
++                }
++                Ok(None)
++            }
++            Expr::List(_) if no_elements(value) => Ok(None),
++            _ => Err(match old(value) {
++                Some(name) => error(format!(
++                    "E_UPGRADE_MIGRATE_IMPURE: {}: field '{name}' is an array: write take! {from}.{name} to move it, or copy! {from}.{name}",
++                    raw.title(),
++                    from = raw.from
++                )),
++                None => IMPURE.into(),
++            }),
++        }
++    }
++
      fn read_old(&mut self, slot: &StateSlot) -> Result<Option<Instruction>, String> {
 -        let (field, code) = if let Ty::Option(_) = slot.ty {
 +        let (field, code) = if let Ty::Option(_) | Ty::Class(_) = slot.ty {
              (OldField::Cells(slot.ty, slot.cell), None)
-@@ -501,2 +501,7 @@
+@@ -501,2 +588,7 @@
                          reads.push(name.clone());
 +                    } else if matches!(receiver.as_ref(), Expr::Member(..))
 +                        && !self.names_enum(receiver)?
@@ -41,3 +199,16 @@
 +                        // A field of an object in the old state.
 +                        work.push(receiver);
                      } else if !self.names_enum(receiver)? {
+@@ -563,2 +655,12 @@
+ }
++/// The runtime reads the value as a cell of the running version.
++fn carry_arrays(code: &mut Vec<Instruction>, from: &StateSlot, to: &StateSlot, arrays: usize) {
++    code.extend((0..arrays).map(|at| {
++        let old = i64::try_from(from.cell + at).expect("few state cells");
++        Instruction::Eval(Value::Cli(
++            CliOp::MailStateSet(to.cell + at),
++            vec![Value::Int(old)],
++        ))
++    }));
++}
+ /// A migration block with its actor's state slots and their literal defaults.

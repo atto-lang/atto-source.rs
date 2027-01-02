@@ -25,6 +25,8 @@ fn actors_answer_typed_messages() {
         "waits",
         "late",
         "slots",
+        "lists",
+        "lists_blocks",
     ] {
         let source = sources.join("tenant").join(name).with_extension("atto");
         let module = compile(&source).expect("compiles");
@@ -62,6 +64,20 @@ fn actors_answer_typed_messages() {
     );
     let more = changed(&more, "s.last.unwrap_or(-7)", "s.last.unwrap_or(-7) + 1000");
     std::fs::write(output.join("slots_more.wasm"), compile_text("slots_more", &more)).expect("write");
+    let lists = std::fs::read_to_string(sources.join("tenant/lists.atto")).expect("read");
+    let more = changed(
+        &lists,
+        "    let Array<int> counts = new Array<int>();\n",
+        "    let Array<int> later = new Array<int>();\n",
+    );
+    let more = changed(
+        &more,
+        "    val ActorRef<Log> log;\n",
+        "    let Array<int> counts = new Array<int>();\n    val ActorRef<Log> log;\n",
+    );
+    let more = changed(&more, "s.counts.add(n);", "s.counts.add(n); s.later.add(n);");
+    let more = changed(&more, "to_string(s.sum))", "to_string(s.sum) + \" \" + numbers(s.later))");
+    std::fs::write(output.join("lists_more.wasm"), compile_text("lists_more", &more)).expect("write");
     let done = Command::new("node")
         .arg(sources.join("tenant.mjs"))
         .arg(&output)
@@ -69,7 +85,7 @@ fn actors_answer_typed_messages() {
         .expect("node");
     let printed = String::from_utf8_lossy(&done.stdout);
     assert!(done.status.success(), "{printed}{}", String::from_utf8_lossy(&done.stderr));
-    assert!(printed.ends_with("33 of 33 passed\n"), "{printed}");
+    assert!(printed.ends_with("35 of 35 passed\n"), "{printed}");
 }
 
 fn shop() -> String {

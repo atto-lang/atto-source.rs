@@ -19,6 +19,8 @@ pub(super) enum Answer {
     Types(Vec<TypeSyntax>),
     /// A generic method of this class, and the type arguments of the method.
     Method(Named, Vec<TypeSyntax>),
+    /// A shared method of `Option` or `Result`, and its type arguments.
+    Member(members::Of, members::Receiver, Vec<TypeSyntax>),
     /// An ordinary method that shares its name with a generic one.
     Plain,
 }
@@ -69,6 +71,7 @@ pub(super) struct Templates {
     pub(super) functions: HashMap<(usize, String, usize), RawFunction>,
     pub(super) enums: HashMap<Named, enums::RawEnum>,
     pub(super) methods: HashMap<MethodKey, RawFunction>,
+    pub(super) members: HashMap<members::Of, usize>,
     /// The generic class, interface or enum behind each copy, and its arguments.
     pub(super) origins: HashMap<Named, (Named, Vec<TypeSyntax>)>,
     /// The generic declaration behind each type name that a generic function
@@ -416,11 +419,11 @@ impl Checker<'_> {
         declarations.found.borrow_mut().insert(site.clone(), answer);
         ty
     }
-    /// The class whose method `receiver.name(...)` calls, if it is a class.
-    fn receiver_class(&mut self, scope: &Scope, receiver: &Expr) -> Result<Option<usize>, String> {
+    /// The type whose method `receiver.name(...)` calls, if that is known.
+    fn receiver_type(&mut self, scope: &Scope, receiver: &Expr) -> Result<Option<Ty>, String> {
         let declarations = self.declarations;
         let unit = self.signature.unit;
-        let ty = match receiver {
+        Ok(Some(match receiver {
             Expr::Name(name) if scope.contains_key(name) => scope[name].ty,
             receiver => {
                 // `Utility.pick(1)` and `module.Utility.pick(1)` name the class.
@@ -443,7 +446,7 @@ impl Checker<'_> {
                     _ => None,
                 };
                 if let Some(class) = named.and_then(|key| declarations.class_names.get(&key)) {
-                    return Ok(Some(*class));
+                    return Ok(Some(Ty::Class(*class)));
                 }
                 let imported = matches!(path.as_slice(), [name] if declarations.units[unit].imports.contains_key(name));
                 if imported {
@@ -454,11 +457,7 @@ impl Checker<'_> {
                 self.temporary_loans = loans;
                 value.ty
             }
-        };
-        Ok(match ty {
-            Ty::Class(class) | Ty::Shared(class) | Ty::Row(class) => Some(class),
-            _ => None,
-        })
+        }))
     }
     /// A call of a method that may be generic. This pass is not kept.
     fn open_method(
@@ -473,7 +472,36 @@ impl Checker<'_> {
             return Err(error("a generic method is called on an object"));
         };
         let declarations = self.declarations;
-        let class = self.receiver_class(scope, receiver)?;
+        // Every call of a chain is read for the type of the next one as well.
+        if let Some(Answer::Plain) = declarations.found.borrow().get(site) {
+            return self.call(scope, callee, args, false);
+        }
+        // The name of a function has no type of its own, so `f::compose g` is not asked for it.
+        let (ty, shared) = if members::is_function_method(name) {
+            (None, self.function_method_body(name))
+        } else {
+            let ty = self.receiver_type(scope, receiver)?;
+            let shared = ty.and_then(|ty| self.shared_member(ty, name, args.len()));
+            (ty, shared)
+        };
+        if let Some((of, unit)) = shared {
+            let function = &declarations.templates.functions[&(
+                unit,
+                members::function_name(name).to_owned(),
+                args.len() + 1,
+            )];
+            let how = self.receiver_use(scope, receiver, ty);
+            let mut all = vec![receiver.as_ref().clone()];
+            all.extend_from_slice(args);
+            let (answer, ty) = self.read_call(scope, unit, function, written, &all)?;
+            let answer = Answer::Member(of, how, answer);
+            declarations.found.borrow_mut().insert(site.clone(), answer);
+            return ty;
+        }
+        let class = match ty {
+            Some(Ty::Class(class) | Ty::Shared(class) | Ty::Row(class)) => Some(class),
+            _ => None,
+        };
         let place = class.and_then(|class| declarations.declared(Ty::Class(class)));
         let found = place.and_then(|(unit, class)| {
             let key = (unit, class, name.clone(), args.len());

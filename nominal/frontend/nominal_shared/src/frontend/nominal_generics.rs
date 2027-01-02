@@ -504,6 +504,7 @@ fn walk_statement(statement: &mut Stmt, visit: &mut Visit<'_>) -> Result<(), Str
         | Stmt::Panic(value)
         | Stmt::Throw(value)
         | Stmt::Raise(value)
+        | Stmt::Give(value)
         | Stmt::Eval(value) => walk_expr(value, visit),
         Stmt::Set(place, value) => {
             visit(Node::Store(place, value))?;
@@ -624,7 +625,8 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
         }
         Expr::Index(left, right)
         | Expr::Binary(_, left, right)
-        | Expr::TryChannelWrite(left, right) => {
+        | Expr::TryChannelWrite(left, right)
+        | Expr::StartChannelWrite(left, right) => {
             walk_expr(left, visit)?;
             walk_expr(right, visit)
         }
@@ -651,6 +653,7 @@ pub(super) fn walk_expr(expr: &mut Expr, visit: &mut Visit<'_>) -> Result<(), St
             walk_expr(yes, visit)?;
             walk_expr(no, visit)
         }
+        Expr::Try(attempt) => walk_statements(attempt, visit),
         Expr::Arm(before, value) => {
             // The value sees what the arm binds.
             visit(Node::Open)?;
@@ -748,6 +751,8 @@ struct Expander {
     methods: HashMap<MethodKey, RawFunction>,
     /// The names and parameter counts of all generic methods.
     method_names: HashSet<(String, usize)>,
+    /// The units that hold the shared methods of `Option` and `Result`.
+    members: HashMap<members::Of, usize>,
     /// The functions that are not generic.
     plain: HashSet<(usize, String, usize)>,
     made: HashSet<(usize, String, Option<usize>)>,
@@ -831,6 +836,7 @@ pub(super) fn expand(units: &mut [RawUnit], answers: &Answers) -> Result<Templat
     templates.functions = expander.functions;
     templates.enums = expander.enums;
     templates.methods = expander.methods;
+    templates.members = expander.members;
     Ok(templates)
 }
 
@@ -842,6 +848,9 @@ impl Expander {
         self.reach.push(unit.reach.clone());
         if unit.facade {
             self.facades.insert(index);
+        }
+        if let Some(of) = unit.members_of {
+            self.members.insert(of, index);
         }
         let key = |name: &str| (index, name.to_owned());
         let (generic_interfaces, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut unit.interfaces)
@@ -1062,7 +1071,12 @@ impl Expander {
         arity: usize,
     ) -> Result<(), String> {
         let name = match callee {
-            Expr::Member(_, name) if self.method_names.contains(&(name.clone(), arity)) => name,
+            Expr::Member(_, name)
+                if self.method_names.contains(&(name.clone(), arity))
+                    || self.shares_member(name, arity) =>
+            {
+                name
+            }
             Expr::Name(name) | Expr::Member(_, name) if written.is_some() => {
                 return Err(error(format!(
                     "E_GENERIC: no generic function {name} with {arity} parameters"
@@ -1082,6 +1096,16 @@ impl Expander {
                 }
                 *name = copy;
             }
+            Some(Answer::Member(of, receiver, mut arguments)) => {
+                let owner = self.members[&of];
+                self.settle(unit, &mut arguments)?;
+                let function = members::function_name(name).to_owned();
+                let function = self.functions[&(owner, function, arity + 1)].clone();
+                let copy = self.function_copy(unit, owner, function, &arguments)?;
+                let local = members::local(of, receiver, &copy);
+                self.called.push((unit, local.clone(), (owner, copy)));
+                *name = local;
+            }
             Some(_) => {}
             None => {
                 let mut written = written;
@@ -1098,7 +1122,11 @@ impl Expander {
     fn node(&mut self, unit: usize, node: Node<'_>) -> Result<(), String> {
         match node {
             Node::Type(ty) => self.ty(unit, ty),
-            Node::Expr(Expr::Call(callee, arguments)) => self.callee(unit, callee, arguments.len()),
+            Node::Expr(Expr::Call(callee, arguments)) => {
+                self.callee(unit, callee, arguments.len())?;
+                members::pass_receiver(callee, arguments);
+                Ok(())
+            }
             Node::Expr(Expr::Member(owner, _)) => self.variant(unit, owner),
             _ => Ok(()),
         }
@@ -1362,18 +1390,14 @@ impl Expander {
             written
         };
         let mut arguments = found.unwrap_or_default();
-        let mut function = function.clone();
+        let function = function.clone();
         for ty in &mut arguments {
             self.ty(unit, ty)?;
         }
-        let (copy, arguments) = self.bind(
-            (unit, owner),
-            &function.name,
-            &function.type_parameters,
-            &arguments,
-        )?;
+        let bare = function.name.len();
+        let copy = self.function_copy(unit, owner, function, &arguments)?;
         // `f<int>` of another file, under the name it has here.
-        let local = format!("{name}{}", &copy[function.name.len()..]);
+        let local = format!("{name}{}", &copy[bare..]);
         let caller = match path.as_slice() {
             [_] => Some(unit),
             [module, _] => {
@@ -1383,10 +1407,29 @@ impl Expander {
             _ => None,
         };
         if let Some(caller) = caller.filter(|caller| *caller != owner) {
-            let copy = (owner, copy.clone());
-            self.called.push((caller, local.clone(), copy));
+            self.called.push((caller, local.clone(), (owner, copy)));
         }
-        if self.is_new((owner, copy.clone(), Some(arity)))? {
+        if let Expr::Name(name) | Expr::Member(_, name) = callee {
+            *name = local;
+        }
+        Ok(())
+    }
+    /// The name of the copy of `function`, a function of `owner`, for a call in
+    /// `unit` with these type arguments.
+    fn function_copy(
+        &mut self,
+        unit: usize,
+        owner: usize,
+        mut function: RawFunction,
+        arguments: &[TypeSyntax],
+    ) -> Result<String, String> {
+        let (copy, arguments) = self.bind(
+            (unit, owner),
+            &function.name,
+            &function.type_parameters,
+            arguments,
+        )?;
+        if self.is_new((owner, copy.clone(), Some(function.params.len())))? {
             function.name.clone_from(&copy);
             function.type_parameters.clear();
             function.copy = true;
@@ -1398,10 +1441,18 @@ impl Expander {
             })?;
             self.queue.push_back((owner, Copy::Function(function)));
         }
-        if let Expr::Name(name) | Expr::Member(_, name) = callee {
-            *name = local;
-        }
-        Ok(())
+        Ok(copy)
+    }
+    /// Whether `Option` or `Result` has a shared method with this many arguments.
+    fn shares_member(&self, name: &str, arity: usize) -> bool {
+        let mut units = self.members.values();
+        units.any(|unit| {
+            self.functions.contains_key(&(
+                *unit,
+                members::function_name(name).to_owned(),
+                arity + 1,
+            ))
+        })
     }
     /// Inference reads the signatures of generic functions and methods and the
     /// fields of generic enums once the generics are gone from the units.

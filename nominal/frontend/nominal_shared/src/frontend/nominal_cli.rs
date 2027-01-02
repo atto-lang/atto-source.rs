@@ -92,6 +92,9 @@ pub enum CliOp {
     ChannelTryWrite(i64),
     ChannelTryRead(i64),
     ChannelTryReadResult(i64, i64),
+    /// `nb readch` and `nb writech`. Each gives the handle that `TaskAwait` takes.
+    ChannelStartRead,
+    ChannelStartWrite,
     ChannelDepth,
     ChannelClose,
     StreamSubscribe,
@@ -217,7 +220,7 @@ impl Checker<'_> {
                 if let Some(previous) = &mut continuing {
                     self.check_request_join(scope, previous, &arm_scope)?;
                     for (name, binding) in scope.iter() {
-                        if matches!(binding.ty, Ty::TryWrite(_))
+                        if self.declarations.holds_unsent(binding.ty)
                             && previous[name].moved != arm_scope[name].moved
                         {
                             return Err(error(

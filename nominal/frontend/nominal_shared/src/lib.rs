@@ -1,13 +1,17 @@
 //! Source-only nominal graph frontend, pinned from the Atto Cranelift compiler.
 //! Native backends independently lower the checked source graph.
+mod event_sourced_calls;
+mod event_sourced_reader;
 mod frontend;
 mod functional_pipelines;
+mod index_nominal_v1;
 mod module_link;
 mod module_names;
+mod sha256;
 
 pub use frontend::nominal::{
-    ERROR_SCHEMA, ERROR_HAS_FIELDS, IO_ERROR_SCHEMA, DB_ERROR_SCHEMA, SELECT_RESULT_SCHEMA, CliOp, SupervisorSelection, ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA, PIPE_ERROR_SCHEMA, RESULT_SCHEMAS, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA, ActorInterface, ActorKind, Reference, ActorSignature, ActorStateField, ActorType, Binary, CoverSite, DoubleOp, Function, MailDefault, MailField, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY, FlatShape, HttpOp, BytesOp, NioOp, NIO_PAIR_SCHEMA, Instruction, StreamStage, TrapLayers, LoopScratch, ProcessOp,
-    Program, Says, TaskSignature, Ty, Unary, Value, Widths, actor_messages, actor_outside, actor_sites, loop_can_exit, check, parse, parse_covered,
+    ERROR_SCHEMA, ERROR_HAS_FIELDS, IO_ERROR_SCHEMA, DB_ERROR_SCHEMA, SELECT_RESULT_SCHEMA, CliOp, SupervisorSelection, ActorProtocol, ActorValueLayout, ActorValueShape, GenericActorSignature, MAIL_SCHEMA, PIPE_ERROR_SCHEMA, RESULT_SCHEMAS, PipeActorSignature, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA, ActorInterface, ActorKind, Reference, ActorSignature, ActorStateField, ActorType, Binary, CoverSite, Inventory, DoubleOp, Function, MailDefault, MailField, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY, FlatShape, HttpOp, BytesOp, NioOp, NIO_PAIR_SCHEMA, Instruction, StreamStage, TrapLayers, LoopScratch, ProcessOp,
+    Program, Says, TaskSignature, Ty, Unary, Value, Widths, actor_messages, actor_outside, actor_sites, entry_sites, loop_can_exit, check, parse, parse_covered,
 };
 pub use functional_pipelines::{LinkedImportKind, LinkedUnit};
 
@@ -20,6 +24,26 @@ pub fn parse_file(path: &Path) -> Result<Program, String> {
     compile_graph(path, parse)
 }
 
+/// As [`parse_file`], with the source of each file that defines an event-sourced actor and
+/// that the program imports. The program itself has only a class that sends commands to it.
+pub fn parse_file_with_actors(path: &Path) -> Result<(Program, Vec<String>), String> {
+    fn find(units: &[LinkedUnit], files: &mut std::collections::BTreeSet<std::path::PathBuf>) {
+        for unit in units {
+            if let (true, Some(file)) = (event_sourced_calls::is_callable(&unit.source), &unit.source_identity) {
+                files.insert(file.clone());
+            }
+            find(&unit.imports, files);
+        }
+    }
+    compile_graph(path, |body, units| {
+        let program = parse(body, units)?;
+        let mut files = std::collections::BTreeSet::new();
+        find(units, &mut files);
+        let sources = files.iter().map(|file| module_link::load_source(file)).collect::<Result<_, _>>()?;
+        Ok((program, sources))
+    })
+}
+
 /// A program of one file, for tools that do not follow imports.
 pub fn read_single_file(path: &Path) -> Result<String, String> {
     let (source, body, _) = read_graph(path)?;
@@ -27,6 +51,25 @@ pub fn read_single_file(path: &Path) -> Result<String, String> {
         return Err("E_COVERAGE_UNSUPPORTED: imported modules are not instrumented".into());
     }
     Ok(source)
+}
+
+/// What atto-index stores about the program at `path`: facts, and why it is
+/// refused if it is. `unit` names the file in the index.
+pub fn index_file(
+    path: &Path,
+    unit: &str,
+    compiler_git_sha: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    let mut bytes = Vec::new();
+    open_source_file(path)?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > 1024 * 1024 {
+        return Err("source exceeds 1 MiB limit".into());
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|_| "source is not valid UTF-8")?;
+    index_nominal_v1::check(path, source, unit, compiler_git_sha)
 }
 
 /// A refused program is compiled again with the files of its namespaces that

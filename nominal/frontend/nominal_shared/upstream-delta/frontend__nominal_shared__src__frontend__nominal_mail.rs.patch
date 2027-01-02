@@ -74,19 +74,19 @@
 -    pub(crate) fn state_arrays(&self) -> usize {
 +    pub fn state_arrays(&self) -> usize {
          let kinds = self.state_kinds.iter();
-@@ -516,3 +516,3 @@
+@@ -519,3 +519,3 @@
      fn holds_actor(&self, ty: Ty) -> bool {
 -        let (mut open, mut seen) = (vec![ty], HashSet::new());
 +        let (mut open, mut seen, mut objects) = (vec![ty], HashSet::new(), HashSet::new());
          while let Some(ty) = open.pop() {
-@@ -520,2 +520,6 @@
+@@ -523,2 +523,6 @@
                  Ty::ActorRef(_) => return true,
 +                Ty::Option(id) => open.push(self.option_types.borrow()[id]),
 +                Ty::Class(id) if objects.insert(id) => {
 +                    open.extend(self.classes[id].fields.iter().map(|field| field.ty));
 +                }
                  _ if self.target_message(ty).is_some() => return true,
-@@ -541,4 +545,9 @@
+@@ -544,4 +548,9 @@
      /// An `Option` is one cell that says whether there is a value, and the
 -    /// cells of that value, which are zero or "" when there is none.
 +    /// cells of that value, which are zero or "" when there is none. An object
@@ -97,7 +97,7 @@
 +    /// `open` has the classes around `ty`. A class inside itself has no end.
 +    fn cells_within(&self, ty: Ty, open: &mut Vec<usize>) -> Option<Vec<Ty>> {
          match ty {
-@@ -548,4 +557,20 @@
+@@ -551,4 +560,20 @@
                  let payload = self.option_types.borrow()[id];
 +                if matches!(payload, Ty::Class(_)) {
 +                    return None;
@@ -119,12 +119,12 @@
 +                }
 +                open.pop();
                  Some(cells)
-@@ -559,3 +584,3 @@
+@@ -562,3 +587,3 @@
              error(
 -                "E_STATE: actor state fields are int, double, bool, String, enum, ActorRef, an Option of these, Array or InvertedArray",
 +                "E_STATE: actor state fields are int, double, bool, String, enum, ActorRef, an Option of these, an object with such fields, Array or InvertedArray",
              )
-@@ -580,2 +605,7 @@
+@@ -583,2 +608,7 @@
              ));
 +        }
 +        if (actor.durable || actor.outputs) && actor.mailbox_capacity.is_some() {
@@ -132,7 +132,12 @@
 +                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
 +            )));
          }
-@@ -677,8 +707,2 @@
+@@ -663,3 +693,3 @@
+             .collect();
+-        let replaced = migration::start_may_assign(&hooks, &actor.members);
++        let (replaced, named) = migration::start_may_assign(&hooks, &actor.members);
+         let (mut fields, mut defaults) = (vec![], vec![]);
+@@ -680,9 +710,4 @@
              let mut kinds = self.state_array_kinds(ty)?;
 -            if actor.durable && kinds.contains(&STATE_TEXT_ARRAY) {
 -                return Err(error(format!(
@@ -140,8 +145,22 @@
 -                    field.name
 -                )));
 -            }
-             if kinds.is_empty() {
-@@ -1348,7 +1372,31 @@
+-            if kinds.is_empty() {
++            let array = !kinds.is_empty();
++            if !array {
+                 kinds = self.state_kinds(ty)?;
+@@ -694,3 +719,9 @@
+                 .filter(|_| !replaced.contains(&field.name));
+-            literals.push(kept.and_then(migration::literal));
++            literals.push(if array {
++                // No elements, unless a start hook may add some.
++                kept.filter(|value| migration::no_elements(value) && !named.contains(&field.name))
++                    .map(|_| MailDefault::Empty)
++            } else {
++                kept.and_then(migration::literal)
++            });
+             if self.target_message(ty).is_some() && (field.mutable || field.init.is_some()) {
+@@ -1356,7 +1387,31 @@
          }
 +        if let Ty::Class(class) = ty {
 +            let (mut at, mut values) = (first, vec![]);
@@ -176,7 +195,7 @@
 +    /// local.
 +    pub(super) fn mail_state_owner(
          &mut self,
-@@ -1360,10 +1408,3 @@
+@@ -1368,10 +1423,3 @@
          let write = self.state_guard.as_ref().is_some_and(|(_, write)| *write);
 -        let local = match self.state_arrays.get(&index) {
 -            Some((local, _)) => *local,
@@ -188,7 +207,7 @@
 -        };
 +        let local = self.state_local(index, ty, mutable && write)?;
          let root = MAX_LOCALS + index;
-@@ -1386,14 +1427,25 @@
+@@ -1394,14 +1442,25 @@
      }
 -    /// Names the actor's own arrays. A loan that may write also makes the
 -    /// runtime keep what a failed turn returns to.
@@ -225,12 +244,12 @@
 +            } else {
 +                let first = mail.state_array(cell);
                  let count = self.declarations.state_arrays(ty).expect("state array");
-@@ -1403,3 +1455,3 @@
+@@ -1411,3 +1470,3 @@
                  });
 -                let value = match ty {
 +                match ty {
                      Ty::Class(store) => {
-@@ -1408,6 +1460,33 @@
+@@ -1416,6 +1475,33 @@
                      _ => arrays.next().expect("one array"),
 -                };
 -                Instruction::Let(local, value)
@@ -268,7 +287,7 @@
 +        let code = Instruction::Protect(body, ended, left, after, false);
 +        Ok((vec![code], output))
      }
-@@ -1459,4 +1538,82 @@
+@@ -1467,4 +1553,82 @@
          }
 +        if matches!(ty, Ty::Class(_)) && self.state_guard.is_some() {
 +            let local = self.state_local(index, ty, true)?;
@@ -351,7 +370,7 @@
 +            _ => Ok(place),
 +        }
      }
-@@ -1496,2 +1653,8 @@
+@@ -1504,2 +1668,8 @@
          let set = |at: usize, value| Value::Cli(CliOp::MailStateSet(first + at), vec![value]);
 +        if let Ty::Class(class) = ty {
 +            let local = self.hidden_local(ty)?;
@@ -360,7 +379,7 @@
 +            return Ok(Value::Block(code, Box::new(Value::Int(0))));
 +        }
          if let Ty::Option(_) = ty {
-@@ -1801,3 +1964,3 @@
+@@ -1810,3 +1980,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

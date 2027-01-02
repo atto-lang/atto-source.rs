@@ -634,6 +634,26 @@ fn load_bounded(path: &Path, max: u64) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "E_LINK_INVALID_UTF8".into())
 }
 
+/// A source file as it is written, also if it has an event-sourced actor.
+#[allow(dead_code)] // For compilers that also run the actor.
+pub(crate) fn load_source(path: &Path) -> Result<String, String> {
+    load_bounded(path, MAX_NOMINAL_MODULE_BYTES)
+}
+
+/// A source file as the files that import it see it.
+fn load_module(path: &Path, max: u64) -> Result<String, String> {
+    let source = load_bounded(path, max)?;
+    Ok(offered(&source)?.unwrap_or(source))
+}
+
+/// What a file offers instead of its own text, if it has an event-sourced actor.
+fn offered(source: &str) -> Result<Option<String>, String> {
+    if !source.contains("EventSourced") {
+        return Ok(None);
+    }
+    crate::event_sourced_calls::callable(source, &words(source)?)
+}
+
 fn manifest_has_package_name(source: &str) -> bool {
     // Only the minimal explicitly supported package marker format is
     // admissible. Unknown TOML keys/sections must not silently grant roots.
@@ -1411,7 +1431,7 @@ fn namespace_files(
     let entry = package.directory.join(entry);
     package.admit_source(&entry)?;
     require_no_nested_manifest(&package.directory, &entry)?;
-    let source = load_bounded(&entry, module_bytes)?;
+    let source = load_module(&entry, module_bytes)?;
     // The entry's own header is checked first, for the better message.
     published_header(package, &entry, &source, namespace.to_owned())?;
     let (header, _) = declared_names(&source)?;
@@ -1479,7 +1499,7 @@ fn resolve_package_name(
         let target = package.directory.join(source);
         package.admit_source(&target)?;
         require_no_nested_manifest(&package.directory, &target)?;
-        let source = load_bounded(&target, module_bytes)?;
+        let source = load_module(&target, module_bytes)?;
         if declares(&source, kind, declared)? {
             return Ok(Some(target));
         }
@@ -1539,8 +1559,43 @@ pub(crate) fn load_nominal_linked_units(
     source: ImportHeader<'_>,
 ) -> Result<(String, Vec<LinkedUnit>), String> {
     let max = MAX_NOMINAL_MODULE_BYTES;
-    let (body, units, _) = load_source_graph(entry_path, source, max, false)?;
+    let (body, units, _) = load_source_graph(entry_path, source, max, false, None)?;
     Ok((body, units))
+}
+
+/// The files that a program was read from besides its own, each with the SHA-256
+/// of what was read, or `None` when it could not be read.
+pub(crate) type Reads = std::collections::BTreeMap<PathBuf, Option<String>>;
+
+/// As the ordinary loaders, for the index: notes in `reads` what was read, also
+/// when loading fails. With `siblings`, as `load_with_namespaces`.
+pub(crate) fn load_for_index(
+    entry_path: &Path,
+    source: &str,
+    siblings: bool,
+    reads: &mut Reads,
+) -> Result<WholeProgram, String> {
+    let header = source_with_import_header(source)?;
+    if header.is_none() && !siblings {
+        return Ok(WholeProgram {
+            body: source.to_owned(),
+            units: Vec::new(),
+            siblings: Vec::new(),
+        });
+    }
+    let header = header.unwrap_or(ImportHeader {
+        source: Cow::Borrowed(source),
+        offsets: Vec::new(),
+        reexports: Vec::new(),
+    });
+    let max = MAX_NOMINAL_MODULE_BYTES;
+    let (body, units, siblings) =
+        load_source_graph(entry_path, header, max, siblings, Some(reads))?;
+    Ok(WholeProgram {
+        body,
+        units,
+        siblings,
+    })
 }
 
 /// A program with the files of its namespaces that no import names.
@@ -1566,7 +1621,7 @@ pub(crate) fn load_with_namespaces(
         reexports: Vec::new(),
     });
     let (body, units, siblings) =
-        load_source_graph(entry_path, header, MAX_NOMINAL_MODULE_BYTES, true)?;
+        load_source_graph(entry_path, header, MAX_NOMINAL_MODULE_BYTES, true, None)?;
     Ok((!siblings.is_empty()).then_some(WholeProgram {
         body,
         units,
@@ -1579,6 +1634,7 @@ fn load_source_graph(
     source: ImportHeader<'_>,
     module_bytes: u64,
     whole_namespaces: bool,
+    reads: Option<&mut Reads>,
 ) -> Result<(String, Vec<LinkedUnit>, Vec<PathBuf>), String> {
     // Modern cross-file semantics must not be silently enabled for the
     // historical .ores compatibility profile.
@@ -1623,6 +1679,7 @@ fn load_source_graph(
         expanded_edges: 0,
         modules: HashMap::new(),
         module_bytes,
+        reads,
     };
     let scope = match &root {
         Some(root) => graph.admit_module_names(root, &entry, &body)?,
@@ -1684,7 +1741,7 @@ fn package_files(package: &PackageRoot, module_bytes: u64) -> Result<Vec<Candida
                 continue;
             }
             // A file that cannot be read or scanned cannot be imported either.
-            let Ok(source) = load_bounded(&path, module_bytes) else {
+            let Ok(source) = load_module(&path, module_bytes) else {
                 continue;
             };
             let Ok((header, _)) = declared_names(&source) else {
@@ -1779,9 +1836,16 @@ struct SourceGraph<'a> {
     /// The file that defines each full module name of a package.
     modules: HashMap<(PathBuf, String), PathBuf>,
     module_bytes: u64,
+    reads: Option<&'a mut Reads>,
 }
 
 impl SourceGraph<'_> {
+    fn note_read(&mut self, path: &Path, source: Option<&str>) {
+        if let Some(reads) = &mut self.reads {
+            let hash = source.map(|text| crate::sha256::hex_digest(text.as_bytes()));
+            reads.insert(path.to_path_buf(), hash);
+        }
+    }
     /// A namespace holds at most one module of a given name, whichever files of
     /// the package add to it. Returns the namespace, named with its package.
     fn admit_module_names(
@@ -1886,6 +1950,7 @@ impl SourceGraph<'_> {
                 if self.edges.len() > MAX_SOURCE_GRAPH_EDGES {
                     return Err("E_LINK_SOURCE_GRAPH_LIMIT".into());
                 }
+                self.note_read(&file.path, Some(&file.source));
                 self.admit_module_names(package, &file.path, &file.source)?;
                 self.visiting.insert(file.path.clone());
                 let imports =
@@ -2142,8 +2207,14 @@ impl SourceGraph<'_> {
             if !self.visiting.insert(path.clone()) {
                 return Err("E_LINK_CYCLIC_IMPORT_UNSUPPORTED".into());
             }
-            let source = load_bounded(&path, self.module_bytes)?;
+            let source = load_bounded(&path, self.module_bytes);
+            self.note_read(&path, source.as_deref().ok());
+            let source = source?;
             crate::frontend::reject_source_unicode_controls(&source)?;
+            let source = match offered(&source) {
+                Ok(other) => other.unwrap_or(source),
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            };
             let scope = self.admit_module_names(owner, &path, &source)?;
             let namespace = key
                 .map(|key| published_header(owner, &path, &source, key))

@@ -22,12 +22,12 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 | `attoassembly/` | A second code generator, for actors only |
 | `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
-| `stdlib/` | The six library files the checker embeds, also unchanged copies |
+| `stdlib/` | The ten library files the checker embeds, also unchanged copies |
 | `nominal-compiler/` | The one program that the checker's own tests include, also an unchanged copy |
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `31de8b6b4f31978451c830c62b00d3034e9a4641`. Fix the checker there, not here.
+come from atto-source.llvm at `e51b871d365a9b2da2b0aa5dc8b695fca7f194e5`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
@@ -37,9 +37,22 @@ cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/p
 
 `diff` must report these only: `build.rs` reads the vendored standard library from `../../..`, because this copy is one
 folder deeper, and a few parts say how the AttoAssembly generator takes values apart: `widths_with_errors` in `nominal.rs`, with
-`ErrorLayout` in `nominal_error.rs` and `Layout` in `nominal_interface.rs`, `starts_again` in `nominal_mail.rs`, the export of
-`Reference`, and the refusal of `a = b;` for a variable (`E_ASSIGN_NEEDS_ARROW`). A new copy has to keep them, unless LLVM has them by then.
-That library is smaller here than in atto-source.llvm, so importing one of the files it lacks is refused here.
+`ErrorLayout` in `nominal_error.rs` and `Layout` in `nominal_interface.rs`, and `starts_again` in `nominal.rs`. In
+`nominal_mail.rs` a lowered `match` ends with its last arm, so that helpers with one can stand in `a ? b : c`; `nominal_purity.rs`
+has the test (atto-source.cranelift #1515). A new copy has to keep all this, unless LLVM has it by then.
+
+`src/event_sourced_reader/` is only here, and `Cargo.toml` and `Cargo.lock` lack one dependency (`src/lib.rs` names the folder). In LLVM the checker uses the
+`event_sourced` module of `frontend/`, which is a whole compiler. This folder has that module and the two it needs. `SOURCE` names
+their commit, and this must print nothing:
+
+```sh
+for file in diag lexer event_sourced; do
+  sed -e '/^#\[cfg(test)\]$/,$d' -e 's/^use crate::/use super::/' <atto-source.llvm>/frontend/src/$file.rs |
+    cmp - nominal/frontend/nominal_shared/src/event_sourced_reader/$file.rs
+done
+```
+
+The vendored standard library is smaller here than in atto-source.llvm, so importing one of the files it lacks is refused here.
 
 ## Actors for a tenant VM
 
@@ -62,8 +75,8 @@ union, a string, an array, a number or a reference to another actor.
 - The custom section `atto.tenant.actors.v1` lists the actors, and the type and shape of every message.
   `src/tenant.rs` describes the functions the host calls.
 - `upgrade from` and `downgrade to` blocks of a general actor become `atto_migrate_n`, which rewrites the saved state for
-  another version. Fields that both versions have, and new ones with a literal, need no block. An actor with an array in
-  its state cannot change its fields yet, and neither can one that answers requests.
+  another version. Fields that both versions have, and new ones with a literal, need no block. An array
+  is carried whole, and a new one has no elements. An actor that answers requests cannot change its fields yet.
 
 Refused by name: `await` of anything but files, `tear_down`, printing, clocks, the environment, channels, `durable` actors, `self.send`, and streaming or HTTP actors. The sequence
 number that `send` returns is always 0.
