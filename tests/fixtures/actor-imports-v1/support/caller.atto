@@ -1,0 +1,5 @@
+use namespace caller;
+import fnc twice from "./tools.atto";
+define pub actor Caller as
+  receive(ActorMail<int> mail): void { stdio.println(twice(mail.value)); return; }
+end

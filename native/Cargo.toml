@@ -7,6 +7,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+atto-compiler-browser = { path = "..", optional = true, default-features = false }
 logos = "0.16.1"
 cranelift = { version = "0.136.3", features = ["module", "object", "native"] }
 serde_json = "1.0"
@@ -32,4 +33,5 @@ name = "ci_verify"
 path = "src/bin/ci_verify.rs"
 
 [features]
+struct-values = ["dep:atto-compiler-browser"]
 native-session-v1 = []

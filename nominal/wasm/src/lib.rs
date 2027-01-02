@@ -2,8 +2,8 @@
 //!
 //! `atto-nominal-source` reads and checks the program, with the same rules as the
 //! Cranelift and LLVM compilers; this crate only writes code. Anything that needs a
-//! host beyond printing and the clock, such as HTTP, is refused. Actors need a tenant
-//! VM: see `tenant`.
+//! host beyond printing and the clock, such as HTTP, is refused. Local request
+//! turns run to completion. For tenant hosts, see `tenant`.
 /// Appends code to the function being written.
 macro_rules! put {
     ($lower:expr, $($format:tt)*) => {{ use std::fmt::Write; let _ = write!($lower.body, $($format)*); $lower.body.push(' '); }};
@@ -11,6 +11,7 @@ macro_rules! put {
 
 mod asm;
 mod codec;
+mod local_requests;
 mod runtime;
 mod sha256;
 mod tenant;
@@ -320,10 +321,13 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     let program = output.program;
     let hook = index.checked_sub(program.functions.len()).map(|task| &program.tasks[task]);
     let function = hook.map_or_else(|| &program.functions[index], |hook| &hook.function);
-    if output.tenant.is_none() && function.actor.is_some() {
+    if output.tenant.is_none() && function.actor.is_some_and(|i| !local_requests::supported(&program.actors[i])) {
         return unsupported("an actor outside a tenant VM");
     }
-    if hook.is_none() && function.suspends {
+    if hook.is_none()
+        && function.suspends
+        && !(output.tenant.is_none() && index == program.entry && program.actors.iter().any(local_requests::supported))
+    {
         return unsupported("a suspending function");
     }
     let kind = (function.actor).and_then(|actor| program.actor_interfaces.iter().position(|kind| kind.actor == actor));
@@ -728,7 +732,21 @@ impl Lower<'_, '_> {
                 self.value(result)?;
             }
             Value::Http(..) | Value::HttpServe(..) => return unsupported("HTTP"),
+            Value::Cli(op, arguments) if self.output.tenant.is_none() => self.local_request(op, arguments)?,
             Value::Cli(op, arguments) => self.actor_operation(op, arguments)?,
+            Value::Await(_, pending)
+                if self.output.tenant.is_none()
+                    && matches!(
+                        &**pending,
+                        Value::Cli(
+                            CliOp::ActorAwaitSpawn | CliOp::ActorAwaitRequest(_) | CliOp::ActorAwaitRequestV2(_) | CliOp::ActorAwaitDone,
+                            _
+                        )
+                    ) =>
+            {
+                self.value(pending)?
+            }
+
             Value::CliStaticSelect(..) | Value::CliMixedSelect(..) => return unsupported("select"),
             Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) | Value::ChannelNew(..) => {
                 return unsupported("a task or channel");

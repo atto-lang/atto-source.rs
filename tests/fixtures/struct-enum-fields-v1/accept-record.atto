@@ -1,0 +1,8 @@
+// expect: 7
+define enum Level as Low Mid High end
+define record Receipt as int id; Level level; end
+pub fnc main(): int {
+  val r = Receipt{id: 7, level: Level.High};
+  if r.level == Level.High then return r.id; fi
+  return 0;
+}
