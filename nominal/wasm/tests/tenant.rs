@@ -15,7 +15,17 @@ fn folder(name: &str) -> PathBuf {
 #[test]
 fn actors_answer_typed_messages() {
     let (sources, output) = (Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"), folder("tenant"));
-    for name in ["shop", "echo", "office", "careful", "store", "store_blocks", "late"] {
+    for name in [
+        "shop",
+        "echo",
+        "office",
+        "careful",
+        "store",
+        "store_blocks",
+        "waits",
+        "late",
+        "slots",
+    ] {
         let source = sources.join("tenant").join(name).with_extension("atto");
         let module = compile(&source).expect("compiles");
         assert_eq!(compile(&source).as_ref(), Ok(&module), "the same module every time");
@@ -39,6 +49,15 @@ fn actors_answer_typed_messages() {
     let read = "    val calm = self.handle_state(critical-read |s| -> s.calm);\n    val motto = self.handle_state(critical-read |s| -> s.motto);\n    val spare = self.handle_state(critical-read |s| -> s.spare);\n    log.send(";
     let more = changed(&more, "    log.send(", read);
     std::fs::write(output.join("store_more.wasm"), compile_text("store_more", &more)).expect("write");
+    let slots = std::fs::read_to_string(sources.join("tenant/slots.atto")).expect("read");
+    let more = changed(&slots, "    let Option<int> last = None;\n", "");
+    let more = changed(
+        &more,
+        "    let Option<Mark> mark = None;\n",
+        "    let Option<Mark> mark = None;\n    let Option<int> last = None;\n",
+    );
+    let more = changed(&more, "s.last.unwrap_or(-7)", "s.last.unwrap_or(-7) + 1000");
+    std::fs::write(output.join("slots_more.wasm"), compile_text("slots_more", &more)).expect("write");
     let done = Command::new("node")
         .arg(sources.join("tenant.mjs"))
         .arg(&output)
@@ -46,7 +65,7 @@ fn actors_answer_typed_messages() {
         .expect("node");
     let printed = String::from_utf8_lossy(&done.stdout);
     assert!(done.status.success(), "{printed}{}", String::from_utf8_lossy(&done.stderr));
-    assert!(printed.ends_with("19 of 19 passed\n"), "{printed}");
+    assert!(printed.ends_with("31 of 31 passed\n"), "{printed}");
 }
 
 fn shop() -> String {
@@ -221,6 +240,12 @@ fn what_a_tenant_vm_cannot_do_is_refused_by_name() {
             ) + "fnc work(int n): int { return n; }\n",
             "E_THREAD: a tenant VM cannot start threads",
         ),
+        (
+            "durable",
+            "define durable actor A as\n  state { let int n = 0; }\n  receive(ActorMail<int> mail): void { }\nend\npub fnc main(): int { return 0; }\n".into(),
+            "the durable actor A",
+        ),
+        ("output", actor("self.send(mail.value);", ""), "self.send of actor A"),
         ("none", "pub fnc main(): int { return 0; }\n".into(), "declares no actor"),
     ];
     for (name, source, expected) in cases {

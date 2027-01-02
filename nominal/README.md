@@ -8,7 +8,9 @@ cargo run --manifest-path nominal/wasm/Cargo.toml -- program.atto -o program.was
 node nominal/run.mjs program.wasm
 ```
 
-`run.mjs` prints the value `main` returns. Add `--text` instead of `-o` to read the generated code.
+`run.mjs` prints the value `main` returns. The program can read and write only the files that options name, such as
+`--allow-read=data,settings.txt --allow-write=out`. `files.mjs` has the rules, which are those of the native programs.
+Add `--text` instead of `-o` to read the generated code.
 
 `--emit-borrow-report program.atto --out report.jsonl --compiler-git-sha SHA` writes what the checker decided about
 ownership, without compiling. atto-borrow-checker.rs compares it with the expected answers (`run.sh rs-nominal`).
@@ -20,10 +22,11 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 | `frontend/nominal_shared/` | Parser and checker, a copy from atto-source.llvm |
 | `frontend/src/` | The one file outside that folder the checker includes, also unchanged |
 | `stdlib/` | The five library files the checker embeds, also unchanged copies |
+| `nominal-compiler/` | The one program that the checker's own tests include, also an unchanged copy |
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `daa364c893997e7d77a26b0a58df242d4b1bffba`. Fix the checker there, not here.
+come from atto-source.llvm at `5c10501f74be4d7cd563544c23c62dbd6253ea7c`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
@@ -31,9 +34,10 @@ diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shar
 cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
 ```
 
-`diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
-copy is one folder deeper. That library is smaller here than in atto-source.llvm, so importing one of the
-files it lacks is refused here.
+`diff` must report these only: `build.rs` reads the vendored standard library from `../../..`, because this copy is one
+folder deeper, and `Widths` in `nominal_interface.rs`, `ErrorLayout` in `nominal_error.rs`, `enum_places` in `nominal_enum.rs` and the export of `Reference` say
+how the AttoAssembly generator takes values apart. A new copy has to keep them.
+That library is smaller here than in atto-source.llvm, so importing one of the files it lacks is refused here.
 
 ## Actors for a tenant VM
 
@@ -59,7 +63,7 @@ union, a string, an array, a number or a reference to another actor.
   another version. Fields that both versions have, and new ones with a literal, need no block. An actor with an array in
   its state cannot change its fields yet, and neither can one that answers requests.
 
-Refused by name: `await`, `tear_down`, printing, clocks, channels, and streaming or HTTP actors. The sequence
+Refused by name: `await`, `tear_down`, printing, clocks, channels, `durable` actors, `self.send`, and streaming or HTTP actors. The sequence
 number that `send` returns is always 0.
 
 Compiling a program this way does not make it safe to run code from strangers. That also needs the VM, and no
@@ -92,7 +96,8 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
 - The strings and arrays of one turn have 64 KiB, with all that it makes on the way, those in the state 16 KiB, and those of a start
   16 KiB. `--turn`, `--state` and `--start` change that. Every round of a loop gives back what nobody can reach any more.
   A turn that needs more fails, and its actor restarts.
-- The state is made of `int`, `bool`, `String` and, in a general actor, enums with or without fields. It cannot hold a reference yet.
+- The state is made of `int`, `bool`, `String` and, in a general actor, enums with or without fields and `Option`s of these,
+  which start as `None`. It cannot hold a reference yet.
 - They may use functions, loops, conditions, errors, cleanups and `Result`, and start, message and stop general actors. An
   object never changes, and functions take and return copies of it.
 - `init` and `on_start` of a general actor run before its first message, and `on_start` also after a restart. A start that
@@ -106,29 +111,39 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   little-endian bytes each. This is not the frame that the WebAssembly modules use.
 - A turn that fails leaves no trace, and the actor restarts with the state of the turn before.
 - Everything else is refused by name with `E_NOMINAL_ATTOASSEMBLY_UNSUPPORTED`: `double`,
-  fields that change, `init` of an actor that replies, `tear_down`, `await`, and recursion, unless a function returns the call
+  fields that change, `init` of an actor that replies, `tear_down`, `await`, `durable` actors, `self.send`, and recursion, unless a function returns the call
   of itself outside `try` and `defer`. `main` is not compiled.
 - The format allows 64 values at a time in one function, 16 functions, 15 places in an actor that start one or get one in a
   message, and 4,096 steps with all calls expanded. With strings or arrays it is 64 functions and 16,384 steps. A program that
   needs more is refused with `E_NOMINAL_ATTOASSEMBLY_LIMIT`.
 
+## Waiting
+
+A program can `await` its own functions, `process.sleep_async`, and `fs.read_text` and `fs.write_text` of `std.fs`, wherever
+a value is computed. Since tasks and threads are refused, nothing else of the program could run meanwhile. So the host
+finishes the operation before it returns to the module, and a function that waits is compiled like any other. A host with
+other work can suspend the whole instance there instead, for example with JavaScript Promise Integration.
+
+`wasm/src/host_waits.rs` describes the imports. Actors in a tenant VM wait in another way: their turn ends, see
+`wasm/src/wait.rs`.
+
 ## What it does not do
 
-- Tasks, `await`, HTTP, files and other host input, `process.unique_id` and printing to stderr are refused
-  with `E_NOMINAL_WASM_UNSUPPORTED`, but only when `main` can reach them. So are actors, except with
+- Tasks, channels, threads, `select`, HTTP, standard input, `process.unique_id` and printing to stderr are refused
+  with `E_NOMINAL_WASM_UNSUPPORTED`, but only when `main` can reach them. So are most actors, except with
   `--tenant-vm`.
 - A `double` is calculated, compared and kept like in the native compilers, but printing one or turning one
   into text is refused with `E_NOMINAL_WASM_UNSUPPORTED`.
 - Objects and strings are not freed while the program runs. An array's old element storage is reused.
   A program that needs more than 256 MiB traps at once: `catch`, `finally` and `defer` do not run.
-- A caught error cannot be kept across an `await`.
 - The native runtime stops at 512 nested calls. Here the limit is the engine's own stack.
 - Without `--tenant-vm`, the module exports only `main` and `memory`.
 
 ## Tests
 
 `cargo test --manifest-path nominal/wasm/Cargo.toml` needs Node. The expected output in
-`wasm/tests/programs/*.out` was written by the native LLVM compiler for the same source.
+`wasm/tests/programs/*.out` and `wasm/tests/waits/*.out` is that of the native LLVM compiler for the same source. The
+programs in `waits` and `files` come from its tests, except `anywhere.atto`.
 `wasm/tests/tenant.mjs` is a small tenant VM with its own MessagePack code. It sends every shortened frame,
 and every frame with one changed byte.
 
@@ -147,7 +162,7 @@ or an aborted turn yields an error. A stopped actor refuses new requests.
 
 Use `target.ask(message)` or `target.request(message)` and
 `mail.reply(value).unwrap()` or `mail.respond_with(value).unwrap()`.
-The receiver cannot suspend. The standalone implementation supports
+The receiver cannot wait. The standalone implementation supports
 awaiting completion after stop. Waiting on a live target without a runnable
 producer traps. Stateful actors, worker selection, timers and concurrent
 scheduling require additional lowering. This profile is separate from

@@ -28,12 +28,15 @@ jobs:
         working-directory: nominal/wasm
       - run: cargo +1.99.1 test --locked
         working-directory: nominal/wasm
+      # The checker's own tests.
+      - run: cargo +1.99.1 test --locked
+        working-directory: nominal/frontend/nominal_shared
 
   # Gives the copied checker the shared ownership programs, whose answers are known.
   # To move to a newer set, change both commits together.
   ownership:
-    uses: atto-lang/atto-borrow-checker.rs/.github/workflows/shared-ownership-programs.yml@77d4dc1af0542d84dd53ef80308668fc16b90dd5
+    uses: atto-lang/atto-borrow-checker.rs/.github/workflows/shared-ownership-programs.yml@722cab55d06cdebfa86d66ea056fa87d9400472c
     with:
       compilers: '["rs-nominal"]'
       ref: ${{ github.event.pull_request.head.sha }}
-      checker-ref: 77d4dc1af0542d84dd53ef80308668fc16b90dd5
+      checker-ref: 722cab55d06cdebfa86d66ea056fa87d9400472c

@@ -389,6 +389,124 @@ add('a link above the last folder', 'E_PACKAGE_LOCK', { ...installed('deps:acme/
 add('a relative ATTO_HOME', 'E_PACKAGE_LOCK', installed('deps:acme/bar/baz/1.0.0'), { link, home: 'home' });
 add('an installed package that the manifest does not list', 'E_PACKAGE_UNDECLARED', { ...installed('deps:acme/bar/baz/1.0.0'), 'app/.atto.lock': undefined, 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }) }, { link });
 
+// A second file of a namespace is found through the names that it declares, also
+// when it imports from a package itself, and when it lies in the package's own folder.
+for (const [id, src] of [['in a folder', 'src/'], ['in the package folder', '']]) {
+  const one = (entry, text) => ({ [entry]: text });
+  const files = {
+    'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path: '../baz' } } }),
+    'app/src/main.atto': "import fnc answer from pkg '@acme.bar.baz';\npub fnc main(): int { return answer(); }\n",
+    'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: `${src}one.atto` }, dependencies: { '@acme.net.http': { path: '../net' } } }),
+    'net/.atto.pkg.toml': manifest({ name: '@acme.net.http', namespaces: { default: `${src}seven.atto` } }),
+    ...one(`net/${src}seven.atto`, 'use default namespace;\npub fnc seven(): int { return 7; }\n'),
+  };
+  const first = 'use default namespace;\npub fnc answer(): int { return ';
+  add(`a library ${id}`, 42, { ...files, ...one(`baz/${src}one.atto`, `${first}42; }\n`) });
+  add(`a second file ${id}`, 42, { ...files, ...one(`baz/${src}one.atto`, `${first}more(); }\n`), ...one(`baz/${src}two.atto`, 'use default namespace;\nfnc more(): int { return 42; }\n') });
+  add(`a second file that imports from a package, ${id}`, 42, { ...files, ...one(`baz/${src}one.atto`, `${first}more(); }\n`),
+    ...one(`baz/${src}two.atto`, "use default namespace;\nimport fnc seven from pkg '@acme.net.http';\nfnc more(): int { return seven() + 35; }\n") });
+  add(`a second file that imports what it may not, ${id}`, 'E_', { ...files, ...one(`baz/${src}one.atto`, `${first}more(); }\n`),
+    ...one(`baz/${src}two.atto`, "use default namespace;\nimport fnc seven from pkg '@acme.net.ghost';\nfnc more(): int { return seven() + 35; }\n") });
+}
+
+// A wrong file that nobody uses does not matter, and each of these ends.
+const beside = { 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }), 'app/src/two.atto': 'fnc more(): int { return 42; }\n' };
+const useMore = 'pub fnc main(): int { return more(); }\n';
+for (const [id, text] of [
+  ['two headers', 'use namespace a;\nuse namespace b;\n'],
+  ['a header for the file and one for a namespace', 'use file namespace;\nuse namespace old;\n'],
+  ['a header below an import', 'import * as two from "./two.atto";\nuse namespace old;\n'],
+  ['an unfinished header', 'use namespace old;\nuse'],
+]) add(`an unused file with ${id}`, 42, { ...beside, 'app/src/main.atto': useMore, 'app/src/old.atto': text });
+for (const [id, src] of [['in a folder', 'src/'], ['in the package folder', '']]) for (const [first, second] of [['default', 'namespace other'], ['default', 'file namespace'], ['default', 'default namespace'], ['folder', 'default namespace']]) {
+  add(`a program with two headers, ${first} and ${second}, ${id}`, src && second === 'file namespace' ? 'E_SYNTAX' : 'E_DUPLICATE', { ...beside, [`app/${src}main.atto`]: `use ${first} namespace;\nuse ${second};\npub fnc main(): int { return 42; }\n` }, { entry: `app/${src}main.atto` });
+}
+add('a program with a header below an import too', 'E_DUPLICATE', { ...beside, 'app/main.atto': 'use default namespace;\nimport fnc more from "./src/two.atto";\nuse namespace other;\npub fnc main(): int { return more(); }\n' }, { entry: 'app/main.atto' });
+// A package never gets what the program declares for itself, also when both use one name.
+const mine = (declared, lib, own) => app(`import fnc answer from pkg '@acme.bar.baz';\n${declared}pub fnc main(): int { return answer(); }\n`,
+  { 'baz/src/lib.atto': `use default namespace;\n${lib}`, ...(own && { 'baz/src/own.atto': `use default namespace;\n${own}` }) });
+const pc = (n, head = 'define class') => `${head} Pc as\n  pub mtd get(): int { return ${n}; }\nend\n`;
+const pick = (n) => `fnc pick(): int { return ${n}; }\n`;
+const newPc = 'pub fnc answer(): int { val p = new Pc(); return p.get(); }\n';
+for (const head of ['define class', 'define pub class', 'pub define class']) {
+  add(`own names: ${head} of the program`, 'E_VISIBILITY', mine(pc(70, head), newPc));
+  add(`own names: ${head} of both, in a second file`, 9, mine(pc(70, head), newPc, pc(9)));
+}
+for (const [id, want, declared, lib] of [
+  ['a class as a type', 'E_VISIBILITY', pc(70), 'fnc g(Pc p): int { return p.get(); }\npub fnc answer(): int { return 9; }\n'],
+  ['a class as a parent', 'E_VISIBILITY', pc(70), 'define class Sub extends Pc as\nend\npub fnc answer(): int { return new Sub().get(); }\n'],
+  ['a class of both, in one file', 9, pc(70), newPc + pc(9)],
+  ['an enum case like a class', 9, pc(70), 'define enum Way as Pc Qc end\npub fnc answer(): int { val w = Way.Pc; return match w over on Way.Pc -> 9, on Way.Qc -> 0 end; }\n'],
+  ['a function as a value', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { val f = pick; return f(); }\n'],
+  ['a function as a value, in parentheses', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { let f = (pick); return f() + 1; }\n'],
+  ['a function as a value, set later', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { let f = -> 1; set f <- pick; return f(); }\n'],
+  ['a function of both as a value', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { val f = pick; return f(); }\n' + pick(9)],
+  ['a variable like a function', 9, pick(70), 'pub fnc answer(): int { let pick = 9; return pick; }\n'],
+  ['a parameter like a function', 9, pick(70), 'fnc g(pick: int): int { return pick; }\npub fnc answer(): int { return g(9); }\n'],
+  ['an array parameter like a function', 9, pick(70), 'fnc g(Array<int> pick): int { return pick[0]; }\npub fnc answer(): int { return g([9]); }\n'],
+  ['a loop variable like a function', 9, pick(70), 'pub fnc answer(): int { let n = 0; for pick in [4, 5] do n = n + (pick); done return n; }\n'],
+  ['a captured variable like a function', 9, pick(70), 'pub fnc answer(): int { val int pick = 4; val g = -> pick + 5; return g(); }\n'],
+  ['a pattern like a function', 9, pick(70), 'define enum L0 { None, Some { pick: int } }\npub fnc answer(): int { val L0 v = L0.Some{pick: 9}; return match v over on L0.None -> 0, on L0.Some { pick } -> pick end; }\n'],
+  ['a field like a function', 9, pick(70), 'define class Box as\n  int pick;\n  constructor(int pick) { self.pick = pick; }\n  pub mtd get(): int { return self.pick; }\nend\npub fnc answer(): int { return new Box(9).get(); }\n'],
+  ['a function as a value, in a condition', 'E_VISIBILITY', pick(70), 'fnc ap(fnc() => int f): int { return f(); }\npub fnc answer(): int { return ap(true ? pick : -> 1); }\n'],
+  ['a function as a value, before a variable', 'E_VISIBILITY', pick(70), 'pub fnc answer(): int { val f = pick; return f(); }\nfnc g(): int { let pick = 1; return pick; }\n'],
+  ['a closure parameter like a function', 9, pick(70), 'fnc fold(int s, fnc(int, int) => int f): int { return f(s, 4); }\npub fnc answer(): int { return fold(5, |pick, x| -> x + pick); }\n'],
+  ['a middle closure parameter like a function', 9, pick(70), 'pub fnc answer(): int { val fnc(int, int, int) => int g = |a, pick, b| -> a + b; return g(4, 1, 5); }\n'],
+  ['a short enum case like a class', 9, pc(70), 'define enum Way as Pc Qc end\npub fnc answer(): int { val w = Way.Pc; return match w over on Pc -> 9, on Qc -> 0 end; }\n'],
+  ['a variable like a class', 9, pc(70), 'pub fnc answer(): int { let Pc = 9; return Pc; }\n'],
+  ['a typed variable like a class', 9, pc(70), 'pub fnc answer(): int { val Pc: int = 9; return Pc; }\n'],
+  ['a loop variable like a class', 9, pc(70), 'pub fnc answer(): int { let n = 0; for Pc in [4, 5] do n = n + Pc; done return n; }\n'],
+  ['a closure parameter like a class', 9, pc(70), 'pub fnc answer(): int { val fnc(int) => int g = |int Pc| -> Pc + 1; return g(8); }\n'],
+  ['a parameter like a class', 9, pc(70), 'fnc g(Pc: int): int { return Pc; }\npub fnc answer(): int { return g(9); }\n'],
+  ['an array parameter like a class', 9, pc(70), 'fnc g(Array<int> Pc): int { return Pc[0]; }\npub fnc answer(): int { return g([9]); }\n'],
+  ['a function like a class', 9, pc(70), 'fnc Pc(): int { return 9; }\npub fnc answer(): int { return Pc(); }\n'],
+  ['a class beside a variable of its name', 'E_VISIBILITY', pc(70), 'fnc g(): int { let Pc = 9; return Pc; }\n' + newPc],
+]) add(`own names: ${id}`, want, mine(declared, lib));
+for (const [id, want, head, own] of [
+  ['a file like a class', 9, 'import * as Pc from "./own.atto";\npub fnc answer(): int { return Pc.f(); }\n', 'pub fnc f(): int { return 9; }\n'],
+  ['a module like a class', 9, 'import module Pc from "./own.atto";\npub fnc answer(): int { return Pc.f(); }\n', 'define pub module Pc as\n  pub fnc f(): int { return 9; }\nend\n'],
+  ['an imported function like a class', 9, 'import fnc Pc from "./own.atto";\npub fnc answer(): int { return Pc(); }\n', 'pub fnc Pc(): int { return 9; }\n'],
+]) {
+  const files = mine(pc(70), head);
+  files['baz/src/own.atto'] = own;
+  add(`own names: ${id}`, want, files);
+}
+// What a file can call `Pc` itself, in each place where a value of it can stand.
+for (const [id, lib] of [
+  ['compared', 'pub fnc answer(): int { let Pc = 9; if 1 < Pc and Pc > 1 and Pc eq 9 { return Pc; } return 0; }\n'],
+  ['after a colon', 'fnc g(n: int): int { return n; }\npub fnc answer(): int { let Pc = 9; return g(n: Pc) + (false ? 1 : Pc) - 9; }\n'],
+  ['before a brace', 'pub fnc answer(): int { let Pc = true; if Pc { return 9; } return 0; }\n'],
+  ['in a payload pattern', 'pub fnc answer(): int { val Option<int> v = Some(9); return match v over on Some(Pc) -> Pc, on None -> 0 end; }\n'],
+  ['a method', 'define class K as\n  pub mtd Pc(): int { return 9; }\nend\npub fnc answer(): int { return new K().Pc(); }\n'],
+  ['a constant below its use', 'pub fnc answer(): int { return Pc; }\ndefine const int Pc = 9;\n'],
+  ['a field', 'define struct T as\n  int Pc;\nend\npub fnc answer(): int { val t = T{Pc: 9}; return t.Pc; }\n'],
+  ['a closure parameter with a result type', 'pub fnc answer(): int { val fnc(int, int) => int g = |Pc, b| (: int) -> b + Pc; return g(4, 5); }\n'],
+  ['a variable with as', 'pub fnc answer(): int { let Pc as int = 9; if Pc eq 9 { return 9; } return 0; }\n'],
+  ['a typed loop variable', 'pub fnc answer(): int { let n = 0; for int Pc in [4, 5] do n = n + 1; done return n + 7; }\n'],
+]) add(`own names: a class of the program, ${id}`, 9, mine(pc(70), lib));
+add('own names: a class of the program, the own namespace', 9, { ...mine(pc(70).replace('Pc', 'http'), ''),
+  'baz/src/lib.atto': 'pub fnc answer(): int { return 0; }\n',
+  'baz/src/net/http.atto': 'use namespace http;\npub fnc f(): int { return 9; }\npub fnc answer(): int { return http.f(); }\n',
+  'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto', http: 'src/net/http.atto' } }),
+  'app/src/main.atto': `import http as web from pkg '@acme.bar.baz';\n${pc(70).replace('Pc', 'http')}pub fnc main(): int { return web.answer(); }\n` });
+for (const [id, want, more] of [['', 'E_VISIBILITY'], [', with a class of its own', 9, pc(9)]]) {
+  const http = (text) => `use namespace http;\n${text}`.replaceAll('Pc', 'http');
+  add(`own names: new and the name of the own namespace${id}`, want, {
+    ...mine('', ''), 'baz/src/lib.atto': 'pub fnc answer(): int { return 0; }\n',
+    'baz/src/net/http.atto': http(newPc), ...(more && { 'baz/src/net/own.atto': http(more) }),
+    'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto', http: 'src/net/http.atto' } }),
+    'app/src/main.atto': `import http as web from pkg '@acme.bar.baz';\n${pc(70).replace('Pc', 'http')}pub fnc main(): int { return web.answer(); }\n` });
+}
+for (const list of ['Aa, Pc', 'Aa, Pc, Bb']) add(`own names: a class of the program in a list of parents, ${list}`, 'E_VISIBILITY', mine(pc(70),
+  `define class Aa as\nend\ndefine class Bb as\nend\nfnc z(): int { let Pc = 1; return Pc; }\ndefine class S extends ${list} as\nend\npub fnc answer(): int { return new S().get(); }\n`));
+add('own names: a function as a value before a condition', 'E_VISIBILITY', mine(pick(70), 'fnc ap(fnc() => int f, bool b): int { return f(); }\npub fnc answer(): int { val x = true; return ap(pick, x || false); }\n'));
+add('own names: a closure parameter like a function, with a result type', 9, mine(pick(70), 'pub fnc answer(): int { val fnc(int, int) => int g = |pick, b| (: int) -> b + pick; return g(4, 5); }\n'));
+add('own names: an enum of the program', 'E_VISIBILITY', mine('define enum Pc as Red Green end\n', 'pub fnc answer(): int { val Pc w = Pc.Red; return match w over on Pc.Red -> 70, on Pc.Green -> 0 end; }\n'));
+add('own names: a class as the type of a variable', 'E_VISIBILITY', mine(pc(70) + 'pub fnc make(): int { return 1; }\n', 'pub fnc answer(): int { val Pc p = Pc.make(); return 9; }\n'));
+add('own names: a trait of both in a list', 9, mine('define pub trait Pc as pc(): int { return 70; } end\n',
+  'use default namespace;\ndefine pub trait Dd as dd(): int { return 1; } end\ndefine pub trait Ee as ee(): int { return 1; } end\nfnc z0(): int { let Pc = 1; return Pc; }\ndefine class K implements Dd, Pc, Ee as end\npub fnc answer(): int { return new K().pc(); }\n'.replace('use default namespace;\n', ''),
+  'define pub trait Pc as pc(): int { return 9; } end\n'));
+
 // 7. An error names the file, line and column that it is in, as the author wrote them.
 const place = (id, where, files) => add(`place: ${id}`, `${where}: E_`, files, { starts: true });
 place('in the entry', 'app/src/main.atto: 4:34', app("import default as baz from pkg '@acme.bar.baz';\nimport http\n  from pkg '@acme.bar.baz';\npub fnc main(): int { return 1 + oops; }\n"));
@@ -411,7 +529,7 @@ const run = (c, index) => new Promise((done) => {
     if (text === undefined) continue;
     mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
   if (c.link) symlinkSync(join(root, c.link[0]), join(root, c.link[1]));
-  execFile(attoc, ['--package', 'app/src/main.atto', '-o', wasm], { cwd: root, env: { ...process.env, ATTO_HOME: c.home ?? join(root, 'home') } }, (error, out, text) => {
+  execFile(attoc, ['--package', c.entry ?? 'app/src/main.atto', '-o', wasm], { cwd: root, timeout: 60_000, env: { ...process.env, ATTO_HOME: c.home ?? join(root, 'home') } }, (error, out, text) => {
     const warned = text.split('\n').filter((line) => line.includes('W_PACKAGE_CYCLE'));
     const expected = (c.cycles ?? []).map((way) => `warning: W_PACKAGE_CYCLE: ${way.join(' -> ')}; packages that depend on each other cannot be published`);
     if (JSON.stringify(warned) !== JSON.stringify(expected)) return done(`${c.id}: wanted the warnings ${JSON.stringify(expected)}, got ${text.trim()}`);

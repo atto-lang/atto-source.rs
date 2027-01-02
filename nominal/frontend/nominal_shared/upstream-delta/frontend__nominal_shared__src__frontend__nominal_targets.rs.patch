@@ -1,0 +1,7 @@
+--- a/frontend/nominal_shared/src/frontend/nominal_targets.rs
++++ b/frontend/nominal_shared/src/frontend/nominal_targets.rs
+@@ -500,3 +500,3 @@
+         let count = self.declarations.enum_cells(ty).map_or(0, <[Ty]>::len);
+-        let targets = self.mail_state_read(index, ty).value;
++        let targets = self.mail_state_read(index, ty)?.value;
+         let list = self.hidden_local(ty)?;

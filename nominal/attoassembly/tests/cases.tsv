@@ -40,3 +40,4 @@ arrays-in-requests-and-replies	baskets	0	50000	1,['pear;3;t;';-4;f;'ä€;5;t],'
 arrays-between-actors	baskets	4	20000	'Ann 'a-long-name-of-a-planner	- -	20 0
 errors-caught	errors	0	20000	3,4,'Ann 3,6,'x	'Ann '0	2 0
 errors-in-a-loop	errors	1	20000	7,9000,' 5,3000,'äb 5,3,'Ann	'144000 'äb2997:äb0äb1äb2äb3äb4,1544500 'Ann0:Ann0Ann1Ann2Ann3Ann4,56	3 0
+options-in-the-state	slots	0	2000	9999000 3 303060 5 303060 303061 0 9999000 1 101010 8 808170 6 608130	- - - ActorRestarted - ActorRestarted - - - - - - - -	12 2
