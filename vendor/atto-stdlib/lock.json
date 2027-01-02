@@ -608,8 +608,8 @@
       "source": "stdlib/core/policy/arena_limits.atto",
       "output": "stdlib/policy/core/arena_limits.atto",
       "source_sha256": "27586381eb9a0c3a36dd71ebb6157e3c52728804cd2d04702e5136ea00965b45",
-      "variant_reason": "Rust checked division cannot prove the divisor contract across the alignment validator. Use the equivalent power-of-two mask from common-source#572 until that candidate lands in trusted main.",
-      "output_sha256": "c472fde2c33e6abcd43d62709e1825bb1a1bb22ff13a2669413cf28b3252df5c"
+      "output_sha256": "c472fde2c33e6abcd43d62709e1825bb1a1bb22ff13a2669413cf28b3252df5c",
+      "module_wrap": true
     },
     {
       "source": "stdlib/core/policy/mem.atto",
