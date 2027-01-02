@@ -5,14 +5,14 @@
 // expect-stdout: 9900
 // One array grows in place. Two that grow in turn move, and keep their elements.
 pub fnc main(): int {
-  let a = new Array<int>();
+  let mut a = new Array<int>();
   for (let int i = 0; i < 60000; set i <- i + 1) { a.add(i); }
   let int t = 0;
   for x in a { set t <- t + x; }
   stdio.println(a.size);
   stdio.println(t);
-  let b = new Array<int>();
-  let c = new Array<int>();
+  let mut b = new Array<int>();
+  let mut c = new Array<int>();
   for (let int i = 0; i < 100; set i <- i + 1) { b.add(i); c.add(i); }
   let int u = 0;
   for x in b { set u <- u + x; }

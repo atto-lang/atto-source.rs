@@ -134,12 +134,15 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
         order: vec![],
     };
     let field_start = c.i;
+    c.word("state")?;
+    c.need(LBrace)?;
     c.word("let")?;
     c.word("int")?;
     let field = c.name()?;
     out.extend_from_slice(&tokens[field_start..c.i]);
-    out.extend(generated("= 0;")?);
+    out.extend(generated("= 0; }")?);
     c.need(Semi)?;
+    c.need(RBrace)?;
     for t in [id("on_start"), LParen, RParen, Colon, id("void"), LBrace] {
         if !c.eat(t) {
             return Err(c.err("E_INIT_TAKE"));

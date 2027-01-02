@@ -392,7 +392,7 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         funcs: vec![TFunc { name: "main".to_owned(), params: vec![], ret: Type::Int,
             locals: vec![Type::Array(0)], body }],
         generators: vec![], tasks: vec![], task_main: false, main: 0, imports: vec![], data: vec![],
-        heap: true, globals: vec![], actors: vec![],
+        heap: true, globals: vec![], state_records: Default::default(), actors: vec![],
         strings: false, guest_eh: false, raise_tag: false, catch_depth: false, arith_errors: None,
     })
 }
@@ -596,7 +596,7 @@ fn finish_scalar_recovery(p: &mut Parser<'_>,owner: &str,index: &str,len: usize,
             TFunc{name:"main".into(),params:vec![],ret:Type::Void,locals,body}],
         generators:vec![],tasks:vec![],task_main:false,main:1,
         imports:recovery.imports.into_iter().collect(),data:recovery.data,
-        heap:true,globals:vec![],actors:vec![],strings:true,
+        heap:true,globals:vec![], state_records: Default::default(),actors:vec![],strings:true,
         guest_eh:true,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
@@ -751,7 +751,7 @@ fn finish_float_array(p: &mut Parser<'_>, owner: &str, len: usize,
     Ok(TProgram {
         funcs:vec![TFunc {name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body}],
         generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
-        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
+        heap:true,globals:vec![], state_records: Default::default(),actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -962,7 +962,7 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     Ok(TProgram {
         funcs, generators: vec![], tasks: vec![], task_main: false, main, imports: vec![],
         data: vec![],
-        heap: true, globals: vec![], actors: vec![],
+        heap: true, globals: vec![], state_records: Default::default(), actors: vec![],
         strings: false, guest_eh: false, raise_tag: false, catch_depth: false, arith_errors: None,
     })
 }
@@ -1034,7 +1034,7 @@ fn borrowed_array_read(p:&mut Parser<'_>)->Result<TProgram,Diagnostic> {
             TFunc{name:helper,params:vec![Type::Array(0),Type::Int],ret:Type::Int,locals:vec![],body:callee},
             TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
         ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],
-        data:vec![],heap:true,globals:vec![],actors:vec![],
+        data:vec![],heap:true,globals:vec![], state_records: Default::default(),actors:vec![],
         strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
@@ -1112,7 +1112,7 @@ fn owned_array_return(p:&mut Parser<'_>)->Result<TProgram,Diagnostic>{
             TFunc{name:helper,params:vec![],ret:Type::Array(0),locals:vec![Type::Array(0)],body:callee},
             TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
         ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],data:vec![],
-        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
+        heap:true,globals:vec![], state_records: Default::default(),actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 

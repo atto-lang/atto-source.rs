@@ -34,11 +34,11 @@ fn exact_limits_and_owned_bytes(){
 }
 #[test]
 fn real_parser_schema_only_no_implicit_array_support(){
- let src="define durable actor Ledger as state count: int = 0; state open: bool = true; state name: string = \"abc\"; end";
+ let src="define durable actor Ledger as state { let int count = 0; let bool open = true; let string name = \"abc\"; } end";
  let p=Parser::new(lexer::lex(src).unwrap()).parse_program().unwrap();
  let actual=Schema::for_actor(&p.actors[0]).unwrap();
  let expected=Schema::new("Ledger",vec![field("count",Kind::Int),field("open",Kind::Bool),field("name",Kind::String)]).unwrap();
  assert_eq!(actual,expected);
- let p=Parser::new(lexer::lex("define durable actor A as state socket: Socket = 0; end").unwrap()).parse_program().unwrap();
+ let p=Parser::new(lexer::lex("define durable actor A as state { let Socket socket = 0; } end").unwrap()).parse_program().unwrap();
  assert!(Schema::for_actor(&p.actors[0]).is_err());
 }
