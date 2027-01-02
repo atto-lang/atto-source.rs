@@ -27,7 +27,7 @@ mod sums;
 pub use code::{Type, listing};
 
 use atto_nominal_source::{ActorInterface, ActorKind, CliOp, Instruction, Program, Ty, Value as Source, Widths};
-use code::{Code, END};
+use code::{Code, END, Steps};
 use std::cell::Cell as Flag;
 use std::collections::BTreeMap;
 
@@ -38,6 +38,12 @@ const MAX_STEPS: usize = 4096;
 /// The same in version 9.
 const MAX_FUNCTIONS_WITH_MEMORY: usize = 64;
 const MAX_STEPS_WITH_MEMORY: usize = 16384;
+/// Of these, how many may use the slot of an actor. The format also limits steps that take memory, to 2,048, and steps with the
+/// tail of the state, to 64. Code from here has at least 22 steps for each of the first and two of the second.
+const MAX_SLOT_STEPS: usize = 1024;
+/// What a tenant may have: actors, and steps of all their turns and start steps.
+const MAX_ACTORS: usize = 64;
+const MAX_TENANT_STEPS: usize = 1 << 18;
 const MAX_HEIGHT: usize = 256;
 const MAX_KEPT: usize = 4096;
 const MAX_WORDS: usize = 16;
@@ -81,6 +87,8 @@ impl Limits {
 pub struct Actor {
     pub name: String,
     pub module: Vec<u8>,
+    /// The instructions of its turn and of its start step, with all calls expanded.
+    pub steps: usize,
     /// Names of the message type and, for an actor that replies, of the reply type.
     pub message: String,
     pub reply: Option<String>,
@@ -128,7 +136,10 @@ pub fn compile_within(program: &Program, limits: &Limits) -> Result<Vec<Actor>, 
     if interfaces.is_empty() {
         return Err("E_NOMINAL_ATTOASSEMBLY_ACTORS: the program declares no actor".into());
     }
-    (interfaces.iter())
+    if interfaces.len() > MAX_ACTORS {
+        return limit("actors", interfaces.len(), MAX_ACTORS);
+    }
+    let actors: Vec<Actor> = (interfaces.iter())
         .map(|interface| {
             let met = Met::default();
             let compiled = loop {
@@ -140,7 +151,12 @@ pub fn compile_within(program: &Program, limits: &Limits) -> Result<Vec<Actor>, 
             };
             compiled.map_err(|error| format!("{error} (in actor {})", interface.name))
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    let steps = actors.iter().map(|actor| actor.steps).sum();
+    if steps > MAX_TENANT_STEPS {
+        return limit("steps of all actors with their calls expanded", steps, MAX_TENANT_STEPS);
+    }
+    Ok(actors)
 }
 
 /// What an actor turned out to need while it was compiled. Without it that attempt is an error.
@@ -468,7 +484,10 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
     }
     // Turns overlap only where nothing is shared: the actor slots and the state are. And one has to be first.
     let serial = signature.serial || !module.state.is_empty() || module.slots > 0 || module.start.is_some();
+    let started = module.start.as_ref().map_or(0, |(step, _)| step.steps().all);
+    let steps = started + module.functions.last().map_or(0, |entry| entry.steps().all);
     Ok(Actor {
+        steps,
         name: interface.name.clone(),
         message: message_type.name.clone(),
         reply: interface.replies.first().map(|reply| reply.name.clone()),
@@ -737,8 +756,18 @@ impl Module<'_> {
         }
         out.push(functions.len() as u8);
         for function in functions {
-            if function.steps() > most_steps {
-                return limit("steps of one function with its calls expanded", function.steps(), most_steps);
+            let steps = function.steps();
+            for (what, needed, most) in [
+                ("steps of one function with its calls expanded", steps.all, most_steps),
+                (
+                    "steps of one function that send to actors, start or stop them",
+                    steps.slots,
+                    MAX_SLOT_STEPS,
+                ),
+            ] {
+                if needed > most {
+                    return limit(what, needed, most);
+                }
             }
             if function.height > MAX_HEIGHT {
                 return limit("values on the stack", function.height, MAX_HEIGHT);
@@ -760,7 +789,9 @@ impl Module<'_> {
 
 impl Compiled {
     /// As the validator counts them: a set for each parameter, and a constant and a set for each local.
-    pub(crate) fn steps(&self) -> usize {
-        self.parameters.len() + 2 * self.locals.len() + self.code.steps
+    pub(crate) fn steps(&self) -> Steps {
+        let mut steps = self.code.steps;
+        steps.all += self.parameters.len() + 2 * self.locals.len();
+        steps
     }
 }

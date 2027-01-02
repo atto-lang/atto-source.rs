@@ -174,15 +174,24 @@ fn unsupported_parts_are_refused_by_name() {
     }
 }
 
+/// An actor with this receiver behind other declarations, and a change of its state.
+fn actor(helpers: &str, body: &str) -> String {
+    format!(
+        "{helpers}define actor A as\n  state {{ let int n = 0; }}\n  receive(ActorMail<int> mail): void using state.write {{\n{body}  }}\nend\npub fnc main(): int {{ return 0; }}\n"
+    )
+}
+/// Functions `f0` and up. Each calls the one before it four times.
+fn quadrupling(count: usize) -> String {
+    let more = (1..count).map(|at| format!("fnc f{at}(int n): int {{ return f{0}(f{0}(f{0}(f{0}(n)))); }}\n", at - 1));
+    "fnc f0(int n): int { return n + 1; }\n".to_string() + &more.collect::<String>()
+}
+fn store(value: &str) -> String {
+    format!("    self.handle_state(critical-write |s| -> {{ set s.n <- {value}; }});\n")
+}
+
 /// The checker's own numbers of values and steps are not limits of the format, so the compiler has to count.
 #[test]
 fn programs_that_are_too_large_are_refused() {
-    let actor = |helpers: &str, body: &str| {
-        format!(
-            "{helpers}define actor A as\n  state {{ let int n = 0; }}\n  receive(ActorMail<int> mail): void using state.write {{\n{body}  }}\nend\npub fnc main(): int {{ return 0; }}\n"
-        )
-    };
-    let store = |value: &str| format!("    self.handle_state(critical-write |s| -> {{ set s.n <- {value}; }});\n");
     // Each variable is used after all of them have a value.
     let declared: String = (0..70)
         .map(|at| format!("    val int v{at} = mail.value * {at} + {at};\n"))
@@ -211,12 +220,34 @@ fn programs_that_are_too_large_are_refused() {
     let taker = "define actor B as\n  receive(ActorMail<int> mail): void { }\nend\n";
     let error = refusal("slots", &actor(taker, &spawns));
     assert!(error.contains("places that start, receive or keep an actor: 16"), "{error}");
-    // Every function calls the one before it four times.
-    let mut helpers = "fnc f0(int n): int { return n + 1; }\n".to_string();
-    for at in 1..8 {
-        let before = at - 1;
-        helpers += &format!("fnc f{at}(int n): int {{ return f{before}(f{before}(f{before}(f{before}(n)))); }}\n");
-    }
+    let helpers = quadrupling(8);
     let error = refusal("steps", &actor(&helpers, &store("f7(mail.value)")));
-    assert!(error.contains("steps of one function"), "{error}");
+    assert!(error.contains("steps of one function with"), "{error}");
+}
+
+/// What is slow to compile has a limit of its own, and so has everything that a tenant brings.
+#[test]
+fn a_tenant_may_not_keep_a_compiler_busy() {
+    let taker = "define actor B as\n  receive(ActorMail<int> mail): void { }\nend\n";
+    // A block may not have as many statements as that.
+    let sends = |n: usize| {
+        let block = format!("    if (mail.value > 0) {{{}}}\n", " b.send(1);".repeat(100));
+        format!(
+            "    val string s = \"${{mail.value}}\";\n    val b = spawn B();\n{}",
+            block.repeat(n)
+        )
+    };
+    let error = refusal("sends", &actor(taker, &sends(11)));
+    assert!(error.contains("steps of one function that send to actors"), "{error}");
+
+    let many = |n: usize, body: &str| -> String {
+        (0..n)
+            .map(|at| format!("define actor M{at} as\n  receive(ActorMail<int> mail): void {{\n{body}  }}\nend\n"))
+            .collect()
+    };
+    let error = refusal("actors", &actor(&many(64, ""), ""));
+    assert!(error.contains("actors: 65, and AttoAssembly allows 64"), "{error}");
+    let large = "    val string s = \"${mail.value}\";\n    val int n = f5(mail.value);\n";
+    let error = refusal("tenant", &actor(&(quadrupling(6) + &many(60, large)), ""));
+    assert!(error.contains("steps of all actors"), "{error}");
 }

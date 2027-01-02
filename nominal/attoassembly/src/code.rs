@@ -83,17 +83,34 @@ pub const END: u8 = 0xff;
 /// The half of the word of a string that says where it begins.
 pub const LOW: i64 = 0xffff_ffff;
 
+/// Instructions after every call is expanded.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Steps {
+    pub all: usize,
+    /// Those that use the slot of an actor. They are slow to compile, so the format allows fewer.
+    pub slots: usize,
+}
+
+impl std::ops::AddAssign for Steps {
+    fn add_assign(&mut self, other: Steps) {
+        self.all += other.all;
+        self.slots += other.slots;
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Code {
     pub bytes: Vec<u8>,
-    /// Instructions after every call is expanded.
-    pub steps: usize,
+    pub steps: Steps,
 }
 
 impl Code {
     pub fn op(&mut self, op: u8) {
         self.bytes.push(op);
-        self.steps += 1;
+        self.steps += Steps {
+            all: 1,
+            slots: usize::from(matches!(op, 0x40..=0x42 | 0x44..=0x46 | 0x4c | 0x4d)),
+        };
     }
 
     pub fn constant(&mut self, ty: Type, value: i64) {
@@ -119,7 +136,7 @@ impl Code {
         self.bytes.push(local as u8);
     }
 
-    pub fn call(&mut self, function: usize, steps: usize) {
+    pub fn call(&mut self, function: usize, steps: Steps) {
         self.bytes.extend([0x22, function as u8]);
         self.steps += steps;
     }
