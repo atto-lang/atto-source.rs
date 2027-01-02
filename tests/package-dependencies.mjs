@@ -61,6 +61,42 @@ const way = [['@acme.bar.baz', '@acme.net.http', '@acme.bar.baz']];
 add('packages in a circle', 42, circle('base'), { cycles: way });
 add('packages in a circle, and their files too', 'E_IMPORT_CYCLE', circle('default'), { cycles: way });
 
+// The root is in the circle and baz imports it. Both packages have files with
+// the same paths, so a path that loses its package gives 900 instead of 1.
+const rootCircle = (lib, more = {}) => ({
+  'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', namespaces: { default: 'src/lib.atto', api: 'src/api.atto', 'deep.api': 'src/deep.atto', ones: 'src/ones.atto' }, dependencies: { '@acme.bar.baz': { path: '../baz' } } }),
+  'app/src/main.atto': "import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.answer(); }\n",
+  'app/src/lib.atto': 'pub fnc one(): int { return 1; }\n',
+  'app/src/api.atto': 'use namespace api;\npub fnc one(): int { return 1; }\npub[pkg] fnc ours(): int { return 1; }\nfnc hidden(): int { return 1; }\n',
+  'app/src/ones.atto': 'use namespace ones;\ndefine pub module Ones as\n  pub fnc one(): int { return 1; }\nend\n',
+  'app/src/deep.atto': 'use namespace deep.api;\npub fnc one(): int { return 1; }\n',
+  'app/src/secret.atto': 'use namespace secret;\npub fnc one(): int { return 1; }\n',
+  'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto' }, dependencies: { '@acme.bar.app': { path: '../app' } } }),
+  'baz/src/lib.atto': lib,
+  'baz/src/api.atto': 'use namespace api;\npub fnc one(): int { return 900; }\npub fnc ours(): int { return 900; }\npub fnc hidden(): int { return 900; }\n',
+  'baz/src/ones.atto': 'use namespace ones;\ndefine pub module Ones as\n  pub fnc one(): int { return 900; }\nend\n',
+  'baz/src/deep.atto': 'use namespace deep.api;\npub fnc one(): int { return 900; }\n',
+  'baz/src/secret.atto': 'use namespace secret;\npub fnc one(): int { return 900; }\n',
+  ...more,
+});
+const rootWay = { cycles: [['@acme.bar.app', '@acme.bar.baz', '@acme.bar.app']] };
+const fromRoot = (what, call) => `import ${what} from pkg '@acme.bar.app';\npub fnc answer(): int { return ${call} + 41; }\n`;
+add('a dependency imports a namespace of the root', 42, rootCircle(fromRoot('api', 'api.one()')), rootWay);
+add('a dependency imports the default namespace of the root', 42, rootCircle(fromRoot('default as app', 'app.one()')), rootWay);
+add('a dependency imports a function of the root', 42, rootCircle(fromRoot('fnc api.one as uno', 'uno()')), rootWay);
+add('a dependency imports a module of the root', 42, rootCircle(fromRoot('module ones.Ones as Ones', 'Ones.one()')), rootWay);
+add('a dependency imports a dotted namespace of the root', 42, rootCircle(fromRoot('deep.api', 'deep.api.one()')), rootWay);
+add('a dependency may not use pub[pkg] of the root', 'E_PRIVATE', rootCircle(fromRoot('api', 'api.ours()')), rootWay);
+add('a dependency may not use private names of the root', 'E_PRIVATE', rootCircle(fromRoot('api', 'api.hidden()')), rootWay);
+add('a dependency may not import what the root does not list', 'E_PACKAGE_NAMESPACE', rootCircle(fromRoot('secret', 'secret.one()')), rootWay);
+// Two files of one namespace: the compiler joins them and writes the imports again.
+add('a joined namespace of a dependency imports the root', 42, rootCircle('pub fnc unused(): int { return 0; }\n', {
+  'app/src/main.atto': "import tools from pkg '@acme.bar.baz';\npub fnc main(): int { return tools.answer(); }\n",
+  'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { tools: 'src/tools.atto' }, dependencies: { '@acme.bar.app': { path: '../app' } } }),
+  'baz/src/tools.atto': "use namespace tools;\nimport api from pkg '@acme.bar.app';\npub fnc answer(): int { return api.one() + more(); }\n",
+  'baz/src/more.atto': 'use namespace tools;\nfnc more(): int { return 41; }\n',
+}), rootWay);
+
 // 2. The spec's selectors. Each published file returns its own number.
 const { namespaces, exports } = spec.importTable;
 const sources = { corp: 'https://packages.corp.example/zed' };

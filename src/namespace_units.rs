@@ -704,7 +704,7 @@ impl<'a> Joiner<'a> {
             let target = target.unwrap_or(&import.path);
             let (package, place) = package_graph::split(target);
             let place = if target == linker::BUILTIN_ALIGNED_PATH { "alloc/aligned".to_owned() }
-                else if package == package_graph::split(unit).0 { format!("+{place}") } else { format!("+{target}") };
+                else if package == package_graph::split(unit).0 { format!("+{place}") } else { package_graph::import_path(target) };
             let (local, statement) = if import.namespace {
                 let next = format!("{}{}", self.hidden, written.len());
                 let local = written.entry(target.to_owned()).or_insert_with(|| next.clone()).clone();
@@ -735,7 +735,7 @@ impl<'a> Joiner<'a> {
             let target = self.unit.get(import.path.as_str()).copied().unwrap_or(&import.path);
             if target == unit { continue; }
             let (package, place) = package_graph::split(target);
-            let place = if package == package_graph::split(unit).0 { format!("+{place}") } else { format!("+{target}") };
+            let place = if package == package_graph::split(unit).0 { format!("+{place}") } else { package_graph::import_path(target) };
             out.push((format!("import extension {} as {} from \"{place}\";", import.export, import.local), import.pos));
         }
         Ok(out)

@@ -157,7 +157,7 @@ fn package_ok(package: &str) -> bool {
 /// their own root, so `+` and `../` never leave the package they are written in.
 fn relative_path(from: &str, rel: &str, pos: Pos) -> R<String> {
     // Only `package_imports::lower` writes this prefix; it refuses it in sources.
-    if let Some(linked) = rel.strip_prefix('+').filter(|path| path.starts_with(package_graph::PREFIX)) {
+    if let Some(linked) = package_graph::imported_path(rel) {
         if path_ok(linked) { return Ok(linked.to_owned()); }
         return Err(err(pos, "E_IMPORT_PATH", "invalid linked package path"));
     }
@@ -434,7 +434,7 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         // Only a module may have a dotted name. An alias is one identifier.
         // A package import may bind a dotted name, as in `net.tools.run()`.
         let from_package = |at: usize| matches!(t.get(at + 1).map(|x| &x.tok),
-            Some(Tok::Str(s)) if s.starts_with(&format!("+{}", package_graph::PREFIX)));
+            Some(Tok::Str(s)) if package_graph::imported_path(s).is_some());
         let (name, mut from_at) = if namespace_import {
             ident(&t, name_at)?;
             let (dotted, next) = crate::module_names::header_name(&t, name_at)?;

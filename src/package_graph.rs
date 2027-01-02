@@ -15,6 +15,20 @@ pub const MAX_PACKAGES: usize = 256;
 /// Linked files of a dependency live below this folder, which no source may name.
 pub(crate) const PREFIX: &str = "__atto_pkg/";
 
+/// How a file of another package imports a linked file. The root's files have no
+/// prefix of their own, so inside a dependency they would look like its files:
+/// an empty package name marks them.
+pub(crate) fn import_path(linked: &str) -> String {
+    if linked.starts_with(PREFIX) { format!("+{linked}") } else { format!("+{PREFIX}/{linked}") }
+}
+
+/// The linked path that `import_path` wrote; `None` for any other import.
+pub(crate) fn imported_path(import: &str) -> Option<&str> {
+    let linked = import.strip_prefix('+')?;
+    let file = linked.strip_prefix(PREFIX)?;
+    Some(file.strip_prefix('/').unwrap_or(linked))
+}
+
 pub(crate) fn error(code: &'static str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, code, message)
 }
@@ -249,6 +263,9 @@ impl PackageGraph {
         let name = name.map_or_else(|| self.root.clone(), |n| format!("@{}", n.replace('Q', "'")));
         (&self.packages[&name], file)
     }
+
+    /// How a file of another package imports `file` of package `name`.
+    pub(crate) fn import_path(&self, name: &str, file: &str) -> String { import_path(&self.linked_path(name, file)) }
 
     /// The linked path of `file` in package `name`.
     pub(crate) fn linked_path(&self, name: &str, file: &str) -> String {
