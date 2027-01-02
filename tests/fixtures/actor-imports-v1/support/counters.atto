@@ -7,7 +7,8 @@ end
 define pub serial actor Counter as
   state { let int total = 10; }
   receive(ActorMail<int> mail): void {
-    self.handle_state(critical-write |s| -> { s.total = s.total + grow(mail.value); });
+    val int step = grow(mail.value);
+    self.handle_state(critical-write |s| -> { s.total = s.total + step; });
     stdio.println(self.handle_state(critical-read |s| -> s.total));
     return;
   }

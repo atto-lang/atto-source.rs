@@ -1224,6 +1224,10 @@ fn linked_module(imp: &Import, hdr: &Header, added: u32, imports: &[Import], dep
     }
     let parsed = crate::shape_lower::lower(without_dyn(name_imported_types(lowered.tokens, imports)))
         .and_then(|tokens| parser::Parser::new(tokens).parse_program()).map_err(here)?;
+    // Its body would see the constants of the entry and not those of this file.
+    if let Some(actor) = parsed.actors.iter().find(|a| parser::is_inline_actor(&a.name)) {
+        return Err(here(err(actor.pos, "E_ANONYMOUS_ACTOR_UNSUPPORTED", "an actor in an imported file needs a name")));
+    }
     // Module-owned classes and enums are flattened with the module prefix; any
     // other top-level type would be ambient authority outside the import.
     if parsed.classes.iter().any(|c| !c.name.starts_with("__atto_internal_module_"))

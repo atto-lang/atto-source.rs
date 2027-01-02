@@ -134,7 +134,8 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
             modules: vec![],
         });
     }
-    let toks = crate::module_names::join(toks, [])?;
+    let mut toks = crate::module_names::join(toks, [])?;
+    crate::module_names::define_actors(&mut toks);
     // Mangled declarations cannot be impersonated by user code, including
     // declarations that occur before the modules themselves.
     for token in &toks {

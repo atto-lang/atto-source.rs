@@ -446,6 +446,8 @@ pub struct ActorMachineInspection {
 /// An actor written inside a spawn expression is called this and a number.
 const INLINE_ACTOR: &str = "$inline_actor_";
 
+pub(crate) fn is_inline_actor(name: &str) -> bool { name.starts_with(INLINE_ACTOR) }
+
 /// The program does not contain that name, so a message does not either.
 pub(crate) fn without_inline_actor_names(mut error: Diagnostic) -> Diagnostic {
     while let Some(at) = error.message.find(INLINE_ACTOR) {
