@@ -8,7 +8,45 @@ The generated ABI takes pc, state, mail and an output pointer. On entry at pc 0 
 
 The first process exits with code 73 after durable commit and before replying. A second process validates the supervisor-selected snapshot, recovers the reply and handles the single queued successor. A third validates the second checkpoint. Both code generators must recover each other's files. The test also rejects duplicate publication, stale versions, truncated bytes and a different update operation.
 
-This is a host-driven qualification with a single data slot, a dedicated storage worker and a blocking test coordinator. The fixed two-message sequence uses a trusted private directory and known incarnation numbers. It does not discover the latest commit, authorize distributed ownership, provide general mailbox replay, or migrate live stacks. Production use requires supervisor arbitration, independently validated metadata and a durable inbox/outbox.
+## Host completion interface
+
+`checkpoint::queue(n)` returns a queue and one reactor driver. The limit of
+1 through 1024 now includes every in-flight write. A full queue returns
+`Busy` and a retired driver returns `Offline`. The host polls
+`Driver::poll_next` until Pending, registering each Request with an
+asynchronous provider before polling again. A pending driver is woken by
+submission, settlement or the last sender closing. The driver reports
+end of stream only after all producers and accepted work have retired.
+
+One write per actor may be in flight. Other actors can progress past a
+stalled write. Keep each request until physical completion, then return
+the exact actor, incarnation and version with `Request::complete`. Losing
+the receipt cannot cancel accepted work. A lost request or mismatched
+key reports `Unconfirmed` and abandons queued successors for that actor.
+The supervisor must fence new submissions and reconcile uncertain keys
+before retrying. The transport does not decide which version is authoritative.
+
+On Unix the host can give `checkpoint::stream::Transfer` a fresh connected
+stream to a trusted local provider. Transfer exclusive ownership with
+no descriptor aliases. Call `advance` once and rearm the returned interest
+on would-block. Unregister on settlement or before dropping an expired
+transfer. Each connection carries one immutable record. The header contains
+the actor, incarnation and version as big-endian u64 values and the body
+length as a big-endian u32. The provider must acknowledge the first 24 bytes
+only after durable publication and must close on failure. The host must
+arrange nonblocking connection setup, deadlines and provider authorization.
+There is no default disk provider or blocking fallback.
+
+The `nio` case withholds reads on one saturated socket while a second actor
+gets a split acknowledgement and resumes compiled code. It then sends a
+stale key to the first actor. The controlled peer proves transport progress
+and rejection behavior only.
+
+The old synchronous filesystem oracle lives in `qualification/checkpoint_fixture.rs`
+and runs only in the standalone crash and codec tests. It uses a trusted private
+directory and known incarnation numbers. The runtime no longer exports
+`Worker::run` or `persist_local`. Production use requires supervisor arbitration,
+independently validated metadata and a durable inbox/outbox.
 
 ## Ordered restart and retry qualification
 
@@ -24,7 +62,7 @@ The life fixture uses a trusted supervisor and pre-provisioned per-actor directo
 
 The fleet fixture parks 1,000 distinct compiled counter invocations before dispatching checkpoint futures to a shared bounded storage queue. A coordinator polls receipts by wake index. It resumes and retires each frame, creates an independent child, seals the original dispatcher and records hibernation and handoff. A second process uses LLVM-generated code to validate each child and resume each original actor with the pending second message from Cranelift. The test needs at least 2,048 available file descriptors. Its temporary directory is private and discarded after the run.
 
-These lifecycle commands are supervisor operations. Only the counter update and checkpoint continuation are AOT guest instructions. This test exercises overlapping actor lifetimes on a local filesystem. It does not measure parallel CPU throughput, prove zero leaks, implement distributed consensus, or transfer a live stack. Supervisor IDs in the harness are test inputs and confer no authentication. Blocking setup, journal scans and administrative writes belong on supervisor I/O workers outside actor dispatch.
+These lifecycle commands are supervisor operations. Only the counter update and checkpoint continuation are AOT guest instructions. This test exercises overlapping actor lifetimes on a local filesystem. It does not measure parallel CPU throughput, prove zero leaks, implement distributed consensus, or transfer a live stack. Supervisor IDs in the harness are test inputs and confer no authentication. Blocking setup, journal scans and administrative writes are test-only operations in this standalone coordinator.
 
 ## Linux three-process stress test
 
@@ -40,7 +78,7 @@ Run `bash native/tests/actor_receive/checkpoint.sh` from the repository root.
 On Linux with glibc the script builds a separate `--cfg fleet_memory` binary
 using the compiled subtraction counter. Four cycles in one process each start
 1,000 actors, publish their independent forks, hand off the originals and
-resume them. After each worker joins and the fleet returns, the test requires
+resume them. After each driver drains and the fleet returns, the test requires
 the same number of live Rust allocation blocks, requested bytes and open
 descriptors as before any actors were created. A timed channel receive warms
 thread-local state first. The cold and warm counts are both logged.

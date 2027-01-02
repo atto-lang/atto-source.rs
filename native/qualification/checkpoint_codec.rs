@@ -43,6 +43,10 @@ mod project_root_import {
     }
 }
 #[cfg(test)]
+use dispatcher::checkpoint;
+#[cfg(test)]
+mod checkpoint_fixture;
+#[cfg(test)]
 mod qualification {
     use super::dispatcher;
     use actor_persistence::{ActorStateSchema, StateScalar};
@@ -97,11 +101,7 @@ mod qualification {
                 .as_nanos()
         ));
         std::fs::create_dir(&dir).unwrap();
-        let root = dir.clone();
-        let (q, worker) = checkpoint::queue(1).unwrap();
-        let handle = std::thread::spawn(move || {
-            worker.run(|key, bytes| checkpoint::persist_local(&root, key, bytes))
-        });
+        let (q, mut driver) = checkpoint::queue(1).unwrap();
         let d = FrameDispatcher::<(), 1>::new(11, 4, Mode::Concurrent, 1, 0).unwrap();
         let mut request = Box::pin(d.checkpoint(&q, None, || {
             Ok((
@@ -119,12 +119,15 @@ mod qualification {
                     assert_eq!(r.unwrap().version, 5);
                     break;
                 }
-                Poll::Pending => rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+                Poll::Pending => {
+                    super::checkpoint_fixture::flush(&mut driver, &dir, false);
+                    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                }
             }
         }
         drop(request);
         drop(q);
-        handle.join().unwrap();
+        drop(driver);
         let mut bytes = std::fs::read(dir.join("11-4-5.snapshot")).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(schema.decode(&bytes).unwrap(), values);

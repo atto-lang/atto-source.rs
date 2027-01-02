@@ -118,7 +118,7 @@ impl Record {
     }
     fn publish(&self, path: &Path, op: i64) -> io::Result<()> {
         let rev = self.owner.revision();
-        checkpoint::persist_local(
+        disk::persist_local(
             path,
             checkpoint::Key {
                 actor: self.owner.actor(),
@@ -237,14 +237,11 @@ pub(super) fn run(root: &Path, op: i64, args: &[String]) -> io::Result<()> {
         return Err(InvalidData.into());
     };
     r.inbox.settle(seq, r.count).map_err(|_| InvalidData)?;
-    let (queue, worker) = checkpoint::queue(1)?;
-    let handle =
-        std::thread::spawn(move || worker.run(|k, b| checkpoint::persist_local(&dir, k, b)));
-    let result = drive(d.checkpoint(&queue, Some(wait), || {
+    let (queue, mut driver) = checkpoint::queue(1)?;
+    let result = persist(&mut driver, &dir, d.checkpoint(&queue, Some(wait), || {
         Ok((r.owner.revision(), r.encode(op)?))
     }));
     drop(queue);
-    handle.join().unwrap();
     if result.is_err() {
         d.stop();
         d.retire(t).unwrap();
@@ -359,13 +356,7 @@ fn run_group(
         }
         metrics("parked", shard, size);
     }
-    let (q, worker) = checkpoint::queue(512)?;
-    let base = root.to_owned();
-    let thread = std::thread::spawn(move || {
-        worker.run(|key, data| {
-            checkpoint::persist_local(&base.join(key.actor.to_string()), key, data)
-        })
-    });
+    let (q, mut driver) = checkpoint::queue(512)?;
     struct Ready(usize, mpsc::Sender<usize>);
     impl Wake for Ready {
         fn wake(self: Arc<Self>) {
@@ -387,6 +378,7 @@ fn run_group(
                 Poll::Pending => tasks.push(Some((w, f))),
             }
         }
+        disk::flush(&mut driver, root, true);
         let mut pending = tasks.iter().flatten().count();
         while pending > 0 {
             let i = rx.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -401,7 +393,7 @@ fn run_group(
         drop(tasks);
     }
     drop(q);
-    thread.join().unwrap();
+    drop(driver);
     for (_lease, d, t, w, mut r) in active {
         d.wake(w).unwrap();
         d.dispatch(t, |f| {
