@@ -1,0 +1,4 @@
+use namespace other;
+define pub trait Scaled as
+  pub fnc scaled(int n): int { return n * 100; }
+end

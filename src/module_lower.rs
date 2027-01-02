@@ -182,10 +182,10 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 }
                 let member_start = i;
                 // `define [pub] class Name as ... end`: flattened to a mangled
-                // top-level class; references are rewritten below. A struct
-                // or an enum is the same kind of member.
+                // top-level class; references are rewritten below. A struct,
+                // enum, trait or interface is the same kind of member.
                 // Both `define pub class` and `pub define class` spellings.
-                let nominal = |at| ["class", "struct", "enum"].iter().any(|kind| word(&toks, at, kind));
+                let nominal = |at| ["class", "struct", "enum", "trait", "interface"].iter().any(|kind| word(&toks, at, kind));
                 let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub") && nominal(i + 2);
                 let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define") && nominal(i + 2);
                 let class_public = define_pub || pub_define;
@@ -270,7 +270,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 if !word(&toks, i, "fnc") {
                     return Err(unsupported(
                         toks[i].pos,
-                        "a module holds functions, constants, classes, structs and enums here",
+                        "a module holds functions, constants, classes, structs, enums, traits and interfaces here",
                     ));
                 }
                 i += 1;

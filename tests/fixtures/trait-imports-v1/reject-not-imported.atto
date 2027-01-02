@@ -1,0 +1,6 @@
+// expect: E_UNBOUND
+import fnc twice from "./support/shapes.atto";
+define class Tile implements Area as
+  pub fnc area(): int { return twice(1); }
+end
+pub fnc main(): int { return 0; }

@@ -1,0 +1,5 @@
+use namespace tiles;
+import trait Scaled, interface Area as Surface from "./shapes.atto";
+define pub class Tile implements Surface, Scaled as
+  pub fnc area(): int { return self.scaled(5); }
+end
