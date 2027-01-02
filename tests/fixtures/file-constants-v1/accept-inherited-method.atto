@@ -1,7 +1,7 @@
 // expect: 42
 import class Base from "./support/shapes.atto";
 define const int scale = 1000;
-define class Box as
+define class Plain as
   pub fnc own(): int { return scale; }
 end
 define class Crate extends Base as
@@ -9,6 +9,6 @@ define class Crate extends Base as
 end
 pub fnc main(): int {
   val crate = new Crate();
-  val box = new Box();
-  return crate.measured() and crate.own() eq box.own() ? crate.scaled(14) : 0;
+  val plain = new Plain();
+  return crate.measured() and crate.own() eq plain.own() ? crate.scaled(14) : 0;
 }
