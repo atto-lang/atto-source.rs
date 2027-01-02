@@ -1,0 +1,17 @@
+import extension clamped from "atto.core/int_methods";
+import extension is_even from "atto.core/int_methods";
+import extension sign from "atto.core/int_methods";
+
+extension mtd (string self) twice(): string {
+  return self + self;
+}
+
+pub fnc main(): int {
+  val text = "ab";
+  stdio.println(text.twice());
+  val odd = 7;
+  val n = 50;
+  val below = -9;
+  stdio.println(to_string(odd.is_even()) + " " + to_string(n.is_even()));
+  return n.clamped(0, 43) + below.sign();
+}

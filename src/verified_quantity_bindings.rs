@@ -449,7 +449,7 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
         if public {
             p.expect(Tok::Eof)?;
             return Ok(TProgram { funcs, generators: vec![], tasks: vec![], task_main: false, main: index, imports: vec![], data: vec![],
-                heap: false, globals: vec![], state_records: Default::default(), actors: vec![], strings: false, guest_eh: false,
+                heap: false, globals: vec![], records: Default::default(), actors: vec![], strings: false, guest_eh: false,
                 raise_tag: false, catch_depth: false, arith_errors: None });
         }
         signatures.insert(name, Signature { index, params, result, ensures:checks });

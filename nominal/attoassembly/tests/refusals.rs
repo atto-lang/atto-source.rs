@@ -16,7 +16,7 @@ fn unsupported_parts_are_refused_by_name() {
     let main = "pub fnc main(): int { return 0; }\n";
     let actor = |state: &str, message: &str, body: &str, more: &str| {
         format!(
-            "define actor A as\n  {state}\n  receive(ActorMail<{message}> mail): void using state.read, state.write {{ {body} }}\n{more}end\n{main}"
+            "define actor A as\n  state {{ {state} }}\n  receive(ActorMail<{message}> mail): void using state.read, state.write {{ {body} }}\n{more}end\n{main}"
         )
     };
     let quiet = "let int n = 0;";
@@ -123,7 +123,7 @@ fn unsupported_parts_are_refused_by_name() {
         ),
         (
             "array_of_doubles_in_the_state",
-            actor("state { let Array<double> a = []; }", "int", "", ""),
+            actor("let Array<double> a = [];", "int", "", ""),
             "a state field that holds Array",
         ),
         (
@@ -164,6 +164,12 @@ fn unsupported_parts_are_refused_by_name() {
             "a field of an error",
         ),
         ("end", actor(quiet, "int", "", "  tear_down(): void { }\n"), "tear_down"),
+        (
+            "durable",
+            actor(quiet, "int", "", "").replace("define actor", "define durable actor"),
+            "a durable actor",
+        ),
+        ("output", actor(quiet, "int", "self.send(mail.value);", ""), "self.send"),
         ("none", main.to_string(), "declares no actor"),
     ];
     for (name, source, expected) in cases {

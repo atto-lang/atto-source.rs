@@ -67,10 +67,15 @@ def main():
     # Coverage sites are part of the shared parser, and only Cranelift counts them.
     write("src/frontend/nominal.rs", nominal.replace("pub(crate)", "pub")
           .replace("mod coverage;\npub use", "#[allow(dead_code)]\nmod coverage;\n#[allow(unused_imports)]\npub use")
-          .replace("mod purity;", "#[allow(dead_code)]\nmod purity;"))
+          .replace("mod purity;", "#[allow(dead_code)]\nmod purity;")
+          .replace("mod messages;", "#[allow(dead_code)]\nmod messages;")
+          # Only the index of Cranelift asks where names are.
+          .replace("pub use names::", "#[allow(unused_imports)]\npub use names::"))
     if "mod borrow_audit;" in nominal:
         audit = read("src/frontend/nominal_borrow_audit.rs")
         write("src/frontend/nominal_borrow_audit.rs", audit)
+        if "nominal_borrow_cells.rs" in audit:
+            write("src/frontend/nominal_borrow_cells.rs", read("src/frontend/nominal_borrow_cells.rs"))
     http = read("src/frontend/nominal_http.rs")
     write("src/frontend/nominal_http.rs", http.replace("pub(crate)", "pub"))
     if "mod nio;" in nominal:
@@ -107,12 +112,15 @@ def main():
     if "mod coverage;" in nominal:
         coverage = read("src/frontend/nominal_coverage.rs")
         write("src/frontend/nominal_coverage.rs", coverage.replace("pub(crate)", "pub"))
-    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface", "liveness", "constant", "pair"):
+    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface", "liveness", "constant", "pair", "protocol", "messages", "extension", "names"):
         if f"mod {module};" in nominal:
             # `const` is a word of Rust, so that module has a longer name.
             file = "const" if module == "constant" else module
             path = f"src/frontend/nominal_{file}.rs"
             write(path, read(path).replace("pub(crate)", "pub"))
+    if "mod messages;" in nominal:
+        write("src/frontend/nominal_messages_test.rs", read("src/frontend/nominal_messages_test.rs").replace(
+            "../../tests/fixtures/", "../../../../nominal-compiler/tests/fixtures/"))
     if "mod purity;" in nominal:
         purity = read("src/frontend/nominal_purity.rs")
         write("src/frontend/nominal_purity.rs", purity.replace("pub(crate)", "pub")
@@ -321,8 +329,10 @@ pub fn borrow_report_file(path: &Path, compiler_git_sha: &str, digest: impl Fn(&
             lib = lib.replace("ActorValueShape,", "ActorProtocol, ActorValueLayout, ActorValueShape,", 1)
         if "PIPE_ERROR_SCHEMA, PipeActorSignature" in nominal:
             lib = lib.replace("MAIL_SCHEMA,", "MAIL_SCHEMA, PIPE_ERROR_SCHEMA, PipeActorSignature,", 1)
-    if "pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA}" in nominal:
-        lib = lib.replace("Function,", "Function, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA,", 1)
+        if "pub(crate) const RESULT_SCHEMAS" in nominal:
+            lib = lib.replace("PIPE_ERROR_SCHEMA,", "PIPE_ERROR_SCHEMA, RESULT_SCHEMAS,", 1)
+    if "pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY}" in nominal:
+        lib = lib.replace("Function,", "Function, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY,", 1)
     if "ERROR_HAS_FIELDS" in nominal:
         lib = lib.replace("ERROR_SCHEMA,", "ERROR_SCHEMA, ERROR_HAS_FIELDS,", 1)
     if "TrapLayers" in nominal:
@@ -338,6 +348,8 @@ pub fn borrow_report_file(path: &Path, compiler_git_sha: &str, digest: impl Fn(&
     if "CoverSite" in nominal and "actor_sites" in nominal:
         lib = lib.replace("Binary,", "Binary, CoverSite,", 1)
         lib = lib.replace("Unary, Value,", "Unary, Value, actor_sites,", 1).replace(" parse,\n", " parse, parse_covered,\n", 1)
+    if "pub(crate) use messages::{actor_messages, actor_outside};" in nominal:
+        lib = lib.replace("Value, actor_sites,", "Value, actor_messages, actor_outside, actor_sites,", 1)
     # The WebAssembly compiler in atto-source.rs uses a copy of this crate and needs these.
     if "pub(crate) use interface::{ActorInterface, ActorKind, ActorType}" in nominal:
         lib = lib.replace("ActorSignature, ActorStateField,", "ActorInterface, ActorKind, ActorSignature, ActorStateField, ActorType,", 1)
