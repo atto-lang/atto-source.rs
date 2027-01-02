@@ -5624,21 +5624,22 @@ impl Parser {
                     return Ok(binding);
                 }
                 let receiver = |e: &Expr| matches!(&e.kind, ExprKind::Var(name) if name == crate::extension_methods::RECEIVER);
-                if receiver(&e) && matches!(self.peek(), Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) {
+                let compound = self.compound_assignment();
+                if receiver(&e) && (compound.is_some() || matches!(self.peek(), Tok::Assign | Tok::PlusPlus | Tok::MinusMinus)) {
                     return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET", "'self' cannot be given a new value"));
                 }
-                // Compound addition uses the existing checked binary addition.
+                // A compound write uses the existing checked binary operation.
                 // Other field and index targets need once-only lvalue lowering.
-                if *self.peek() == Tok::PlusAssign {
+                if let Some((op, width)) = compound {
                     let at = self.pos();
-                    self.advance();
+                    for _ in 0..width { self.advance(); }
                     let value = self.parse_expr()?;
                     self.terminator()?;
                     return match e.kind {
                         ExprKind::Var(name) => Ok(Stmt::Assign {
                             name: name.clone(),
                             value: Expr {
-                                kind: ExprKind::Binary(BinOp::Add, Box::new(Expr {
+                                kind: ExprKind::Binary(op, Box::new(Expr {
                                     kind: ExprKind::Var(name), pos,
                                 }), Box::new(value)),
                                 pos: at,
@@ -5652,7 +5653,7 @@ impl Parser {
                                 target: (*target).clone(),
                                 field: field.clone(),
                                 value: Expr {
-                                    kind: ExprKind::Binary(BinOp::Add, Box::new(Expr {
+                                    kind: ExprKind::Binary(op, Box::new(Expr {
                                         kind: ExprKind::Member(target, field), pos,
                                     }), Box::new(value)),
                                     pos: at,
@@ -5662,15 +5663,15 @@ impl Parser {
                             }),
                         ExprKind::Index(base, index) if matches!(base.kind, ExprKind::Var(_)) && reads_twice(&index) => {
                             let old = Expr { kind: ExprKind::Index(base.clone(), index.clone()), pos };
-                            let sum = Expr { kind: ExprKind::Binary(BinOp::Add, Box::new(old), Box::new(value)), pos: at };
+                            let sum = Expr { kind: ExprKind::Binary(op, Box::new(old), Box::new(value)), pos: at };
                             Ok(Stmt::Expr(Expr {
                                 kind: ExprKind::MethodCall(base, crate::scalar_array::STORE.into(), vec![*index, sum]), pos,
                             }))
                         }
                         ExprKind::Index(..) => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
-                            "'+=' on an element needs a named array and an index without calls; put the index in a local first")),
+                            "a compound write to an element needs a named array and an index without calls; put the index in a local first")),
                         _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
-                            "compound '+=' currently requires a mutable local variable or a field of 'self'")),
+                            "a compound write such as '+=' needs a mutable local variable or a field of 'self'")),
                     };
                 }
                 if *self.peek() == Tok::Assign {
@@ -9338,6 +9339,18 @@ impl Parser {
         Ok(left)
     }
 
+    /// The operator of `+=`, `-=`, `*=` or `/=`, and how many tokens it takes.
+    fn compound_assignment(&self) -> Option<(BinOp, usize)> {
+        let op = match self.peek() {
+            Tok::PlusAssign => return Some((BinOp::Add, 1)),
+            Tok::Minus => BinOp::Sub,
+            Tok::Star => BinOp::Mul,
+            Tok::Slash => BinOp::Div,
+            _ => return None,
+        };
+        (*self.peek_at(1) == Tok::Assign && self.joined_at(0)).then_some((op, 2))
+    }
+
     fn parse_additive(&mut self) -> R<Expr> {
         let mut links = 0;
         let mut left = self.parse_multiplicative()?;
@@ -9345,7 +9358,8 @@ impl Parser {
             let pos = self.pos();
             let op = match self.peek() {
                 Tok::Plus => BinOp::Add,
-                Tok::Minus => BinOp::Sub,
+                // `self.x -= n` ends the target here.
+                Tok::Minus if self.compound_assignment().is_none() => BinOp::Sub,
                 _ => break,
             };
             self.advance();
@@ -9367,8 +9381,8 @@ impl Parser {
         loop {
             let pos = self.pos();
             let op = match self.peek() {
-                Tok::Star => BinOp::Mul,
-                Tok::Slash => BinOp::Div,
+                Tok::Star if self.compound_assignment().is_none() => BinOp::Mul,
+                Tok::Slash if self.compound_assignment().is_none() => BinOp::Div,
                 _ => break,
             };
             self.advance();
