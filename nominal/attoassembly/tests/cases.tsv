@@ -48,3 +48,5 @@ on-start-of-an-actor-that-replies	begins	1	2000	start:- 5,' -1,' 1,' -1,' 1,'	- 
 references-in-the-state	ties	2	20000	9 1 4 0 3	- - - - -	96 1
 references-in-the-state-for-long	ties	2	20000	9 2 3 1 1	- - - - -	91 0
 a-reference-that-the-state-lost	ties	3	20000	0 4 1	- - -	30 0
+arrays-in-arrays	grids	0	20000	0,2 1,3 2,1 3,3 4,2 5,4 6,3	'0 1 2 /10 11 12 / '0 1 /10 11 0 1 2 /20 21 100 101 102 /5,3 '0 1 2 /10 77 12 /63 's0_0;s1_1,s1_0=0;s2_2,s2_0=0,s2_1=1; 'a0.b.2.a1.b.2. '1306 4 '|0 1 1 /|0 1 2 /10 11 /|	7 0
+loops-over-arrays-in-arrays	grids	1	20000	7,2 8,3 9,3	'0 1 26 28 29 /10 11 26 28 /x0.one.two.three.another text 0!.another text 700! '0 1 /10 11 26 31 37 42 47 52 57 62 67 72 77 82 /20 21 / '14: 0 1 /10 11 87 82 77 72 67 62 57 52 47 42 37 31 /20 21 /	3 0

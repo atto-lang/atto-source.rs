@@ -91,8 +91,9 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
 - The elements of an array are `int`, `bool`, `String`, enums, `Option` and `Result` of those, and objects made of them. An
   index that is not there is a panic, so no `catch` sees it. A message, a reply and what an actor is started with can
   have arrays as fields of their object; the elements travel behind the words, and a turn fails before it begins if they are
-  not what the type says. The state can have arrays of `int`, `bool` and enums without fields. An array
-  cannot be in another array yet, and no array can hold references.
+  not what the type says. The state can have arrays of `int`, `bool` and enums without fields. Inside
+  a turn an array can also hold arrays, at any depth and in objects, but a loop that uses such an array keeps all memory until
+  the turn ends. No array can hold references.
 - The strings and arrays of one turn have 64 KiB, with all that it makes on the way, those in the state 16 KiB, and those of a start
   16 KiB. `--turn`, `--state` and `--start` change that. Every round of a loop gives back what nobody can reach any more.
   A turn that needs more fails, and its actor restarts.

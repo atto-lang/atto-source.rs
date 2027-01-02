@@ -462,6 +462,10 @@ impl Writer<'_, '_> {
             if !changed && !array || self.function.local_types[local] != Ty::Text && !array || changed && uses.all == all {
                 continue;
             }
+            // The arrays in it would have to move as well.
+            if self.is_nested(self.function.local_types[local]) {
+                return None;
+            }
             match self.homes.get(&local) {
                 Some(home) if array && uses.lets == 0 && round.homes.contains(&local) => {
                     places.push(self.array_place(self.function.local_types[local], *home))
@@ -481,6 +485,7 @@ impl Writer<'_, '_> {
         let mut note = |value: &Source| {
             if let Source::Local(local) = value
                 && matches!(self.function.local_types[*local], Ty::Array(_))
+                && !self.is_nested(self.function.local_types[*local])
             {
                 *read.entry(*local).or_default() += 1;
             }
@@ -534,6 +539,11 @@ impl Writer<'_, '_> {
         words.filter(|(_, word)| **word == Ty::Text).fold(0, |mask, (at, _)| mask | 1 << at)
     }
 
+    /// Whether such an array holds arrays. Someone who only looks into it can still change one of those.
+    fn is_nested(&self, array: Ty) -> bool {
+        elements(self.module.widths, array).iter().any(|word| matches!(word, Ty::Array(_)))
+    }
+
     fn array_place(&self, ty: Ty, home: usize) -> Place {
         Place::Array(home, elements(self.module.widths, ty).len().max(1), self.strings(ty))
     }
@@ -578,7 +588,8 @@ impl Writer<'_, '_> {
 
     /// The same for the arguments of the next round.
     pub(super) fn collect_arguments(&mut self) -> Step<()> {
-        let Some((round, used)) = self.round.as_mut().filter(|_| self.takes) else {
+        let nested = (0..self.function.parameters).any(|at| self.is_nested(self.function.local_types[at]));
+        let Some((round, used)) = self.round.as_mut().filter(|_| self.takes && !nested) else {
             return Ok(());
         };
         *used = true;
