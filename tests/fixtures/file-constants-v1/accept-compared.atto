@@ -1,7 +1,7 @@
 // expect: 7
 // None of these comparisons are type arguments.
 import * as b from "./support/bounds.atto";
-import const {LOW, HIGH} from "./support/bounds.atto";
+import const LOW, HIGH from "./support/bounds.atto";
 fnc both(bool x, bool y): int { return x && y ? 1 : 0; }
 pub fnc main(): int {
   val int n = 5;
