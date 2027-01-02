@@ -267,6 +267,25 @@ cc -Wl,-z,text frozen/*.o -o zedapp
 result=0
 ./zedapp || result=$?
 test "$result" = 42
+cat >frozen.toml <<'PLAN'
+version = 1
+entry = "consumer.atto"
+[zed]
+lock = ".zpkg.lock"
+mapping = "bindings.toml"
+home = "."
+signed = false
+PLAN
+frozen_id=$("$CC_ATTO" --build-scalar frozen.toml built)
+"$CC_ATTO" --build-scalar frozen.toml again built "$frozen_id" >/dev/null
+grep -Fq '"action":"reused"' again/receipt.json
+result=0
+./again/program || result=$?
+test "$result" = 42
+sed 's/signed = false/signed = true/' frozen.toml >strict.toml
+if "$CC_ATTO" --build-scalar strict.toml denied-strict built "$frozen_id" 2>err; then exit 1; fi
+grep -q 'missing trusted Zed publisher' err
+test ! -e denied-strict
 deny_zed() {
     if "$CC_ATTO" --use-zed-lock consumer.atto rejected .zpkg.lock test.toml . 2>err; then exit 1; fi
     test ! -e rejected
@@ -281,6 +300,9 @@ deny_zed 'package mismatch'
 cp bindings.toml test.toml
 for file in cache/*.tar.gz; do printf 'X' | dd of="$file" conv=notrunc status=none; done
 deny_zed 'archive integrity'
+if "$CC_ATTO" --build-scalar frozen.toml denied-archive built "$frozen_id" 2>err; then exit 1; fi
+grep -q 'archive integrity' err
+test ! -e denied-archive
 
 # Main's mutable-local lowering must preserve imported calls and SSA reads.
 sed 's/return other.twice(math.bump(20));/const start = 19; let x = start; x += 1; return other.twice(math.bump(x));/' modules.atto >mutable.atto

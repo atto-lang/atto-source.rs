@@ -1,3 +1,4 @@
+mod scalar_build;
 mod zed;
 use oreslang_source_rs::{
     cfg, codegen, effects, flow, frontend, mir,
@@ -22,7 +23,9 @@ fn struct_entry(source: &str) -> bool {
     if source.len() > atto_compiler::SOURCE_CAP {
         return false;
     }
-    let Ok(tokens) = lex(source) else { return false };
+    let Ok(tokens) = lex(source) else {
+        return false;
+    };
     let word = |i: usize| match tokens.get(i).map(|t| &t.tok) {
         Some(Tok::Ident(s)) => Some(s.as_str()),
         _ => None,
@@ -193,7 +196,9 @@ fn compile_packages(args: &[String]) -> Result<(), String> {
     if triples.is_empty() {
         return Err("missing package inputs".into());
     }
-    with_inputs(triples, |inputs| publish_packages(source, out, inputs))
+    with_inputs(triples, false, |inputs| {
+        publish_packages(source, out, inputs)
+    })
 }
 
 fn publish_packages(
@@ -237,10 +242,19 @@ fn separate(args: &[String]) -> Result<(), String> {
             .ok_or("expected pkg or pkg:provider")?
     };
     match (mode.as_str(), rest) {
-        ("--emit-library", [source, out, triples @ ..]) => {
-            let (header, bytes) = with_inputs(triples, |inputs| {
+        ("--emit-library" | "--emit-library-v4", [source, out, triples @ ..]) => {
+            let v4 = mode == "--emit-library-v4";
+            let (header, bytes) = with_inputs(triples, v4, |inputs| {
                 separate::library_with_inputs(provider, package, &bounded_read(source)?, inputs)
             })?;
+            let (name, contract) = if v4 {
+                (
+                    "library.contract.json",
+                    separate::interface::encode(&header)?,
+                )
+            } else {
+                ("library.atto.h", header.clone())
+            };
             let dir = Path::new(out);
             fs::create_dir(dir).map_err(|e| e.to_string())?;
             let obj = dir.join("library.o");
@@ -249,7 +263,7 @@ fn separate(args: &[String]) -> Result<(), String> {
                 let _ = fs::remove_dir(dir);
                 return Err(e);
             }
-            if let Err(e) = new_output(&dir.join("library.atto.h"), header.as_bytes()) {
+            if let Err(e) = new_output(&dir.join(name), contract.as_bytes()) {
                 let _ = fs::remove_file(obj);
                 let _ = fs::remove_dir(dir);
                 return Err(e);
@@ -342,10 +356,13 @@ fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
         match &raw_args[1..] {
+            [mode, args @ ..] if mode == "--build-scalar" => return scalar_build::run(args),
             #[cfg(feature = "struct-values")]
             [mode, input, output] if mode == "--struct-values" => {
                 let source = bounded_read(input)?;
-                if canonical_destination(output)? == fs::canonicalize(input).map_err(|e| e.to_string())? {
+                if canonical_destination(output)?
+                    == fs::canonicalize(input).map_err(|e| e.to_string())?
+                {
                     return Err("refusing to overwrite source with compiler output".into());
                 }
                 let bytes = oreslang_source_rs::compile_struct_values(&source)?;
@@ -383,7 +400,13 @@ fn main() -> ExitCode {
         }
         if matches!(
             raw_args.get(1).map(String::as_str),
-            Some("--emit-library" | "--use-header" | "--use-pinned" | "--scalar-callers")
+            Some(
+                "--emit-library"
+                    | "--emit-library-v4"
+                    | "--use-header"
+                    | "--use-pinned"
+                    | "--scalar-callers"
+            )
         ) {
             return separate(&raw_args[1..]);
         }
@@ -688,6 +711,7 @@ fn main() -> ExitCode {
 
 fn with_inputs<T>(
     triples: &[String],
+    v4: bool,
     f: impl FnOnce(&[oreslang_source_rs::separate::PackageInput<'_>]) -> Result<T, String>,
 ) -> Result<T, String> {
     use oreslang_source_rs::separate::{self, PackageInput};
@@ -698,7 +722,13 @@ fn with_inputs<T>(
     let mut remaining = separate::TOTAL_OBJECT_BYTES;
     let mut snapshots = Vec::new();
     for triple in triples {
-        let header = bounded_read(&triple[1])?;
+        let header = if v4 {
+            let text = String::from_utf8(bounded_bytes(&triple[1], separate::interface::LIMIT)?)
+                .map_err(|e| e.to_string())?;
+            separate::interface::recover(&text)?
+        } else {
+            bounded_read(&triple[1])?
+        };
         let object = bounded_bytes(&triple[2], remaining.min(separate::MAX_OBJECT_BYTES))?;
         remaining -= object.len();
         snapshots.push((triple[0].as_str(), header, object));

@@ -1,5 +1,7 @@
 //! Opt-in SC-01 local ABI. Matching symbols check compatibility only.
 //! The build driver must independently authenticate headers and objects.
+pub mod build;
+pub mod interface;
 use crate::{codegen, effects, frontend, mir, static_facts::sha256_hex};
 use serde::{Deserialize, Serialize};
 const LEGACY_ABI: &str = "atto-sc01-v1:checked-i64-by-value:sync:nonblocking:noheap:may-trap";
@@ -176,6 +178,21 @@ pub fn library_with_inputs(
     src: &str,
     inputs: &[PackageInput<'_>],
 ) -> Result<(String, Vec<u8>), String> {
+    let (h, module, imports) = check_library(provider, package, src, inputs, true)?;
+    let header = h.canonical()?;
+    let bytes = codegen::emit_separate(&module, &Boundary::Producer(prefix(&h, &header), imports))?;
+    Ok((header, bytes))
+}
+
+// A build can have sibling modules already checked. The final application
+// still has to reach every supplied object, including those siblings.
+fn check_library(
+    provider: &str,
+    package: &str,
+    src: &str,
+    inputs: &[PackageInput<'_>],
+    exact: bool,
+) -> Result<(Header, mir::Module, Imports), String> {
     if src.len() > frontend::MAX_SOURCE_BYTES
         || src.bytes().any(|b| matches!(b, 0 | 0x1b | 0x7f))
         || inputs.len() >= MAX_PACKAGES
@@ -204,7 +221,8 @@ pub fn library_with_inputs(
         if !skip_trivia(after).is_empty() {
             return Err("unexpected text after module".into());
         }
-        let (body, imports, requires) = resolve(inputs, body, Some((provider, package, path)))?;
+        let (body, imports, requires) =
+            resolve(inputs, body, Some((provider, package, path)), exact)?;
         (*path, body, imports, requires)
     } else {
         if !inputs.is_empty() {
@@ -236,9 +254,7 @@ pub fn library_with_inputs(
         package: package.into(),
         exports,
     };
-    let header = h.canonical()?;
-    let bytes = codegen::emit_separate(&module, &Boundary::Producer(prefix(&h, &header), imports))?;
-    Ok((header, bytes))
+    Ok((h, module, imports))
 }
 
 /// Import signatures into MIR without adding synthetic function bodies.
@@ -337,7 +353,7 @@ pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, Strin
     if inputs.is_empty() {
         return Err("missing packages".into());
     }
-    let (body, imports, _) = resolve(inputs, src, None)?;
+    let (body, imports, _) = resolve(inputs, src, None, true)?;
     compile_client(&body, imports)
 }
 
@@ -345,6 +361,7 @@ fn resolve(
     inputs: &[PackageInput<'_>],
     src: &str,
     owner: Option<(&str, &str, &str)>,
+    exact: bool,
 ) -> Result<(String, Imports, Vec<String>), String> {
     use std::collections::{BTreeMap, BTreeSet};
     let mut graph = BTreeMap::new();
@@ -476,7 +493,7 @@ fn resolve(
             }
         }
     }
-    if used.len() != available.len() {
+    if exact && used.len() != available.len() {
         return Err("unused package input".into());
     }
     let offset = prepared.len() - rest.len();
@@ -633,10 +650,8 @@ pub fn scalar_callers(
     header: &str,
     units: &[(&str, String)],
 ) -> Result<String, String> {
-    use frontend::Expr;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     let imports = flat_imports(provider, package, header)?;
-    let names: BTreeSet<_> = imports.iter().map(|i| i.0.as_str()).collect();
     if !(1..=4096).contains(&units.len()) {
         return Err("invalid caller count".into());
     }
@@ -652,39 +667,7 @@ pub fn scalar_callers(
             return Err("invalid or duplicate caller ID".into());
         }
         let module = checked_client(src, &imports).map_err(|e| format!("{id}: {e}"))?;
-        let mut used = BTreeSet::new();
-        for f in &module.functions {
-            let mut stack = vec![&f.return_value];
-            stack.extend(f.locals.iter().map(|(_, expr)| expr));
-            while let Some(expr) = stack.pop() {
-                match expr {
-                    Expr::Integer(_) | Expr::Bool(_) | Expr::Name(_) => {}
-                    Expr::Negate(v) => stack.push(v),
-                    Expr::Add(a, b)
-                    | Expr::Subtract(a, b)
-                    | Expr::Multiply(a, b)
-                    | Expr::Equals(a, b) => {
-                        stack.push(a);
-                        stack.push(b);
-                    }
-                    Expr::Conditional {
-                        condition,
-                        when_true,
-                        when_false,
-                    } => {
-                        stack.push(condition);
-                        stack.push(when_true);
-                        stack.push(when_false);
-                    }
-                    Expr::Call { name, args } => {
-                        if let Some(import) = names.get(name.as_str()) {
-                            used.insert(*import);
-                        }
-                        stack.extend(args);
-                    }
-                }
-            }
-        }
+        let used = called_imports(&module, &imports);
         if used.is_empty() {
             return Err(format!("{id}: no scalar dependency"));
         }
@@ -700,4 +683,47 @@ pub fn scalar_callers(
         return Err("caller report too large".into());
     }
     Ok(report)
+}
+
+fn called_imports<'a>(
+    module: &mir::Module,
+    imports: &'a Imports,
+) -> std::collections::BTreeSet<&'a str> {
+    use frontend::Expr;
+    use std::collections::BTreeSet;
+    let names: BTreeSet<_> = imports.iter().map(|i| i.0.as_str()).collect();
+    let mut used = BTreeSet::new();
+    for f in &module.functions {
+        let mut stack = vec![&f.return_value];
+        stack.extend(f.locals.iter().map(|(_, expr)| expr));
+        while let Some(expr) = stack.pop() {
+            match expr {
+                Expr::Integer(_) | Expr::Bool(_) | Expr::Name(_) => {}
+                Expr::Negate(v) => stack.push(v),
+                Expr::Add(a, b)
+                | Expr::Subtract(a, b)
+                | Expr::Multiply(a, b)
+                | Expr::Equals(a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                Expr::Conditional {
+                    condition,
+                    when_true,
+                    when_false,
+                } => {
+                    stack.push(condition);
+                    stack.push(when_true);
+                    stack.push(when_false);
+                }
+                Expr::Call { name, args } => {
+                    if let Some(import) = names.get(name.as_str()) {
+                        used.insert(*import);
+                    }
+                    stack.extend(args);
+                }
+            }
+        }
+    }
+    used
 }

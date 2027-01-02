@@ -34,6 +34,7 @@ use crate::ast::{ActorKind, BinOp, Type};
 use crate::check::{ArithErrors, Builtin, Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep, TProgram, TStmt, TE};
 
 mod generator_runtime;
+mod state_records;
 mod task_runtime;
 mod mixed_numeric;
 pub use task_runtime::PANIC_TASK;
@@ -162,6 +163,8 @@ struct Layout {
     // Appended on demand after every existing source/runtime/coverage function.
     mixed_base: u32,
     mixed_used: std::cell::Cell<bool>,
+    /// Index of the first function of `state_records`.
+    state_records_base: u32,
     /// helper index of `S_BYTES_EQ`
     str_base: u32,
     /// global index of actor-state global 0
@@ -1786,7 +1789,7 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
 ///
 /// Actor state is this instance's globals and mail is one number, so the
 /// only pointers that leave a receive are the texts of String fields, which
-/// `keep_state_text` saves. A receive that suspends keeps its frame across
+/// `keep_state_text` saves, and enums with fields, for which see `state_records`. A receive that suspends keeps its frame across
 /// turns, so its memory is reclaimed when the last frame closes instead.
 /// One that cannot suspend cannot start a task either.
 ///
@@ -1795,12 +1798,35 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
 /// tests/actor_receive_memory.rs).
 fn reclaims_after_receive(p: &TProgram) -> bool {
     p.heap
-        && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)))
+        && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_)))
 }
 
-/// An actor's String field can hold text that a receive made.
+/// An actor's field can hold text or a record that a receive made.
 fn has_state_text(p: &TProgram) -> bool {
-    reclaims_after_receive(p) && p.globals.contains(&Type::Str)
+    reclaims_after_receive(p) && p.globals.iter().any(|t| matches!(t, Type::Str | Type::Data(_)))
+}
+
+/// An actor's field can hold an enum with fields.
+fn keeps_state_records(p: &TProgram) -> bool {
+    reclaims_after_receive(p) && !p.state_records.is_empty()
+}
+
+/// After a receive: keep what the fields of `actors` refer to, and set `KEPT`.
+fn keep_state<'a>(c: &mut Vec<u8>, p: &TProgram, l: &Layout, actors: impl Iterator<Item = &'a crate::check::TActor>, text: StateText) {
+    let fields: Vec<u32> = actors.flat_map(|a| &a.inits).map(|(g, _)| *g).collect();
+    if keeps_state_records(p) { return state_records::keep(c, p, l, &fields, text); }
+    let fields: Vec<u32> = fields.into_iter().filter(|g| p.globals[*g as usize] == Type::Str).map(|g| l.state_base + g).collect();
+    keep_state_text(c, &fields, text);
+}
+
+/// An emitter for a runtime function, which never shifts: `past` is a slot after
+/// its last local.
+fn state_emit(l: &Layout, past: u32) -> Emit<'_> {
+    Emit {
+        l, code: Vec::new(), frames: Vec::new(), void_main: false, active_iterators: Vec::new(),
+        state_ticket_slot: None, shift_slot: past, shift_used: false, state_write_depth: 0,
+        uw: None, in_recover: false, calls: Vec::new(), landings: Vec::new(),
+    }
 }
 
 // Locals of actor_receive after its three parameters.
@@ -2393,7 +2419,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
             + 2 * u32::from(!p.actors.is_empty())
             + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(p, checked_wakes).len() as u32 })
-            + coverage_count,
+            + state_records::names(p).len() as u32 + coverage_count,
+        state_records_base: p.imports.len() as u32 + helper_count
+            + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
+            + 2 * u32::from(!p.actors.is_empty())
+            + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(p, checked_wakes).len() as u32 }),
         mixed_used: std::cell::Cell::new(false),
         str_base,
         state_base: 1 + u32::from(p.heap),
@@ -2613,14 +2643,17 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         + if p.generators.is_empty() { 0 } else { 4 });
     if has_actors {
         func_types.push(types.idx(Sig(init_params.clone(), vec![])));
+        // A first value that is a record needs a local.
+        let mut init_locals: Vec<Type> = p.actors.iter().flat_map(|a| a.init_locals.iter().copied()).collect();
+        assert!(startup.is_none() || init_locals.is_empty(), "start values fill int fields only");
         let mut e = Emit {
             l: &layout,
-            code: vec![0],
+            code: locals_decl(&init_locals),
             frames: Vec::new(),
             void_main: false,
             active_iterators: Vec::new(),
             state_ticket_slot: None,
-            shift_slot: init_params.len() as u32,
+            shift_slot: (init_params.len() + init_locals.len()) as u32,
             shift_used: false,
             state_write_depth: 0,
             uw: None,
@@ -2647,7 +2680,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         }
         e.op(0x00); // unknown actor type
         e.op(0x0B);
-        e.finish_shift_local(&mut Vec::new());
+        e.finish_shift_local(&mut init_locals);
         bodies.push(e.code);
 
         func_types.push(types.idx(Sig(vec![I32, I64, I64], vec![])));
@@ -2690,9 +2723,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                 uleb(&mut c, layout.func(r) as u64);
                 if reclaim {
                     if let Some(text) = state_text {
-                        let fields: Vec<u32> = a.inits.iter().filter(|(g, _)| p.globals[*g as usize] == Type::Str)
-                            .map(|(g, _)| layout.state_base + g).collect();
-                        keep_state_text(&mut c, &fields, text);
+                        keep_state(&mut c, p, &layout, std::iter::once(a), text);
                     }
                     let free = layout.gen_free_base.unwrap_or(0);
                     reclaim_receive(&mut c, heap_global, free..free + layout.gen_free_count, state_text);
@@ -2706,6 +2737,14 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // Task runtime ops come last, so every pre-existing index is unchanged.
     if has_tasks {
         for (sig, code) in task_runtime::bodies(p, &layout, checked_wakes, receive_cells, state_text) {
+            func_types.push(types.idx(sig));
+            bodies.push(code);
+        }
+    }
+
+    if keeps_state_records(p) {
+        assert_eq!(layout.state_records_base, p.imports.len() as u32 + func_types.len() as u32);
+        for (sig, code) in state_records::bodies(p, &layout) {
             func_types.push(types.idx(sig));
             bodies.push(code);
         }
@@ -3049,6 +3088,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if has_tasks {
         all.extend(task_runtime::runtime_names(p, checked_wakes).iter().map(|n| n.to_string()));
     }
+    all.extend(state_records::names(p));
     for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
     if layout.mixed_used.get() {
         all.extend(["atto.cmp_i64_f64".into(), "atto.cmp_f64_i64".into()]);
@@ -3249,7 +3289,7 @@ mod generated_copy_wasm_tests {
                 TFunc {name:"fixture.copy$generated".into(),params:vec![root],ret:root,locals:vec![root],body:copy_body},
             ],
             generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
-            heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
+            heap:true,globals:vec![], state_records: Default::default(),actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
         };
         let wasm=emit(&p);
         // Five runtime helpers, main, then the copy function. No imports,

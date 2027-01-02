@@ -66,3 +66,44 @@ fn caller_records_cover_helpers_nested_calls_and_reject_incomplete_batches() {
         .is_err());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn scalar_build_cold_incremental_and_rejections() {
+    assert!(std::process::Command::new("bash")
+        .env("CC_ATTO", env!("CARGO_BIN_EXE_oresc"))
+        .arg("tests/scalar-build.sh")
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn compiled_contract_has_one_exact_checked_scalar_projection() {
+    use oreslang_source_rs::separate::interface::{encode, recover};
+    let pkg = "@acme.math.base";
+    let (header, _) = library(
+        "zed",
+        pkg,
+        "define module math { pub fnc bump(int x): int { return x+1; } }",
+    )
+    .unwrap();
+    let text = encode(&header).unwrap();
+    assert_eq!(recover(&text).unwrap(), header);
+    for (from, to) in [
+        ("atto-native-contract-v4", "atto-native-contract-v5"),
+        ("synchronous", "suspending"),
+        ("\"heap\":false", "\"heap\":true"),
+        ("\"lifetimes\":[]", "\"lifetimes\":[0]"),
+        ("\"value\"", "\"borrowed\""),
+        ("\"callbacks\":[]", "\"callbacks\":[1]"),
+        ("\"generics\":[]", "\"generics\":[\"T\"]"),
+        ("target-default", "foreign"),
+        ("\"i64\"", "\"i32\""),
+    ] {
+        let bad = text.replacen(from, to, 1);
+        assert_ne!(bad, text);
+        assert!(recover(&bad).is_err(), "{from}");
+    }
+    assert!(recover(&(text + "\n")).is_err());
+}

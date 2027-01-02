@@ -184,7 +184,10 @@ pub fn parse(source: &str) -> Result<Option<Application>, String> {
         if &clean[r.clone()] == "stop" && clean.as_bytes().get(r.end) == Some(&b'!') {
             let (_, bang) = lex.next().ok_or_else(|| invalid(r.end))?;
             if bang != (r.end..r.end + 1)
-                || !clean.as_bytes().get(bang.end).is_some_and(u8::is_ascii_whitespace)
+                || !clean
+                    .as_bytes()
+                    .get(bang.end)
+                    .is_some_and(u8::is_ascii_whitespace)
             {
                 return Err(invalid(r.end));
             }
