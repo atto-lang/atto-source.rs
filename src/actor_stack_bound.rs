@@ -73,7 +73,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::ErrorNew { message: v, .. } |
                 TExpr::RefinementCheck(v, ..) |
                 TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v) |
-                TExpr::Not(v) | TExpr::AdtPayload(v) | TExpr::FieldGet { obj: v, .. } |
+                TExpr::Not(v) | TExpr::AdtPayload(v) | TExpr::DataField(v, _) | TExpr::FieldGet { obj: v, .. } |
                 TExpr::StateFieldRead { obj: v, .. } |
                 TExpr::CollectionLoad { array: v, .. } |
                 TExpr::AdtIs { obj: v, .. } | TExpr::AdtPropagate { source: v, .. } |
@@ -104,6 +104,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::Send { target, value } => {
                     work.push(Work::Expr(target)); work.push(Work::Expr(value));
                 }
+                TExpr::DataNew { values, .. } => for (_, v) in values { work.push(Work::Expr(v)); },
                 TExpr::AdtNew { payload, .. } => {
                     if let Some(v) = payload { work.push(Work::Expr(v)); }
                 }
