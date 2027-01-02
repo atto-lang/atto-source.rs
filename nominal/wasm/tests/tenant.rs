@@ -25,6 +25,7 @@ fn actors_answer_typed_messages() {
         "waits",
         "late",
         "slots",
+        "pages",
         "lists",
         "lists_blocks",
         "values",
@@ -86,7 +87,7 @@ fn actors_answer_typed_messages() {
         .expect("node");
     let printed = String::from_utf8_lossy(&done.stdout);
     assert!(done.status.success(), "{printed}{}", String::from_utf8_lossy(&done.stderr));
-    assert!(printed.ends_with("36 of 36 passed\n"), "{printed}");
+    assert!(printed.ends_with("42 of 42 passed\n"), "{printed}");
 }
 
 fn shop() -> String {

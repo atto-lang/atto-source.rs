@@ -35,7 +35,7 @@ pub fn waiting(program: &Program) -> BTreeSet<usize> {
 pub fn asks_host(value: &Value) -> Option<(NioOp, &[Value])> {
     match value {
         Value::Await(_, pending) => match &**pending {
-            Value::Cli(CliOp::Nio(op @ (NioOp::ReadText | NioOp::WriteText)), arguments) => Some((*op, arguments)),
+            Value::Cli(CliOp::Nio(op @ (NioOp::ReadText | NioOp::WriteText | NioOp::HttpGet)), arguments) => Some((*op, arguments)),
             _ => None,
         },
         _ => None,

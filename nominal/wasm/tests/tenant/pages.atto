@@ -1,0 +1,81 @@
+// Receives that wait for web servers, and for files meanwhile. `Log` gets what they say.
+import namespace fs from std.fs;
+import namespace http from std.http;
+define class Line as
+  pub val String text;
+end
+define actor Log as
+  state { let int lines = 0; }
+  receive(ActorMail<Line> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { s.lines += 1; });
+  }
+end
+define class Ask as
+  pub val ActorRef<Log> to;
+  pub val String what;
+  pub val String url;
+end
+fnc joined(Array<String> all): String {
+  let String out = to_string(all.size);
+  for (const one of all) { set out <- out + "," + one; }
+  return out;
+}
+susp fnc page(String url): String {
+  val response = await http.get(url);
+  val text = await response.text();
+  return to_string(response.status) + (response.ok ? " ok " : " not ok ") + response.url + " " + text;
+}
+susp fnc both((susp fnc(String) => String) read, String url): String {
+  val one = await read(url);
+  val two = await read(url + "2");
+  return one + " and " + two;
+}
+define actor Browser as
+  state { let int asked = 0; }
+  susp receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val what = mail.value.what;
+    val url = mail.value.url;
+    val log = mail.value.to;
+    val number = self.handle_state(critical-write |s| -> { s.asked += 1; return s.asked; });
+    let String said = "?";
+    if what eq "page" {
+      try { set said <- await page(url); }
+      catch (http.HttpError e) { set said <- e.message + (e.kind == http.HttpErrorKind.too_many_redirects ? " (many)" : ""); }
+    }
+    if what eq "trap" {
+      do match trap! await http.get(url) over
+        on Ok(response) -> { set said <- "got " + to_string(response.status); }
+        on Err(error) -> { set said <- "no: " + error.message; }
+      end
+    }
+    if what eq "headers" {
+      val response = await http.get(url);
+      set said <- to_string(response.headers.size) + " " + joined(response.header_values("x-tEA")) + " " + joined(response.header_values("none"));
+      await response.close();
+      await response.close();
+    }
+    if what eq "twice" {
+      val response = await http.get(url);
+      val first = await response.text();
+      try { set said <- await response.text(); }
+      catch (http.HttpError e) { set said <- first + " then " + e.message; }
+    }
+    if what eq "save" {
+      // The response is needed again after the file.
+      val response = await http.get(url);
+      val before = await fs.read_text("name");
+      val text = await response.text();
+      set said <- before + to_string(response.status) + text;
+    }
+    if what eq "kept" {
+      val kept = http.get(url);
+      val before = await fs.read_text("name");
+      val response = await kept;
+      val text = await response.text();
+      set said <- before + to_string(response.status) + text;
+    }
+    if what eq "function" { set said <- await both(page, url); }
+    log.send(new Line(to_string(number) + " " + said));
+  }
+end
+pub fnc main(): int { return 0; }
