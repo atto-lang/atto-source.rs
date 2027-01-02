@@ -470,7 +470,7 @@ fn loop_writes(p: &Parser<'_>) -> R<std::collections::BTreeSet<String>> {
                 if braces == 0 { return Ok(writes); }
             }
             Tok::Ident(name) if entered &&
-                p.tokens.get(i+1).is_some_and(|t|t.tok==Tok::Assign) => {
+                p.tokens.get(i+1).is_some_and(|t|matches!(t.tok,Tok::Assign|Tok::LeftArrow)) => {
                 writes.insert(name.clone());
             }
             _ => {}
@@ -661,14 +661,15 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
                 body.push(TStmt::Set(slot, v.ir));
             } else {
                 let mut name = identifier(p)?;
-                // `set a <- b;` says the same as the older `a = b;`.
-                let set = name == "set" && p.token().tok != Tok::Assign;
+                let set = name == "set" && matches!(p.token().tok, Tok::Ident(_));
                 if set { name = identifier(p)?; }
+                if p.token().tok == Tok::Assign { return Err(crate::parser::assign_needs_arrow(pos, &name)); }
                 let want = mutable.get(&name).ok_or_else(|| error(pos,"E_VERIFY_UNSUPPORTED",
                     "strict statement requires an existing mutable scalar binding"))?;
                 let slot = locals.get(&name).ok_or_else(|| error(pos,"E_VERIFY_UNSUPPORTED",
                     "assignment outside local scope"))?.0;
-                p.expect(if set { Tok::LeftArrow } else { Tok::Assign })?;
+                if !set { return Err(p.err("E_SYNTAX", "expected a statement")); }
+                p.expect(Tok::LeftArrow)?;
                 let v = expr(p, aliases, locals, funcs, 0, 0)?;
                 boundary(want, &v, pos, "E_REFINEMENT_BINDING")?;
                 p.expect(Tok::Semi)?;
