@@ -1,0 +1,78 @@
+// Strings in the messages of general actors, in what they are started with and in an enum of the state. The last actor fails
+// if what arrives is not what was sent, because it cannot answer.
+define enum Mood { Fine, Says { text: String, times: int }, Sign { text: String } }
+define class Letter as
+  pub val String from;
+  pub val int pages;
+  pub val Mood mood;
+  pub val Option<String> more;
+  pub val Result<int, String> result;
+end
+define class Parcel as
+  pub val Letter letter;
+  pub val ActorRef<Counter> copy;
+  pub val String label;
+end
+fnc told(Mood m): String {
+  do match m over
+    on Fine -> { return "fine"; }
+    on Says { text, times } -> { return text + "*" + to_string(times); }
+    on Sign { text } -> { return "sign " + text; }
+  end
+}
+fnc line(Letter l): String {
+  let String out = l.from + "/" + to_string(l.pages) + "/" + told(l.mood) + "/" + l.more.unwrap_or("nothing");
+  do match l.result over
+    on Ok(n) -> { set out <- out + "/" + to_string(n); }
+    on Err(why) -> { set out <- out + "/!" + why; }
+  end
+  return out;
+}
+define serial actor Counter as
+  state { let int letters = 0; }
+  receive(ActorMail<String> mail): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.letters += 1; });
+    val int n = self.handle_state(critical-read |s| -> s.letters);
+    if !mail.value.starts_with("copy_of_") || n > 4 { panic! new Error("not a copy"); }
+  }
+end
+define serial actor Box as
+  state { let String name = "box"; let Mood mood = Mood.Fine; let String lines = ""; let int count = 0; }
+  init(String owner, int first, Option<String> mark) using state.read, state.write {
+    self.handle_state(critical-write |s| -> {
+      set s.name <- owner + "'s " + s.name + mark.unwrap_or("");
+      set s.count <- first;
+    });
+  }
+  on_start(): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { set s.lines <- s.lines + "^"; });
+  }
+  receive(ActorMail<Parcel> mail): void using state.read, state.write {
+    val String text = line(mail.value.letter);
+    val String label = mail.value.label;
+    self.handle_state(critical-write |s| -> {
+      set s.count <- s.count + 1;
+      set s.lines <- s.lines + text + ";";
+      if text.length > 30 { set s.mood <- Mood.Sign { text: s.name }; } else { set s.mood <- Mood.Says { times: s.count, text: "a " + text }; }
+    });
+    mail.value.copy.send("copy_of_" + text);
+    val String all = self.handle_state(critical-read |s| -> s.name + "," + told(s.mood) + "," + s.lines + to_string(s.count));
+    if label != "" && label != all { panic! new Error("another state: " + all); }
+  }
+end
+define serial actor Sender as
+  receive(ActorMail<String> mail): void {
+    val String who = mail.value;
+    val counter = spawn Counter();
+    val box = spawn Box(who, who.length, Some("?"));
+    val first = new Letter(who, 2, Mood.Says { text: who + who, times: 3 }, None, Err("lost " + who));
+    box.send(new Parcel(take! first, counter, ""));
+    val second = new Letter("", 0 - 1, Mood.Fine, Some("PS"), Ok(7));
+    val String own = who + "'s box?";
+    val String lines = "^" + who + "/2/" + who + who + "*3/nothing/!lost " + who + ";/-1/fine/PS/7;";
+    val String count = to_string(who.length + 2);
+    val String wanted = own + ",a /-1/fine/PS/7*" + count + "," + lines + count;
+    box.send(new Parcel(take! second, counter, wanted));
+  }
+end
+pub fnc main(): int { return 0; }

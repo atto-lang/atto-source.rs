@@ -32,7 +32,11 @@ pub struct ActorInterface {
 /// An enum has those of its cells, a class those of its fields, or one that says
 /// nothing if it has none, and everything else is one word.
 #[derive(Default)]
-pub struct Widths(BTreeMap<i64, Record>);
+pub struct Widths {
+    records: BTreeMap<i64, Record>,
+    /// The words of one element of each array type.
+    elements: Vec<Vec<Ty>>,
+}
 /// A word that holds a reference to an actor if each of these words has this
 /// value, which is the number of a case.
 pub type Reference = (usize, Vec<(usize, i64)>);
@@ -40,7 +44,8 @@ struct Record {
     words: Vec<Ty>,
     /// For each word that holds something else in other cases.
     references: Vec<Reference>,
-    /// First word and number of words of each field or cell, or of the content.
+    /// First word and number of words of each field or cell. For an `Option` or a
+    /// `Result` those of the content in each case: first `None` or `Err`.
     parts: Vec<(usize, usize)>,
 }
 /// A class that needs more is left as it is, and so is one that holds itself.
@@ -58,22 +63,33 @@ impl Widths {
     }
     /// The same for the record of a `Value`.
     pub fn of_schema(&self, schema: i64) -> usize {
-        self.0.get(&schema).map_or(1, |record| record.words.len())
+        self.records.get(&schema).map_or(1, |record| record.words.len())
+    }
+    /// What this word of the record is. Nothing if the record is one word itself.
+    pub fn word_of_schema(&self, schema: i64, word: usize) -> Option<Ty> {
+        self.records.get(&schema)?.words.get(word).copied()
+    }
+    /// The words of one element of an array.
+    pub fn element(&self, array: Ty) -> Option<&[Ty]> {
+        match array {
+            Ty::Array(index) => self.elements.get(index).map(Vec::as_slice),
+            _ => None,
+        }
     }
     /// What each word is. `Void` stands for one that is a reference in some cases
     /// and something else in others.
     pub fn words(&self, ty: Ty) -> Vec<Ty> {
-        let record = Self::schema(ty).and_then(|schema| self.0.get(&schema));
+        let record = Self::schema(ty).and_then(|schema| self.records.get(&schema));
         record.map_or_else(|| vec![ty], |record| record.words.clone())
     }
     /// When such a word is a reference. It says nothing about those of a `Result`.
     pub fn references(&self, ty: Ty) -> &[Reference] {
-        let record = Self::schema(ty).and_then(|schema| self.0.get(&schema));
+        let record = Self::schema(ty).and_then(|schema| self.records.get(&schema));
         record.map_or(&[], |record| &record.references)
     }
-    /// The first word of this field, cell or content, and how many it has.
+    /// The first word of this field, cell or case, and how many it has.
     pub fn part(&self, schema: i64, at: usize) -> (usize, usize) {
-        let part = self.0.get(&schema).and_then(|record| record.parts.get(at));
+        let part = self.records.get(&schema).and_then(|record| record.parts.get(at));
         part.copied().unwrap_or((0, 1))
     }
 }
@@ -92,6 +108,9 @@ impl Declarations {
             Ty::Result(index) => {
                 let (ok, err) = self.result_types.borrow()[index];
                 let (ok, err) = (self.words(ok, inside), self.words(err, inside));
+                if memory_apart(&ok, &err) {
+                    return self.leave([vec![Ty::Int], ok, err].concat(), inside);
+                }
                 let shared = ok.iter().zip(&err).map(|(ok, err)| either(*ok, *err));
                 let longer = if ok.len() > err.len() { &ok } else { &err };
                 let rest = &longer[ok.len().min(err.len())..];
@@ -108,11 +127,26 @@ impl Declarations {
                 None => vec![ty],
             },
         };
-        inside.pop();
+        self.leave(words, inside)
+    }
+    fn leave(&self, words: Vec<Ty>, inside: &mut Vec<Ty>) -> Vec<Ty> {
+        let ty = inside.pop().expect("a type");
         if inside.is_empty() && words.len() > MAX_WORDS {
             return vec![ty];
         }
         words
+    }
+    /// Where the content of each case is.
+    fn cases(&self, ty: Ty, words: &[Ty]) -> Vec<(usize, usize)> {
+        let all = (1, words.len() - 1);
+        if let Ty::Result(index) = ty {
+            let (ok, err) = self.result_types.borrow()[index];
+            let (ok, err) = (self.words(ok, &mut vec![ty]), self.words(err, &mut vec![ty]));
+            if memory_apart(&ok, &err) {
+                return vec![(1 + ok.len(), err.len()), (1, ok.len())];
+            }
+        }
+        vec![all, all]
     }
     /// Every cell that a case uses, and whether as a reference.
     fn enum_uses(&self, id: usize) -> Vec<(Reference, bool)> {
@@ -191,12 +225,16 @@ impl Declarations {
                     };
                     parts.iter().map(place).collect()
                 }
-                None => vec![(1, words.len() - 1)],
+                None => self.cases(ty, &words),
             };
             let references = if words == [ty] { vec![] } else { self.references(ty) };
             Some((Widths::schema(ty)?, Record { words, references, parts }))
         };
-        Widths(options.chain(results).chain(enums).chain(classes).filter_map(record).collect())
+        let elements = self.array_types.borrow().clone();
+        Widths {
+            records: options.chain(results).chain(enums).chain(classes).filter_map(record).collect(),
+            elements: elements.iter().map(|ty| self.words(*ty, &mut vec![])).collect(),
+        }
     }
     fn actor_type(&self, ty: Ty) -> Result<ActorType, String> {
         Ok(ActorType {
@@ -256,6 +294,14 @@ impl Declarations {
             .chain(tasks.iter().map(|task| layouts(&task.function)))
             .collect()
     }
+}
+
+/// Whether the cases of a `Result` have words of their own. Whoever copies text or an array
+/// has to find it, so no word is one in one case and something else in the other.
+fn memory_apart(ok: &[Ty], err: &[Ty]) -> bool {
+    let error = |ty: &Ty| matches!(ty, Ty::Error | Ty::ErrorClass(_));
+    let memory = |ty: &Ty| matches!(ty, Ty::Text | Ty::Array(_));
+    (ok.iter().zip(err)).any(|(ok, err)| ok != err && (memory(ok) || memory(err)) && !error(ok) && !error(err))
 }
 
 /// A word that two cases of a `Result` share. Nobody can look into an error.

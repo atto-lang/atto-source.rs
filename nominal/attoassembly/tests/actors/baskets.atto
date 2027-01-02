@@ -1,0 +1,172 @@
+// Arrays in messages, in replies, in what an actor is started with and in the state.
+define enum Color { Red, Green, Blue }
+define class Item as
+  pub val String name;
+  pub val int count;
+  pub val bool fresh;
+end
+define class Basket implements UnaryRequest<Answer> as
+  pub val int what;
+  pub val Array<Item> items;
+  pub val String owner;
+  pub val Array<int> numbers;
+  pub val Array<String> labels;
+end
+define class Answer as
+  pub val Array<String> names;
+  pub val int total;
+  pub val Array<int> counts;
+  pub val Array<bool> fresh;
+end
+fnc total(Array<int> all): int {
+  let int sum = 0;
+  for (const one of all) { set sum <- sum + one; }
+  return sum;
+}
+define serial actor Shop receives Basket sends Answer as
+  receive(ActorMail<Basket> mail): void {
+    if mail.value.what == 4 {
+      // The answer stays while the loop goes on.
+      let int round = 0;
+      let String last = "";
+      while round < 3000 do
+        set last <- to_string(round) + mail.value.owner + "................";
+        if round == 1000 { mail.respond_with(new Answer([last, "and", last + "!"], round, [round, 5], [true])); }
+        set round <- round + 1;
+      done
+      if last.length > 99 { panic! new Error(last); }
+      return;
+    }
+    let mut Array<String> names = [];
+    let mut Array<int> counts = [];
+    let mut Array<bool> fresh = [];
+    if mail.value.what == 1 {
+      for (const one of mail.value.items) {
+        names.add(mail.value.owner + "'s_" + one.name);
+        counts.add(one.count * 2);
+        fresh.add(!one.fresh);
+      }
+    }
+    if mail.value.what == 2 {
+      // Much more on the way than there is memory.
+      let int round = 0;
+      while round < 3000 do
+        val String line = to_string(round) + ":" + mail.value.labels.get(Integer.mod(round, mail.value.labels.size)) + "................";
+        if Integer.mod(round, 500) == 0 { names.add(line); counts.add(round + total(mail.value.numbers)); }
+        set round <- round + 1;
+      done
+    }
+    if mail.value.what == 3 { names.add(mail.value.items.get(mail.value.numbers.get(0)).name); }
+    val int sum = total(counts) + total(mail.value.numbers);
+    mail.respond_with(new Answer(take! names, sum, take! counts, take! fresh));
+  }
+end
+define class Numbers as
+  pub val Array<int> all;
+  pub val Array<Color> colors;
+end
+define class Seen as
+  pub val int turns;
+  pub val Array<int> a;
+  pub val String log;
+  pub val Array<bool> marks;
+  pub val Array<Color> colors;
+end
+// Fails if what arrives is not what was sent, because it cannot answer.
+define serial actor Log as
+  receive(ActorMail<Seen> mail): void {
+    if mail.value.a.size > 0 && mail.value.a.get(0) == 13 { panic! new Error("unlucky"); }
+  }
+end
+define class Order as
+  pub val int what;
+  pub val int number;
+  pub val Array<int> more;
+  pub val ActorRef<Log> log;
+  pub val String wanted;
+end
+fnc same(Array<int> all): Array<int> {
+  let mut Array<int> out = [];
+  for (const one of all) { out.add(one); }
+  return out;
+}
+fnc same_marks(Array<bool> all): Array<bool> {
+  let mut Array<bool> out = [];
+  for (const one of all) { out.add(one); }
+  return out;
+}
+fnc same_colors(Array<Color> all): Array<Color> {
+  let mut Array<Color> out = [];
+  for (const one of all) { out.add(one); }
+  return out;
+}
+define serial actor Store as
+  state { let Array<int> a = []; let String log = ""; let Array<bool> marks = []; let int turns = 0; let int total = 0; let Array<Color> colors = []; }
+  receive(ActorMail<Order> mail): void using state.read, state.write {
+    val int what = mail.value.what;
+    val int number = mail.value.number;
+    self.handle_state(critical-write |s| -> { s.turns += 1; });
+    if what == 1 {
+      self.handle_state(critical-write |s| -> { s.a.add(number); s.marks.add(number > 5); s.colors.add(Color.Blue); });
+    }
+    if what == 2 {
+      self.handle_state(critical-write |s| -> {
+        let int at = 0;
+        while at < 2000 do
+          val String text = to_string(at) + "........................";
+          if Integer.mod(at, 100) == 0 { s.a.add(text.length); set s.log <- text; }
+          set at <- at + 1;
+        done
+      });
+    }
+    if what == 3 { self.handle_state(critical-write |s| -> { set s.a <- [number, number + 1]; s.a.add(7); }); }
+    if what == 4 { self.handle_state(critical-write |s| -> { s.a.set(0, number); s.a.set(5, 1); }); }
+    if what == 5 { self.handle_state(critical-write |s| -> { set s.log <- s.log + "+" + to_string(number); }); }
+    val String all = self.handle_state(critical-read |s| -> {
+      let String out = to_string(s.turns) + "/" + s.log + "/";
+      for (const one of s.a) { set out <- out + to_string(one) + ","; }
+      for (const one of s.marks) { set out <- out + to_string(one) + ","; }
+      return out + to_string(s.colors.size) + "/" + to_string(total(s.a));
+    });
+    self.handle_state(critical-write |s| -> { set s.total <- s.total + total(mail.value.more); });
+    val sent = self.handle_state(critical-read |s| -> new Seen(s.total, same(s.a), s.log, same_marks(s.marks), same_colors(s.colors)));
+    mail.value.log.send(take! sent);
+    if mail.value.wanted != "" && mail.value.wanted != all { panic! new Error(all); }
+  }
+end
+define class Plan as
+  pub val Array<int> steps;
+  pub val Array<String> names;
+end
+define serial actor Planner as
+  state { let Array<int> steps = []; let String names = ""; }
+  init(Plan plan, int more) using state.read, state.write {
+    self.handle_state(critical-write |s| -> {
+      for (const one of plan.steps) { s.steps.add(one * 2); }
+      s.steps.add(more);
+      for (const one of plan.names) { set s.names <- s.names + one + ";"; }
+    });
+  }
+  receive(ActorMail<String> mail): void using state.read, state.write {
+    val String all = self.handle_state(critical-read |s| -> to_string(total(s.steps)) + "/" + to_string(s.steps.size) + "/" + s.names);
+    if mail.value != all { panic! new Error(all); }
+    self.handle_state(critical-write |s| -> { s.steps.add(1); });
+  }
+end
+define serial actor Sender as
+  receive(ActorMail<String> mail): void {
+    val log = spawn Log();
+    val store = spawn Store();
+    store.send(new Order(1, 4, [1, 2], log, "1//4,false,1/4"));
+    store.send(new Order(3, 8, [], log, "2//8,9,7,false,1/24"));
+    store.send(new Order(5, 1, [5], log, "3/+1/8,9,7,false,1/24"));
+    let mut Array<int> steps = [];
+    for (let int i = 0; i < 10; i++) { steps.add(i); }
+    let mut Array<String> names = [mail.value, "", "ä"];
+    names.add(mail.value + mail.value);
+    val planner = spawn Planner(new Plan(take! steps, take! names), 5);
+    planner.send("95/11/" + mail.value + ";;ä;" + mail.value + mail.value + ";");
+    planner.send("96/12/" + mail.value + ";;ä;" + mail.value + mail.value + ";");
+  }
+end
+pub fnc main(): int { return 0; }
