@@ -299,7 +299,8 @@ pub(crate) const SIGNED_TUPLE_CANDIDATE: &str = "$atto_signed_tuple:";
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
     let Tok::Ident(name) = &member.tok else { return false; };
-    if is_reserved(name) || name == "do" || name.ends_with('!') || first.pos.line < member.pos.line
+    // `not ready` negates: it is no call of a function `not`.
+    if is_reserved(name) || matches!(name.as_str(), "do" | "not") || name.ends_with('!') || first.pos.line < member.pos.line
         || (first.pos.line != member.pos.line && matches!(&first.tok, Tok::Ident(n) if n != "true" && n != "false"))
         || (first.pos.line == member.pos.line
             && first.pos.col <= member.pos.col.saturating_add(name.chars().count() as u32)) {
@@ -323,7 +324,7 @@ pub(crate) fn bare_direct_operand_start(tokens: &[Token]) -> bool {
 }
 
 pub(crate) fn bare_receiver(name: &str, member: bool) -> bool {
-    (member && name == "self") || (!is_reserved(name) && !name.ends_with('!'))
+    (member && name == "self") || (!is_reserved(name) && name != "not" && !name.ends_with('!'))
 }
 
 pub fn is_reserved(name: &str) -> bool {
@@ -1067,8 +1068,9 @@ impl Parser {
                 }
                 // Operator words may name a callable (`option.or`), never a
                 // variable or parameter: `a xor b` must not depend on scope.
-                if matches!(s.as_str(), "and" | "or" | "xor")
-                    && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w)) {
+                // Nor may a function be called `not`: `not (x)` negates.
+                if matches!(s.as_str(), "and" | "or" | "xor") && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w))
+                    || s == "not" && ["variable", "parameter", "binding", "local", "function"].iter().any(|w| what.contains(w)) {
                     return Err(Diagnostic::new(pos, "E_RESERVED",
                         format!("'{s}' is a Boolean operator and cannot be used as {what}")));
                 }
@@ -9399,6 +9401,7 @@ impl Parser {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Plus,
             Tok::Bang | Tok::UnicodeNot => UnOp::Not,
+            Tok::Ident(word) if word == "not" => UnOp::Not,
             Tok::Tilde => UnOp::BitNot,
             Tok::Amp | Tok::Star => return Err(Diagnostic::new(
                 pos,

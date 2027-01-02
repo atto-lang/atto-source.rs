@@ -89,7 +89,7 @@ try {
     'main.atto': 'define const int top = 1;\npub fnc main(): int { return top + low(); }\n',
     'low.atto': 'define const int top = 2;\nfnc low(): int { return top; }\n' });
   assert.deepEqual(failures, []);
-  assert.deepEqual(counts, { accept: 20, reject: 29 });
+  assert.deepEqual(counts, { accept: 21, reject: 29 });
   console.log(`constants: ${counts.accept} ran, ${counts.reject} rejected`);
 } finally {
   rmSync(root, { recursive: true, force: true });
