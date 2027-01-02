@@ -812,7 +812,7 @@ pub fn lower_with_receiver_rules(t: Vec<Token>) -> R<Lowered> {
         return Err(diag(t.first().map(|x| x.pos).unwrap_or_default(), "E_SOURCE_LIMIT",
             "expanded nominal methods exceed compiler token budget"));
     }
-    Ok((out, rules))
+    Ok(Lowered { tokens: out, receiver_rules: rules, inherited })
 }
 
 #[cfg(test)]
