@@ -10213,6 +10213,8 @@ impl Parser {
                             && matches!(&e.kind, ExprKind::Var(base)
                                 if matches!(base.as_str(), "Map" | "Set" | "Record" | "Entry"))
                             && *self.peek_at(1) == Tok::LParen => m,
+                        // `t.0` is the first element of a tuple.
+                        Tok::Int(Some(element)) => element.to_string(),
                         _ => return Err(self.expected("a member name after '.'")),
                     };
                     self.advance();
