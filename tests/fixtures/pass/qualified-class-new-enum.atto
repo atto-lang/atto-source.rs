@@ -15,7 +15,7 @@ define class Controller as
 end
 
 pub fnc main(): int {
-    let c = Controller.new(Capability.Dynamic);
+    let mut c = Controller.new(Capability.Dynamic);
     val ordinary = new Controller(Capability.Stripped);
     val made = Controller.make(Capability.Dynamic);
     val direct = Controller(Capability.Stripped);
