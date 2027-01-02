@@ -39,12 +39,21 @@
 //! line has the name and type, the forms of its cells, and whether it has a literal. `upgrade` and `downgrade` start a
 //! block, and its `other` lines are the other version's fields and their numbers of cells, in the order of the code.
 //!
+//! A receive can wait for the host. Then its turn ends, and the block goes on after the state with the frames of that
+//! receive, see `frames`. Without such a receive the block has only the state. In a module in which one can wait, the
+//! last kind before `main` is `atto.std.fs`. It stands for the host's file service, and its own turn does nothing. What
+//! it takes is sent to the reference `-1 - n`, with the number of the turn as its `id`. `atto_vm_send` returns 1 if the
+//! service has the request, 0 if this VM has none, and -1 if it does not take this one. The answer goes to the actor as
+//! its last message, `std.fs.FileAnswer`. One that no receive waits for changes nothing, and after a restart none does.
+//! `atto_waiting()` is the number of receives of this actor that wait, as of the last turn.
+//!
 //! Receivers never see bytes that are not a whole valid message of a type they take: the turn returns -2.
 use crate::asm::{Function, Import, Kind, Module, Signature};
 use crate::codec::{Codec, Shape, Wire, hex};
+use crate::frames::{self, Waiting};
 use crate::runtime::{self, function};
 use crate::sha256::sha256;
-use crate::{Lower, Needs, Output, function_name, output, settled, unsupported, written};
+use crate::{Lower, Needs, Output, function_name, output, settled, unsupported, wait, written};
 use Kind::{I32, I64};
 use atto_nominal_source::{
     ActorInterface, ActorKind, CliOp, MAIL_SCHEMA, MailActorProgram, MailDefault, Program, SEND_ERROR_SCHEMA, Value,
@@ -52,8 +61,8 @@ use atto_nominal_source::{
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-/// Spec chapter 30: a tenant VM refuses threads, whatever its limit. Other programs cannot suspend here yet,
-/// so they never get this far.
+/// Spec chapter 30: a tenant VM refuses threads, whatever its limit. Programs to run cannot suspend here yet, so they
+/// never get this far.
 pub(super) const NO_THREADS: &str = "E_THREAD: a tenant VM cannot start threads";
 
 /// Makes the host start an actor that has nothing to do yet.
@@ -73,6 +82,8 @@ struct Actor {
     state: Vec<Shape>,
     /// The state's fields with their types, all by name. None if a type has no name that means the same in every build.
     keeps: Option<String>,
+    /// A receive of it can wait.
+    waits: bool,
     /// Index into the program's general actors if its state can be rewritten for another version.
     migrates: Option<usize>,
 }
@@ -83,6 +94,10 @@ pub struct Guest {
     /// Kind of each general actor.
     mail: Vec<usize>,
     codec: Codec,
+    /// For the values in frames.
+    pub held: Codec,
+    /// None if no receive can wait.
+    pub waiting: Option<Waiting>,
     /// 8 bytes each: how many turns were no message, a reply given with `respond_with`, then the actor's state.
     cells: u32,
     /// The state that a migration block builds, in the same form.
@@ -154,6 +169,7 @@ impl Actor {
                 }
             }),
             messages: wires(&interface.messages)?,
+            waits: false,
             replies: wires(&interface.replies)?,
             migrates: match interface.kind {
                 ActorKind::Mail(mail) if !keeps.contains('?') && state.iter().all(|cell| form(cell).is_some()) => Some(mail),
@@ -218,6 +234,7 @@ pub fn compile_tenant(program: &Program, state_bytes: u32) -> Result<Vec<u8>, St
 
 fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, Needs), String> {
     let interfaces = &program.actor_interfaces;
+    let waiting = wait::waiting(program);
     if interfaces.len() != program.actors.len() {
         return unsupported("an actor that streams or serves HTTP");
     }
@@ -225,7 +242,7 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
         return Err("E_NOMINAL_WASM_ACTORS: the program declares no actor".into());
     }
     let mut output = output(program, needs);
-    let actors = interfaces
+    let mut actors = interfaces
         .iter()
         .map(|actor| Actor::of(program, actor))
         .collect::<Result<Vec<_>, _>>()?;
@@ -237,18 +254,7 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
     let migrations: BTreeSet<usize> = blocks().map(|block| program.functions.len() + block.task).collect();
     output.wanted.extend(&migrations);
     let state_at = output.reserve(state_bytes);
-    output.tenant = Some(Guest {
-        actors,
-        mail: (interfaces.iter().enumerate())
-            .filter_map(|(kind, actor)| matches!(actor.kind, ActorKind::Mail(_)).then_some(kind))
-            .collect(),
-        codec: Codec::default(),
-        cells,
-        next_cells,
-        migrations,
-        state_at,
-        state_bytes,
-    });
+    let waiting = (!waiting.is_empty()).then(|| Waiting::new(waiting, interfaces.len(), output.reserve(8)));
     // The start hook and the receiver of each kind.
     let hooks: Vec<(Option<usize>, usize)> = (interfaces.iter())
         .map(|actor| match actor.kind {
@@ -263,6 +269,36 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
             }
         })
         .collect();
+    if let Some(waiting) = &waiting {
+        let waits = |function: &usize| waiting.functions.contains(function);
+        if migrations
+            .iter()
+            .chain(hooks.iter().filter_map(|(start, _)| start.as_ref()))
+            .any(waits)
+        {
+            return unsupported("an await outside of receive");
+        }
+        for (kind, (_, receive)) in hooks.iter().enumerate() {
+            actors[kind].waits = waits(receive);
+            if actors[kind].waits && matches!(interfaces[kind].kind, ActorKind::Request) {
+                return unsupported("an await in an actor that replies");
+            }
+        }
+    }
+    output.tenant = Some(Guest {
+        actors,
+        mail: (interfaces.iter().enumerate())
+            .filter_map(|(kind, actor)| matches!(actor.kind, ActorKind::Mail(_)).then_some(kind))
+            .collect(),
+        codec: Codec::default(),
+        held: Codec::held(program),
+        waiting,
+        cells,
+        next_cells,
+        migrations,
+        state_at,
+        state_bytes,
+    });
     output
         .wanted
         .extend(hooks.iter().flat_map(|(start, receive)| start.iter().copied().chain([*receive])));
@@ -301,6 +337,29 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
                 line("reply", reply);
             }
         }
+        if actor.waits {
+            line("message", &frames::file_answer());
+        }
+    }
+    if output.waiting().is_some() {
+        let _ = writeln!(note, "actor\t{}", frames::FILES);
+        // A host replaces code only if it knows what each kind keeps. This one never keeps anything.
+        let _ = writeln!(note, "state\tatto.state.v1.{}", hex(&sha256(b"atto.tenant.service.v1")));
+        for request in frames::file_requests() {
+            let _ = writeln!(
+                note,
+                "message\t{}\t{}\t{}",
+                request.name,
+                request.schema(),
+                request.shape.descriptor()
+            );
+        }
+        let kind = interfaces.len();
+        let only_starts = format!("local.get length i32.eqz if start i64.const 0 return end i64.const {WRONG_MESSAGE}");
+        functions.push(turn(&format!("turn{kind}"), &only_starts));
+        exports.push((format!("turn{kind}"), format!("atto_turn_{kind}")));
+        functions.extend(frames::functions(&mut output));
+        exports.push(("waits_now".into(), "atto_waiting".into()));
     }
     if has_main {
         let wire = Wire {
@@ -375,7 +434,13 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
             i32.const {heap} global.get heap call clear i32.const {heap} global.set heap
             i32.const {free} i32.const {data} call clear
             i32.const {cells} i32.const {state_at} call clear
-            i32.const 0 global.set failed",
+            i32.const 0 global.set failed {nothing_waits}",
+                nothing_waits = match output.waiting() {
+                    Some(_) =>
+                        "i32.const 0 global.set paused i32.const 0 global.set resuming i32.const 0 global.set rest_length \
+                                i32.const 0 global.set waits",
+                    None => "",
+                },
                 heap = output.next,
                 free = runtime::FREE_LISTS,
                 data = runtime::DATA_START
@@ -391,6 +456,7 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
     }
     let guest = output.tenant.take().expect("a guest");
     functions.extend(guest.codec.functions());
+    functions.extend(guest.held.only());
     for function in &mut functions {
         // The tenant VM takes no bulk memory instructions.
         function.body = function.body.replace("memory.copy", "call copy");
@@ -403,6 +469,19 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
             result: Some(result),
         },
     };
+    let mut globals = vec![
+        ("heap", output.next as i32),
+        ("failed", 0),
+        ("error", 0),
+        ("cursor", 0),
+        ("limit", 0),
+        ("refused", 0),
+        ("state_length", 0),
+        ("restarted", 0),
+    ];
+    if guest.waiting.is_some() {
+        globals.extend(frames::GLOBALS.map(|name| (name, 0)));
+    }
     let module = Module {
         imports: vec![
             import("oreslang_vm_spawn", &[I64], I64),
@@ -410,17 +489,7 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
             import("atto_vm_stop", &[I64], I32),
         ],
         functions,
-        globals: [
-            ("heap", output.next as i32),
-            ("failed", 0),
-            ("error", 0),
-            ("cursor", 0),
-            ("limit", 0),
-            ("refused", 0),
-            ("state_length", 0),
-            ("restarted", 0),
-        ]
-        .into(),
+        globals,
         data: output.data,
         pages: (output.next >> 16) + 1,
         max_pages: None,
@@ -470,12 +539,19 @@ fn actor_functions(
         let _ = write!(save, "i32.const {cell} i64.load call write{field} ");
         let _ = write!(load, "i32.const {cell} call read{field} i64.store ");
     }
+    if actor.waits {
+        save += "call keep ";
+    }
     // More state than fits fails the turn, and the host goes back to what it kept.
     let _ = write!(
         save,
         "global.get refused if full unreachable end global.get cursor i32.const {state_at} i32.sub global.set state_length"
     );
-    load += "call finished i32.eqz if wrong unreachable end";
+    load += if actor.waits {
+        "call take_rest"
+    } else {
+        "call finished i32.eqz if wrong unreachable end"
+    };
 
     // The start hook, given its arguments from the block.
     let mut begin = String::new();
@@ -515,6 +591,10 @@ fn actor_functions(
     // After a restart the state is as of the last turn that ended. The start hook of a general actor runs again then. The
     // checker has made it skip the fields that it gives their first value.
     let again = match interface.kind {
+        // What waited is gone: its answers will find nothing.
+        ActorKind::Mail(_) if actor.waits => {
+            format!("call load{kind} i32.const 0 global.set rest_length i32.const 0 global.set waits call begin{kind} call save{kind}")
+        }
         ActorKind::Mail(_) => format!("call load{kind} call begin{kind} call save{kind}"),
         ActorKind::Request => String::new(),
     };
@@ -567,6 +647,25 @@ fn actor_functions(
          local.get length i32.const 1 i32.eq if short local.get input i32.load8_u i32.const {NO_MESSAGE} i32.eq if only
          {no_message} end end "
     );
+    if let Some(waiting) = guest.waiting.as_ref().filter(|_| actor.waits) {
+        let _ = write!(body, "i32.const {} local.get turn i64.store ", waiting.turn);
+        let answer = frames::file_answer();
+        let read = codec.of(&answer.shape);
+        // The turn is not a message. The receive goes on with what its frames have, not with these arguments.
+        let _ = write!(
+            body,
+            "local.get input local.get length call open {} if answer
+             call read{read} local.set value
+             call finished i32.eqz if wrong i64.const {WRONG_MESSAGE} return end
+             local.get value i32.wrap_i64 i64.load offset=8 call find local.tee at i32.eqz if unknown {no_message} end
+             local.get at call go_on
+             i32.const {cells} i32.const {cells} i64.load i64.const 1 i64.add i64.store
+             local.get value i32.wrap_i64 i64.load offset=16 i32.wrap_i64 global.set answer
+             i64.const 0 i64.const 0 i64.const 0 {} drop call save{kind} i64.const 0 return end ",
+            expect_prefix(output, &answer),
+            run(receive, throwing)
+        );
+    }
     for (ordinal, message) in actor.messages.iter().enumerate() {
         let read = codec.of(&message.shape);
         let _ = write!(
