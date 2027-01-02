@@ -69,11 +69,13 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
         if word(tokens.get(at), "use") {
             let end = (at..tokens.len()).find(|&i| tokens[i].tok == Tok::Semi).unwrap_or(tokens.len());
             // A file in the package's own folder has no folder name for the linker,
-            // and is in the default namespace without this header too. A second
-            // header stays an error.
+            // and is in the default namespace without this header too.
             if at == 0 && end == 3 && word(tokens.get(1), "default") && word(tokens.get(2), "namespace")
-                && !(end + 1..tokens.len()).any(header_at) && !own.is_project_v1() && !package_graph::split(file).1.contains('/')
+                && !own.is_project_v1() && !package_graph::split(file).1.contains('/')
             {
+                if let Some(second) = (end + 1..tokens.len()).find(|&i| header_at(i)) {
+                    return Err(err(tokens[second].pos, "E_DUPLICATE", "only one namespace declaration is allowed per source file"));
+                }
                 let (from, to) = crate::linker::span(source, &tokens, 0, end)?;
                 edits.push((from, to, source[from..to].chars().map(|c| if c == '\n' { c } else { ' ' }).collect()));
             }

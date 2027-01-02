@@ -419,9 +419,9 @@ for (const [id, text] of [
   ['an unfinished header', 'use namespace old;\nuse'],
 ]) add(`an unused file with ${id}`, 42, { ...beside, 'app/src/main.atto': useMore, 'app/src/old.atto': text });
 for (const [id, src] of [['in a folder', 'src/'], ['in the package folder', '']]) for (const [first, second] of [['default', 'namespace other'], ['default', 'file namespace'], ['default', 'default namespace'], ['folder', 'default namespace']]) {
-  add(`a program with two headers, ${first} and ${second}, ${id}`, 'E_', { ...beside, [`app/${src}main.atto`]: `use ${first} namespace;\nuse ${second};\npub fnc main(): int { return 42; }\n` }, { entry: `app/${src}main.atto` });
+  add(`a program with two headers, ${first} and ${second}, ${id}`, src && second === 'file namespace' ? 'E_SYNTAX' : 'E_DUPLICATE', { ...beside, [`app/${src}main.atto`]: `use ${first} namespace;\nuse ${second};\npub fnc main(): int { return 42; }\n` }, { entry: `app/${src}main.atto` });
 }
-add('a program with a header below an import too', 'E_', { ...beside, 'app/main.atto': 'use default namespace;\nimport fnc more from "./src/two.atto";\nuse namespace other;\npub fnc main(): int { return more(); }\n' }, { entry: 'app/main.atto' });
+add('a program with a header below an import too', 'E_DUPLICATE', { ...beside, 'app/main.atto': 'use default namespace;\nimport fnc more from "./src/two.atto";\nuse namespace other;\npub fnc main(): int { return more(); }\n' }, { entry: 'app/main.atto' });
 // A package never gets what the program declares for itself, also when both use one name.
 const mine = (declared, lib, own) => app(`import fnc answer from pkg '@acme.bar.baz';\n${declared}pub fnc main(): int { return answer(); }\n`,
   { 'baz/src/lib.atto': `use default namespace;\n${lib}`, ...(own && { 'baz/src/own.atto': `use default namespace;\n${own}` }) });
