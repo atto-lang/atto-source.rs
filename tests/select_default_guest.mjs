@@ -25,9 +25,9 @@ const positive = [
 const negative = [
   'do select { default: -> { return 42; } } return 99;',
   'do select first over default: { return 42; } end return 99;',
-  'let n: int = 40; do select fair { default: { n = n + 2; } } return n;',
+  'let n: int = 40; do select fair { default: { set n <- n + 2; } } return n;',
   'do select random over default: { do select { default: { return 42; } } } end return 99;',
-  'let n: int = 0; loop { do select { default: { n = n + 1; if n < 42 then continue; fi break; } } } return n;',
+  'let n: int = 0; loop { do select { default: { set n <- n + 1; if n < 42 then continue; fi break; } } } return n;',
 
   'do select {} return 0;',
   'return select(3) { default: -> { return 42; } };',
