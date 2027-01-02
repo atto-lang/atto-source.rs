@@ -1,0 +1,4 @@
+use namespace repeated;
+
+pub extension mtd (int self) twice(): int { return self * 2; }
+pub extension mtd (bool self) twice(): int { return 2; }

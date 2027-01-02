@@ -1,0 +1,4 @@
+// expect-error: E_VISIBILITY
+import fnc guess from "./support/borrows_entry.atto";
+define enum Shade as Dark end
+pub fnc main(): int { return guess(); }

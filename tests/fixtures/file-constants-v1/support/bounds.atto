@@ -1,0 +1,3 @@
+use namespace support.bounds;
+define pub const int LOW = 2;
+define pub const int HIGH = 9;

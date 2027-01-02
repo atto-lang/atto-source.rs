@@ -1,0 +1,8 @@
+// expect: 77 actors: Door
+use namespace posts;
+import actor Door from "./support/posts/door.atto";
+pub fnc main(): int {
+  val d = spawn Door();
+  d.send(7);
+  return 0;
+}

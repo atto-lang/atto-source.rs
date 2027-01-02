@@ -9,9 +9,9 @@ pub fnc main(): int {
     let int k = 0;
     while k < 50 {
         let mut C c = new C();
-        k = k + 1;
-        if k > 3 { let mut C d = take! c; k = k + d.y; break; }
-        k = k + c.x - c.x;
+        set k <- k + 1;
+        if k > 3 { let mut C d = take! c; set k <- k + d.y; break; }
+        set k <- k + c.x - c.x;
     }
     return k + 1;
 }

@@ -1,0 +1,6 @@
+// An error that leaves a `defer` is a panic.
+fnc f(): int { defer { throw! new Error("late"); }; return 1; }
+pub fnc main(): int {
+  try { stdio.println(to_string(f())); } catch (e) { stdio.println("WRONG"); } finally { stdio.println("main"); }
+  return 1;
+}

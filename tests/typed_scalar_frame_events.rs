@@ -28,7 +28,7 @@ fn extracts_from_emitted_typed_program_without_changing_guest(){
 #[test]
 fn refuses_missing_effect_or_redefinition_evidence(){
  for src in [
- "pub fnc main(): int { let x=1; x=2; return x; }",
+ "pub fnc main(): int { let x=1; set x <- 2; return x; }",
  "pub fnc main(): int { val x=1; val y=x+2; return y; }",
  "pub fnc main(): int { val x=1; if x eq 1 then return x; fi return 2; }",
  "fnc f(): int {return 42;} pub fnc main(): int {val x=f();return x;}",

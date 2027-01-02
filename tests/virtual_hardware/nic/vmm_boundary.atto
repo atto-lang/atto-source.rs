@@ -38,7 +38,7 @@ pub fnc split_ring_pending(int available, int used): int {
   fi
   let int distance = available - used;
   if distance < 0 then
-    distance = distance + 65536;
+    set distance <- distance + 65536;
   fi
   return distance;
 }

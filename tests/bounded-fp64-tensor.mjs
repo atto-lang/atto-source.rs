@@ -21,7 +21,7 @@ function literal(x){
  return e===undefined?String(x):(x<0?'-':'')+'0.'+'0'.repeat(Number(e)-1)+m.replace('.','');
 }
 function slot(i){return 'buf['+i+']';}
-function guard(i,value,code=7){assertions++;return 'if '+slot(i)+' neq '+literal(value)+' then return '+code+'; fi';}
+function guard(i,value,code=7){assertions++;return 'if '+slot(i)+' neq '+literal(value)+' do return '+code+'; fi';}
 function fixture(cells,body){
  assert.ok(cells.length<=32);
  return 'pub fnc main(): int { val Array<float> buf = ['+cells.map(literal).join(',')+'];\n'+body.join('\n')+'\nreturn 42; }';

@@ -1,0 +1,9 @@
+// expect-exit: 3
+import enum Color as Tint, fnc next from "./support/paint.atto";
+define enum Color as Red end
+pub fnc main(): int {
+  val Color mine = Color.Red;
+  let t = next(Tint.Red);
+  if t eq Tint.Green { set t <- next(t); }
+  return t eq Tint.Blue and mine eq Color.Red ? 3 : 0;
+}

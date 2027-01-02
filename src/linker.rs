@@ -19,6 +19,9 @@ const BUILTIN_ALLOC_PREFIX: &str = "__atto_builtin/alloc/";
 pub(crate) const BUILTIN_ALIGNED_PATH: &str = "__atto_builtin/alloc/aligned.atto";
 /// Prefix of every linked module identity; source cannot spell it.
 pub(crate) const MODULE_ID: &str = "__atto_q_";
+/// Stands for the type of a name that `import const` binds:
+/// `define const AttoConstImport limit = Edge.max;`.
+pub(crate) const CONSTANT_IMPORT: &str = "AttoConstImport";
 const MANIFEST_BINDING_PREFIX: &str = "__atto_manifest_import_";
 
 #[derive(Clone, Copy, Debug)]
@@ -92,7 +95,7 @@ fn ident(t: &[Token], i: usize) -> R<String> {
 
 /// Token positions are Unicode scalar columns, not bytes. Calculate the
 /// original byte offset explicitly; never byte-slice using a column directly.
-fn byte_at(source: &str, pos: Pos) -> R<usize> {
+pub(crate) fn byte_at(source: &str, pos: Pos) -> R<usize> {
     let (mut line, mut col) = (1u32, 1u32);
     for (offset, c) in source.char_indices() {
         if line == pos.line && col == pos.col {
@@ -243,12 +246,12 @@ pub(crate) fn header(source: &str, file: &str) -> R<Header> {
 
 /// `AttoFnImport<n>` names the hidden edge of a function import. `header` writes
 /// it into bodies that are read again, so only the supplied source is checked.
-fn refuse_hidden_names(source: &str) -> R<()> {
-    if !source.contains("AttoFnImport") { return Ok(()); }
-    let hidden = |name: &str| name.strip_prefix("AttoFnImport")
+pub(crate) fn refuse_hidden_names(source: &str, constants: bool) -> R<()> {
+    if !source.contains("AttoFnImport") && !source.contains(CONSTANT_IMPORT) { return Ok(()); }
+    let hidden = |name: &str| constants && name == CONSTANT_IMPORT || name.strip_prefix("AttoFnImport")
         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|ch| ch.is_ascii_digit()));
     match lexer::lex(source)?.iter().find(|t| matches!(&t.tok, Tok::Ident(s) if hidden(s))) {
-        Some(token) => Err(err(token.pos, "E_RESERVED", "compiler-owned function import binding in source")),
+        Some(token) => Err(err(token.pos, "E_RESERVED", "compiler-owned import binding in source")),
         None => Ok(()),
     }
 }
@@ -309,14 +312,14 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         // Plain single `module`/`namespace` imports keep the established
         // branch below (it also owns '+' project-root paths); only typed
         // fnc/class selections and genuinely mixed lists use the v2 parser.
-        let kind_led = (["fnc", "class", "type"].iter().any(|k| word(&t, i + 1, k))
+        let kind_led = (["fnc", "class", "struct", "type", "enum", "const", "trait", "interface", "actor"].iter().any(|k| word(&t, i + 1, k))
                 && !matches!(t.get(i + 2).map(|x| &x.tok), Some(Tok::Ident(s)) if s == "from" || s == "as"))
             || (["module", "namespace"].iter().any(|k| word(&t, i + 1, k))
                 && crate::import_v2::is_mixed(&t, i + 1))
             || crate::import_v2::extension_kind(&t, i + 1);
         let shorthand = matches!(t.get(i + 1).map(|x| &x.tok), Some(Tok::Ident(s))
                 if !matches!(s.as_str(), "fnc" | "class" | "module" | "namespace" | "pkg" | "const"
-                    | "actor" | "enum" | "type" | "trait" | "interface"))
+                    | "actor" | "enum" | "struct" | "type" | "trait" | "interface"))
             && (word(&t, i + 2, "from") || (word(&t, i + 2, "as") && word(&t, i + 4, "from")));
         if !braced_fnc && (delimited || kind_led || shorthand) {
             use crate::import_v2::Source;
@@ -338,7 +341,7 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
                     source: Source::Local(s.clone()),
                 }, from_at + 3)
             } else {
-                crate::import_v2::parse_mixed(&t, i + 1)?
+                crate::import_v2::parse_linked(&t, i + 1)?
             };
             let Source::Local(requested) = &parsed.source else {
                 return Err(err(pos, "E_UNSUPPORTED",
@@ -360,10 +363,10 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
                         imports.push(Import { name: sel.path.clone(), local: sel.binding.clone(), path: path.clone(),
                             pos, namespace: sel.kind == Kind::Namespace, star: false });
                     }
-                    Kind::Fnc | Kind::Class | Kind::Type | Kind::Extension => member_bindings.push(
+                    Kind::Fnc | Kind::Class | Kind::Type | Kind::Enum | Kind::Const | Kind::Trait | Kind::Interface | Kind::Actor | Kind::Extension => member_bindings.push(
                         (path.clone(), sel.kind, sel.path.clone(), sel.binding.clone(), pos)),
                     _ => return Err(err(pos, "E_UNSUPPORTED",
-                        "only namespace, module, fnc, class, type and extension selections are linked in projects")),
+                        "only namespace, module, fnc, class, type, enum, const, trait, interface, actor and extension selections are linked in projects")),
                 }
             }
             spans.push(span(source, &t, i, end - 1)?);
@@ -492,12 +495,15 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
     let mut members: Vec<MemberBinding> = Vec::new();
     let mut selected = Vec::new();
     let mut extensions = Vec::new();
+    // `import const` becomes a declaration where the import stood, so that
+    // locals can hide the name as they hide any other constant.
+    let mut constants: Vec<(Pos, String, String)> = Vec::new();
     for (path, kind, export, local, pos) in member_bindings {
         selected.push((path.clone(), export.clone(), kind, pos));
         let edge = match imports.iter().find(|x| x.path == path) {
             Some(existing) if existing.namespace => existing.local.clone(),
             Some(_) => return Err(err(pos, "E_UNSUPPORTED",
-                "fnc, class, type and extension selections cannot be combined with a module import of the same file")),
+                "fnc, class, type, enum, const, trait, interface, actor and extension selections cannot be combined with a module import of the same file")),
             None => {
                 if imports.len() >= MAX_IMPORTS {
                     return Err(err(pos, "E_SOURCE_LIMIT", "too many module imports"));
@@ -512,11 +518,12 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
             extensions.push(ExtensionImport { path, export, local, pos });
             continue;
         }
-        if members.iter().any(|m| m.local == local)
+        if members.iter().any(|m| m.local == local) || constants.iter().any(|(_, _, name)| *name == local)
             || imports.iter().any(|x| x.local == local)
             || fnc_bindings.iter().any(|(names, _)| names.contains(&local)) {
             return Err(err(pos, "E_DUPLICATE", format!("duplicate import binding '{local}'")));
         }
+        if kind == Kind::Const { constants.push((pos, format!("define const {CONSTANT_IMPORT} {local} = {edge}.{export};"), local)); continue; }
         members.push(MemberBinding { local, export, edge, kind });
     }
     let explicit_namespace = namespace.is_some();
@@ -526,6 +533,10 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
     }
     if !members.is_empty() {
         body = qualify_member_imports(&body, &members)?;
+    }
+    if !constants.is_empty() {
+        // Rewritten names stand after the imports, which are blank by now.
+        for (pos, text, _) in constants.iter().rev() { body.insert_str(byte_at(source, *pos)?, text); }
     }
     Ok(Header {
         namespace: namespace.or_else(|| default_namespace(file)),
@@ -543,6 +554,7 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
 fn top_level_declarations(body: &str) -> R<BTreeMap<String, (Kind, bool)>> {
     let mut tokens = lexer::lex(body)?;
     crate::extension_methods::lower(&mut tokens)?;
+    crate::module_names::define_actors(&mut tokens);
     declarations(&tokens)
 }
 
@@ -559,7 +571,12 @@ fn declarations(t: &[Token]) -> R<BTreeMap<String, (Kind, bool)>> {
             let public = word(t, i, "pub");
             let at = if public { i + 1 } else { i };
             let nominal = |at| if word(t, at, "class") { Some((at + 1, Kind::Class)) }
-                else if word(t, at, "struct") { Some((at + 1, Kind::Type)) } else { None };
+                else if word(t, at, "struct") { Some((at + 1, Kind::Type)) }
+                else if word(t, at, "enum") { Some((at + 1, Kind::Enum)) }
+                else if word(t, at, "trait") { Some((at + 1, Kind::Trait)) }
+                else if word(t, at, "interface") { Some((at + 1, Kind::Interface)) }
+                else if word(t, at, "actor") { Some((at + 1, Kind::Actor)) }
+                else if word(t, at, "serial") && word(t, at + 1, "actor") { Some((at + 2, Kind::Actor)) } else { None };
             let class_at = if !word(t, at, "define") { None }
                 else if !public && word(t, at + 1, "pub") { nominal(at + 2) }
                 else { nominal(at + 1) };
@@ -568,7 +585,11 @@ fn declarations(t: &[Token]) -> R<BTreeMap<String, (Kind, bool)>> {
                 if let Some(Tok::Ident(name)) = t.get(name_at).map(|x| &x.tok) {
                     out.insert(name.clone(), (kind, public));
                 }
-                // Skip to the class or struct's own `end` at brace depth zero.
+                if let Some((end, _)) = (kind == Kind::Enum).then(|| crate::enum_scope::own_names(t, name_at)).flatten() {
+                    i = end;
+                    continue;
+                }
+                // Skip to the type's own `end` at brace depth zero.
                 let (mut j, mut d) = (name_at + 1, 0usize);
                 while j < t.len() {
                     match t[j].tok { Tok::LBrace => d += 1, Tok::RBrace => d = d.saturating_sub(1), _ => {} }
@@ -576,6 +597,16 @@ fn declarations(t: &[Token]) -> R<BTreeMap<String, (Kind, bool)>> {
                     j += 1;
                 }
                 i = j + 1;
+                continue;
+            }
+            let const_at = if !word(t, at, "define") { None } else if word(t, at + 1, "const") { Some(at + 1) }
+                else if !public && word(t, at + 1, "pub") && word(t, at + 2, "const") { Some(at + 2) } else { None };
+            if let Some(const_at) = const_at {
+                // `const T name = value;` or `const T name as value;`
+                let ends = |j: usize| matches!(t[j].tok, Tok::Assign | Tok::Semi) || word(t, j, "as");
+                let Some(after) = (const_at..t.len()).find(|&j| ends(j)) else { break };
+                if let Tok::Ident(name) = &t[after - 1].tok { out.insert(name.clone(), (Kind::Const, public || const_at == at + 2)); }
+                i = after;
                 continue;
             }
             if word(t, at, "fnc") {
@@ -609,11 +640,12 @@ fn check_selections(hdr: &Header, files: &BTreeMap<&str, &LinkUnit<'_>>) -> R<()
         let dep = files.get(path.as_str())
             .ok_or_else(|| err(*pos, "E_UNBOUND", format!("missing imported source '{path}'")))?;
         let decls = top_level_declarations(&header(dep.source, path)?.body)?;
-        let what = match wanted { Kind::Class => "class", Kind::Type => "struct", Kind::Extension => "extension method", _ => "function" };
+        let what = match wanted { Kind::Class => "class", Kind::Type => "struct", Kind::Enum => "enum", Kind::Const => "constant",
+            Kind::Trait => "trait", Kind::Interface => "interface", Kind::Actor => "actor", Kind::Extension => "extension method", _ => "function" };
         match decls.get(export) {
             None => return Err(err(*pos, "E_UNBOUND", format!("'{path}' declares no {what} '{export}'"))),
             Some((kind, _)) if kind != wanted => return Err(err(*pos, "E_IMPORT_KIND",
-                format!("'{export}' in '{path}' is not {} {what}", if *wanted == Kind::Extension { "an" } else { "a" }))),
+                format!("'{export}' in '{path}' is not {} {what}", if matches!(wanted, Kind::Enum | Kind::Interface | Kind::Actor | Kind::Extension) { "an" } else { "a" }))),
             Some((_, false)) => return Err(err(*pos, "E_PRIVATE",
                 format!("{what} '{export}' in '{path}' is not public"))),
             Some(_) => {}
@@ -622,7 +654,7 @@ fn check_selections(hdr: &Header, files: &BTreeMap<&str, &LinkUnit<'_>>) -> R<()
     Ok(())
 }
 
-/// One typed `fnc`/`class`/`type` selection bound through a namespace edge.
+/// One typed selection of a function or type, bound through a namespace edge.
 struct MemberBinding {
     local: String,
     export: String,
@@ -630,40 +662,64 @@ struct MemberBinding {
     kind: Kind,
 }
 
+/// Whether the name at `i` stands in the `extends` or `implements` list of a
+/// class, as all three do in `class A extends B implements C, D as`.
+fn in_parent_list(t: &[Token], mut i: usize) -> bool {
+    while i >= 2 && matches!(t[i - 1].tok, Tok::Comma | Tok::Dot) && matches!(t[i - 2].tok, Tok::Ident(_)) { i -= 2; }
+    i > 0 && (word(t, i - 1, "extends") || word(t, i - 1, "implements"))
+}
+
 /// Rewrite uses of typed fnc/class selections to `Edge.export`, which the
 /// ordinary module qualification then resolves and visibility-checks.
 /// Functions: direct calls only. Classes: constructor (`new P(...)`) and type
-/// positions. Structs: also literals (`P{x: 1}`). A same-named local declaration, a non-call function use, or a
+/// positions. Structs: also literals (`P{x: 1}`). Enums: types and variants
+/// (`P.Ready`). Traits and interfaces: what a class implements, and `Dyn<P>`.
+/// Actors: `spawn P()` and `ActorRef<P>`.
+/// A same-named local declaration, a non-call function use, or a
 /// value-position class use fails closed instead of being guessed.
 fn qualify_member_imports(body: &str, bindings: &[MemberBinding]) -> R<String> {
     let tokens = lexer::lex(body)?;
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let enum_names = crate::enum_scope::all_own_names(&tokens);
     for (i, token) in tokens.iter().enumerate() {
         let Tok::Ident(name) = &token.tok else { continue };
+        if enum_names.contains(&i) { continue; }
         let Some(b) = bindings.iter().find(|b| &b.local == name) else { continue };
         // Extension names have their own table.
         if i > 0 && tokens[i - 1].tok == Tok::Dot || crate::extension_methods::is_header_name(&tokens, i) { continue; }
         // `let P p = ...` uses P as a type; `let P = ...` / `let P: T` binds it.
         let binder = i > 0 && ["let", "val", "var"].iter().any(|w| word(&tokens, i - 1, w))
-            && !matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)));
+            && !matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_) | Tok::Lt));
         let declared = binder || (i > 0 && ["fnc", "class", "module"].iter()
             .any(|w| word(&tokens, i - 1, w)));
-        if declared || i > 0 && word(&tokens, i - 1, "struct") {
+        if declared || i > 0 && ["struct", "enum", "trait", "interface", "actor"].iter().any(|w| word(&tokens, i - 1, w)) {
             return Err(err(token.pos, "E_DUPLICATE",
                 format!("local declaration '{name}' conflicts with an imported binding")));
         }
         let next = tokens.get(i + 1).map(|t| &t.tok);
         if b.kind != Kind::Fnc {
-            let constructor = i > 0 && word(&tokens, i - 1, "new");
+            let contract = matches!(b.kind, Kind::Trait | Kind::Interface);
+            let parent = in_parent_list(&tokens, i);
+            let constructor = b.kind != Kind::Enum && !contract && i > 0
+                && word(&tokens, i - 1, if b.kind == Kind::Actor { "spawn" } else { "new" });
             // Type position: `P p`, `P p =`, `: P`, `-> P`, `(P p,`, `<P>`.
-            let typed_name = matches!(next, Some(Tok::Ident(_)));
+            let typed_name = !contract && b.kind != Kind::Actor && matches!(next, Some(Tok::Ident(_)));
             let after_colon = i > 0 && matches!(tokens[i - 1].tok, Tok::Colon | Tok::Lt | Tok::Comma)
                 && !matches!(next, Some(Tok::LParen | Tok::Dot));
             let literal = b.kind == Kind::Type && next == Some(&Tok::LBrace);
-            if !(constructor || typed_name || after_colon || literal) {
-                let what = if b.kind == Kind::Type { "struct" } else { "class" };
+            // `P.Ready`, and `P<int>.Ready` or `P<int> p` of a generic enum.
+            let variant = b.kind == Kind::Enum && matches!(next, Some(Tok::Dot | Tok::Lt));
+            if !(constructor || typed_name || after_colon || literal || variant || parent) {
+                let (what, uses) = match b.kind {
+                    Kind::Type => ("struct", "constructor or type"),
+                    Kind::Enum => ("enum", "type or before a variant"),
+                    Kind::Trait => ("trait", "trait that a class implements"),
+                    Kind::Actor => ("actor", "actor to spawn or in an ActorRef type"),
+                    Kind::Interface => ("interface", "interface that a class implements, or in a Dyn type"),
+                    _ => ("class", "constructor or type"),
+                };
                 return Err(err(token.pos, "E_UNSUPPORTED",
-                    format!("imported {what} '{name}' is usable only as a constructor or type")));
+                    format!("imported {what} '{name}' is usable only as {} {uses}", if matches!(b.kind, Kind::Actor | Kind::Interface) { "an" } else { "a" })));
             }
         } else if next != Some(&Tok::LParen) {
             return Err(err(token.pos, "E_UNSUPPORTED",
@@ -801,7 +857,7 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
             let mut at = i + if explicit { 2 } else { 1 };
             if !explicit && matches!(raw.get(at).map(|t| &t.tok),
                 Some(Tok::Ident(kind)) if matches!(kind.as_str(),
-                    "fnc" | "class" | "actor" | "enum" | "type" | "const" | "module" | "trait" | "interface" | "pkg")) {
+                    "fnc" | "class" | "actor" | "enum" | "struct" | "type" | "const" | "module" | "trait" | "interface" | "pkg")) {
                 return Err(err(raw[i].pos, "E_UNSUPPORTED", "manifest resolver supports namespace selections only"));
             }
             let selector = match raw.get(from + 2).map(|t| &t.tok) {
@@ -981,6 +1037,7 @@ fn extension_activations(scopes: &[ExtensionScope], identities: &BTreeMap<&str, 
 fn body_tokens(hdr: &Header) -> R<Vec<Token>> {
     let mut tokens = crate::module_names::join(unit_memo::lex_body(&hdr.body)?, hdr.imports.iter().map(|i| i.local.as_str()))?;
     crate::extension_methods::lower(&mut tokens)?;
+    crate::module_names::define_actors(&mut tokens);
     Ok(tokens)
 }
 
@@ -995,7 +1052,7 @@ fn check_import_visibility(imp: &Import, public: bool, provider: &str, entry_pac
     Ok(())
 }
 
-fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
+fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, files: &BTreeMap<&str, &LinkUnit<'_>>, entry_package: &str) -> R<String> {
     let hdr = header(dependency.source, dependency.path)?;
     if imp.namespace {
         // A namespace is a file-scoped source declaration, not an implicit
@@ -1042,7 +1099,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         let any_public = top_level_declarations(&hdr.body).map_err(here)?.values().any(|(_, public)| *public);
         if !any_public {
             return Err(err(imp.pos, "E_VISIBILITY",
-                "imported namespace must explicitly publish a function, class or struct"));
+                "imported namespace must explicitly publish a function, class, struct, enum, constant, trait, interface or actor"));
         }
         // Internal executable bridge only. No new user-facing module
         // declaration or runtime namespace value is manufactured.
@@ -1059,9 +1116,9 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // hidden bindings of this file's own imports.
         let bridge = Header { namespace: None, explicit_namespace: false, imports: Vec::new(), selected: Vec::new(),
             extensions: Vec::new(), braced: Vec::new(), body: bridged };
-        return linked_module(&synthetic_import, &bridge, 1, &hdr.imports, dependency, entry_package);
+        return linked_module(&synthetic_import, &bridge, 1, &hdr.imports, dependency, files, entry_package);
     }
-    linked_module(imp, &hdr, 0, &hdr.imports, dependency, entry_package)
+    linked_module(imp, &hdr, 0, &hdr.imports, dependency, files, entry_package)
 }
 
 /// The token after the literal that `t[open]` starts, as in `P{x: 1}`.
@@ -1079,9 +1136,10 @@ fn struct_literal_end(t: &[Token], open: usize) -> Option<usize> {
 }
 
 /// Spell `Import.Class` type names as one identifier. The class itself lives in
-/// another file, which the check of a single file does not see. Its literals
+/// another file, which the check of a single file does not see. An enum's
+/// variant follows its name: `Import.Enum.Variant`. The literals of a struct
 /// become `new` calls: only the linked program knows the fields.
-fn name_imported_types(tokens: Vec<Token>, imports: &[Import]) -> Vec<Token> {
+fn name_imported_types(tokens: Vec<Token>, imports: &[Import], files: &BTreeMap<&str, &LinkUnit<'_>>) -> Vec<Token> {
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
@@ -1089,14 +1147,14 @@ fn name_imported_types(tokens: Vec<Token>, imports: &[Import]) -> Vec<Token> {
             (Tok::Ident(owner), Some(Tok::Dot), Some(Tok::Ident(name)))
                 if imports.iter().any(|import| &import.local == owner)
                     && (i == 0 || tokens[i - 1].tok != Tok::Dot)
-                    && (i > 0 && word(&tokens, i - 1, "new")
-                        || !matches!(tokens.get(i + 3).map(|t| &t.tok), Some(Tok::LParen | Tok::Dot))) =>
+                    && (i > 0 && (word(&tokens, i - 1, "new") || word(&tokens, i - 1, "spawn"))
+                        || !matches!(tokens.get(i + 3).map(|t| &t.tok), Some(Tok::LParen))) =>
                 Some(module_lower::member_name(owner, name)),
             _ => None,
         };
         match pair {
             Some(name) => {
-                i = push_imported_type(&mut out, &tokens, i, name);
+                i = push_imported_type(&mut out, &tokens, i, name, imports, files);
             }
             None => { out.push(tokens[i].clone()); i += 1; }
         }
@@ -1104,20 +1162,74 @@ fn name_imported_types(tokens: Vec<Token>, imports: &[Import]) -> Vec<Token> {
     out
 }
 
-/// Write the type of an import at `tokens[i..i + 3]` as `name`. Returns the next token.
-fn push_imported_type(out: &mut Vec<Token>, tokens: &[Token], i: usize, name: String) -> usize {
+/// `Dyn<Area>` becomes a plain type name. Which class stands behind it is
+/// known in the linked program only, and the check of one file needs no more.
+fn without_dyn(tokens: Vec<Token>) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let erased = word(&tokens, i, "Dyn") && tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::Lt)
+            && matches!(tokens.get(i + 2).map(|t| &t.tok), Some(Tok::Ident(_)))
+            && tokens.get(i + 3).map(|t| &t.tok) == Some(&Tok::Gt);
+        let token = &tokens[i];
+        out.push(if erased { Token { tok: Tok::Ident("ImportedLinkType".into()), pos: token.pos } } else { token.clone() });
+        i += if erased { 4 } else { 1 };
+    }
+    out
+}
+
+/// The type arguments of `Poll<int>` start at `at`: the token after them. Only
+/// names of types may stand in them, so `limit < n` is not read as one.
+fn type_arguments_end(tokens: &[Token], mut at: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    loop {
+        match &tokens.get(at)?.tok {
+            Tok::Lt => depth += 1,
+            Tok::Gt => depth -= 1,
+            Tok::Ident(name) if matches!(name.as_str(), "int" | "bool" | "float" | "string")
+                || module_lower::own_name(name).starts_with(|c: char| c.is_ascii_uppercase())
+                || tokens.get(at + 1).map(|t| &t.tok) == Some(&Tok::Dot) => {}
+            Tok::Comma | Tok::Dot if depth > 0 => {}
+            _ => return None,
+        }
+        at += 1;
+        if depth <= 0 { return (depth == 0).then_some(at); }
+    }
+}
+
+/// Does the file behind the import `owner` declare a constant `name`?
+fn is_imported_constant(owner: &Tok, name: &Tok, imports: &[Import], files: &BTreeMap<&str, &LinkUnit<'_>>) -> bool {
+    let Tok::Ident(owner) = owner else { return false };
+    let source = imports.iter().find(|import| &import.local == owner || &import.name == owner)
+        .and_then(|import| files.get(import.path.as_str())).and_then(|unit| unit_memo::lex_body(unit.source).ok());
+    source.is_some_and(|t| (1..t.len()).any(|i| word(&t, i, "const") && (word(&t, i - 1, "define") || word(&t, i - 1, "pub"))
+        && t.get(i + 2).is_some_and(|t| &t.tok == name)))
+}
+
+/// Write the type of an import at `tokens[i..i + 3]` as `name`. Returns the next
+/// token. The file that declares a generic enum knows its type parameters, so
+/// the arguments are checked after linking and left out here. A constant has
+/// none: `limits.LOW < limits.HIGH, limits.HIGH > 3` are two comparisons.
+fn push_imported_type(
+    out: &mut Vec<Token>, tokens: &[Token], i: usize, name: String, imports: &[Import],
+    files: &BTreeMap<&str, &LinkUnit<'_>>,
+) -> usize {
     let pos = tokens[i].pos;
     let mut push = |tok| out.push(Token { tok, pos });
     let Some(end) = struct_literal_end(tokens, i + 3) else {
         push(Tok::Ident(name));
-        return i + 3;
+        return type_arguments_end(tokens, i + 3)
+            .filter(|_| !is_imported_constant(&tokens[i].tok, &tokens[i + 2].tok, imports, files)).unwrap_or(i + 3);
     };
     for tok in [Tok::Ident("new".into()), Tok::Ident(name), Tok::LParen, Tok::RParen] { push(tok); }
     end
 }
 
 /// `added` lines stand before the file's own text in `hdr.body`.
-fn linked_module(imp: &Import, hdr: &Header, added: u32, imports: &[Import], dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
+fn linked_module(
+    imp: &Import, hdr: &Header, added: u32, imports: &[Import], dependency: &LinkUnit<'_>,
+    files: &BTreeMap<&str, &LinkUnit<'_>>, entry_package: &str,
+) -> R<String> {
     // An error in the imported text belongs to that file. One about the import
     // itself has `imp.pos`, which the caller places in the importing file.
     let here = |mut d: Diagnostic| {
@@ -1145,14 +1257,20 @@ fn linked_module(imp: &Import, hdr: &Header, added: u32, imports: &[Import], dep
             format!("import '{}' does not match exactly one declared module in its source", imp.name),
         ));
     }
-    let parsed = crate::shape_lower::lower(name_imported_types(lowered.tokens, imports))
+    let parsed = crate::shape_lower::lower(without_dyn(name_imported_types(lowered.tokens, imports, files)))
         .and_then(|tokens| parser::Parser::new(tokens).parse_program()).map_err(here)?;
-    // Module-owned classes are flattened with the module prefix; any other
-    // top-level class would be ambient authority outside the import.
+    // Its body would see the constants of the entry and not those of this file.
+    if let Some(actor) = parsed.actors.iter().find(|a| parser::is_inline_actor(&a.name)) {
+        return Err(here(err(actor.pos, "E_ANONYMOUS_ACTOR_UNSUPPORTED", "an actor in an imported file needs a name")));
+    }
+    // Module-owned classes and enums are flattened with the module prefix; any
+    // other top-level type would be ambient authority outside the import.
     if parsed.classes.iter().any(|c| !c.name.starts_with("__atto_internal_module_"))
-        || !parsed.actors.is_empty()
-        || !parsed.enums.is_empty()
+        || parsed.actors.iter().any(|a| !a.name.starts_with("__atto_internal_module_"))
+        || parsed.enums.iter().any(|e| !e.name.starts_with("__atto_internal_module_"))
+        || parsed.contracts.iter().any(|c| !c.name.starts_with("__atto_internal_module_"))
         || parsed.funcs.iter().any(|f| !f.name.starts_with("__atto_internal_module_"))
+        || parsed.consts.iter().any(|c| !c.name.starts_with("__atto_internal_module_"))
     {
         return Err(err(
             imp.pos,
@@ -1307,12 +1425,12 @@ fn visit_file<'a>(
             .ok_or_else(|| err(imp.pos, "E_UNBOUND", format!("missing imported source '{}'", imp.path)))?;
         // Module visibility and real ownership must be checked on every
         // edge, even when another parent already traversed this dependency.
-        imported_module(imp, dep, unit.package)?;
+        imported_module(imp, dep, files, unit.package)?;
         visit(dep.path, files, states, providers, ordered, edges, entry, joined)?;
     }
     states.insert(path, 2);
     if let Some(provider) = provider {
-        ordered.push((path.to_string(), imported_module(&provider, unit, unit.package)?));
+        ordered.push((path.to_string(), imported_module(&provider, unit, files, unit.package)?));
         providers.insert(path, provider.name);
     }
     Ok(())
@@ -1326,17 +1444,27 @@ fn names_own(t: &[Token], i: usize) -> bool {
     let Some(Tok::Ident(name)) = t.get(i).map(|t| &t.tok) else { return false };
     let named = |at: usize| word(t, at, name);
     let before = |at: usize| at.checked_sub(1).map(|at| &t[at].tok);
-    let declares = |at: usize| named(at) && ["class", "struct", "record", "enum"].iter().any(|kind| at > 0 && word(t, at - 1, kind))
-        && (at > 1 && (word(t, at - 2, "define") || word(t, at - 2, "pub")));
+    let declares = |at: usize| named(at) && ["class", "struct", "record", "enum", "trait", "interface", "actor"].iter().any(|kind| at > 0 && word(t, at - 1, kind))
+        && (at > 1 && ["define", "pub", "serial"].iter().any(|before| word(t, at - 2, before)));
     if before(i) == Some(&Tok::Dot) || (0..t.len()).any(declares) { return true; }
+    if crate::enum_scope::all_own_names(t).contains(&i) { return true; }
     // `int Extra`, where a comma, parenthesis, semicolon or value follows.
     let binds = |at: usize| named(at)
         && matches!(before(at), Some(Tok::Ident(ty)) if matches!(ty.as_str(), "int" | "bool" | "float" | "string"))
         && matches!(t.get(at + 1).map(|t| &t.tok), Some(Tok::Comma | Tok::RParen | Tok::Semi | Tok::Assign));
-    let as_type = word(t, i.wrapping_sub(1), "new")
+    let as_type = word(t, i.wrapping_sub(1), "new") || word(t, i.wrapping_sub(1), "spawn")
         || matches!(before(i), Some(Tok::Colon | Tok::Lt))
         || matches!(t.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_) | Tok::LBrace | Tok::Gt));
     !as_type && (0..t.len()).any(binds)
+}
+
+/// Whether every call of `name` in this file reaches the function of that name
+/// that the file declares. `module_lower` gives up on a name that the file also
+/// uses in another way, and the call could then reach the entry's function.
+fn calls_own(t: &[Token], name: &str) -> bool {
+    let uses = || (0..t.len()).filter(|&at| word(t, at, name) && (at == 0 || t[at - 1].tok != Tok::Dot));
+    uses().any(|at| at > 0 && word(t, at - 1, "fnc"))
+        && uses().all(|at| t.get(at + 1).map(|t| &t.tok) == Some(&Tok::LParen))
 }
 
 /// Validate file-local import authority before flattening source scopes.
@@ -1371,6 +1499,12 @@ fn preflight_file_authority(
             return Err(err(import.pos, "E_DUPLICATE", "import conflicts with a module owned by this file"));
         }
     }
+    // `let counter = …` beside a file counter.atto: a name that also stands
+    // without a dot or a call after it is a variable of this file. Linked
+    // files have internal names, so it cannot reach one of them.
+    let variable = |name: &str| (0..tokens.len()).any(|at| word(&tokens, at, name)
+        && (at == 0 || tokens[at - 1].tok != Tok::Dot)
+        && !matches!(tokens.get(at + 1).map(|t| &t.tok), Some(Tok::Dot | Tok::LParen)));
     for (i, token) in tokens.iter().enumerate() {
         let Tok::Ident(ref name) = token.tok else { continue };
         if name.starts_with(MODULE_ID) {
@@ -1395,6 +1529,7 @@ fn preflight_file_authority(
             && tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen)
             && (i == 0 || tokens[i - 1].tok != Tok::Dot)
             && (i == 0 || !word(&tokens, i - 1, "fnc"))
+            && !calls_own(&tokens, name)
         {
             return Err(err(
                 token.pos,
@@ -1413,6 +1548,7 @@ fn preflight_file_authority(
             && matches!(tokens.get(i + 2).map(|t| &t.tok), Some(Tok::Ident(_)))
             && !owned.contains(name.as_str())
             && !imported.contains(name.as_str())
+            && (entry_module_reference || !variable(name))
         {
             return Err(err(
                 token.pos,
@@ -1517,7 +1653,8 @@ fn compile_linked_impl(
                 "source unit exceeds browser source limit",
             ));
         }
-        refuse_hidden_names(unit.source)?;
+        // `namespace_units` checked the files of a joined unit one by one.
+        refuse_hidden_names(unit.source, joined.is_none())?;
         if files.insert(unit.path, unit).is_some() {
             return Err(err(Pos::default(), "E_DUPLICATE", "duplicate canonical source file path"));
         }
@@ -1595,9 +1732,11 @@ fn compile_linked_impl(
             && local.tokens.get(k + 1).map(|t| &t.tok) == Some(&Tok::Dot)
             && matches!(local.tokens.get(k + 2).map(|t| &t.tok), Some(Tok::Ident(_)))
             && (local.tokens.get(k + 3).map(|t| &t.tok) != Some(&Tok::LParen)
-                || (k > 0 && word(&local.tokens, k - 1, "new")));
+                || (k > 0 && (word(&local.tokens, k - 1, "new") || word(&local.tokens, k - 1, "spawn"))));
         if folds {
-            k = push_imported_type(&mut pre, &local.tokens, k, "ImportedLinkType".into());
+            // A class may implement several, and names each of them once.
+            let name = if in_parent_list(&local.tokens, k) { format!("ImportedLinkType{k}") } else { "ImportedLinkType".into() };
+            k = push_imported_type(&mut pre, &local.tokens, k, name, &hdr.imports, &files);
         } else {
             pre.push(local.tokens[k].clone());
             k += 1;
@@ -1614,6 +1753,12 @@ fn compile_linked_impl(
             _ => None,
         })
         .collect();
+    // These need no lowering, but they belong to their file in the same way.
+    let entry_types: BTreeSet<String> = entry_records.iter().cloned().chain(pre.windows(3).filter_map(|tokens| match &tokens[2].tok {
+        Tok::Ident(name) if ["enum", "trait", "interface", "actor"].iter().any(|kind| word(tokens, 1, kind))
+            && ["define", "pub", "serial"].iter().any(|before| word(tokens, 0, before)) => Some(name.clone()),
+        _ => None,
+    })).collect();
     // The discovery parse must see the same concrete functions as the
     // compiler. Keep generated names out of cross-file visibility checks.
     let pre = if hdr.imports.is_empty() { crate::scalar_generic::lower(pre)? } else { pre };
@@ -1623,7 +1768,7 @@ fn compile_linked_impl(
         crate::target_syntax::lower_class_receivers(&pre, &headers)?
     } else { pre };
     let pre = if entry_records.is_empty() { pre } else { crate::shape_lower::lower(pre)? };
-    let root_parsed = parser::Parser::new(pre).parse_program()?;
+    let root_parsed = parser::Parser::new(without_dyn(pre)).parse_program()?;
     let mut root_funcs = BTreeMap::new();
     for function in root_parsed.funcs {
         if !function.name.starts_with("__atto_internal_module_") {
@@ -1633,7 +1778,7 @@ fn compile_linked_impl(
     let nothing = BTreeSet::new();
     for (path, unit) in &files {
         if states.get(*path) == Some(&2) {
-            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, &entry_records,
+            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, &entry_types,
                 (*path != entry_path).then(|| joined.and_then(|names| names.get(*path)).unwrap_or(&nothing)))
                 .map_err(|d| d.in_file(path))?;
         }

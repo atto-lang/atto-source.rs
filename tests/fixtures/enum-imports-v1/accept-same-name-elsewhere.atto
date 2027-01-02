@@ -1,0 +1,8 @@
+// expect-exit: 12
+import namespace paint from "./support/paint.atto";
+import namespace other from "./support/other.atto";
+pub fnc main(): int {
+  val a = paint.Color.Green;
+  val b = other.first();
+  return (a eq paint.Color.Green ? 10 : 0) + (b eq other.Color.Green ? 2 : 0);
+}
