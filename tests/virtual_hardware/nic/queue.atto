@@ -74,7 +74,7 @@ pub fnc queue_can_claim_flat(
   fi
   let int expected_flags = 0;
   if is_receive then
-    expected_flags = 2;
+    set expected_flags <- 2;
   fi
   return descriptor_length >= 74 and
          valid_flat_descriptor(guest_offset, descriptor_length,

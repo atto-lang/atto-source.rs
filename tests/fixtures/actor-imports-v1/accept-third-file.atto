@@ -1,0 +1,3 @@
+// expect: 16 actors: Counter Hidden Stepper
+import fnc launch from "./support/starts.atto";
+pub fnc main(): int { launch(5); return 0; }

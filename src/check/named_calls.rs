@@ -4,6 +4,7 @@ use super::task_desugar::{map_child_exprs, map_stmt_exprs, nested_bodies_mut};
 use super::R;
 use crate::ast::*;
 use crate::diag::Diagnostic;
+use crate::parser::STRUCT_LABEL;
 use std::collections::BTreeMap;
 
 pub(crate) const LABEL: &str = "\0named:";
@@ -119,7 +120,7 @@ fn block(body: &mut [Stmt], sigs: &Signatures, mut scope: Scope) -> R<()> {
 
 fn marker(e: &Expr) -> Option<&str> {
     if let ExprKind::Call(name, _) = &e.kind {
-        name.strip_prefix(LABEL)
+        name.strip_prefix(LABEL).or_else(|| name.strip_prefix(STRUCT_LABEL))
     } else {
         None
     }
@@ -134,6 +135,7 @@ fn resolve(e: &mut Expr, sigs: &Signatures, scope: &Scope) -> R<()> {
     });
     status?;
     let pos = e.pos;
+    let direct = matches!(e.kind, ExprKind::Call(..));
     let (name, args) = match &mut e.kind {
         ExprKind::Call(name, args) if args.iter().any(|arg| marker(arg).is_some()) => (name.clone(), args),
         ExprKind::New(name, args) if args.iter().any(|arg| marker(arg).is_some()) => (format!("{name}::new"), args),
@@ -144,6 +146,14 @@ fn resolve(e: &mut Expr, sigs: &Signatures, scope: &Scope) -> R<()> {
         }
         _ => return Ok(()),
     };
+    // Leave ordinary calls with explicit argument labels to the existing
+    // checker, including its ownership, overload and diagnostic rules.
+    let uses_defaults = sigs.get(&name).is_some_and(|family|
+        family.iter().flatten().any(|p| p.omittable || p.none_default.is_some()));
+    if direct && !uses_defaults && !args.iter().any(|a| matches!(&a.kind,
+        ExprKind::Call(marker, _) if marker.starts_with(LABEL))) {
+        return Ok(());
+    }
     let candidates = sigs
         .get(&name)
         .ok_or_else(|| Diagnostic::new(pos, "E_NAME", format!("unknown named call target '{name}'")))?;
@@ -193,6 +203,20 @@ fn resolve(e: &mut Expr, sigs: &Signatures, scope: &Scope) -> R<()> {
         }
         supplied[slot] = true;
         bindings.push((slot, value));
+    }
+    if direct && !uses_defaults {
+        // The direct checker borrows and moves in source order, then emits
+        // the permutation. Never turn a borrowed argument into a local copy.
+        if let Some(i) = supplied.iter().position(|present| !present) {
+            return Err(Diagnostic::new(pos, "E_NAMED_MISSING", format!("missing argument '{}'", params[i].name)));
+        }
+        for (slot, value) in bindings {
+            args.push(Expr {
+                pos: value.pos,
+                kind: ExprKind::Call(format!("{STRUCT_LABEL}{}", params[slot].name), vec![value]),
+            });
+        }
+        return Ok(());
     }
     let reordered = bindings.windows(2).any(|w| w[0].0 > w[1].0);
     let mut steps = Vec::new();

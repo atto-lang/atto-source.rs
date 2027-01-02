@@ -73,6 +73,68 @@ fn named_argument_spellings_match_the_checked_call() {
 }
 
 #[test]
+fn direct_calls_accept_labels_without_changing_positional_arguments() {
+    let source = |args: &str| format!(
+        "fnc f(int a, int b): int {{ return a*10+b; }} pub fnc main(): int {{ return f({args}); }}");
+    let positional = compile(&source("4, 2")).unwrap();
+    for args in [
+        "a: 4, b: 2", "a = 4, b = 2", "a: 4, b = 2",
+        "4, b = 2", "4, b: 2", "a /* label gap */ = 4, b: 2",
+    ] {
+        assert_eq!(compile(&source(args)).unwrap(), positional, "{args}");
+    }
+    for (args, code) in [
+        ("a: 4, other: 2", "E_ARGUMENT_LABEL"),
+        ("a: 4, a = 2", "E_DUPLICATE"),
+        ("4, a: 2", "E_DUPLICATE"),
+        ("b: 2, 4", "E_SYNTAX"),
+        ("b: 2", "E_ARITY"),
+        ("b: true, a = 4", "E_TYPE"),
+    ] {
+        assert_eq!(compile(&source(args)).unwrap_err().code, code, "{args}");
+    }
+    assert!(compile(&source("a = set x <- 4, b: 2")).is_err());
+    let mixed = "fnc value(int n, bool ok): int { if ok { return n; } return 0; }
+        pub fnc main(): int { return value(ok: true, n = 42); }";
+    compile(mixed).unwrap();
+}
+
+#[test]
+fn named_arguments_check_permissions_and_moves_in_source_order() {
+    let inspect = |params: &str, args: &str| format!(
+        "define class ValueCell as pub let int value = 21; end
+         fnc inspect({params}): int {{ return first.value + second.value; }}
+         pub fnc main(): int {{ val x = new ValueCell(); return inspect({args}); }}");
+    for (params, args, code) in [
+        ("ValueCell first, rebind ValueCell second", "second: take! x, first: x", "E_MOVED"),
+        ("rebind ValueCell first, ValueCell second", "second: x, first: take! x", "E_BORROW"),
+        ("ValueCell first, rebind ValueCell second", "x, second = take! x", "E_BORROW"),
+    ] {
+        let source = inspect(params, args);
+        assert_eq!(compile(&source).unwrap_err().code, code, "{args}");
+        let bare = source.replace(&format!("inspect({args})"), &format!("inspect {}", args.replace(", ", " ")));
+        assert_eq!(compile(&bare).unwrap_err().code, code, "{bare}");
+    }
+    compile(&inspect("ValueCell first, rebind ValueCell second",
+        "second: take! x, first: new ValueCell()")).unwrap();
+}
+
+#[test]
+fn reordered_named_effects_can_borrow_the_same_counter_in_successive_calls() {
+    let source = "define class Counter as pub let int value = 0; end
+        fnc step(mut Counter counter, int digit): int {
+            set counter.value <- counter.value * 10 + digit;
+            return counter.value;
+        }
+        fnc combine(int first, int second): int { return first * 2 + second; }
+        pub fnc main(): int {
+            val c = new Counter();
+            return combine(second: step(borrow! c, 2), first = step(borrow! c, 0));
+        }";
+    compile(source).unwrap();
+}
+
+#[test]
 fn equality_and_pair_tokens_are_not_named_argument_separators() {
     use atto_compiler::{lexer, parser::Parser};
     let src = "fnc f(bool a): int { if a then return 42; else return 0; fi } pub fnc main(): int { return f(4 == 4); }";

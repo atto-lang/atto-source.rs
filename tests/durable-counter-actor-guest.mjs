@@ -6,7 +6,7 @@ import {join,resolve} from 'node:path';
 const cli=resolve(process.env.ATTOC || 'target/release/attoc');
 const dir=mkdtempSync(join(tmpdir(),'atto-durable-actor-'));
 const source=`define durable actor Counter as
-    state count: int = 0;
+    state { let int count = 0; }
     receive(ActorMail<int> mail) -> void {
         self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
     }
@@ -60,10 +60,10 @@ function compile(text,mode,positive,field='count') {
         {cwd:dir,encoding:'utf8',timeout:30000,maxBuffer:1<<20});
     assert.equal(result.error,undefined);
     if(!positive) {
-        assert.equal(result.status,1,result.stderr);
+        assert.equal(result.status,1,result.stderr || text);
         assert.ok(result.stderr.trim());
         assert.equal(existsSync(output),false);
-        return;
+        return result.stderr;
     }
     assert.equal(result.status,0,result.stderr);
     const bytes=readFileSync(output);
@@ -77,6 +77,26 @@ function compile(text,mode,positive,field='count') {
 }
 try {
     const first=compile(source,true,true);
+  const canonical=`define durable actor Counter as
+  state {
+    let int count: 0;
+  }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count += mail.value; });
+  }
+end`;
+  const expanded=canonical.replace('+=','<- s.count +');
+  for(const text of [canonical,expanded])assert.deepEqual(first.bytes,compile(text,true,true).bytes);
+  for(const bad of [
+    canonical.replace(' using state.write',''),canonical.replace('state.write','state.read'),
+    canonical.replace('): void',') -> void'),canonical.replace('set ', ''),
+    canonical.replace('+=','+ ='),expanded.replace('<-','< -'),
+    canonical.replace('critical-write','critical-read'),canonical.replace('s.count','self.count'),
+    expanded.replace('s.count +','s.balance +'),canonical.replace('+=','= s.count +'),
+  ])compile(bad,true,false);
+  assert.match(compile(canonical.replace('mail.value;', 'mail.value; await work();'),true,false),/E_STATE_BORROW/);
+  assert.match(compile(expanded.replace('s.count +','self.count +'),true,false),/E_STATE_ACCESS/);
+  assert.match(compile(canonical.replace('mail.value;', 'mail.value; return s;'),true,false),/E_ESCAPE/);
     // The opt-in mode must use the same safe publication path as ordinary Wasm.
     const input=join(dir,'preserve.atto');
     writeFileSync(input,source);
@@ -108,7 +128,8 @@ try {
         source.replace('durable actor','actor'),
         source.replace('durable actor','persistent actor'),
         source.replace('= 0;','= 1;'),
-        source.replace('state count','pub state count'),
+        source.replace('state {','pub state {'),
+        source.replace('let int count','pub let int count'),
         source.replace('s.count + mail.value','s.count - mail.value'),
         source.replace('mail.value','9'),
         source.replace('ActorMail<int>','ActorMail<bool>'),
@@ -118,7 +139,10 @@ try {
         // Ordinary actors reach their state only through handle_state.
         source.replace('self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });','self.count = self.count + mail.value;'),
         source+'\npub fnc main()->int {return 0;}',
-    ]) compile(invalid,true,false);
+    ]) {
+        assert.notEqual(invalid,source,'this variant changes nothing');
+        compile(invalid,true,false);
+    }
     // The regular compiler must still fail closed on durable actors.
     compile(source+'\npub fnc main()->int {return 0;}',false,false);
     console.log('COMPILED_DURABLE_COUNTER_ACTOR_ABI_PASS');

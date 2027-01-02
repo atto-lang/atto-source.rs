@@ -44,6 +44,14 @@ impl Cursor<'_> {
             _ => Err(bad(self.pos(), format!("expected keyword or name {s}"))),
         }
     }
+    /// The start of an update: `set name <-`, or the older `name =`.
+    fn update(&mut self, name: &str) -> Result<(), Diagnostic> {
+        let set = self.tokens.get(self.idx).is_some_and(|t| matches!(&t.tok, Tok::Ident(w) if w == "set"))
+            && name != "set";
+        if set { self.idx += 1; }
+        self.word(name)?;
+        self.expect(if set { Tok::LeftArrow } else { Tok::Assign })
+    }
     fn name(&mut self) -> Result<String, Diagnostic> {
         match self.take()? {
             Tok::Ident(n) if !n.is_empty()
@@ -95,9 +103,9 @@ pub fn lower(tokens: &[Token]) -> Result<Plan, Diagnostic> {
     c.word("while")?; c.expect(Tok::LParen)?; c.word(&index)?;
     c.expect(Tok::Lt)?; c.word(&amount)?; c.expect(Tok::RParen)?;
     c.expect(Tok::LBrace)?;
-    c.word(&total)?; c.expect(Tok::Assign)?; c.word(&total)?;
+    c.update(&total)?; c.word(&total)?;
     c.expect(Tok::Plus)?; c.word(&index)?; c.expect(Tok::Semi)?;
-    c.word(&index)?; c.expect(Tok::Assign)?; c.word(&index)?;
+    c.update(&index)?; c.word(&index)?;
     c.expect(Tok::Plus)?;
     if c.number()? != 1 { return Err(bad(c.pos(), "M8 requires checked +1 index")); }
     c.expect(Tok::Semi)?; c.word("rt")?; c.word("cooperate")?;

@@ -11,7 +11,7 @@ pub fnc main(): int {
   val w = borrow! mut a;
   let int k = w.grow(4);
   w.x = w.x + 1;
-  k = k + w.grow(w.sum(1));
+  set k <- k + w.grow(w.sum(1));
   a.grow(2);
   val v = borrow! a;
   return k + v.sum(0) + v.x - 6;

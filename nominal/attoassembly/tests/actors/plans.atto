@@ -1,0 +1,51 @@
+// An enum with fields in the state of a general actor. A turn that fails leaves the old one whole.
+define enum Level { Low, High }
+define enum Plan {
+  Idle,
+  Walk { steps: int, level: Level },
+  Wait { rounds: int, loud: bool, since: int }
+}
+fnc weight(Plan p): int {
+  do match p over
+    on Idle -> { return 1; }
+    on Walk { steps, level } -> { return steps * 10 + (level == Level.High ? 5 : 2); }
+    on Wait { rounds, loud, since } -> { return rounds * 1000 + since * 10 + (loud ? 7 : 3); }
+  end
+}
+fnc next(Plan p, int n): Plan {
+  do match p over
+    on Idle -> { return Plan.Walk { steps: n, level: n > 5 ? Level.High : Level.Low }; }
+    on Walk { steps, level } -> { return Plan.Wait { since: steps, loud: level == Level.High, rounds: n }; }
+    on Wait { rounds, since } -> {
+      if n == 0 { return Plan.Idle; }
+      return Plan.Wait { rounds: Integer.div_trunc(100, n - 4), loud: since > 3, since: rounds };
+    }
+  end
+}
+// Has to fit the state, or the turn fails. An actor of this kind cannot answer in another way.
+fnc check(Plan before, Plan now, int turns, int wanted): void {
+  if weight(before) * 1000000 + weight(now) * 10 + turns != wanted { panic! new Error("another state"); }
+}
+define serial actor Planner as
+  state {
+    let Plan now = Plan.Wait { rounds: 2, loud: true, since: 9 };
+    let Plan before = Plan.Idle;
+    let int turns = 0;
+  }
+  receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val int n = mail.value.n;
+    if n >= 1000000 {
+      self.handle_state(critical-read |s| -> { check(s.before, s.now, s.turns, n); });
+      return;
+    }
+    self.handle_state(critical-write |s| -> {
+      set s.turns <- s.turns + 1;
+      set s.before <- s.now;
+      set s.now <- next(s.now, n);
+    });
+  }
+end
+define class Ask as
+  pub val int n;
+end
+pub fnc main(): int { return 0; }

@@ -1,0 +1,29 @@
+// A failed `unwrap()` is an ordinary throw. Nobody takes it for 9, so that turn ends.
+define class N implements UnaryRequest<Found> as
+  pub val int n;
+end
+define class Found as
+  pub val int found;
+end
+fnc odd(int n): Option<int> { if Integer.mod(n, 2) == 1 { return Some(n); } return None; }
+fnc twice(int n): int { return odd(n).unwrap() * 2; }
+fnc either(int n): int {
+  let int got = 0;
+  try { set got <- twice(n); } catch (e) { set got <- 0 - 1; } finally { set got <- got + 100; }
+  do match (trap! twice(n + 1)) over
+    on Ok(v) -> { return got * 1000 + v; }
+    on Err(_) -> { return got * 1000; }
+  end
+}
+define serial actor Unwraps receives N sends Found as
+  state { let int turns = 0; }
+  receive(ActorMail<N> mail): void using state.read, state.write {
+    val int n = mail.value.n;
+    let int got = 0;
+    if n == 9 { set got <- odd(n + 1).unwrap(); } else { set got <- either(n); }
+    self.handle_state(critical-write |s| -> { set s.turns <- s.turns + 1; });
+    mail.respond_with(new Found(got));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }

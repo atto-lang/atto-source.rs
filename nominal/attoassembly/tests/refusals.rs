@@ -44,6 +44,17 @@ fn unsupported_parts_are_refused_by_name() {
             "define enum Shape { Dot, Circle { radius: int } }\n".to_string() + &actor(quiet, "Shape", "", ""),
             "a message that is not one int or bool",
         ),
+        (
+            "enum_with_an_option",
+            "define enum Shape { Dot, Circle { radius: Option<int> } }\n".to_string()
+                + &actor(
+                    quiet,
+                    "int",
+                    "val Shape s = Shape.Circle { radius: Some(mail.value) }; do match s over on Dot -> { return; } on _ -> { } end",
+                    "",
+                ),
+            "another kind than int, bool and reference",
+        ),
         ("union", actor(quiet, "int | bool", "", ""), "more than one message type"),
         (
             "sequence",
@@ -80,16 +91,6 @@ fn unsupported_parts_are_refused_by_name() {
                 "",
             ),
             "a field of an error",
-        ),
-        (
-            "nested_option",
-            actor(
-                quiet,
-                "int",
-                "let Option<Option<int>> o = Some(Some(mail.value)); if o.is_some() do return; fi",
-                "",
-            ),
-            "an Option or Result inside another one",
         ),
         (
             "text_option",
@@ -135,7 +136,7 @@ fn unsupported_parts_are_refused_by_name() {
 fn programs_that_are_too_large_are_refused() {
     let actor = |helpers: &str, body: &str| {
         format!(
-            "{helpers}define actor A as\n  let int n = 0;\n  receive(ActorMail<int> mail): void using state.write {{\n{body}  }}\nend\npub fnc main(): int {{ return 0; }}\n"
+            "{helpers}define actor A as\n  state {{ let int n = 0; }}\n  receive(ActorMail<int> mail): void using state.write {{\n{body}  }}\nend\npub fnc main(): int {{ return 0; }}\n"
         )
     };
     let store = |value: &str| format!("    self.handle_state(critical-write |s| -> {{ set s.n <- {value}; }});\n");

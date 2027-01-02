@@ -200,8 +200,8 @@ fn canonical_set_index_lineage_and_wasm_equivalence() {
     let temp=Temp::new();
     let root=&temp.0;
     let cases=[
-        ("fnc main(): int { let int x = 10; set x = x + x; return x; }", 1, 3, 2, 2),
-        ("fnc main(): int { let int x = 10; val int y = x; set x = y; return x; }", 2, 3, 3, 3),
+        ("fnc main(): int { let int x = 10; set x <- x + x; return x; }", 1, 3, 2, 2),
+        ("fnc main(): int { let int x = 10; val int y = x; set x <- y; return x; }", 2, 3, 3, 3),
     ];
     for (source,bindings,reads,writes,flows) in cases {
         std::fs::write(root.join("mutable.atto"),source).unwrap();
@@ -222,8 +222,8 @@ fn canonical_set_index_lineage_and_wasm_equivalence() {
         assert_eq!(facts,std::fs::read_to_string(root.join("check.jsonl")).unwrap());
     }
     for source in [
-        "fnc main(): int { val int x = 1; set x = 2; return x; }",
-        "fnc main(): int { set x = 1; return x; }",
+        "fnc main(): int { val int x = 1; set x <- 2; return x; }",
+        "fnc main(): int { set x <- 1; return x; }",
         "fnc main(): int { let int x = x; return x; }",
     ] {
         std::fs::write(root.join("mutable.atto"),source).unwrap();

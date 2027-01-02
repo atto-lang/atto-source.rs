@@ -102,7 +102,7 @@ define module observable as
           end
         } catch (e) {
           // The first report carries the original Error, later ones its message.
-          set reason = e.message;
+          set reason <- e.message;
           set state <- 3;
           stop();
           return (0, Some(Err(Some(take! e))));

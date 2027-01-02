@@ -134,11 +134,11 @@ fn canonical_sources_keep_exact_java_llvm_git_blob_ids() {
         ),
         (
             "negative/type-first-reassignment.atto",
-            "b118f53e68565dcb9e6acd58deb8ee47dca67606",
+            "b3fd88c54a84b7b24383f08e44acbb26b54af312",
         ),
         (
             "negative/typed-const-reassignment.atto",
-            "784ebd47a50211e6f00cb732cc74319ed1e58fac",
+            "c2260a4afa1788fccd1717597522d239c16f4e64",
         ),
         (
             "negative/removed-modulo.atto",

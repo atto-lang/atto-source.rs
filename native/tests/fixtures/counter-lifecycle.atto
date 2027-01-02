@@ -19,7 +19,7 @@ pub async routine main(): void {
   worker.send(35);
   val second = (await worker.outputs.next()).value.unwrap();
   stdio.stdout.write(second.value);
-  stop worker;
+  stop! worker;
   await worker.get_done();
   return;
 }

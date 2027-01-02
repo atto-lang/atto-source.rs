@@ -6,14 +6,14 @@
 //! constexpr sources, dynamic tuple shapes and nested patterns fail closed.
 //!
 //! This is a bounded ABI subset; it is not general Tuple or actor semantics.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{lex, Tok, Token};
 use crate::tuple_binding_admission::{self, BindingMode};
 use crate::tuple_ownership_ir::{ElementType, Scalar, TupleType};
 
 type R<T> = Result<T, Diagnostic>;
-const PREFIX: &str = "__atto_tuple_private_";
+pub(crate) const PREFIX: &str = "__atto_tuple_private_";
 const LIMIT: usize = 16;
 const MAX_SHAPES: usize = 64;
 
@@ -410,12 +410,43 @@ fn lower_bindings(tokens: &mut Vec<Token>, functions: &BTreeMap<(String, usize),
     Ok(())
 }
 
-fn rewrite_literal_tuples(tokens: &mut Vec<Token>, shapes: &mut Vec<Shape>) -> R<()> {
+/// `Tuple.of(a, b)` is the tuple `(a, b)`, and `Tuple.of(a)` is `(a,)`.
+/// Drops the factory name and returns where each of these tuples opens, since
+/// unlike a parenthesized list they are tuples in every position.
+fn rewrite_factories(tokens: &mut Vec<Token>) -> R<BTreeSet<(u32, u32)>> {
+    let mut opened = BTreeSet::new();
+    let mut i = 0usize;
+    while i + 3 < tokens.len() {
+        let factory = word(&tokens[i], "Tuple") && tokens[i+1].tok == Tok::Dot
+            && word(&tokens[i+2], "of") && tokens[i+3].tok == Tok::LParen
+            && !(i > 0 && (tokens[i-1].tok == Tok::Dot || word(&tokens[i-1], "on")));
+        if !factory { i += 1; continue; }
+        let pos = tokens[i].pos;
+        let close = matching(tokens, i + 3, Tok::LParen, Tok::RParen)
+            .ok_or_else(|| error(pos, "E_SYNTAX", "unclosed tuple expression"))?;
+        let empty = close == i + 4;
+        if !empty && tuple_items(&tokens[i+3..=close]).is_none() && tokens[close-1].tok != Tok::Comma {
+            tokens.insert(close, Token { tok: Tok::Comma, pos: tokens[close].pos });
+            if tuple_items(&tokens[i+3..=close+1]).is_none() {
+                return Err(error(pos, "E_SYNTAX",
+                    "Tuple.of takes up to 16 values: Tuple.of(1, \"two\")"));
+            }
+        }
+        let at = tokens[i+3].pos;
+        opened.insert((at.line, at.col));
+        tokens.drain(i..i+3);
+        i += 1;
+    }
+    Ok(opened)
+}
+
+fn rewrite_literal_tuples(tokens: &mut Vec<Token>, shapes: &mut Vec<Shape>, factories: &BTreeSet<(u32, u32)>) -> R<()> {
     let mut i = 0usize;
     while i < tokens.len() {
         if tokens[i].tok != Tok::LParen
             || tokens.get(i+1).is_some_and(|t| t.tok == Tok::Gt)
-            || !(i > 0 && (word(&tokens[i-1], "return") || tokens[i-1].tok == Tok::Assign))
+            || !(i > 0 && (word(&tokens[i-1], "return") || matches!(tokens[i-1].tok, Tok::Assign | Tok::LeftArrow))
+                || factories.contains(&(tokens[i].pos.line, tokens[i].pos.col)))
             // `fnc name = (int x): int -> ...` opens a parameter list, not a tuple.
             || (i > 2 && tokens[i-1].tok == Tok::Assign && (word(&tokens[i-3], "fnc") || word(&tokens[i-3], "type")))
         {
@@ -451,8 +482,14 @@ fn rewrite_literal_tuples(tokens: &mut Vec<Token>, shapes: &mut Vec<Shape>) -> R
         };
         validate_expression_tokens(&tokens[i..=close])?;
         let detected: Option<Vec<String>> = items.iter().map(|x| scalar_literal(x).map(str::to_owned)).collect();
+        // The type of `val Tuple<int, int> t = (a, b)` or `val t: Tuple<int, int> = (a, b)`.
+        let written = (i > 3 && tokens[i-1].tok == Tok::Assign).then(|| [i - 2, i - 3].into_iter()
+            .find_map(|at| (0..shapes.len()).find(|&n| word(&tokens[at], &ctor_name(n))))).flatten()
+            .filter(|&n| shapes[n].0.len() == items.len());
         let shape_name = if let Some(parts) = detected {
             shape_for(parts, shapes, tokens[i].pos)?
+        } else if let Some(n) = written {
+            ctor_name(n)
         } else {
             let candidates: Vec<usize> = shapes.iter().enumerate().filter_map(|(idx, s)|
                 (s.0.len() == items.len()).then_some(idx)).collect();
@@ -671,12 +708,13 @@ pub fn lower(mut tokens: Vec<Token>) -> R<Vec<Token>> {
         return Err(error(tokens.first().map_or(Pos::default(), |t| t.pos),
             "E_RESERVED", "internal tuple storage names are reserved"));
     }
+    let factories = rewrite_factories(&mut tokens)?;
     tokens = lower_callable_patterns(tokens)?;
     let mut shapes = Vec::new();
     rewrite_types(&mut tokens, &mut shapes)?;
     let functions = tuple_functions(&tokens, &shapes);
     lower_bindings(&mut tokens, &functions, &shapes)?;
-    rewrite_literal_tuples(&mut tokens, &mut shapes)?;
+    rewrite_literal_tuples(&mut tokens, &mut shapes, &factories)?;
     if shapes.is_empty() { return Ok(tokens); }
     let pos = tokens.first().map_or(Pos::default(), |t| t.pos);
     let mut source = String::new();

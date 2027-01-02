@@ -1,6 +1,8 @@
 //! Random actors give what the language says, however the compiler writes them.
 #[path = "support/machine.rs"]
 mod machine;
+#[path = "support/random_data.rs"]
+mod random_data;
 #[path = "support/random_programs.rs"]
 mod random_programs;
 
@@ -16,14 +18,52 @@ fn compile(name: &str, source: &str) -> Result<Vec<u8>, String> {
 
 const MESSAGES: [i64; 12] = [0, 1, -1, 2, 7, 100, -5, 3, i64::MAX, i64::MIN, 4, 0];
 
+/// A random program: its text, its state at the start, and what a turn answers and leaves.
+trait Random: Sized {
+    fn new(random: &mut random_programs::Random) -> Self;
+    fn source(&self) -> String;
+    fn first(&self) -> Vec<i64>;
+    fn turn(&self, message: i64, state: &mut Vec<i64>) -> Option<i64>;
+}
+
+impl Random for random_programs::Program {
+    fn new(random: &mut random_programs::Random) -> Self {
+        random_programs::program(random)
+    }
+    fn source(&self) -> String {
+        self.source()
+    }
+    fn first(&self) -> Vec<i64> {
+        self.first()
+    }
+    fn turn(&self, message: i64, state: &mut Vec<i64>) -> Option<i64> {
+        self.turn(message, state)
+    }
+}
+
+impl Random for random_data::Program {
+    fn new(random: &mut random_programs::Random) -> Self {
+        random_data::program(random)
+    }
+    fn source(&self) -> String {
+        self.source()
+    }
+    fn first(&self) -> Vec<i64> {
+        Vec::new()
+    }
+    fn turn(&self, message: i64, _: &mut Vec<i64>) -> Option<i64> {
+        self.turn(message)
+    }
+}
+
 /// Counts of programs compared and refused for their size, and of turns that replied and failed.
-fn compare(seed: u64, count: usize) -> [usize; 4] {
+fn compare<P: Random>(kind: &str, seed: u64, count: usize) -> [usize; 4] {
     let mut random = random_programs::Random(seed);
     let mut counts = [0; 4];
     for number in 0..count {
-        let program = random_programs::program(&mut random);
+        let program = P::new(&mut random);
         let source = program.source();
-        let module = match compile(&format!("random{seed}"), &source) {
+        let module = match compile(&format!("{kind}{seed}"), &source) {
             Ok(module) => module,
             Err(error) if error.contains("E_NOMINAL_ATTOASSEMBLY_LIMIT") => {
                 counts[1] += 1;
@@ -50,17 +90,27 @@ fn compare(seed: u64, count: usize) -> [usize; 4] {
     counts
 }
 
-#[test]
-fn random_actors_mean_what_the_language_says() {
-    let seeds: Vec<u64> = (1..=8).collect();
+fn all<P: Random>(kind: &str) -> [usize; 4] {
     let all: Vec<[usize; 4]> = std::thread::scope(|scope| {
-        let runs: Vec<_> = seeds
-            .iter()
-            .map(|seed| scope.spawn(|| compare(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 400)))
+        let runs: Vec<_> = (1..=8u64)
+            .map(|seed| scope.spawn(move || compare::<P>(kind, seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 400)))
             .collect();
         runs.into_iter().map(|run| run.join().expect("the same answers")).collect()
     });
-    let [compared, refused, replied, failed] = all.iter().fold([0; 4], |sum, run| std::array::from_fn(|at| sum[at] + run[at]));
-    println!("{compared} programs, {refused} too large, {replied} turns replied, {failed} failed");
+    let sum = all.iter().fold([0; 4], |sum, run| std::array::from_fn(|at| sum[at] + run[at]));
+    let [compared, refused, replied, failed] = sum;
+    println!("{kind}: {compared} programs, {refused} too large, {replied} turns replied, {failed} failed");
+    sum
+}
+
+#[test]
+fn random_actors_mean_what_the_language_says() {
+    let [compared, _, replied, failed] = all::<random_programs::Program>("actors");
+    assert!(compared > 2000 && replied > 15_000 && failed > 2000);
+}
+
+#[test]
+fn random_data_means_what_the_language_says() {
+    let [compared, _, replied, failed] = all::<random_data::Program>("data");
     assert!(compared > 2000 && replied > 15_000 && failed > 2000);
 }

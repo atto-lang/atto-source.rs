@@ -3,7 +3,7 @@
 use namespace workers;
 declare actor Worker;
 define actor Worker as
-    pub let int secret = 7;
+    state { pub let int secret = 7; }
     receive(ActorMail<int> mail): void { return; }
 end
 mtd (Worker self) identity(int value): int { return value; }

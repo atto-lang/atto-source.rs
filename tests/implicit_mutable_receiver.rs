@@ -169,7 +169,9 @@ pub fnc main(): int {{ {binding} c = new Counter(); return c.hit(); }}"#);
     for (set, plain) in [("set self.count <- 4;", "self.count = 4;"), ("set self.count = 4;", "self.count = 4;"),
         ("set self.count += 2;", "self.count = self.count + 2;"), ("set self.count -= 2;", "self.count = self.count - 2;"),
         ("set self.count *= 2;", "self.count = self.count * 2;"), ("set self.count++;", "self.count = self.count + 1;"),
-        ("set self.count--;", "self.count = self.count - 1;")] {
+        ("set self.count--;", "self.count = self.count - 1;"),
+        ("self.count += 2;", "self.count = self.count + 2;"), ("self.count -= 2;", "self.count = self.count - 2;"),
+        ("self.count *= 2;", "self.count = self.count * 2;"), ("self.count -= 1 + 3 * 2;", "self.count = self.count - (1 + 3 * 2);")] {
         assert_eq!(compile(&program(set, "()", OWNER)).unwrap_or_else(|e| panic!("{set}: {e}")),
             compile(&program(plain, "()", OWNER)).unwrap(), "{set}");
         assert_eq!(code(&program(set, "()", READONLY)), "E_OWNERSHIP", "{set}");
@@ -178,6 +180,18 @@ pub fnc main(): int {{ {binding} c = new Counter(); return c.hit(); }}"#);
     assert_eq!(code(&program("set self <- 4;", "()", OWNER)), "E_RESERVED");
     let unmarked = program("set self.count <- 4;", "()", OWNER).replace("let int count", "int count");
     assert_eq!(code(&unmarked), "E_OWNERSHIP");
+}
+
+#[test]
+fn a_compound_write_is_the_operation_and_the_write() {
+    for (short, long) in [("x -= 2;", "x = x - 2;"), ("x *= 3;", "x = x * 3;"), ("x -= y * 2;", "x = x - y * 2;"),
+        ("a[1] -= 2;", "a[1] = a[1] - 2;"), ("a[y] *= 3;", "a[y] = a[y] * 3;")] {
+        let program = |write: &str| main(&format!("let int x = 7; val int y = 1; let mut a = [4, 5, 6]; {write} return x + a[1] + y;"));
+        assert_eq!(compile(&program(short)).unwrap_or_else(|e| panic!("{short}: {e}")), compile(&program(long)).unwrap(), "{short}");
+    }
+    for (write, expected) in [("y -= 1;", "E_IMMUTABLE"), ("x - = 1;", "E_SYNTAX"), ("x + 1 -= 1;", "E_ASSIGN_TARGET"), ("x -= true;", "E_TYPE")] {
+        assert_eq!(code(&main(&format!("let int x = 7; val int y = 1; {write} return x + y;"))), expected, "{write}");
+    }
 }
 
 #[test]
@@ -190,4 +204,20 @@ define class Cell as
 end
 "#.to_owned() + &main("let c = new Cell(); c.put(7); return c.get();");
     assert_eq!(code(&source), "ok");
+}
+
+#[test]
+fn array_compound_assignment_needs_referent_access() {
+    for binding in ["val", "let mut", "const mut", "let", "const"] {
+        let source = main(&format!("{binding} a = [4, 5, 6]; a[1] -= 2; return a[1];"));
+        let result = compile(&source);
+        let legacy = binding == "let" && !cfg!(feature = "local-owner-permissions");
+        if matches!(binding, "val" | "let mut" | "const mut") || legacy {
+            result.unwrap_or_else(|e| panic!("{binding}: {e}"));
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "E_OWNERSHIP", "{binding}");
+            assert!(error.message.contains("let mut or val"), "{}", error.message);
+        }
+    }
 }

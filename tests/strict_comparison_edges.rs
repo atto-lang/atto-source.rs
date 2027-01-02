@@ -15,7 +15,7 @@ fn rejects_missing_or_invalidated_facts() {
     for body in [
         "if limit != x { return Integer.div_trunc(42, x); } return 0;",
         "if limit >= x { return Integer.div_trunc(42, x); } return 0;",
-        "let int d = x; if limit < d { d = 0; return Integer.div_trunc(42, d); } return 0;",
+        "let int d = x; if limit < d { set d <- 0; return Integer.div_trunc(42, d); } return 0;",
         "let int d = x; while d < limit { break; } return Integer.div_trunc(42, d);",
         "if x > limit { val z = 1; } return Integer.div_trunc(42, x);",
     ] {
@@ -37,12 +37,12 @@ fn strict_guarded_branches_and_loop_execute() {
             0,
         ),
         (
-            "let int d = x; while d < limit { d = d + 1; } return Integer.div_trunc(42, d);",
+            "let int d = x; while d < limit { set d <- d + 1; } return Integer.div_trunc(42, d);",
             "0, 3",
             14,
         ),
         (
-            "let int d = x; while d < limit { d = d + 1; } return Integer.div_trunc(42, d);",
+            "let int d = x; while d < limit { set d <- d + 1; } return Integer.div_trunc(42, d);",
             "7, 3",
             6,
         ),
