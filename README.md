@@ -934,11 +934,12 @@ Write local reassignments as `set queued <- queued + 5;` and imperative
 branches as `if full do return -1; fi`. An initializer such as `let queued = 9;`
 and a value expression such as `return if full then 1 else 0 fi;` remain valid.
 
-This opt-in parser check emits no guest and performs no type checking.
-Follow it with the normal build and execution tests. The default compiler
-continues to accept older source files during migration.
+This opt-in check never writes or executes a guest. It checks source tokens
+before lowering, including counting-loop assignments. Ordinary examples use the
+parser, so a successful check does not guarantee type correctness. For programs
+outside that grammar, such as records, interfaces and dimensions, the command
+also requires the full single-file compiler to accept the original source.
+A canonical error in a program accepted by the ordinary parser is always fatal.
 
-Use this command for ordinary scalar examples. Specialized profiles that are
-lowered before parsing by the full compiler, including dimension declarations,
-records and actor programs, can fail this parser-only check even when they
-compile. Use the corresponding profile's execution tests for those files.
+Follow the check with the normal build and execution tests. The default
+compiler continues to accept older source files during migration.

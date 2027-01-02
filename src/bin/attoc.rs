@@ -35,6 +35,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 mod attoc_publish;
+mod statement_check;
 
 fn root_error(code: &'static str, message: impl Into<String>) -> atto_compiler::Diagnostic {
     atto_compiler::Diagnostic::new(atto_compiler::Pos { line: 1, col: 1 }, code, message)
@@ -399,18 +400,20 @@ fn index_scopes(manifest: &str, output: &str) -> Result<(), String> {
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().is_some_and(|arg| arg == "--check-statements") {
-        let [_, input] = raw.as_slice() else { return usage(); };
+        let [_, input] = raw.as_slice() else { return usage() };
         let source = match read_diagnostic_source(input) {
             Ok(source) => source,
-            Err(error) => { eprintln!("{input}: {error}"); return ExitCode::from(2); }
+            Err(error) => {
+                eprintln!("{input}: {error}");
+                return ExitCode::from(2);
+            }
         };
-        let result = atto_compiler::library::expand(&source)
-            .and_then(|expanded| atto_compiler::lexer::lex(&expanded))
-            .and_then(atto_compiler::module_lower::lower)
-            .and_then(|tokens| atto_compiler::parser::Parser::new(tokens).parse_canonical_statements());
-        return match result {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(error) => { eprintln!("{input}: {error}"); ExitCode::from(1) }
+        return match statement_check::check(&source) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{input}: {error}");
+                ExitCode::from(1)
+            }
         };
     }
     if matches!(raw.as_slice(), [f] if f == "--instrument-capabilities") {
