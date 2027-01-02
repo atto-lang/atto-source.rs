@@ -41,7 +41,7 @@ reject_arrow() {
   test ! -s "$work/negative.wasm"
 }
 reject_arrow E_IMMUTABLE 'const int x = 1; set x <- x + 1; return x;'
-reject_arrow E_OWNERSHIP 'let mut int x = 1; set x <- "bad"; return x;'
+reject_arrow E_TYPE 'let mut int x = 1; set x <- "bad"; return x;'
 reject_arrow E_TYPE 'let mut int x = 1; set x <- true; return x;'
 reject_arrow E_UNBOUND 'let mut int x = 1; set x <- missing; return x;'
 target/debug/attoc "$work/guest.atto" -o "$work/guest.wasm"

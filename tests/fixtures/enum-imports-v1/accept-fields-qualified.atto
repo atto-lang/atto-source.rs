@@ -1,0 +1,6 @@
+// expect-exit: 9
+import namespace shapes from "./support/shapes.atto";
+pub fnc main(): int {
+  let shapes.Shape s = shapes.Shape.Two { left: new shapes.Crate(4), right: new shapes.Crate(5) };
+  return shapes.area(s);
+}

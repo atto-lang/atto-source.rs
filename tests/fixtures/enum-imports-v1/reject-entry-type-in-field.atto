@@ -1,0 +1,4 @@
+// expect-error: E_VISIBILITY
+import enum Borrower from "./support/borrows_entry_field.atto";
+define struct Secret as int x; end
+pub fnc main(): int { val b = Borrower.Empty; return 0; }
