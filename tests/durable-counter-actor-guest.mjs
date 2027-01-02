@@ -60,10 +60,10 @@ function compile(text,mode,positive,field='count') {
         {cwd:dir,encoding:'utf8',timeout:30000,maxBuffer:1<<20});
     assert.equal(result.error,undefined);
     if(!positive) {
-        assert.equal(result.status,1,result.stderr);
+        assert.equal(result.status,1,result.stderr || text);
         assert.ok(result.stderr.trim());
         assert.equal(existsSync(output),false);
-        return;
+        return result.stderr;
     }
     assert.equal(result.status,0,result.stderr);
     const bytes=readFileSync(output);
@@ -77,6 +77,26 @@ function compile(text,mode,positive,field='count') {
 }
 try {
     const first=compile(source,true,true);
+  const canonical=`define durable actor Counter as
+  state {
+    let int count: 0;
+  }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count += mail.value; });
+  }
+end`;
+  const expanded=canonical.replace('+=','<- s.count +');
+  for(const text of [canonical,expanded])assert.deepEqual(first.bytes,compile(text,true,true).bytes);
+  for(const bad of [
+    canonical.replace(' using state.write',''),canonical.replace('state.write','state.read'),
+    canonical.replace('): void',') -> void'),canonical.replace('set ', ''),
+    canonical.replace('+=','+ ='),expanded.replace('<-','< -'),
+    canonical.replace('critical-write','critical-read'),canonical.replace('s.count','self.count'),
+    expanded.replace('s.count +','s.balance +'),canonical.replace('+=','= s.count +'),
+  ])compile(bad,true,false);
+  assert.match(compile(canonical.replace('mail.value;', 'mail.value; await work();'),true,false),/E_STATE_BORROW/);
+  assert.match(compile(expanded.replace('s.count +','self.count +'),true,false),/E_STATE_ACCESS/);
+  assert.match(compile(canonical.replace('mail.value;', 'mail.value; return s;'),true,false),/E_ESCAPE/);
     // The opt-in mode must use the same safe publication path as ordinary Wasm.
     const input=join(dir,'preserve.atto');
     writeFileSync(input,source);
