@@ -506,13 +506,15 @@ fn check_imports(path: &str, files: &BTreeMap<&str, File>) -> R<()> {
         let Some(other) = files.get(target) else { return Ok(()) };
         let same = other.scope.is_some() && other.scope == file.scope;
         let what = match kind { Some(Kind::Class) => "class", Some(Kind::Type) => "struct", Some(Kind::Enum) => "enum",
-            Some(Kind::Const) => "constant", Some(Kind::Fnc) => "function", _ => "declaration" };
+            Some(Kind::Const) => "constant", Some(Kind::Trait) => "trait", Some(Kind::Interface) => "interface",
+            Some(Kind::Fnc) => "function", _ => "declaration" };
         let Some(decl) = other.decls.iter().find(|d| d.name == name) else {
             return Err(err(pos, "E_UNBOUND", format!("'{target}' declares no {what} '{name}'")));
         };
         let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Type) => decl.kind == "struct", Some(Kind::Enum) => decl.kind == "enum",
-            Some(Kind::Const) => decl.kind == "const", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
-        if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not {} {what}", if what == "enum" { "an" } else { "a" }))); }
+            Some(Kind::Const) => decl.kind == "const", Some(Kind::Trait) => decl.kind == "trait",
+            Some(Kind::Interface) => decl.kind == "interface", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
+        if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not {} {what}", if matches!(what, "enum" | "interface") { "an" } else { "a" }))); }
         match decl.access {
             Access::Internal => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' is internal to '{target}'"))),
             Access::Shared if !same => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' in '{target}' is not public"))),
