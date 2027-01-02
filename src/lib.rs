@@ -787,6 +787,21 @@ pub(crate) fn coverage_unsupported() -> Diagnostic {
         "coverage is not available for this program: generators, tasks, JavaScript output and specialized emitters are not instrumented, and --coverage=functions accepts only scalar programs")
 }
 
+/// Return the ordinary checked, synchronous program to an in-process
+/// backend. The caller must still admit each IR operation for its target.
+/// No serialized IR input or executable guest is accepted by this API.
+pub fn check_hosted_ir(source: &str) -> Result<check::TProgram, Diagnostic> {
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "source exceeds 64 KiB"));
+    }
+    let _session = crate::attributes::session();
+    let expanded = library::expand(source)?;
+    let mut program = None;
+    compile_inner_mode_with_direct_declarations(&expanded, None, false, WasmOutput::CheckedIr,
+        Some(&mut program), None, None)?;
+    program.ok_or_else(|| WasmOutput::CheckedIr.unsupported())
+}
+
 /// Compile the checked scalar ESM profile; unsupported IR fails closed.
 pub fn compile_js(source: &str) -> Result<String, Diagnostic> {
     build_config::with_javascript(|| {
@@ -1116,6 +1131,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WasmOutput {
     Plain,
+    CheckedIr,
     Coverage,
     CheckedWakes,
 }
@@ -1126,6 +1142,10 @@ impl WasmOutput {
     }
 
     fn unsupported(self) -> Diagnostic {
+        if self == Self::CheckedIr {
+            return Diagnostic::new(Pos::default(), "E_CHECKED_IR_PROFILE",
+                "this source requires a specialized target or runtime");
+        }
         if self == Self::CheckedWakes {
             return Diagnostic::new(Pos { line: 1, col: 1 }, "E_TASK_WAKE_PROFILE",
                 "checked wake epochs require a suspending Wasm main in the ordinary task compiler");
@@ -1710,8 +1730,8 @@ fn compile_tokens(input:CompilerInput,logical_path:Option<&std::path::Path>,java
     if let Some(program) = layout_program {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if coverage_export::enabled() { return Err(coverage_unsupported()); }
-        if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
+        if javascript { return js_scalar::emit(&program).map(String::into_bytes); }
         let bytes = wasm::emit(&program);
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -2035,7 +2055,7 @@ fn compile_tokens(input:CompilerInput,logical_path:Option<&std::path::Path>,java
             check::lower_forwarded_scalar_callback(&mut program);
         }
         bounded_sequence_guest::lower(&mut program);
-        bounded_set_guest::lower_queries(&mut program)
+        bounded_set_guest::lower_queries(&mut program)?
     } else { None };
     if let Some(contract) = policy { contract.verify(&program)?; }
     index_export::enter_library(&mut program);
@@ -2055,6 +2075,16 @@ fn compile_tokens(input:CompilerInput,logical_path:Option<&std::path::Path>,java
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
+    if output == WasmOutput::CheckedIr {
+        if !visibility.exports.is_empty() || typed.task_main || !typed.tasks.is_empty()
+            || !typed.actors.is_empty() || !typed.generators.is_empty() || !typed.globals.is_empty()
+            || !typed.imports.is_empty() || typed.guest_eh || typed.raise_tag || typed.catch_depth
+            || typed.arith_errors.is_some() || coverage_export::enabled() {
+            return Err(output.unsupported());
+        }
+        *capture.ok_or_else(|| output.unsupported())? = Some(typed);
+        return Ok(Vec::new());
+    }
     // Full-site profile: synchronous programs, including strings, heap values,
     // host imports and guest error handling (throw, raise, trap, catch, defer,
     // recover, finally). Counters are the only permitted source globals: they sit
@@ -2073,6 +2103,7 @@ fn compile_tokens(input:CompilerInput,logical_path:Option<&std::path::Path>,java
     }
     coverage_export::admit();
     let mut bytes = match output {
+        WasmOutput::CheckedIr => return Err(output.unsupported()),
         WasmOutput::Plain if startup.is_some() => {
             let plan=startup.unwrap();
             let start=typed.funcs.iter().position(|f|f.name==plan.start());

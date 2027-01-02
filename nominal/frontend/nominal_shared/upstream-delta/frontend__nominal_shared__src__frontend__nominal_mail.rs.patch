@@ -1,26 +1,36 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_mail.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_mail.rs
-@@ -8,9 +8,9 @@
+@@ -8,6 +8,6 @@
  /// Runtime kind of an array in actor state (NativeSourceMailActorsV1.h).
 -pub(crate) const STATE_ARRAY: u64 = 4;
 +pub const STATE_ARRAY: u64 = 4;
+ /// The same for an array of text, which the actor keeps a copy of.
+-pub(crate) const STATE_TEXT_ARRAY: u64 = 5;
+-pub(crate) fn is_state_array(kind: u64) -> bool {
++pub const STATE_TEXT_ARRAY: u64 = 5;
++pub fn is_state_array(kind: u64) -> bool {
+     matches!(kind, STATE_ARRAY | STATE_TEXT_ARRAY)
+@@ -15,10 +15,10 @@
  
 -pub(crate) struct MailActorSignature {
--    pub(crate) messages: Vec<Ty>,
--    pub(crate) init_types: Vec<Ty>,
 +pub struct MailActorSignature {
+     mailbox_capacity: Option<u32>,
+-    pub(crate) messages: Vec<Ty>,
 +    pub messages: Vec<Ty>,
+     /// What each of them is answered with, in an actor that takes requests.
+     pub(super) answers: Vec<ActorProtocol>,
+-    pub(crate) init_types: Vec<Ty>,
 +    pub init_types: Vec<Ty>,
      init_names: Vec<String>,
 -    pub(crate) state_kinds: Vec<u64>,
 +    pub state_kinds: Vec<u64>,
      /// Each state field and its first runtime cell; an enum takes several, and an
-@@ -36,3 +36,3 @@
+@@ -48,3 +48,3 @@
  /// version of the actor that it has the same messages, arguments and state.
 -pub(crate) struct MailActorContract {
 +pub struct MailActorContract {
      pub messages: String,
-@@ -42,9 +42,9 @@
+@@ -54,16 +54,16 @@
  /// One descriptor of the compiled general actor table. Hooks index `tasks`.
 -pub(crate) struct MailActorProgram {
 -    pub(crate) name: String,
@@ -30,13 +40,24 @@
 +    pub serial: bool,
      /// Runs on a carrier of its own.
 -    pub(crate) isolated: bool,
--    pub(crate) messages: Vec<ActorValueLayout>,
--    pub(crate) init: Vec<ActorValueLayout>,
 +    pub isolated: bool,
+     /// Only a host may start it: it is durable or has outputs.
+-    pub(crate) hosted: bool,
++    pub hosted: bool,
+     /// It implements a protocol, so only whoever started it talks to it.
+-    pub(crate) converses: bool,
+-    pub(crate) outputs: bool,
+-    pub(crate) messages: Vec<ActorValueLayout>,
++    pub converses: bool,
++    pub outputs: bool,
 +    pub messages: Vec<ActorValueLayout>,
+     /// The layout of each answer, in an actor that takes requests.
+-    pub(crate) answers: Vec<ActorValueLayout>,
+-    pub(crate) init: Vec<ActorValueLayout>,
++    pub answers: Vec<ActorValueLayout>,
 +    pub init: Vec<ActorValueLayout>,
      /// "customer:String,number:int" for an operator who chooses a rollout's
-@@ -52,11 +52,11 @@
+@@ -71,11 +71,11 @@
      /// differ only in the names are compatible.
 -    pub(crate) arguments: String,
 -    pub(crate) state_kinds: Vec<u64>,
@@ -56,12 +77,20 @@
 +    pub fields: Vec<MailField>,
 +    pub migrations: Vec<MailMigration>,
  }
-@@ -80,3 +80,3 @@
+@@ -99,3 +99,3 @@
  impl MailActorProgram {
 -    pub(crate) fn state_arrays(&self) -> usize {
 +    pub fn state_arrays(&self) -> usize {
          let kinds = self.state_kinds.iter();
-@@ -1563,3 +1563,3 @@
+@@ -626,2 +626,7 @@
+             ));
++        }
++        if (actor.durable || actor.outputs) && actor.mailbox_capacity.is_some() {
++            return Err(error(format!(
++                "E_MAILBOX: the stored inbox of {name} has no limit yet; remove the mailbox block"
++            )));
+         }
+@@ -2137,3 +2142,3 @@
  }
 -pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 +pub const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;

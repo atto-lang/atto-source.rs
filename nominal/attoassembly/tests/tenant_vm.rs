@@ -1,6 +1,7 @@
 //! Runs compiled actors in the real tenant VM, compiled to native code by both AttoAssembly backends. Needs a checkout of
 //! atto-source.llvm in `ATTO_LLVM_SOURCE` and a C++17 compiler, so it has to be asked for:
 //! `cargo test --test tenant_vm -- --ignored --nocapture`.
+use atto_nominal_attoassembly::Word;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,8 +19,18 @@ fn cxx(arguments: &[&Path]) {
     assert!(command.status().expect("a C++ compiler").success());
 }
 
+/// What a word of a reply is, as in actors.tsv.
+fn letters(word: &Word) -> String {
+    match word {
+        Word::Text => "s".into(),
+        Word::Array(element) => format!("a({})", element.iter().map(letters).collect::<String>()),
+        _ => "n".into(),
+    }
+}
+
 /// The program `name` as one guest from each backend, linked with the host.
-fn hosts(folder: &Path, name: &str) -> Vec<(&'static str, PathBuf)> {
+/// Also what the words of a reply of each actor are.
+fn hosts(folder: &Path, name: &str) -> (Vec<(&'static str, PathBuf)>, Vec<String>) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/actors")
         .join(name)
@@ -35,7 +46,8 @@ fn hosts(folder: &Path, name: &str) -> Vec<(&'static str, PathBuf)> {
         ),
         ("llvm", clang.compile_tenant_module(&modules).expect("a guest")),
     ];
-    std::thread::scope(|scope| {
+    let kinds = |actor: &atto_nominal_attoassembly::Actor| actor.reply_words.iter().map(letters).collect();
+    let linked = std::thread::scope(|scope| {
         let links = guests.map(|(backend, guest)| {
             scope.spawn(move || {
                 let (object, host) = (folder.join(format!("{name}-{backend}.o")), folder.join(format!("{name}-{backend}")));
@@ -46,7 +58,8 @@ fn hosts(folder: &Path, name: &str) -> Vec<(&'static str, PathBuf)> {
             })
         });
         links.into_iter().map(|link| link.join().expect("linked")).collect()
-    })
+    });
+    (linked, actors.iter().map(kinds).collect())
 }
 
 #[test]
@@ -69,13 +82,14 @@ fn actors_answer_the_shared_cases() {
     guests.dedup();
     let mut passed = 0;
     for guest in guests {
-        for (backend, host) in hosts(&folder, guest) {
+        let (linked, replies) = hosts(&folder, guest);
+        for (backend, host) in linked {
             for case in cases.iter().filter(|case| case[1] == guest) {
                 let [name, _, kind, deadline, messages, answers, end] = case[..] else {
                     panic!("{case:?}")
                 };
                 let run = Command::new(&host)
-                    .args([kind, deadline])
+                    .args([kind, deadline, &replies[kind.parse::<usize>().expect("a kind")]])
                     .args(messages.split(' '))
                     .output()
                     .expect("run");

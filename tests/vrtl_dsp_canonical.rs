@@ -69,8 +69,8 @@ let int q = 0;
 let int checked = 0;
 while q <= 32768 do
     if vrtl_dsp_quotient(q, 1) != q then return -1; fi
-    set checked = checked + 1;
-    set q = q + 1;
+    set checked <- checked + 1;
+    set q <- q + 1;
 done
 return checked;
 "#;
@@ -99,8 +99,8 @@ while n <= 65536 do
     if vrtl_dsp_average(hi, n) != 32767 then return -6; fi
     if vrtl_dsp_average(lo - 1, n) != -9223372036854775807 then return -7; fi
     if vrtl_dsp_average(hi + 1, n) != -9223372036854775807 then return -8; fi
-    set checked = checked + 8;
-    set n = n + 1;
+    set checked <- checked + 8;
+    set n <- n + 1;
 done
 return checked;
 "#;

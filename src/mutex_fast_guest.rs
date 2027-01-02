@@ -292,7 +292,7 @@ fn lower_inline_main(p: &mut Cursor<'_>) -> R<TProgram> {
         funcs: vec![TFunc {name:"main".into(),params:vec![],ret:Type::Int,
             locals:vec![Type::Int],body}],
         generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],heap:false,
-        globals:vec![Type::Int,Type::Int],actors:vec![],strings:false,
+        globals:vec![Type::Int,Type::Int], records: Default::default(),actors:vec![],strings:false,
         guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
@@ -313,7 +313,7 @@ fn lower(inc: Increment, main: Main) -> R<TProgram> {
                     TStmt::Return(Some(lit(0))),
                 ] }],
             generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],heap:false,
-            globals:vec![Type::Int,Type::Int],actors:vec![],strings:false,
+            globals:vec![Type::Int,Type::Int], records: Default::default(),actors:vec![],strings:false,
             guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
         });
     }
@@ -350,7 +350,7 @@ fn lower(inc: Increment, main: Main) -> R<TProgram> {
                 locals:vec![],body:main_body},
         ],
         generators:vec![],tasks:vec![],task_main:false,main:1,imports,data:vec![],heap:false,
-        globals:vec![Type::Int,Type::Int],actors:vec![],strings:false,
+        globals:vec![Type::Int,Type::Int], records: Default::default(),actors:vec![],strings:false,
         guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }

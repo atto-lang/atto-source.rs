@@ -5,7 +5,7 @@ fn fixed_array_cells_have_independent_facts_and_no_heap_escape() {
     for body in [
         "val a=Array.of(1,0); if a[0]!=0 { return Integer.div_trunc(42, a[1]); } return 42;",
         "val a=Array.of(42,9223372036854775807+1); return a[0];",
-        "val a=Array.of(42,7); let int i=0; i=2; return a[i];",
+        "val a=Array.of(42,7); let int i=0; set i <- 2; return a[i];",
     ] {
         let s=format!("{PRE} pub fnc main() -> int {{ {body} }}");
         assert!(compile_verified_strict(&s).unwrap_err().render().contains("E_VERIFY_UNPROVEN"),"{body}");

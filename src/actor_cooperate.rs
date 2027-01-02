@@ -44,13 +44,16 @@ impl Cursor<'_> {
             _ => Err(bad(self.pos(), format!("expected keyword or name {s}"))),
         }
     }
-    /// The start of an update: `set name <-`, or the older `name =`.
+    /// The start of an update: `set name <-`.
     fn update(&mut self, name: &str) -> Result<(), Diagnostic> {
-        let set = self.tokens.get(self.idx).is_some_and(|t| matches!(&t.tok, Tok::Ident(w) if w == "set"))
-            && name != "set";
-        if set { self.idx += 1; }
+        let pos = self.pos();
+        let written = |at: usize| self.tokens.get(at).is_some_and(|t| t.tok == Tok::Assign);
+        if written(self.idx + 1) || written(self.idx + 2) {
+            return Err(crate::parser::assign_needs_arrow(pos, name));
+        }
+        self.word("set")?;
         self.word(name)?;
-        self.expect(if set { Tok::LeftArrow } else { Tok::Assign })
+        self.expect(Tok::LeftArrow)
     }
     fn name(&mut self) -> Result<String, Diagnostic> {
         match self.take()? {

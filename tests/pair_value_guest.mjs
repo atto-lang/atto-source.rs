@@ -51,9 +51,9 @@ const cases = [
   ['named parameter type', 'fnc f(p: Pair<int>): int { return p.value; }\n' + main('val x := 42; return f(x);'), 42n],
   ['return', 'fnc f(int n): Pair<int> { return total := n * 2; }\n'
     + main('val p = f(21); return p.key == "total" ? p.value : 0;'), 42n],
-  ['loop', main('let sum = 0; for (let i = 0; i < 4; i++) { val x := i * 7; sum = sum + x.value; } return sum;'), 42n],
-  ['branch', main('let r = 0; if (true) { const a := 42; r = a.value; } else { const a := 1; r = a.value; } return r;'), 42n],
-  ['rebind', main('let x = a := 1; x = b := 42; return x.key == "b" ? x.value : 0;'), 42n],
+  ['loop', main('let sum = 0; for (let i = 0; i < 4; i++) { val x := i * 7; set sum <- sum + x.value; } return sum;'), 42n],
+  ['branch', main('let r = 0; if (true) { const a := 42; set r <- a.value; } else { const a := 1; set r <- a.value; } return r;'), 42n],
+  ['rebind', main('let x = a := 1; set x <- b := 42; return x.key == "b" ? x.value : 0;'), 42n],
   ['payload of a pair', main('val x := 41; val y := x.value + 1; return y.value;'), 42n],
   ['method', `define class Shop as
     pub let int total = 0;
@@ -71,7 +71,7 @@ const cases = [
 
 // [name, source, diagnostic, line]
 const refused = [
-  ['another value type', main('let x := 0.5; x = y := true; return 0;'), 'E_TYPE'],
+  ['another value type', main('let x := 0.5; set x <- y := true; return 0;'), 'E_TYPE'],
   ['variable called Pair', main('val Pair = 42; val p = Pair.of("a", 5); return 0;'), 'E_[A-Z_]+'],
   ['const twice', main('const x := 5; const x := 6; return x.value;'), 'E_DUPLICATE'],
   ['payload is not implied', main('const x := 5; const int n = x; return n;'), 'E_TYPE'],

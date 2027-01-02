@@ -46,13 +46,14 @@ deps = "base64@0.4.1"
 | --- | --- |
 | one version per package name (no silent duplicate resolution) | `E_LOCK_DUPLICATE` |
 | every dep is locked | `E_LOCK_UNRESOLVED` |
-| acyclic dependency graph | `E_LOCK_CYCLE` |
+| no package depends on itself | `E_LOCK_CYCLE` |
 | vendored tree present / digest matches | `E_LOCK_MISSING` / `E_LOCK_HASH` |
 | `offline = "true"` and a registry-only package | `E_LOCK_OFFLINE` |
 | non-canonical bytes | `E_LOCK_CANONICAL` |
 
 `install_order` is a deterministic dependencies-first order (Kahn's algorithm,
-ties broken by name). `verify` returns the registry packages an online build
+ties broken by name). Packages that depend on each other are valid in a lock, but
+have no such order, so `install_order` gives `E_LOCK_CYCLE` for them. `verify` returns the registry packages an online build
 must fetch; each fetched tree must then match `tree_digest`.
 
 **Trust:** as with `.atto.pkg.lock`, an unsigned lock next to mutable sources

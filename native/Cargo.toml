@@ -9,7 +9,7 @@ license = "Apache-2.0"
 [dependencies]
 atto-compiler-browser = { path = "..", optional = true, default-features = false }
 logos = "0.16.1"
-cranelift = { version = "0.136.3", features = ["module", "object", "native"] }
+cranelift = { version = "0.137.5", features = ["module", "object", "native"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 libc = "0.2"
@@ -33,5 +33,6 @@ name = "ci_verify"
 path = "src/bin/ci_verify.rs"
 
 [features]
+default = ["struct-values"]
 struct-values = ["dep:atto-compiler-browser"]
 native-session-v1 = []

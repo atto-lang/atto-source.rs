@@ -2,6 +2,21 @@
 
 # atto-source.rs: AttoLang Rust compiler
 
+## Shared return values
+
+For a shared result, use `fnc view(Item x): Borrow<Item> { return x; }` or
+`fnc view<lt! a>(Borrow<Item, lt=a> x): Borrow<Item, lt=a> { return x; }`.
+Both `lt!` and `lifetime!` bind names in a generic parameter list.
+Calling either spelling in a function body produces `E_LIFETIME_CONTEXT`.
+In this compiler, pure private helpers may forward the result of an earlier
+checked helper to a straight-line caller. The original owner stays borrowed
+until the last read. Recursive calls and arbitrary effectful bodies are
+outside this lowering.
+
+The shared-return workflow checks both profiles and runs the borrowing
+corpus on the default release compiler. From the pinned platform checkout,
+run `node tests/implicit-borrow-rust-wasm.mjs /path/to/attoc` to reproduce it.
+
 ## Guest execution requirements
 
 [Atto execution policy](https://github.com/atto-lang/atto-spec/pull/951) requires **full guest AOT** even during development and debugging. OresVM dispatches compiled entries. No Atto interpreter, first-use compilation or fallback is permitted. Reject unsupported paths before emitting executable code.
@@ -208,12 +223,12 @@ Unsupported syntax fails closed; this is not the general production Array type.
 A source outside that grammar can use the same arrays as locals of any function:
 
 ```atto
-let ps: Array<Particle, layout=soa> = [Particle{x: 10, velocity: 2}, Particle{x: 22, velocity: 4}];
+val ps: Array<Particle, layout=soa> = [Particle{x: 10, velocity: 2}, Particle{x: 22, velocity: 4}];
 for (let i = 0; i < ps.length; i++) { ps[i].x += ps[i].velocity; }
 stdio.println(ps.columns.x[1]);
 ```
 
-- `a[i].f`, `a.columns.f[i]` and `a.length` work with any `int` index. `=`, `+=`, `++` and `set a[i].f <- v` change an element of a `let` array.
+- `a[i].f`, `a.columns.f[i]` and `a.length` work with any `int` index. `=`, `+=`, `++` and `set a[i].f <- v` change an element of a `val` or `let mut` array. A plain `let` array is read-only (`E_IMMUTABLE`).
 - The elements are stored in the requested order, and the generated code computes the address. The layout never changes a result.
 - A literal index outside the array is `E_LAYOUT_BOUNDS`. Any other bad index is a contained trap with panic code 10, as for plain arrays: `finally` runs and `catch` does not.
 - Limits: `int` fields, up to 8 per struct, and 1024 cells per array, counting empty lanes in the last `aosoa` block.
@@ -600,7 +615,7 @@ be backed by actual Rust/Wasm guest tests rather than syntax acceptance.
 - Instance methods see a read-only `self`. Only the constructor assigns fields (`E_OWNERSHIP`), and fixed fields reject even that (`E_IMMUTABLE`).
 - Objects move. `val b = a`, passing `a` as an argument and `return a` all transfer ownership. Using `a` afterwards is `E_MOVED`, and so is moving an outer object inside a loop. Field reads, method calls on `a` and printing `a` do not move it.
 - Explicit prefix `borrow! owner` and `borrow! mut owner` admit lexical class loans with simultaneous immutable readers or one exclusive mutable writer; `copy! value` and `share! value` accept only verified immutable scalars; `take! owner` invalidates named locals. Parenthesized operands (e.g. `borrow!(owner)`) remain accepted for compatibility, but the formatter's canonical syntax omits grouping around a bare name. Owned class loans cannot escape by return, argument, assignment or take. A shared loan can be copied with `copy!!`, and a method called on a loan may return an object when every `return` in it provably gives a new one. Moves from loop-external locals are checked in every repeated position, including `while` conditions and `for` condition/update expressions; a `for` initializer executes once and may transfer ownership. This is a bounded native/browser Wasm subset, **not** generalized inter-actor sharing, mutable scalar loans, Arc, suspension, or callable lifetime inference.
-- Actors are isolated. Their bodies cannot reach classes of their file, or enums that can hold an object or an array (`E_ISOLATION`). They can call its functions, and those it imports, if nothing such a function reaches throws or handles an error, has cleanup to run, waits, starts an actor or sends to one. Parameters and results are plain values, text, such an enum, `Option<int>` and the like, or arrays. Actor state is private and changes only through mail.
+- Actors are isolated. Their bodies cannot reach classes of their file, or enums that can hold an object or an array (`E_ISOLATION`). They can call its functions, and those it imports, if the function catches every error that can occur in it, and nothing it reaches has cleanup to run, waits, starts an actor or sends to one. Parameters and results are plain values, text, such an enum, `Option<int>` and the like, or arrays. Actor state is private and changes only through mail. It can be an `int`, `bool`, `float`, `string` or an enum of plain values.
 - `spawn` takes no positional arguments and actors have no constructor (`E_ACTOR`). One actor per module may declare `init { int seed; }` with 1 to 32 `int` fields. Its `on_start()` begins with `const data = self.take_init();` and sets its one `int` field in a critical write. Each `spawn Name() with { init { seed = 1; } }` in `main` evaluates its values once, in source order. Such a module imports `actor_spawn_init(type, values…)` instead of `actor_spawn`, and `actor_init` takes the same values. A host keeps them to restart the actor. The playground host does not provide this import yet, so it refuses the module. `receive` is actor-local: it cannot be `pub`, takes exactly one `ActorMail<T>` and returns `void`.
 
 The following are rejected, with the code shown:
@@ -636,7 +651,7 @@ v2 extends v1. Every v1 guest is still a valid v2 guest.
 
 - **Exports:** `main: () -> i64` (a `void` main returns 0) and `panic_code: mut i32` (1 = unhandled integer overflow; 2 = unhandled zero divisor; 8 = unhandled shift count error; 3 = heap exhausted; 4 = invalid generator handle/state; 5 = generator dispatch budget; 6 = logical stack exhausted: a call on a recursive cycle would exceed 1024 live recursive frames per `main` or receive invocation, the same quota as the Java backend. Only calls on a recursive cycle of the call graph are counted, so modules without recursion are byte-identical to before). `memory` is exported when strings, classes, **or actors** exist. Scalar-only actor modules export one bounded 64 KiB Wasm32 memory per instance; allocating classes or concatenating strings uses the existing fixed 16-page (1 MiB) memory. This is guest linear memory, not a suspended Wasm execution stack. A string value is an `i64` `offset << 32 | len` into that memory.
 - **Imports:** only the ones used, from module `atto`: `print_i64(i64)`, `print_bool(i32)`, `print_str(i32, i32)`, `print_newline()` and `print_f64(f64)` (the host renders Java `Double.toString`; `tests/java-double.mjs`), plus, when the program spawns actors, `actor_spawn(i32 type) -> i32 ref` and `actor_send(i32 ref, i64 value)`. Scoped telemetry adds `trace_span_begin(i32 offset, i32 length) -> i64` and `trace_span_end(i64 token)` for compiled scope sites.
-- **Actors:** a program with actors also exports `actor_init(i32 type)` and `actor_receive(i32 type, i64 value, i64 sequence)`, and carries a custom section `atto.actors` listing actor type names in type order. The host runs each spawned actor in its own instance of the same compiled module. Worker topology is a separate host concern; an upgraded tenant host can schedule multiple actor instances within one Worker. It calls `actor_init` once and then `actor_receive` once per message, in FIFO order with sequence numbers from 0. Actor state lives in that instance's globals, so actors share no memory. Bool mail is passed as 0 or 1.
+- **Actors:** a program with actors also exports `actor_init(i32 type)` and `actor_receive(i32 type, i64 value, i64 sequence)`, and carries a custom section `atto.actors` listing actor type names in type order. The host runs each spawned actor in its own instance of the same compiled module. Worker topology is a separate host concern; an upgraded tenant host can schedule multiple actor instances within one Worker. It calls `actor_init` once and then `actor_receive` once per message, in FIFO order with sequence numbers from 0. Actor state lives in that instance's globals, so actors share no memory. Bool mail is passed as 0 or 1. Text, and enums with fields, are passed as bytes: see [BYTE_MAIL_V1](docs/BYTE_MAIL_V1.md).
 - **Determinism:** output is a pure function of the source. The native and wasm32 hosts emit byte-identical modules.
 
 ### Synchronous scoped spans
@@ -701,6 +716,30 @@ its recursive path (operators, member and method chains) in small
 `#[inline(never)]` frames. At 256 levels every worst case, member and method
 chains included, fits in 1.5 MiB of stack in a debug build (measured with
 `examples/stackprobe.rs`), so `compile()` is safe on a default 2 MiB thread.
+
+## Local owner permissions
+
+The default build follows [chapter 27](https://github.com/atto-lang/atto-spec/blob/main/spec/27-implicit-const-and-const-mut.md) for ordinary local class owners and scalar arrays. A plain `let` allows replacing a binding. Use `let mut` when the program also writes through it. A fixed `val` owner permits interior writes under the same ownership checks as `const mut`.
+
+```atto
+define class Counter as
+  pub let int n = 40;
+  pub add(int by): void { set self.n <- self.n + by; }
+end
+pub fnc main(): int {
+  let mut counter = new Counter();
+  counter.add(2);
+  return counter.n;
+}
+```
+
+To build with the old writable `let` rule while retaining all three browser export groups, use
+
+```sh
+cargo build --locked --no-default-features --features browser-strict-export,browser-js-export,browser-index-export
+```
+
+Cargo combines features. Enabling `local-owner-permissions` on any dependency edge selects the current rule. See [the migration notes](docs/local-binding-permissions-phase1.md) for the binding table.
 
 ## Build and test
 

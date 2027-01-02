@@ -1,0 +1,43 @@
+// References that may be missing, beside other values, and given on from actor to actor.
+define enum Way { Nowhere, Back { to: ActorRef<Sink>, add: int }, Count { rounds: int } }
+define class Job as
+  pub val int n;
+  pub val Option<ActorRef<Sink>> first;
+  pub val Way way;
+end
+define class Tell as
+  pub val int value;
+  pub val int expected;
+end
+define actor Sink as
+  receive(ActorMail<Tell> mail): void {
+    if mail.value.value != mail.value.expected { panic! new Error("another value"); }
+  }
+end
+define actor Relay as
+  receive(ActorMail<Job> mail): void {
+    val int n = mail.value.n;
+    do match mail.value.first over
+      on Some(sink) -> { sink.send(new Tell(n, 7)); }
+      on None -> { if n != 0 { panic! new Error("no sink"); } }
+    end
+    do match mail.value.way over
+      on Nowhere -> { }
+      on Back { to, add } -> { to.send(new Tell(n + add, 10)); }
+      on Count { rounds } -> { if rounds != 5 { panic! new Error("another count"); } }
+    end
+  }
+end
+define actor Lead as
+  receive(ActorMail<int> mail): void {
+    val relay = spawn Relay();
+    val one = spawn Sink();
+    val two = spawn Sink();
+    if mail.value == 0 { relay.send(new Job(7, Some(one), Way.Back { to: two, add: 3 })); }
+    if mail.value == 1 { relay.send(new Job(0, None, Way.Count { rounds: 5 })); }
+    if mail.value == 2 { relay.send(new Job(8, Some(one), Way.Nowhere)); }
+    if mail.value == 3 { relay.send(new Job(7, Some(one), Way.Back { to: one, add: 3 })); }
+    if mail.value == 4 { relay.send(new Job(1, None, Way.Nowhere)); }
+  }
+end
+pub fnc main(): int { return 0; }

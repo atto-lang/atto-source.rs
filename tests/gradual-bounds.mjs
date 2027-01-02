@@ -53,6 +53,7 @@ try {
   }
 
   const unsafe = fixture.replace('val tail = count - 1;', 'val tail = count;');
+  assert.notEqual(unsafe, fixture, 'the edit must change the fixture');
   writeFileSync(source, unsafe);
   const obligations = report(unsafe);
   assert.deepEqual(obligations.filter(site => site.result === 'unresolved').map(site =>
@@ -86,8 +87,9 @@ try {
     assert.equal(guest(required).main(), expected);
   }
 
-  const shifted = counted.replace('destination1 = source[i];',
-    'val shifted = i + 1;\n            destination1 = source[shifted];');
+  const shifted = counted.replace('set destination1 <- source[i];',
+    'val shifted = i + 1;\n            set destination1 <- source[shifted];');
+  assert.notEqual(shifted, counted, 'the edit must change the fixture');
   writeFileSync(source, shifted);
   assert.deepEqual(report(shifted, 4).filter(site => site.result === 'unresolved').map(site =>
     [site.index_min, site.index_max, site.length]), [['2', '2', 2]]);

@@ -7,7 +7,9 @@ fn explicit_versions_preserve_old_values_and_call_arguments() {
     for (src, expanded) in [
         ("mut int x = 40; const old = x; set x += 2; return old + x;",
          "const x: int = 40; const old = x; const __atto_scalar_rebind_0 = x + 2; return old + __atto_scalar_rebind_0;"),
-        ("mut int x = 40; set x = x + 1; set x += 1; return x;",
+        ("mut int x = 40; set x <- x + 1; set x += 1; return x;",
+         "const x: int = 40; const __atto_scalar_rebind_0 = x + 1; const __atto_scalar_rebind_1 = __atto_scalar_rebind_0 + 1; return __atto_scalar_rebind_1;"),
+        ("mut int x = 40; set x <- x + 1; set x += 1; return x;",
          "const x: int = 40; const __atto_scalar_rebind_0 = x + 1; const __atto_scalar_rebind_1 = __atto_scalar_rebind_0 + 1; return __atto_scalar_rebind_1;"),
         ("mut int x = 40; const __atto_scalar_rebind_0 = 2; set x += __atto_scalar_rebind_0; return x;",
          "const x: int = 40; const __atto_scalar_rebind_0 = 2; const __atto_scalar_rebind_1 = x + __atto_scalar_rebind_0; return __atto_scalar_rebind_1;"),
@@ -22,8 +24,8 @@ fn explicit_versions_preserve_old_values_and_call_arguments() {
 fn explicit_set_denies_invalid_authority_and_preserves_old_profile() {
     for src in [
         "const x = 40; set x += 2; return x;",
-        "val x = 40; set x = 42; return x;",
-        "set x = 42; return x;",
+        "val x = 40; set x <- 42; return x;",
+        "set x <- 42; return x;",
         "mut int x = x; return x;",
         "mut int x = 40; x += 2; return x;",
         "mut int x = 40; mut int x = 42; return x;",
@@ -48,10 +50,10 @@ fn explicit_set_denies_invalid_authority_and_preserves_old_profile() {
 #[test]
 fn eager_checked_updates_cannot_disappear() {
     for src in [
-        "mut int x = 9223372036854775807; set x += 1; set x = 42; return x;",
+        "mut int x = 9223372036854775807; set x += 1; set x <- 42; return x;",
         "mut int x = -9223372036854775808; set x -= 1; return 42;",
-        "mut int x = 3037000500; set x = x*x; return 42;",
-        "mut int x = 40; set x = (9223372036854775807 + 1)*0; return x;",
+        "mut int x = 3037000500; set x <- x*x; return 42;",
+        "mut int x = 40; set x <- (9223372036854775807 + 1)*0; return x;",
     ] {
         let source = format!("pub fnc main(): int {{ {src} }}");
         let err = compile_explicit_ssa_i64(&source).unwrap_err();

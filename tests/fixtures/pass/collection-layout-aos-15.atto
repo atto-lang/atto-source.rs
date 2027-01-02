@@ -6,7 +6,7 @@ define struct Particle {
 }
 
 fnc main() -> int {
-    let particles: Array<Particle, layout=aos> = [
+    val particles: Array<Particle, layout=aos> = [
         Particle(x=10, y=20, velocity=1),
         Particle(x=30, y=40, velocity=2)
     ];

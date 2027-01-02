@@ -36,7 +36,7 @@ try{
   writeFileSync(input,'pub fnc main(): int { return new Missing(); }');
   const rejected=spawnSync(bin,['--escape-new-seed-v1',input,unit],{encoding:'utf8',timeout:30000});
   assert.notEqual(rejected.status,0); assert.equal(rejected.stdout,'');
-  const retained='define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); pub let int extra = 0; end pub fnc main(): int { let a = new Parcel(); a.child = new Leaf(); a.extra = 1; return a.child.n; }';
+  const retained='define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); pub let int extra = 0; end pub fnc main(): int { val a = new Parcel(); a.child = new Leaf(); a.extra = 1; return a.child.n; }';
   writeFileSync(input,retained);
   const graph=JSON.parse(run());
   assert.equal(graph.retains.length,1);

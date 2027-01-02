@@ -1,0 +1,172 @@
+// Arrays in arrays, also in objects and enums of an array. The answers in grids.out are those of the same functions as WebAssembly.
+define class Ask implements UnaryRequest<String> as
+  pub val int what;
+  pub val int n;
+end
+define class Shelf as
+  pub val String name;
+  pub val Array<int> sizes;
+  pub val Array<String> books;
+end
+define class Tree as
+  pub val int value;
+  pub val Array<Tree> below;
+end
+
+fnc line(Array<int> row): String {
+  let String out = "";
+  for (let int i = 0; i < row.size; i++) { set out <- out + to_string(row[i]) + " "; }
+  return out;
+}
+fnc shown(Array<Array<int>> grid): String {
+  let String out = "";
+  for (let int i = 0; i < grid.size; i++) { set out <- out + line(grid[i]) + "/"; }
+  return out;
+}
+fnc grid(int rows, int columns): Array<Array<int>> {
+  let mut Array<Array<int>> all = [];
+  for (let int i = 0; i < rows; i++) {
+    let mut Array<int> row = [];
+    for (let int j = 0; j < columns; j++) { row.add(i * 10 + j); }
+    all.add(take! row);
+  }
+  return take! all;
+}
+fnc longer(mut Array<int> row, int n): void {
+  for (let int i = 0; i < n; i++) { row.add(100 + i); }
+}
+fnc grown(int n): String {
+  let mut Array<Array<int>> all = grid(3, 2);
+  for (let int i = 0; i < n; i++) { all[1].add(i); }
+  longer(borrow! all[2], n);
+  val text = shown(all);
+  return text + to_string(all[1].size) + "," + to_string(all.size);
+}
+fnc put(mut Array<int> row, int at, int value): void { row.set(at, value); }
+fnc changed(int n): String {
+  let mut Array<Array<int>> all = grid(3, 3);
+  put(borrow! all[n], 1, 77);
+  val last = all.pop();
+  let int sum = 0;
+  do match last over
+    on Some(row) -> { for (let int i = 0; i < row.size; i++) { set sum <- sum + row[i]; } }
+    on None -> { }
+  end
+  return shown(all) + to_string(sum);
+}
+fnc shelf(String name, int n): Shelf {
+  let mut Array<int> sizes = [];
+  let mut Array<String> books = [];
+  for (let int i = 0; i < n; i++) { sizes.add(i * i); books.add(name + to_string(i)); }
+  return new Shelf(name, take! sizes, take! books);
+}
+fnc shelves(int n): String {
+  let mut Array<Shelf> all = [];
+  for (let int i = 0; i < n; i++) { all.add(shelf("s" + to_string(i) + "_", i)); }
+  let String out = "";
+  for (let int i = 0; i < all.size; i++) {
+    set out <- out + all[i].name + to_string(all[i].books.size);
+    for (let int j = 0; j < all[i].books.size; j++) { set out <- out + "," + all[i].books[j] + "=" + to_string(all[i].sizes[j]); }
+    set out <- out + ";";
+  }
+  return out;
+}
+fnc words(int n): String {
+  let mut Array<Array<String>> all = [];
+  for (let int i = 0; i < n; i++) { val text = "a" + to_string(i) + "-b-" + to_string(n); all.add(text.split_literal("-")); }
+  let String out = "";
+  for (const row of all) { for (const word in row) { set out <- out + word + "."; } }
+  return out;
+}
+fnc tree(int n): String {
+  let mut Array<Tree> low = [];
+  for (let int i = 0; i < n; i++) { low.add(new Tree(i, [])); }
+  let mut Array<Tree> middle = [];
+  middle.add(new Tree(100, take! low));
+  middle.add(new Tree(200, []));
+  val root = new Tree(1000, take! middle);
+  let int sum = root.value;
+  for (let int i = 0; i < root.below.size; i++) {
+    set sum <- sum + root.below[i].value;
+    for (let int j = 0; j < root.below[i].below.size; j++) { set sum <- sum + root.below[i].below[j].value; }
+  }
+  return to_string(sum) + " " + to_string(root.below[0].below.size);
+}
+fnc deep(int n): String {
+  let mut Array<Array<Array<int>>> cube = [];
+  for (let int i = 0; i < n; i++) { cube.add(grid(i, 2)); }
+  for (let int i = 1; i < n; i++) { cube[i][0].add(i); }
+  let String out = "";
+  for (let int i = 0; i < n; i++) { set out <- out + shown(cube[i]) + "|"; }
+  return out;
+}
+// These loops give memory back while the array that they change is in another one.
+fnc wear(mut Array<int> row, int n): void {
+  for (let int i = 0; i < n; i++) {
+    val text = "a text that nobody wants " + to_string(i);
+    if Integer.mod(i, 500) == 0 { row.add(text.length); }
+  }
+}
+fnc wear_texts(mut Array<String> row, int n): void {
+  for (let int i = 0; i < n; i++) {
+    val text = "another text " + to_string(i);
+    if Integer.mod(i, 700) == 0 { row.add(text + "!"); }
+  }
+}
+fnc worn(int n): String {
+  let mut Array<Array<int>> all = grid(2, 2);
+  let mut Array<Shelf> more = [];
+  more.add(shelf("x", 1));
+  let mut Array<Array<String>> texts = [];
+  texts.add(["one"]);
+  texts.add(["two", "three"]);
+  wear(borrow! all[0], n * 600);
+  wear_texts(borrow! texts[1], n * 600);
+  wear(borrow! all[1], n * 300);
+  let String out = shown(all) + more[0].books[0];
+  for (const row of texts) { for (const word of row) { set out <- out + "." + word; } }
+  return out;
+}
+// This one keeps all memory until the turn ends, because the inner arrays cannot move yet.
+fnc stale(int n): String {
+  let mut Array<Array<int>> all = grid(3, 2);
+  for (let int i = 0; i < n * 20; i++) {
+    val text = "a text that nobody wants " + to_string(i);
+    if Integer.mod(i, 5) == 0 { all[1].add(text.length + i); }
+  }
+  return shown(all);
+}
+// The same for a function that calls itself last.
+fnc again(mut Array<Array<int>> all, int n): int {
+  if n == 0 { return all[1].size; }
+  val text = "a text that nobody wants " + to_string(n);
+  if Integer.mod(n, 5) == 0 { all[1].add(text.length + n); }
+  return again(borrow! all, n - 1);
+}
+fnc rounds(int n): String {
+  let mut Array<Array<int>> all = grid(3, 2);
+  val int size = again(borrow! all, n * 20);
+  return to_string(size) + ": " + shown(all);
+}
+fnc later(int what, int n): String {
+  if what == 9 { return rounds(n); }
+  if what == 7 { return worn(n); }
+  return stale(n);
+}
+fnc answer(int what, int n): String {
+  if what == 0 { return shown(grid(n, 3)); }
+  if what == 1 { return grown(n); }
+  if what == 2 { return changed(n); }
+  if what == 3 { return shelves(n); }
+  if what == 4 { return words(n); }
+  if what == 5 { return tree(n); }
+  return deep(n);
+}
+// The actors
+define serial actor Grids receives Ask sends String as
+  receive(ActorMail<Ask> mail): void { mail.respond_with(answer(mail.value.what, mail.value.n)); }
+end
+define serial actor Loops receives Ask sends String as
+  receive(ActorMail<Ask> mail): void { mail.respond_with(later(mail.value.what, mail.value.n)); }
+end
+pub fnc main(): int { return 0; }

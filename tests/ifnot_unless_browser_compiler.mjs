@@ -134,11 +134,14 @@ try {
   // later elif conditions are not negated, and skipped arms stay lazy.
   const recorded = [
     ['fnc recorded(bool v, int marker): bool { stdio.println(marker); return v; }\n'
-      +'pub fnc main(): int { return unless recorded(false, 1) then 42 elif recorded(true, 2) then 7 else 9 fi; }',
+      +'pub fnc main(): int { do unless recorded(false, 1) then return 42; elif recorded(true, 2) then return 7; else return 9; fi }',
       42n, '1\n'],
     ['fnc recorded(bool v, int marker): bool { stdio.println(marker); return v; }\n'
-      +'pub fnc main(): int { return ifnot recorded(true, 1) then 42 elif recorded(true, 2) then 7 else 9 fi; }',
+      +'pub fnc main(): int { do ifnot recorded(true, 1) then return 42; elif recorded(true, 2) then return 7; else return 9; fi }',
       7n, '1\n2\n'],
+    ['fnc recorded(bool v, int marker): bool { stdio.println(marker); return v; }\n'
+      +'pub fnc main(): int { val bool gate = recorded(false, 1); return unless gate then 42 else 9 fi; }',
+      42n, '1\n'],
     ['fnc recorded(bool v, int marker): bool { stdio.println(marker); return v; }\n'
       +'pub fnc main(): int { do ifnot recorded(false, 1) then stdio.println(3); return 42; fi return 9; }',
       42n, '1\n3\n'],
@@ -177,9 +180,21 @@ try {
     assert.equal(reject.ok, false, body+': unexpected executable artifact');
     assert.equal(reject.code, code, body+': wrong error code');
   }
+  // A value conditional selects between pure expressions, so a printing
+  // predicate is refused there. The imperative forms above accept it.
+  const impure = [
+    'unless recorded(false, 1) then 42 elif recorded(true, 2) then 7 else 9 fi',
+    'ifnot recorded(true, 1) then 42 elif recorded(true, 2) then 7 else 9 fi',
+  ];
+  for (const expression of impure) {
+    const reject = compileBrowser('fnc recorded(bool v, int marker): bool { stdio.println(marker); return v; }\n'
+      +'pub fnc main(): int { return '+expression+'; }\n');
+    assert.equal(reject.ok, false, expression+': unexpected executable artifact');
+    assert.equal(reject.code, 'E_IF_EFFECT', expression+': wrong error code');
+  }
   // A failed browser compile must never poison a subsequent valid guest.
   await run('pub fnc main(): int { return 42; }\n', 42n, 'recovery');
-  console.log('PASS: '+cases.length+' native/wasm32 byte-identical guests, exact website 42, '+recorded.length+' side-effect evaluations, '+negatives.length+' negatives, recovery');
+  console.log('PASS: '+cases.length+' native/wasm32 byte-identical guests, exact website 42, '+recorded.length+' side-effect evaluations, '+(negatives.length+impure.length)+' negatives, recovery');
 } finally {
   await rm(temp, {recursive:true,force:true});
 }

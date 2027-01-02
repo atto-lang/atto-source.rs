@@ -1,0 +1,8 @@
+cleanup
+called Option::unwrap() on a None value
+called Result::unwrap() on an Err value
+trapped called Option::unwrap() on a None value
+caught 2
+caught 4
+9 7 text
+trap

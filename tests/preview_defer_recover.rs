@@ -960,7 +960,7 @@ fn unsupported_braceless_cleanup_stays_fail_closed() {
         fnc cleanup(): void { stdio.println("cleanup"); }
         pub fnc main(): int { defer cleanup; return 42; }
     "#);
-    reject("E_UNBOUND", r#"pub fnc main(): int {
+    reject("E_ASSIGN_NEEDS_ARROW", r#"pub fnc main(): int {
         let mut int count = 0;
         defer count = 2;
         return 40;

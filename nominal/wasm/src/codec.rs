@@ -11,7 +11,7 @@ use crate::runtime::function;
 use crate::sha256::sha256;
 use crate::unsupported;
 use Kind::{I32, I64};
-use atto_nominal_source::{ActorType, ActorValueLayout};
+use atto_nominal_source::{ActorType, ActorValueLayout, ERROR_HAS_FIELDS, ERROR_SCHEMA, Program};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -26,6 +26,10 @@ pub enum Shape {
     Option(i64, Box<Shape>),
     Result(i64, Box<(Shape, Shape)>),
     Array(Box<Shape>),
+    /// The record of an error, whatever its class. Only frames have them.
+    Error,
+    /// One of these records. Its schema in memory says which. Only frames have them.
+    OneOf(Vec<Shape>),
 }
 
 impl Shape {
@@ -53,8 +57,20 @@ impl Shape {
                 Shape::Result(node.schema, Box::new((*only()?, error)))
             }
             8 => Shape::Array(only()?),
+            12 => Shape::OneOf(children),
+            11 => Shape::Error,
             _ => return unsupported("a message, argument or state field with bytes or a channel in it"),
         })
+    }
+
+    pub fn has_error(&self) -> bool {
+        match self {
+            Shape::Error => true,
+            Shape::Record(_, fields) | Shape::OneOf(fields) => fields.iter().any(Shape::has_error),
+            Shape::Option(_, value) | Shape::Array(value) => value.has_error(),
+            Shape::Result(_, both) => both.0.has_error() || both.1.has_error(),
+            Shape::Int | Shape::Bool | Shape::Text | Shape::Nothing => false,
+        }
     }
 
     pub fn descriptor(&self) -> String {
@@ -68,6 +84,9 @@ impl Shape {
             Shape::Option(_, value) => format!("O[{}]", value.descriptor()),
             Shape::Result(_, both) => format!("R[{},{}]", both.0.descriptor(), both.1.descriptor()),
             Shape::Array(element) => format!("A[{}]", element.descriptor()),
+            Shape::Error => "E".into(),
+            // Only in frames, which no other compiler reads.
+            Shape::OneOf(records) => format!("F[{}]", list(records)),
         }
     }
 }
@@ -110,14 +129,51 @@ pub fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// The words of an error before its own fields: code, message, and what its fields are.
+const ERROR_FIELDS: usize = 3;
+/// Only the number of an object that was written before. Otherwise it gets the next one.
+const KNOWN_OUT: &str = "
+    local.get value i32.wrap_i64 i64.load i64.const 0 i64.lt_s if known
+      i64.const 0 local.get value i32.wrap_i64 i64.load i64.sub call put_int return
+    end
+    i32.const 0 call put
+    global.get objects i32.const 1 i32.add global.set objects
+    local.get value i32.wrap_i64 i64.const 0 global.get objects i64.extend_i32_u i64.sub i64.store";
+/// The object with this number, unless it follows. `objects` is the array of those that were read.
+const KNOWN_IN: &str = "
+    call get_int local.tee value i64.eqz i32.eqz if known
+      global.get objects i64.extend_i32_u local.get value i64.const 1 i64.sub call array_get return
+    end";
+const NUMBERED: &str = "global.get objects i64.extend_i32_u local.get value call array_add";
+
 /// One reader and one writer for every shape in use.
 #[derive(Default)]
 pub struct Codec {
     known: BTreeMap<Shape, usize>,
     functions: Vec<Function>,
+    /// For frames. The same object can be in several places there. The first time it is 0 and its contents, and then its
+    /// number, from 1. Writing puts the number, negative, over the first word of the object.
+    held: bool,
+    /// The fields of each error class, or None if this compiler cannot keep one.
+    errors: Vec<Option<Vec<Shape>>>,
 }
 
 impl Codec {
+    /// Its functions are `held_write{n}` and `held_read{n}`.
+    pub fn held(program: &Program) -> Codec {
+        let fields = |class: &Option<Vec<ActorValueLayout>>| class.as_ref()?.iter().map(|field| Shape::of(field).ok()).collect();
+        Codec {
+            held: true,
+            errors: program.error_layouts.iter().map(fields).collect(),
+            ..Codec::default()
+        }
+    }
+
+    /// Whether every error can be written.
+    pub fn takes_errors(&self) -> bool {
+        self.errors.iter().all(Option::is_some)
+    }
+
     /// The number `n` of the functions `write{n}` and `read{n}`.
     pub fn of(&mut self, shape: &Shape) -> usize {
         if let Some(index) = self.known.get(shape) {
@@ -145,6 +201,10 @@ impl Codec {
                     fields.len(),
                     8 + 8 * fields.len()
                 );
+                if self.held {
+                    write = format!("{KNOWN_OUT} {write}");
+                    read = format!("{KNOWN_IN} {read} local.get at i64.extend_i32_u local.set value {NUMBERED}");
+                }
                 for (at, field) in fields.iter().enumerate() {
                     let (field, offset) = (self.of(field), 8 + 8 * at);
                     let _ = write!(write, " local.get value i32.wrap_i64 i64.load offset={offset} call write{field}");
@@ -183,6 +243,79 @@ impl Codec {
                     ),
                 )
             }
+            // The number of an object that was written before, or 0, which of the records it is, and the record.
+            Shape::OneOf(records) => {
+                let mut write = String::from(
+                    "local.get value i32.wrap_i64 i64.load i64.const 0 i64.lt_s if known
+                       i64.const 0 local.get value i32.wrap_i64 i64.load i64.sub call put_int return
+                     end i64.const 0 call put_int ",
+                );
+                let mut read = format!("{KNOWN_IN} call get_int local.set value ");
+                for (at, record) in records.iter().enumerate() {
+                    let Shape::Record(schema, _) = record else { continue };
+                    let record = self.of(record);
+                    let _ = write!(
+                        write,
+                        "local.get value i32.wrap_i64 i64.load i64.const {schema} i64.eq if record{at}
+                         i64.const {at} call put_int local.get value call write{record} return end "
+                    );
+                    let _ = write!(
+                        read,
+                        "local.get value i64.const {at} i64.eq if record{at} call read{record} return end "
+                    );
+                }
+                (write + "unreachable", read + "call refuse i64.const 0")
+            }
+            // The code word says the class. One with fields has their number and kinds after the message.
+            Shape::Error => {
+                let load = |at: usize| format!("local.get value i32.wrap_i64 i64.load offset={}", 8 + 8 * at);
+                let mut write = format!("{KNOWN_OUT} {} call put_int {} call put_text ", load(0), load(1));
+                let mut read = format!(
+                    "{KNOWN_IN} i32.const {} call alloc local.tee at i64.extend_i32_u local.set value {NUMBERED}
+                     local.get at i64.const {ERROR_SCHEMA} i64.store
+                     local.get at call get_int i64.store offset=8 local.get at call get_text i64.store offset=16 ",
+                    8 + 8 * (ERROR_FIELDS + self.errors.iter().flatten().map(Vec::len).max().unwrap_or(0))
+                );
+                for (class, fields) in self.errors.clone().into_iter().enumerate() {
+                    let fields = fields.unwrap_or_default();
+                    if fields.is_empty() {
+                        continue;
+                    }
+                    let is = format!(
+                        "{} i64.const {} i64.and i64.const {} i64.eq if class{class} ",
+                        load(0),
+                        !0xffff_ffff_i64,
+                        ERROR_HAS_FIELDS | (class as i64 + 1) << 32
+                    );
+                    write += &format!("{is} {} call put_int ", load(2));
+                    read += &format!("{is} local.get at call get_int i64.store offset=24 ");
+                    for (at, field) in fields.iter().enumerate() {
+                        let (field, at) = (self.of(field), ERROR_FIELDS + at);
+                        write += &format!("{} call write{field} ", load(at));
+                        read += &format!("local.get at call read{field} i64.store offset={} ", 8 + 8 * at);
+                    }
+                    write += "end ";
+                    read += "end ";
+                }
+                (write, read + "local.get value")
+            }
+            Shape::Array(element) if self.held => {
+                let element = self.of(element);
+                (
+                    format!(
+                        "local.get value i32.wrap_i64 i32.load local.set count {KNOWN_OUT} local.get count call put_array \
+                         block done loop next local.get at local.get count i32.ge_u br_if done \
+                         local.get value i32.wrap_i64 i32.load offset=16 local.get at i32.const 3 i32.shl i32.add i64.load \
+                         call write{element} local.get at i32.const 1 i32.add local.set at br next end end"
+                    ),
+                    format!(
+                        "{KNOWN_IN} call array_new local.set value {NUMBERED} call get_array local.set count \
+                         block done loop next local.get at local.get count i32.ge_u br_if done \
+                         local.get value call read{element} call array_add \
+                         local.get at i32.const 1 i32.add local.set at br next end end local.get value"
+                    ),
+                )
+            }
             Shape::Array(element) => {
                 let element = self.of(element);
                 (
@@ -202,8 +335,15 @@ impl Codec {
             }
         };
         let locals = |names: &[(&str, Kind)]| names.iter().map(|(name, kind)| ((*name).into(), *kind)).collect();
+        let (mut write, mut read): (String, String) = (write, read);
+        if self.held {
+            for code in [&mut write, &mut read] {
+                *code = code.replace("call write", "call held_write").replace("call read", "call held_read");
+            }
+        }
+        let prefix = if self.held { "held_" } else { "" };
         self.functions.push(Function {
-            name: format!("write{index}"),
+            name: format!("{prefix}write{index}"),
             signature: Signature {
                 parameters: vec![I64],
                 result: None,
@@ -213,7 +353,7 @@ impl Codec {
             body: write,
         });
         self.functions.push(Function {
-            name: format!("read{index}"),
+            name: format!("{prefix}read{index}"),
             signature: Signature {
                 parameters: vec![],
                 result: Some(I64),
@@ -223,6 +363,11 @@ impl Codec {
             body: read,
         });
         index
+    }
+
+    /// Only the functions above. The helpers they call are those of the other codec.
+    pub fn only(self) -> Vec<Function> {
+        self.functions
     }
 
     /// The functions above and the helpers they call. The helpers work at `cursor`, never at or after `limit`. What

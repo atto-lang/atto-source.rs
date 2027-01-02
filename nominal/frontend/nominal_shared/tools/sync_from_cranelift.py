@@ -67,10 +67,17 @@ def main():
     # Coverage sites are part of the shared parser, and only Cranelift counts them.
     write("src/frontend/nominal.rs", nominal.replace("pub(crate)", "pub")
           .replace("mod coverage;\npub use", "#[allow(dead_code)]\nmod coverage;\n#[allow(unused_imports)]\npub use")
-          .replace("mod purity;", "#[allow(dead_code)]\nmod purity;"))
+          .replace("mod purity;", "#[allow(dead_code)]\nmod purity;")
+          .replace("mod messages;", "#[allow(dead_code)]\nmod messages;")
+          # Only the index of Cranelift asks where names are.
+          .replace("pub use names::", "#[allow(unused_imports)]\npub use names::"))
     if "mod borrow_audit;" in nominal:
         audit = read("src/frontend/nominal_borrow_audit.rs")
         write("src/frontend/nominal_borrow_audit.rs", audit)
+        if "nominal_borrow_cells.rs" in audit:
+            write("src/frontend/nominal_borrow_cells.rs", read("src/frontend/nominal_borrow_cells.rs"))
+        if "nominal_borrow_cleanup.rs" in audit:
+            write("src/frontend/nominal_borrow_cleanup.rs", read("src/frontend/nominal_borrow_cleanup.rs"))
     http = read("src/frontend/nominal_http.rs")
     write("src/frontend/nominal_http.rs", http.replace("pub(crate)", "pub"))
     if "mod nio;" in nominal:
@@ -107,12 +114,16 @@ def main():
     if "mod coverage;" in nominal:
         coverage = read("src/frontend/nominal_coverage.rs")
         write("src/frontend/nominal_coverage.rs", coverage.replace("pub(crate)", "pub"))
-    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface", "liveness", "constant", "pair"):
+    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface", "liveness", "constant", "pair", "protocol", "messages", "extension", "names", "attempts", "started", "members", "waiting", "waits", "sort"):
         if f"mod {module};" in nominal:
-            # `const` is a word of Rust, so that module has a longer name.
-            file = "const" if module == "constant" else module
+            # `const` and `try` are words of Rust, so those modules have other names.
+            file = {"constant": "const", "attempts": "try"}.get(module, module)
             path = f"src/frontend/nominal_{file}.rs"
-            write(path, read(path).replace("pub(crate)", "pub"))
+            write(path, read(path).replace("pub(crate)", "pub")
+                  .replace('include_str!("../../stdlib/', 'include_str!("../../../../stdlib/'))
+    if "mod messages;" in nominal:
+        write("src/frontend/nominal_messages_test.rs", read("src/frontend/nominal_messages_test.rs").replace(
+            "../../tests/fixtures/", "../../../../nominal-compiler/tests/fixtures/"))
     if "mod purity;" in nominal:
         purity = read("src/frontend/nominal_purity.rs")
         write("src/frontend/nominal_purity.rs", purity.replace("pub(crate)", "pub")
@@ -145,6 +156,9 @@ def main():
           "//! Linked source graph identities from the original shared frontend.\n\n"
           + sum_name + "\n" + linked)
 
+    calls = "event_sourced_calls::" in git("show", commit + ":src/module_link.rs")
+    if calls:
+        write("src/event_sourced_calls.rs", read("src/event_sourced_calls.rs"))
     linkage = read("src/module_link.rs")
     linkage = linkage.replace("use crate::functional_pipelines::{Fn as ScalarFn, LinkedImportKind, LinkedUnit};",
                               "use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};")
@@ -154,29 +168,26 @@ def main():
     linkage=linkage.replace("typed Option/Result/trap is unsupported by the Cranelift scalar backend",
                              "typed sum constructors are reserved import identifiers")
     controls = "            crate::frontend::reject_source_unicode_controls(&source)?;"
-    if "pub(crate) fn load_for_index(" in linkage:
-        # Only Cranelift's index asks which files were read.
-        for first, stop in (("/// The files that a program was read from besides", "/// A program with the files of its namespaces"),
-                            ("    fn note_read(", "    /// A namespace holds at most one module")):
-            linkage = swap(linkage, excerpt(linkage, first, stop), "").replace("\n\n\n", "\n\n")
-        linkage = linkage.replace("impl SourceGraph<'_> {\n\n", "impl SourceGraph<'_> {\n")
-        for old, new in (("max, false, None)?;", "max, false)?;"),
-                         ("MAX_NOMINAL_MODULE_BYTES, true, None)?;", "MAX_NOMINAL_MODULE_BYTES, true)?;"),
-                         ("    reads: Option<&mut Reads>,\n", ""),
-                         ("    reads: Option<&'a mut Reads>,\n", ""),
-                         ("        reads,\n", ""),
-                         ("                self.note_read(&file.path, Some(&file.source));\n", ""),
-                         ("            let source = load_bounded(&path, self.module_bytes);\n"
-                          "            self.note_read(&path, source.as_deref().ok());\n"
-                          "            let source = source?;",
-                          "            let source = load_bounded(&path, self.module_bytes)?;")):
-            linkage = swap(linkage, old, new)
-    linkage = swap(linkage, "            let source = load_bounded(&path, self.module_bytes)?;",
-                   "            let source = load_bounded(&path, self.module_bytes)?;\n" + controls)
+    linkage = linkage.replace("orescranelift::sha256::", "crate::sha256::")
+    linkage = swap(linkage, "            let source = source?;\n", "            let source = source?;\n" + controls + "\n")
     for name in ("shared_names", "published_names"):
         linkage=linkage.replace("crate::nominal_frontend::" + name, "crate::frontend::nominal::" + name)
     linkage=linkage.replace('include_str!("../stdlib/', 'include_str!("../../../stdlib/')
     write("src/module_link.rs", linkage)
+
+    # `--check SOURCE --index FILE`: what atto-index stores about a program.
+    index = read("src/index_nominal_v1.rs")
+    for old, new in (("    index_declarations_v1::logical_unit,\n", ""),
+                     ("    nominal_frontend as nominal,\n};\nuse orescranelift::sha256::hex_digest;",
+                      "    frontend::nominal,\n    sha256::hex_digest,\n};"),
+                     ('"compiler":"atto-source.cranelift","compiler_version":"cranelift-',
+                      '"compiler":"atto-source.llvm","compiler_version":"llvm-'),
+                     ("pub(crate) fn emit(", "#[allow(dead_code)] // a command of Cranelift\npub(crate) fn emit(")):
+        index = swap(index, old, new)
+    unit = excerpt(read("src/index_declarations_v1.rs"), "pub(crate) fn logical_unit(", "\nfn scalar(")
+    index = swap(index, "fn quoted(value: &str)", unit.replace("pub(crate) ", "") + "\nfn quoted(value: &str)")
+    write("src/index_nominal_v1.rs", index)
+    write("src/sha256.rs", read("src/sha256.rs"))
 
     write("src/module_names.rs", read("src/module_names.rs"))
     if "SHARED_UNITS" in linkage:
@@ -195,8 +206,10 @@ def main():
 //! Native backends independently lower the checked source graph.
 mod frontend;
 mod functional_pipelines;
+mod index_nominal_v1;
 mod module_link;
 mod module_names;
+mod sha256;
 
 pub use frontend::nominal::{
     ActorSignature, ActorStateField, Binary, DoubleOp, Function, HttpOp, Instruction, ProcessOp,
@@ -220,6 +233,25 @@ pub fn read_single_file(path: &Path) -> Result<String, String> {
         return Err("E_COVERAGE_UNSUPPORTED: imported modules are not instrumented".into());
     }
     Ok(source)
+}
+
+/// What atto-index stores about the program at `path`: facts, and why it is
+/// refused if it is. `unit` names the file in the index.
+pub fn index_file(
+    path: &Path,
+    unit: &str,
+    compiler_git_sha: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    let mut bytes = Vec::new();
+    open_source_file(path)?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > 1024 * 1024 {
+        return Err("source exceeds 1 MiB limit".into());
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|_| "source is not valid UTF-8")?;
+    index_nominal_v1::check(path, source, unit, compiler_git_sha)
 }
 
 /// A refused program is compiled again with the files of its namespaces that
@@ -273,6 +305,36 @@ fn read_graph(path: &Path) -> Result<(String, String, Vec<LinkedUnit>), String> 
 }
 
 """
+    if calls:
+        # The reader of these actors is in the crate above this one.
+        lib = lib.replace("mod frontend;\n", """mod event_sourced_calls;
+/// The reader of event-sourced actors, which Cranelift keeps a copy of.
+mod event_sourced_reader {
+    pub(crate) use atto_compiler::event_sourced;
+}
+mod frontend;
+""", 1)
+        lib = lib.replace("/// A program of one file, for tools", """/// As [`parse_file`], with the source of each file that defines an event-sourced actor and
+/// that the program imports. The program itself has only a class that sends commands to it.
+pub fn parse_file_with_actors(path: &Path) -> Result<(Program, Vec<String>), String> {
+    fn find(units: &[LinkedUnit], files: &mut std::collections::BTreeSet<std::path::PathBuf>) {
+        for unit in units {
+            if let (true, Some(file)) = (event_sourced_calls::is_callable(&unit.source), &unit.source_identity) {
+                files.insert(file.clone());
+            }
+            find(&unit.imports, files);
+        }
+    }
+    compile_graph(path, |body, units| {
+        let program = parse(body, units)?;
+        let mut files = std::collections::BTreeSet::new();
+        find(units, &mut files);
+        let sources = files.iter().map(|file| module_link::load_source(file)).collect::<Result<_, _>>()?;
+        Ok((program, sources))
+    })
+}
+
+/// A program of one file, for tools""", 1)
     if "pub(crate) fn check(source:" in nominal:
         lib = lib.replace("Ty, Unary, Value, parse,", "Ty, Unary, Value, check, parse,")
         lib += """/// Validate a declaration-only unit through the same package graph and
@@ -321,8 +383,10 @@ pub fn borrow_report_file(path: &Path, compiler_git_sha: &str, digest: impl Fn(&
             lib = lib.replace("ActorValueShape,", "ActorProtocol, ActorValueLayout, ActorValueShape,", 1)
         if "PIPE_ERROR_SCHEMA, PipeActorSignature" in nominal:
             lib = lib.replace("MAIL_SCHEMA,", "MAIL_SCHEMA, PIPE_ERROR_SCHEMA, PipeActorSignature,", 1)
-    if "pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA}" in nominal:
-        lib = lib.replace("Function,", "Function, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA,", 1)
+        if "pub(crate) const RESULT_SCHEMAS" in nominal:
+            lib = lib.replace("PIPE_ERROR_SCHEMA,", "PIPE_ERROR_SCHEMA, RESULT_SCHEMAS,", 1)
+    if "pub(crate) use mail::{MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY}" in nominal:
+        lib = lib.replace("Function,", "Function, MailActorProgram, MailActorSignature, SEND_ERROR_SCHEMA, STATE_TEXT_ARRAY,", 1)
     if "ERROR_HAS_FIELDS" in nominal:
         lib = lib.replace("ERROR_SCHEMA,", "ERROR_SCHEMA, ERROR_HAS_FIELDS,", 1)
     if "TrapLayers" in nominal:
@@ -336,11 +400,15 @@ pub fn borrow_report_file(path: &Path, compiler_git_sha: &str, digest: impl Fn(&
     if "pub(crate) struct TaskSignature" in nominal:
         lib = lib.replace("Program, Ty,", "Program, TaskSignature, Ty,")
     if "CoverSite" in nominal and "actor_sites" in nominal:
-        lib = lib.replace("Binary,", "Binary, CoverSite,", 1)
+        lib = lib.replace("Binary,", "Binary, CoverSite, Inventory,", 1)
         lib = lib.replace("Unary, Value,", "Unary, Value, actor_sites,", 1).replace(" parse,\n", " parse, parse_covered,\n", 1)
+    if "pub(crate) use messages::{actor_messages, actor_outside};" in nominal:
+        lib = lib.replace("Value, actor_sites,", "Value, actor_messages, actor_outside, actor_sites, entry_sites,", 1)
     # The WebAssembly compiler in atto-source.rs uses a copy of this crate and needs these.
-    if "pub(crate) use interface::{ActorInterface, ActorKind, ActorType}" in nominal:
+    if "pub(crate) use interface::{ActorInterface, ActorKind, ActorType" in nominal:
         lib = lib.replace("ActorSignature, ActorStateField,", "ActorInterface, ActorKind, ActorSignature, ActorStateField, ActorType,", 1)
+    if "ActorType, Reference, Widths};" in nominal:
+        lib = lib.replace("ActorKind,", "ActorKind, Reference,", 1)
     write("src/lib.rs", lib + source_open)
 
     tracked_sources.extend(library_paths)

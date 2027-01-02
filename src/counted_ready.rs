@@ -6,6 +6,7 @@ use std::collections::{BTreeMap,BTreeSet};
 type Code=Vec<u8>;
 type R<T>=Result<T,Diagnostic>;
 fn bad(s:impl Into<String>)->Diagnostic{Diagnostic::new(Pos{line:1,col:1},"E_COUNTED_READY_PROFILE",s)}
+fn needs_arrow(name:&str)->Diagnostic{crate::parser::assign_needs_arrow(Pos{line:1,col:1},name)}
 fn u(c:&mut Code,mut n:u32){loop{let b=(n&127) as u8;n>>=7;c.push(if n==0{b}else{b|128});if n==0{break;}}}
 fn s(c:&mut Code,mut n:i64){loop{let b=(n&127)as u8;n>>=7;let end=(n==0&&b&64==0)||(n == -1&&b&64!=0);c.push(if end{b}else{b|128});if end{break;}}}
 fn num(n:i64)->Code{let mut c=vec![0x42];s(&mut c,n);c}
@@ -197,8 +198,10 @@ impl Parser{
    }else if self.eat("if"){
     if self.pending.is_some(){return Err(bad("await batch first"))}self.pure=true;let cond=self.expr(0,None)?.boolean()?;self.pure=false;
     let before=self.slots.clone();self.need("then")?;self.need("return")?;let v=self.expr(0,None)?.int()?;self.need(";")?;self.need("fi")?;self.slots=before;out.extend(cond);out.extend([4,0x40]);out.extend(v);out.extend([0x0f,0x0b]);
-   }else if self.peek()=="set"||self.tokens.get(self.pos+1).is_some_and(|t|t=="="){
-    let arrow=if self.eat("set"){"<-"}else{"="};let n=self.name()?;let s=self.slot(&n)?;if !s.mutable{return Err(bad("immutable binding"))}let i=if let Kind::Int(i)=s.kind{i}else{return Err(bad("scalar assignment"))};self.need(arrow)?;let v=self.expr(0,None)?.int()?;self.need(";")?;assign(&mut out,i,v);
+   }else if self.tokens.get(self.pos+1).is_some_and(|t|t=="="){
+    return Err(needs_arrow(&self.name()?));
+   }else if self.eat("set"){
+    let n=self.name()?;if self.peek()=="="{return Err(needs_arrow(&n))}let s=self.slot(&n)?;if !s.mutable{return Err(bad("immutable binding"))}let i=if let Kind::Int(i)=s.kind{i}else{return Err(bad("scalar assignment"))};self.need("<-")?;let v=self.expr(0,None)?.int()?;self.need(";")?;assign(&mut out,i,v);
    }else{return Err(bad("unsupported statement"))}
   }
   self.need("return")?;out.extend(self.expr(0,None)?.int()?);out.push(0x0f);self.need(";")?;self.need("}")?;if self.peek()!="<eof>"||self.sites==0||self.pending.is_some(){return Err(bad("one closed-world counted main without escaped batch required"))}

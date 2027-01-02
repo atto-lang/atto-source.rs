@@ -42,7 +42,7 @@ fn constant_aliases_and_explicit_mutable_ssa_versions_are_checked() {
         "val x: int = -9223372036854775808; return x - 1;",
         "let x = 9223372036854775807; x += 1; return x;",
         "mut int x = -9223372036854775808; x -= 1; return x;",
-        "let x = 3037000500; x = x * x; return x;",
+        "let x = 3037000500; set x <- x * x; return x;",
         "const x = -9223372036854775808; return -x;",
         "let x = 9223372036854775807; x -= 2; x += 3; return x;",
     ] {

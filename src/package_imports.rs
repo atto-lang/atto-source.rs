@@ -63,10 +63,23 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
     let own = &graph.owner(file).0.manifest;
     let mut edits = Vec::new();
     let mut at = 0;
+    let header_at = |i: usize| word(tokens.get(i), "use") && (i + 1..i + 3).any(|i| word(tokens.get(i), "namespace"));
     while at < tokens.len() {
         // Imports stand before every declaration, after an optional `use`.
         if word(tokens.get(at), "use") {
-            at = tokens.iter().position(|t| t.tok == Tok::Semi).map_or(tokens.len(), |i| i + 1);
+            let end = (at..tokens.len()).find(|&i| tokens[i].tok == Tok::Semi).unwrap_or(tokens.len());
+            // A file in the package's own folder has no folder name for the linker,
+            // and is in the default namespace without this header too.
+            if at == 0 && end == 3 && word(tokens.get(1), "default") && word(tokens.get(2), "namespace")
+                && !own.is_project_v1() && !package_graph::split(file).1.contains('/')
+            {
+                if let Some(second) = (end + 1..tokens.len()).find(|&i| header_at(i)) {
+                    return Err(err(tokens[second].pos, "E_DUPLICATE", "only one namespace declaration is allowed per source file"));
+                }
+                let (from, to) = crate::linker::span(source, &tokens, 0, end)?;
+                edits.push((from, to, source[from..to].chars().map(|c| if c == '\n' { c } else { ' ' }).collect()));
+            }
+            at = end + 1;
             continue;
         }
         if !word(tokens.get(at), "import") { break; }
@@ -131,11 +144,11 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
             if path == "default" && selector.kind != Kind::Namespace {
                 return Err(err(pos, "E_SYNTAX", "only a namespace can be imported as 'default'"));
             }
-            let link = |file: &str| graph.linked_path(name, file);
+            let link = |file: &str| graph.import_path(name, file);
             match selector.kind {
                 Kind::Namespace => {
                     let (_, file) = target.manifest.select(text, path).map_err(at_pos)?;
-                    text_out.push_str(&format!("import * as {} from \"+{}\";", selector.binding, link(file)));
+                    text_out.push_str(&format!("import * as {} from \"{}\";", selector.binding, link(file)));
                 }
                 Kind::Module | Kind::Fnc | Kind::Class | Kind::Type | Kind::Enum | Kind::Const | Kind::Trait | Kind::Interface | Kind::Actor | Kind::Extension => {
                     let (file, declared) = declaration(&target.manifest, text, path, selector.kind).map_err(at_pos)?;
@@ -156,7 +169,7 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
                     if selector.kind != Kind::Module && declared.contains('.') {
                         return Err(err(pos, "E_PACKAGE_NAMESPACE", format!("'{name}' has no declaration '{declared}'")));
                     }
-                    text_out.push_str(&format!("import {kind} {declared} as {binding} from \"+{}\";", link(file)));
+                    text_out.push_str(&format!("import {kind} {declared} as {binding} from \"{}\";", link(file)));
                 }
                 _ => return Err(err(pos, "E_UNSUPPORTED", "this compiler does not link this kind of import from a package")),
             }

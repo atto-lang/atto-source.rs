@@ -120,8 +120,9 @@ for (const bad of [
   source.replace('rt cooperate;','rt borrow total; rt cooperate;'),
   source.replace('rt cooperate;','critical-write total; rt cooperate;'),
   source.replace('rt cooperate;','await job; rt cooperate;'),
-  source.replace('i = i + 1;','i = i + 2;'),
+  source.replace('set i <- i + 1;','set i <- i + 2;'),
 ]) {
+  assert.notEqual(bad, source, 'the edit must change the fixture');
   const outcome=compile(bad);
   assert.ok(outcome.err?.includes('E_UNSUPPORTED'), 'unsafe extension compiled');
 }

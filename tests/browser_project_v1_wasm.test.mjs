@@ -397,7 +397,7 @@ pub fnc corner(): Point { return Point{x: 3, y: 4}; }`];
 import module area from "./tools/area.atto";
 define enum Mode as Up Down end
 pub fnc main(): int {
-  let counter = new Counter(20);
+  let mut counter = new Counter(20);
   val Point p = corner();
   val own = Point{x: 2, y: 1};
   val mode = Mode.Up;
@@ -762,7 +762,7 @@ test('persistent integer sequences keep prior snapshots and distinguish List fro
     'const Vector<int> a = [true]; return 1;',
     'val n = 42; const Vector<int> a = [n]; return a[0];',
     'val List<int> a = [1]; val Vector<int> b = a; return b[0];',
-    'let Vector<int> a = [1]; val List<int> b = [2]; a = b; return a[0];',
+    'let Vector<int> a = [1]; val List<int> b = [2]; set a <- b; return a[0];',
     'val Vector<int> a = [1]; val Vector<int> b = a.prepended(2); return b[0];',
     'val List<int> a = [1]; return a;',
     'val Vector<int> a = [' + Array(17).fill(0).join(',') + ']; return a[0];',
@@ -868,21 +868,24 @@ test('mutable scalar class methods require an exclusive caller and change the sa
   const method = 'pub mtd (mut self: Counter) add(int increment): int { self.value = self.value + increment; return self.value; }';
   const declarations = `${constructor} ${method}`;
   const root = `${declarations} pub fnc main(): int {
-    let counter = new Counter();
+    let mut counter = new Counter();
     val first = counter.add(1);
     val second = counter.add(1);
     return first + second + counter.value - 83;
   }`;
   await expectResult(root);
   // `val` is `const mut`: its object may change. That of a `const` may not.
-  await expectResult(root.replace('let counter', 'val counter'));
+  await expectResult(root.replace('let mut counter', 'val counter'));
+  const readonly = root.replace('let mut counter', 'let counter');
+  if (process.env.ATTO_LEGACY_LOCAL_PERMISSIONS === '1') await expectResult(readonly);
+  else expectRejected(readonly);
   const forbidden = [
-    root.replace('let counter', 'const counter'),
+    root.replace('let mut counter', 'const counter'),
     root.replace('let int value', 'val int value'),
     root.replace('self.value = self.value + increment;', 'set self <- new Counter();'),
     root.replace('(mut self:', '(self:'),
     `${declarations} fnc hidden(Counter counter): int { return counter.add(2); } pub fnc main(): int { return 42; }`,
-    `${declarations} pub fnc main(): int { let counter = new Counter(); val loan = borrow! counter; val n = counter.add(2); return loan.value + n; }`,
+    `${declarations} pub fnc main(): int { let mut counter = new Counter(); val loan = borrow! counter; val n = counter.add(2); return loan.value + n; }`,
   ];
   for (const source of forbidden) expectRejected(source);
 });

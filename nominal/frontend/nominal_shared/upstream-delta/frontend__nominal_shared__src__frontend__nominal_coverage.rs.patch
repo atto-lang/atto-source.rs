@@ -18,7 +18,17 @@
 -    pub(crate) guard: Option<usize>,
 +    pub guard: Option<usize>,
  }
-@@ -22,13 +22,13 @@
+@@ -23,3 +23,3 @@
+     /// Whether it counts a statement, and not an entry, an arm or a block.
+-    pub(crate) fn is_statement(&self) -> bool {
++    pub fn is_statement(&self) -> bool {
+         self.key[self.function.len()..].starts_with("/site/")
+@@ -27,3 +27,3 @@
+     /// Whether it counts how often a `catch` is entered.
+-    pub(crate) fn is_catch(&self) -> bool {
++    pub fn is_catch(&self) -> bool {
+         self.kind == "error" && !self.is_statement()
+@@ -33,15 +33,15 @@
  /// The condition of an arm, a loop or a match: `<fn>/g<number>`.
 -pub(crate) struct CoverGuard {
 -    pub(crate) function: String,
@@ -41,8 +51,11 @@
      /// The earlier arms of the same `if`, which must have failed.
 -    pub(crate) negates: Vec<usize>,
 +    pub negates: Vec<usize>,
+     /// The tokens of the condition.
+-    pub(crate) tokens: names::Range,
++    pub tokens: names::Range,
  }
-@@ -36,13 +36,13 @@
+@@ -49,16 +49,16 @@
  /// A function as it was declared.
 -pub(crate) struct Signature {
 -    pub(crate) function: String,
@@ -63,13 +76,17 @@
 -    pub(crate) suspends: bool,
 +    pub end: usize,
 +    pub suspends: bool,
+     /// It or its class has type parameters. The program has one copy for each
+     /// type that is used, and none if it is not used.
+-    pub(crate) generic: bool,
++    pub generic: bool,
  }
-@@ -51,3 +51,3 @@
+@@ -67,3 +67,3 @@
      /// Whether this is the `receive` handler of an actor.
 -    pub(crate) fn receives(&self) -> bool {
 +    pub fn receives(&self) -> bool {
          matches!(&self.owner, Some(("actor", name)) if self.function == format!("{name}.receive/1"))
-@@ -57,12 +57,12 @@
+@@ -73,23 +73,23 @@
  /// A call as it is written. What it reaches is only known after checking.
 -pub(crate) struct CoverCall {
 -    pub(crate) function: String,
@@ -84,18 +101,48 @@
 -    pub(crate) line: usize,
 -    pub(crate) column: usize,
 -    pub(crate) guard: Option<usize>,
+-    pub(crate) tokens: names::Range,
 +    pub arity: usize,
 +    pub line: usize,
 +    pub column: usize,
 +    pub guard: Option<usize>,
++    pub tokens: names::Range,
+     /// An `await` is right before them.
+-    pub(crate) awaited: bool,
++    pub awaited: bool,
+     /// The tokens before the dot of a method call.
+-    pub(crate) receiver: names::Range,
++    pub receiver: names::Range,
+     /// The tokens of each argument, and the name of a named one.
+-    pub(crate) args: Vec<(names::Range, Option<String>)>,
++    pub args: Vec<(names::Range, Option<String>)>,
+     /// The values of the arguments, and how each is passed on if it is only a name.
+-    pub(crate) values: Vec<(names::Range, names::How)>,
++    pub values: Vec<(names::Range, names::How)>,
+     /// The module that it is in.
+-    pub(crate) module: Option<String>,
++    pub module: Option<String>,
  }
-@@ -71,14 +71,14 @@
+@@ -99,7 +99,7 @@
+ #[derive(Clone, Copy)]
+-pub(crate) struct Says {
++pub struct Says {
+     /// It goes on after some failures: it has a `catch` or a `trap!`.
+-    pub(crate) catches: bool,
++    pub catches: bool,
+     /// It has an `await`.
+-    pub(crate) waits: bool,
++    pub waits: bool,
+ }
+@@ -108,16 +108,16 @@
  /// other sites.
 -pub(crate) struct Inventory {
 +pub struct Inventory {
      /// It has functions and calls, but no statements and guards.
 -    pub(crate) declarations: bool,
+-    pub(crate) says: Says,
 +    pub declarations: bool,
++    pub says: Says,
      /// The sites of the source come first, then the function entries of files
      /// that it imports.
 -    pub(crate) own: usize,
@@ -106,32 +153,34 @@
 -    pub(crate) guards: Vec<CoverGuard>,
 -    pub(crate) signatures: Vec<Signature>,
 -    pub(crate) calls: Vec<CoverCall>,
+-    pub(crate) names: names::Names,
 +    pub sites: Vec<CoverSite>,
 +    pub guards: Vec<CoverGuard>,
 +    pub signatures: Vec<Signature>,
 +    pub calls: Vec<CoverCall>,
++    pub names: names::Names,
  }
-@@ -589,3 +589,3 @@
+@@ -703,3 +703,3 @@
  /// The same program as `parse`, with an `Instruction::Cover` at every site.
 -pub(crate) fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
 +pub fn parse_covered(source: &str) -> Result<(Program, Inventory), String> {
      let (tokens, starts) = lex_at(source)?;
-@@ -602,3 +602,3 @@
+@@ -716,3 +716,3 @@
  /// A `library` has no `main`. The program is only for `resolved_calls`.
 -pub(crate) fn parse_linked(
 +pub fn parse_linked(
      source: &str,
-@@ -753,3 +753,3 @@
+@@ -873,3 +873,3 @@
  /// sites: each of them can spawn, send or fail. Empty for other programs.
 -pub(crate) fn actor_sites(program: &Program, sites: &[CoverSite]) -> Result<Vec<u32>, String> {
 +pub fn actor_sites(program: &Program, sites: &[CoverSite]) -> Result<Vec<u32>, String> {
      let mut used = std::collections::BTreeSet::new();
-@@ -775,3 +775,3 @@
+@@ -895,3 +895,3 @@
  /// itself have none.
 -pub(crate) fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
 +pub fn entry_sites(program: &Program, sites: &[CoverSite]) -> Vec<Option<usize>> {
      let entry = |instruction: &Instruction| match instruction {
-@@ -806,7 +806,7 @@
+@@ -926,9 +926,9 @@
  #[derive(Clone, PartialEq)]
 -pub(crate) struct CallTarget {
 +pub struct CallTarget {
@@ -141,8 +190,26 @@
      /// More than one for an interface method.
 -    pub(crate) reached: Vec<(Option<PathBuf>, String)>,
 +    pub reached: Vec<(Option<PathBuf>, String)>,
+     /// It suspends, so that the call itself is a future of the result.
+-    pub(crate) waits: bool,
++    pub waits: bool,
  }
-@@ -835,3 +835,3 @@
+@@ -956,6 +956,6 @@
+ #[derive(Default)]
+-pub(crate) struct Called {
+-    pub(crate) functions: Option<CallTarget>,
++pub struct Called {
++    pub functions: Option<CallTarget>,
+     /// It is this built-in, unless `functions` has a file of the project.
+-    pub(crate) builtin: Option<names::Builtin>,
++    pub builtin: Option<names::Builtin>,
+ }
+@@ -963,3 +963,3 @@
+ /// The function that each function value is, by file and key.
+-pub(crate) fn named_values(
++pub fn named_values(
+     program: &Program,
+@@ -978,3 +978,3 @@
  /// only when all calls of its name in the statement reach the same functions.
 -pub(crate) fn resolved_calls(
 +pub fn resolved_calls(

@@ -80,8 +80,8 @@ fn malformed_spellings_and_pointer_lifecycle_fail_before_guest_generation() {
         "val Pointer<int> ptr = rt ref value; val Pointer<int> duplicate = ptr; val answer = deref! ptr; rt unref ptr; return answer;",
         "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; ptr.close(); rt unref ptr; return answer;",
         "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; ptr.write_at(0, 99); rt unref ptr; return answer;",
-        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; value = 43; rt unref ptr; return answer;",
-        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; rt unref ptr; value = 43; return answer;",
+        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; set value <- 43; rt unref ptr; return answer;",
+        "val Pointer<int> ptr = rt ref value; val answer = deref! ptr; rt unref ptr; set value <- 43; return answer;",
         "val Pointer<bool> ptr = rt ref value; val answer = deref! ptr; rt unref ptr; return answer;",
     ] {
         let src = format!("pub fnc main(): int {{ let value: int = 42; {body} }}");

@@ -248,7 +248,7 @@ pub(crate) fn open_package_marks(files: &BTreeMap<String, String>, entry: &str, 
         let Ok(header) = linker::header(source, path) else { continue };
         let allowed = |target: &str, name: &str, pos: Pos| match marked.get(target) {
             Some(names) if package(target) != package(path) && names.contains(name) => Err(err(pos, "E_PRIVATE", format!(
-                "'{name}' in '{target}' is pub[pkg]: only files of its own package can use it")).in_file(path)),
+                "'{name}' in '{}/{}' is pub[pkg]: only files of its own package can use it", package(target), graph.owner(target).1)).in_file(path)),
             _ => Ok(()),
         };
         for (target, name, _, pos) in &header.selected { allowed(target, name, *pos)?; }
@@ -577,8 +577,9 @@ struct Joiner<'a> {
     renamed: Vec<(String, String)>,
 }
 
-/// `None` when no file needs another one of its namespace.
-pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &PackageGraph) -> R<Option<Joined>> {
+/// `None` when no file needs another one of its namespace. `failed` is why the
+/// program does not compile as it is.
+pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &PackageGraph, failed: &Diagnostic) -> R<Option<Joined>> {
     let mut files = BTreeMap::new();
     for (path, source) in sources {
         linker::refuse_hidden_names(source, true).map_err(|d| d.in_file(path))?;
@@ -609,7 +610,25 @@ pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &Pack
     }
     // Last, like the linker does it: an alias must stand before its use.
     members.entry(entry).or_default().push(entry);
-    let unit = members.iter().flat_map(|(unit, paths)| paths.iter().map(move |path| (*path, *unit))).collect();
+    let unit: BTreeMap<&str, &str> = members.iter().flat_map(|(unit, paths)| paths.iter().map(move |path| (*path, *unit))).collect();
+    // What others use of the entry's unit loses its qualifier, so a name could
+    // then mean something else. Between packages that is never allowed, and the
+    // program keeps the error that it has without joined files.
+    for (path, file) in files.iter().filter(|(path, _)| package_graph::split(path).0.is_some()) {
+        let header = &file.header;
+        let imported = header.imports.iter().map(|i| &i.path).chain(header.extensions.iter().map(|i| &i.path))
+            .chain(header.selected.iter().map(|(target, ..)| target)).chain(header.braced.iter().map(|(target, ..)| target));
+        for target in imported {
+            if unit.get(target.as_str()) == Some(&entry) {
+                let (owner, file) = graph.owner(target);
+                let mut failed = failed.clone();
+                failed.message = format!(
+                    "{} (names of a namespace need an import in this program, because '{path}' imports '{}/{file}', which shares its namespace with the program's own file '{entry}'. Make the names pub and import them, or give '{entry}' and the files whose names it uses a namespace of their own)",
+                    failed.message, owner.manifest.name);
+                return Err(failed);
+            }
+        }
+    }
     let mut hidden = "AttoUnit".to_owned();
     while sources.values().any(|source| source.contains(&hidden)) { hidden.push('X'); }
     let mut joiner = Joiner { files, entry, unit, members, hidden, entry_names: BTreeMap::new(), renamed: Vec::new() };
@@ -704,7 +723,7 @@ impl<'a> Joiner<'a> {
             let target = target.unwrap_or(&import.path);
             let (package, place) = package_graph::split(target);
             let place = if target == linker::BUILTIN_ALIGNED_PATH { "alloc/aligned".to_owned() }
-                else if package == package_graph::split(unit).0 { format!("+{place}") } else { format!("+{target}") };
+                else if package == package_graph::split(unit).0 { format!("+{place}") } else { package_graph::import_path(target) };
             let (local, statement) = if import.namespace {
                 let next = format!("{}{}", self.hidden, written.len());
                 let local = written.entry(target.to_owned()).or_insert_with(|| next.clone()).clone();
@@ -735,7 +754,7 @@ impl<'a> Joiner<'a> {
             let target = self.unit.get(import.path.as_str()).copied().unwrap_or(&import.path);
             if target == unit { continue; }
             let (package, place) = package_graph::split(target);
-            let place = if package == package_graph::split(unit).0 { format!("+{place}") } else { format!("+{target}") };
+            let place = if package == package_graph::split(unit).0 { format!("+{place}") } else { package_graph::import_path(target) };
             out.push((format!("import extension {} as {} from \"{place}\";", import.export, import.local), import.pos));
         }
         Ok(out)

@@ -172,6 +172,20 @@ pub(crate) fn lex_regex_guest(source: &str) -> Result<Vec<Token>, Diagnostic> {
     lex_profile(source, true)
 }
 
+// Only in a function's generic list are lt! and lifetime! binders.
+// Keep ordinary calls named lt or lifetime and body-context diagnostics intact.
+fn generic_parameter_start(tokens: &[Token]) -> bool {
+    if !matches!(tokens.last().map(|t| &t.tok), Some(Tok::Lt | Tok::Comma)) {
+        return false;
+    }
+    let mut j = tokens.len();
+    while j > 0 && matches!(tokens[j - 1].tok, Tok::Ident(_) | Tok::Comma | Tok::Bang) {
+        j -= 1;
+    }
+    j >= 3 && tokens[j - 1].tok == Tok::Lt && matches!(tokens[j - 2].tok, Tok::Ident(_))
+        && matches!(&tokens[j - 3].tok, Tok::Ident(name) if name == "fnc")
+}
+
 fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic> {
     // Scan raw source before comments or quoted literals can hide controls.
     let (mut raw_line, mut raw_col) = (1u32, 1u32);
@@ -283,6 +297,17 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '〇') {
                 s.push(chars[i]);
                 bump!();
+            }
+            // Token positions can distinguish an attached identifier
+            // (diagnosed by lifetime parsing), but cannot tell a comment
+            // from a space. Inspect the first character before trivia elision.
+            if matches!(s.as_str(), "lt" | "lifetime") && chars.get(i) == Some(&'!')
+                && ((chars.get(i + 1) == Some(&'/') && matches!(chars.get(i + 2), Some('/' | '*')))
+                    || chars.get(i + 1).is_some_and(|c| c.is_whitespace() && !c.is_ascii()))
+                && generic_parameter_start(&out)
+            {
+                return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
+                    "a lifetime binder needs ASCII whitespace immediately after '!'"));
             }
             // Mandatory separator for complete Atto keyword suffixes (#449).
             // Keep != and exact !eq comparison token boundaries unchanged, and
@@ -527,6 +552,11 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
             let mut s = String::new();
             loop {
                 if i >= chars.len() || chars[i] == '\n' {
+                    // A Rust-style apostrophe in a generic declaration
+                    // is an invalid binder, not an unterminated string.
+                    if quote == '\'' && generic_parameter_start(&out) {
+                        return Err(Diagnostic::new(pos, "E_SYNTAX", "use lt! a for a lifetime binder"));
+                    }
                     return Err(Diagnostic::new(pos, "E_STRING", "unterminated string literal"));
                 }
                 let ch = chars[i];

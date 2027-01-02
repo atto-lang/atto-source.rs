@@ -97,7 +97,7 @@ fn a_rejected_source_has_no_sites_and_a_long_list_is_cut() {
     assert_eq!(out.status.code(), Some(1));
     assert!(!std::fs::read_to_string(dir.0.join("f.jsonl")).unwrap().contains("diagnostic_index_v1"));
     let mut source = String::from("pub fnc main(): int {\n let int n = 0;\n");
-    for _ in 0..4200 { source.push_str(" n = n + 1;\n"); }
+    for _ in 0..4200 { source.push_str(" n += 1;\n"); }
     source.push_str(" return 1;\n}\n");
     let f = dir.facts(&source);
     assert_eq!(sites(&f[0], "E_INT_OVERFLOW").len(), 4096, "atto-index refuses a longer list");

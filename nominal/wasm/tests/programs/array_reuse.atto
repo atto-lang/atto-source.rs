@@ -1,9 +1,9 @@
 // Replacing and growing arrays reuses their memory; other arrays must keep their values.
 define pub class Box as
   let mut Array<int> items = new Array<int>();
-  pub fill(mut self)(int from, int count): void {
+  pub fill(mut self)(int source, int count): void {
     let mut Array<int> fresh = new Array<int>();
-    for (let int i = 0; i < count; set i <- i + 1) { fresh.add(from + i); }
+    for (let int i = 0; i < count; set i <- i + 1) { fresh.add(source + i); }
     self.items = take! fresh;
     return;
   }
