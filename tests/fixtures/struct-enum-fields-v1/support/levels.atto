@@ -1,0 +1,7 @@
+use namespace support.levels;
+pub define enum Level as Low Mid High end
+pub define enum Poll<T> { Pending, Ready { item: T } }
+define enum Hidden as One Two end
+pub define struct Gauge as Level level; int count; end
+pub fnc rank(Level l): int { return match l over on Level.Low -> 1, on Level.Mid -> 2, on Level.High -> 3 end; }
+pub fnc gauge(int count): Gauge { return Gauge{level: Level.High, count: count}; }

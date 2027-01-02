@@ -86,9 +86,9 @@ jobs:
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse 'HEAD^{tree}')" = "$3"
           }
-          checkout_exact llvm 2d28fc81200e1ed0f1e8d77a54f62c37bbdf32d7 0e7b515077cbbd73f1fa8ff4205bdd3465491e9b
-          checkout_exact js 35dd82dd04d850329eeed7f70caad7560f70e327 21c35be00313af8ee2a0842944878ad3b8c2434e
-          checkout_exact java c3cf802ef7cfdb2342cf683f0ab3a2116d92b499 ec84b56b668b57215fe7fdfa9f5a122219242688
+          checkout_exact llvm 973507b844d20f895ae8e56241ce9fe40a5da598 2a9504490ad826726f08dba2d66f36e5c1c16da9
+          checkout_exact js 5dbc71f41e0b43e73e2107156f053669019c2e43 21c35be00313af8ee2a0842944878ad3b8c2434e
+          checkout_exact java 830a021d60cf190f0ce602bd1e06a8bb61319bad f3446183d0c99d65e4f90fa0733aef971a2fd254
           ATTO_JS="$RUNNER_TEMP/js/src/bounded-fp64.mjs" node tests/fp64-runtime-index.mjs
           mkdir "$RUNNER_TEMP/profile" "$RUNNER_TEMP/batch"
           ln -s "$RUNNER_TEMP/java/src/main/java/dev" "$RUNNER_TEMP/profile/dev"

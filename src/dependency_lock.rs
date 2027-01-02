@@ -149,8 +149,9 @@ fn parse_id(id: &str) -> Option<(&str, &str)> {
 }
 
 /// `org/project/package/version`: where the dependency folder keeps a Zed package.
+/// A component with a dot has no quotes here.
 pub fn link_path(name: &str, version: &str) -> String {
-    format!("{}/{version}", name.trim_start_matches('@').replace('.', "/"))
+    format!("{}/{version}", crate::package_graph::components(name).unwrap_or_default().join("/"))
 }
 
 /// Parse, validate and require canonical form.

@@ -1,0 +1,4 @@
+// expect: 5
+import namespace own_step from "./support/own_step.atto";
+fnc step(int n): int { return n + 1000; }
+pub fnc main(): int { return own_step.go(4) + step(0) - 1000; }
