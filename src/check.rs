@@ -9029,6 +9029,9 @@ impl<'a> FnCx<'a> {
         if obj.ty == Type::Str && self.extension(obj.ty, name).is_none() {
             return Err(string_member_err(name, pos));
         }
+        if let (true, Ok(index)) = (self.g.is_tuple(obj.ty), name.parse()) {
+            return self.tuple_element(obj, index, pos);
+        }
         match obj.ty {
             Type::Class(_) => self.field_get(obj, name, pos),
             Type::ActorRef(_) => Err(Diagnostic::new(
