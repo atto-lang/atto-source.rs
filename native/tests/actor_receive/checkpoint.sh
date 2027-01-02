@@ -31,6 +31,7 @@ for sign in plus minus; do
         rustc --edition=2021 -D warnings tests/actor_receive/checkpoint.rs --extern codec="$work/libcodec.rlib" -C "link-arg=$work/$backend.o" -o "$bin"
         dir=$bin.data
         mkdir "$dir"
+        timeout 15 "$bin" "$dir" nio
         timeout 15 "$bin" "$dir" seed > "$bin.log" && exit 1 || test "$?" = 73
         test ! -s "$bin.log"
         reject "$bin" "$dir" seed

@@ -1,5 +1,7 @@
 //! Single-owner restart fixture with explicit-key and automatic inbox recovery.
-//! The test's blocking event pump is separate from actor and storage workers.
+//! The blocking filesystem oracle lives only in this test coordinator.
+#[path = "../../qualification/checkpoint_fixture.rs"]
+mod disk;
 #[path = "../../src/receive_admission_v1.rs"]
 pub mod admission;
 use admission::{checkpoint, FrameDispatcher, Kind, Mode, Outcome};
@@ -33,6 +35,16 @@ impl Wake for Signal {
         let _ = self.0.send(());
     }
 }
+fn persist<T>(driver: &mut checkpoint::Driver, root: &Path, request: impl Future<Output = T>) -> T {
+    let mut request = Box::pin(request);
+    drive(std::future::poll_fn(|cx| {
+        let result = request.as_mut().poll(cx);
+        if result.is_pending() {
+            disk::flush(driver, root, false);
+        }
+        result
+    }))
+}
 fn drive<T>(request: impl Future<Output = T>) -> T {
     let (tx, rx) = mpsc::channel();
     let w = Arc::new(Signal(tx)).into();
@@ -46,6 +58,7 @@ fn drive<T>(request: impl Future<Output = T>) -> T {
 }
 
 mod activation;
+mod checkpoint_pressure;
 #[cfg(fleet_memory)]
 mod fleet_memory;
 mod batch;
@@ -134,6 +147,7 @@ fn main() -> io::Result<()> {
     assert_eq!(step(2, 0, 0), (-1, 1234));
     assert_eq!(step(0, i64::MAX, op), (-2, 1234));
     let (seq, count, input, next) = match args[2].as_str() {
+        "nio" => return checkpoint_pressure::run(op),
         "batch" => return batch::run(root, op, &args[3..]),
         "life" => return activation::run(root, op, &args[3..]),
         "fleet" => return activation::fleet(root, op, &args[3]),
@@ -183,12 +197,8 @@ fn main() -> io::Result<()> {
     else {
         panic!("checkpoint did not park")
     };
-    let (q, worker) = checkpoint::queue(1)?;
-    let dir = root.to_owned();
-    let thread = std::thread::spawn(move || {
-        worker.run(|key, bytes| checkpoint::persist_local(&dir, key, bytes))
-    });
-    let result = drive(d.checkpoint(&q, Some(wait), || {
+    let (q, mut driver) = checkpoint::queue(1)?;
+    let result = persist(&mut driver, root, d.checkpoint(&q, Some(wait), || {
         let fields = [
             11,
             seq as i64,
@@ -209,7 +219,6 @@ fn main() -> io::Result<()> {
         d.stop();
         d.retire(t).unwrap();
         drop(q);
-        thread.join().unwrap();
         return Err(io::Error::other("unconfirmed checkpoint"));
     }
     if seq == 1 {
@@ -229,6 +238,5 @@ fn main() -> io::Result<()> {
     assert_eq!(outcome, Outcome::CleanupReady);
     d.retire(t).unwrap();
     drop(q);
-    thread.join().unwrap();
     Ok(())
 }

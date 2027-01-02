@@ -35,3 +35,47 @@ jobs:
           bash tests/actor_receive/multi.sh
           bash tests/actor_receive/counter.sh
           bash tests/actor_receive/checkpoint.sh
+
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check provider admission and restart the private local database
+        working-directory: native/persistence_postgres
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          cargo test --locked --lib
+          pg_bin=$(pg_config --bindir)
+          export PATH="$pg_bin:$PATH"
+          dbroot=$(mktemp -d /tmp/atto-checkpoint.XXXXXXXX)
+          export PGHOST="$dbroot" PGPORT=58531 PGDATABASE=postgres
+          export ATTO_PG_SOCKET="$dbroot/.s.PGSQL.$PGPORT"
+          ATTO_PG_USER=$(id -un)
+          export ATTO_PG_USER PGUSER="$ATTO_PG_USER"
+          initdb -D "$dbroot/db" --auth-local=peer --auth-host=reject --locale=C -E UTF8
+          trap 'pg_ctl -D "$dbroot/db" -w -m fast stop || true' EXIT
+          start_db() {
+            pg_ctl -D "$dbroot/db" -l "$dbroot/server.log" -w start \
+              -o "-h '' -k $dbroot -p $PGPORT -c fsync=on -c full_page_writes=on -c shared_buffers=16MB"
+          }
+          run_phase() {
+            cargo test --locked --lib "qualification::$1" -- --exact --ignored --nocapture | tee "$dbroot/$1.log"
+            grep -F 'test result: ok. 1 passed' "$dbroot/$1.log"
+          }
+          start_db
+          psql -X -v ON_ERROR_STOP=1 -f schema.sql
+          run_phase before_crash
+          pg_ctl -D "$dbroot/db" -m immediate -w stop
+          start_db
+          grep -F 'redo starts at' "$dbroot/server.log"
+          run_phase after_crash
+          psql -X -v ON_ERROR_STOP=1 -c 'ALTER TABLE atto_checkpoint.head SET UNLOGGED'
+          run_phase reject_unlogged

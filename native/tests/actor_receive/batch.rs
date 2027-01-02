@@ -181,14 +181,10 @@ pub(super) fn run(root: &Path, op: i64, args: &[String]) -> io::Result<()> {
     }
     let value = staged.ok_or(InvalidData)?;
     inbox.settle(id, value).map_err(|_| InvalidData)?;
-    let (tx, worker) = checkpoint::queue(1)?;
-    let dir = root.to_owned();
-    let thread =
-        std::thread::spawn(move || worker.run(|k, b| checkpoint::persist_local(&dir, k, b)));
+    let (tx, mut driver) = checkpoint::queue(1)?;
     let committed =
-        drive(dispatch.checkpoint(&tx, Some(wait), || Ok((id, encode(&inbox, op, value)?))));
+        persist(&mut driver, root, dispatch.checkpoint(&tx, Some(wait), || Ok((id, encode(&inbox, op, value)?))));
     drop(tx);
-    thread.join().unwrap();
     if committed.is_err() {
         dispatch.stop();
         dispatch.retire(ticket).unwrap();
