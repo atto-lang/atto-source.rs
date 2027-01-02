@@ -1031,7 +1031,10 @@ impl Checker<'_> {
         let mut all_return = true;
         let mut continuing: Option<Scope> = None;
         let mut moved = scope.clone();
+        let reply_before = self.claimed_http;
+        let mut continuing_reply = false;
         for (condition, bindings, body) in arms.into_iter().rev() {
+            self.claimed_http = reply_before;
             let mut arm_scope = scope.clone();
             let mut selected = Vec::new();
             let payload = self.locals;
@@ -1070,6 +1073,7 @@ impl Checker<'_> {
             all_return &= returned;
             if !returned {
                 self.require_consumed_try_writes(&arm_scope, payload)?;
+                continuing_reply |= self.claimed_http;
                 if let Some(previous) = &continuing {
                     self.check_request_join(scope, previous, &arm_scope)?;
                 }
@@ -1078,6 +1082,7 @@ impl Checker<'_> {
             }
             chain = vec![Instruction::If(condition, selected, chain)];
         }
+        self.claimed_http = continuing_reply;
         Self::merge_moves(scope, &moved);
         code.extend(chain);
         Ok((code, all_return))
