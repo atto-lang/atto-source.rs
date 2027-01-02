@@ -9,6 +9,7 @@ pub(crate) mod attached_options;
 use attached_options::SlotDefaults;
 mod sequence;
 mod virtual_scalar;
+mod named_line;
 mod callable_alias;
 use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
@@ -535,6 +536,7 @@ pub struct Parser {
     inspect_machines: bool,
     machine_inspections: Vec<ActorMachineInspection>,
     struct_target: bool,
+    has_named_calls: bool,
     scalar_vars: Vec<(String, Type, bool)>,
     scalar_owners: std::collections::BTreeSet<String>,
     struct_value_bindings: Option<Vec<Pos>>,
@@ -925,7 +927,7 @@ impl Parser {
             state_binder: None,
             inspect_machines: false,
             machine_inspections: Vec::new(),
-            struct_target: false, scalar_vars: Vec::new(), scalar_owners: Default::default(),
+            has_named_calls: false, struct_target: false, scalar_vars: Vec::new(), scalar_owners: Default::default(),
             struct_value_bindings: None,
             named_stage_allowed: false,
             named_stage_helpers: Vec::new(),
@@ -1834,6 +1836,9 @@ impl Parser {
         prog.generic_results = std::mem::take(&mut self.generic_results);
         prog.enum_types = std::mem::take(&mut self.enum_types);
         virtual_scalar::lower(&mut prog)?;
+        if self.has_named_calls {
+            crate::check::named_calls::lower(&mut prog)?;
+        }
         Ok(prog)
     }
 
@@ -8756,6 +8761,15 @@ impl Parser {
         if let Some(e) = self.virtual_root(&receiver, grouped)? {
             return Ok(e);
         }
+        let first = self.toks.get(self.i + 1);
+        let mixed = matches!(self.peek_at(1), Tok::Int(_) | Tok::Float(_) | Tok::Str(_))
+            && self.named_item_at(2) && self.toks[self.i + 2].pos.line == pos.line;
+        if (mixed || self.named_item_at(1)) && first.is_some_and(|t| {
+            t.pos.line == pos.line || t.pos.col > self.toks[..=self.i].iter().rev()
+                .take_while(|t| t.pos.line == pos.line).last().unwrap().pos.col
+        }) {
+            return self.named_line(receiver, grouped, mixed);
+        }
         let callable_value = *self.peek_at(1) == Tok::Dot
             && bare_call_operand_start(&self.toks[self.i + 2..]);
         let direct = bare_direct_operand_start(&self.toks[self.i..]);
@@ -9965,14 +9979,13 @@ impl Parser {
                     args.push(self.parse_comma_sequence(Tok::RParen, pos)?);
                     break;
                 }
-                // Both explicit call-label spellings belong to the same
-                // unsupported lowering slice. Do not mistake == for a label,
-                // or let equals labels fall through as positional expressions.
-                if matches!(self.peek(), Tok::Ident(w) if !RESERVED.contains(&w.as_str()))
-                    && matches!(self.peek_at(1), Tok::Colon | Tok::Assign)
-                    && !self.pair_separator(1)
-                {
-                    return Err(unsupported(self.pos(), "named arguments"));
+                if self.named_item_at(0) {
+                    if args.len() >= MAX_PARAMS {
+                        return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many call arguments"));
+                    }
+                    args.push(self.named_item()?);
+                    if !self.eat(&Tok::Comma) { break; }
+                    continue;
                 }
                 // Only the library resolver can consume a second-position
                 // product. The existing private markers cannot be user names.
@@ -10124,7 +10137,8 @@ impl Parser {
         let mut e = self.parse_primary()?;
         loop {
             match self.peek() {
-                Tok::LParen if !self.at_grouped_result_clause() => {
+                Tok::LParen if !self.at_grouped_result_clause()
+                    || (self.named_item_at(1) && !self.separated(self.i)) => {
                     let name = match &e.kind {
                         ExprKind::Var(n) => n.clone(),
                         _ => return Err(unsupported(self.pos(), "calling a computed value")),

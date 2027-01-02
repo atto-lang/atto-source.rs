@@ -45,6 +45,7 @@ mod inline_factory;
 mod static_callback;
 pub mod inline_factory_certificate;
 mod task_desugar;
+pub(crate) mod named_calls;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_HEADER_BYTES, TASK_SLOT_BYTES};

@@ -52,18 +52,23 @@ fn suspension_marker_and_nested_conditional_forwardport() {
     assert!(compile("pub fnc main(): int { if true then return 42; }").is_err());
 }
 #[test]
-fn both_named_argument_spellings_fail_closed_until_checked_lowering() {
-    use atto_compiler::{lexer, parser::Parser};
-    for args in [
-        "a: 4, b: 2", "a = 4, b = 2", "a: 4, b = 2",
-        "4, b = 2", "a /* label gap */ = 4, b: 2",
-        "a = set x <- 4, b: 2",
+fn named_argument_spellings_match_the_checked_call() {
+    let source = |call: &str| format!(
+        "fnc f(int a, int b): int {{ return a*10+b; }} pub fnc main(): int {{ val a=4; val b=2; return f{call} }}"
+    );
+    for (call, control) in [
+        ("(a: 4, b: 2);", "(4,2);"),
+        ("(a = 4, b = 2);", "(4,2);"),
+        ("(a /* label gap */ = 4, b: 2);", "(4,2);"),
+        (" a: 4 b=2\n", "(4,2);"),
+        (" 4 :b\n", "(4,b);"),
+        (" :b :a\n", "(:b,:a);"),
+        ("\n  :a\n  b=2\n", "(a,2);"),
     ] {
-        let source = format!("fnc f(int a, int b): int {{ return a*10+b; }} pub fnc main(): int {{ return f({args}); }}");
-        let error = Parser::new(lexer::lex(&source).unwrap()).parse_program().expect_err("named calls must not lower as positional calls");
-        assert_eq!(error.code, "E_UNSUPPORTED", "{args}: {error}");
-        assert!(error.to_string().contains("named arguments"), "{args}: {error}");
-        assert!(compile(&source).is_err(), "compiler accepted {args}");
+        assert_eq!(compile(&source(call)).unwrap(), compile(&source(control)).unwrap(), "{call}");
+    }
+    for invalid in ["(a = set x <- 4, b: 2);", " :a a=2;", " a: 4:b;", " a=4 b==2;", " :a :missing;"] {
+        assert!(compile(&source(invalid)).is_err(), "{invalid}");
     }
 }
 
