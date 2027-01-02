@@ -34,3 +34,17 @@
 -    pub(crate) state: Vec<Option<ActorType>>,
 +    pub state: Vec<Option<ActorType>>,
  }
+@@ -33,6 +33,6 @@
+ #[derive(Default)]
+-pub(crate) struct Widths(BTreeMap<i64, usize>);
++pub struct Widths(BTreeMap<i64, usize>);
+ #[allow(dead_code)]
+ impl Widths {
+-    pub(crate) fn of(&self, ty: Ty) -> usize {
++    pub fn of(&self, ty: Ty) -> usize {
+         match ty {
+@@ -43,3 +43,3 @@
+     /// The same for the record of a `Value`.
+-    pub(crate) fn of_schema(&self, schema: i64) -> usize {
++    pub fn of_schema(&self, schema: i64) -> usize {
+         self.0.get(&schema).copied().unwrap_or(1)

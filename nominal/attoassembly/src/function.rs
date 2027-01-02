@@ -9,7 +9,7 @@
 use crate::code::*;
 use crate::copies;
 use crate::sums::{self, Part};
-use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, MAX_SLOTS, Module, limit, unsupported};
+use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, Mail, Module, limit, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Unary, Value as Source};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,8 +19,10 @@ pub enum Callee {
     Receive(usize),
     /// The receiver of a general actor, which is a task.
     Hook(usize),
+    /// The task that starts a general actor.
+    Start(usize),
     Plain(usize),
-    /// The same function, for a caller that catches what it throws: it returns and says so in memory.
+    /// The same function, for a caller that catches what it throws: it returns and says so.
     Caught(usize),
     /// The remainder that is never negative.
     Modulo,
@@ -29,7 +31,7 @@ pub enum Callee {
 }
 
 impl Callee {
-    fn plain(self) -> Option<usize> {
+    pub fn plain(self) -> Option<usize> {
         match self {
             Callee::Plain(index) | Callee::Caught(index) => Some(index),
             _ => None,
@@ -56,22 +58,22 @@ fn refuse<T>(what: &str) -> Step<T> {
     Ok(unsupported(what)?)
 }
 
-/// Parts of the mail that a general actor's receiver gets as its first locals.
-const SEQUENCE: usize = 1;
-const ORDINAL: usize = 2;
+/// Parts of the mail that a general actor's receiver gets as its first locals, behind the message.
+const SEQUENCE: usize = 0;
+const ORDINAL: usize = 1;
 
 impl Module<'_> {
     /// Writes a function, unless that is done already, and gives its number.
-    pub(crate) fn function(&mut self, callee: Callee, reply: Option<Type>) -> Result<usize, String> {
+    pub(crate) fn function(&mut self, callee: Callee) -> Result<usize, String> {
         if let Some(index) = self.known.get(&callee) {
             return Ok(*index);
         }
-        let program = self.program;
+        let (program, message) = (self.program, self.message.clone());
         let compiled = match callee {
             Callee::Modulo => modulo(),
             Callee::LargeProduct => large_product(),
-            Callee::Receive(index) => self.write(&program.functions[index], callee, reply)?,
-            Callee::Hook(task) => self.write(&program.tasks[task].function, callee, None)?,
+            Callee::Receive(index) => self.write(&program.functions[index], callee, &message)?,
+            Callee::Hook(task) | Callee::Start(task) => self.write(&program.tasks[task].function, callee, &message)?,
             Callee::Plain(index) | Callee::Caught(index) => {
                 let function = &program.functions[index];
                 if function.suspends {
@@ -81,7 +83,7 @@ impl Module<'_> {
                     return unsupported("recursion, other than a function that returns a call of itself");
                 }
                 self.open.push(index);
-                let compiled = self.write(function, callee, None);
+                let compiled = self.write(function, callee, &Mail::default());
                 self.open.pop();
                 compiled?
             }
@@ -95,12 +97,19 @@ impl Module<'_> {
         Ok(self.functions.len() - 1)
     }
 
-    fn write(&mut self, function: &Function, callee: Callee, reply: Option<Type>) -> Result<Compiled, String> {
-        let mut function = sums::apart(self, function, callee.plain())?;
+    /// Writes the step that starts an actor. Nothing calls it, so it is not one of the functions yet.
+    pub(crate) fn start_step(&mut self, task: usize, arguments: &Mail) -> Result<Compiled, String> {
+        let program = self.program;
+        self.write(&program.tasks[task].function, Callee::Start(task), arguments)
+    }
+
+    /// `inputs` are the words that the function finds in the message.
+    fn write(&mut self, function: &Function, callee: Callee, inputs: &Mail) -> Result<Compiled, String> {
+        let mut function = sums::apart(self, function, callee)?;
         copies::share(&mut function);
         for wrapped in [false, true] {
             let slots = self.slots;
-            match Writer::new(self, &function, callee, reply, wrapped).and_then(Writer::finish) {
+            match Writer::new(self, &function, callee, inputs, wrapped).and_then(Writer::finish) {
                 Ok(compiled) => return Ok(compiled),
                 Err(Stop::Refused(error)) => return Err(error),
                 Err(Stop::Wrap) => self.slots = slots,
@@ -138,12 +147,11 @@ fn modulo() -> Compiled {
     Compiled {
         parameters: vec![Type::I64; 2],
         locals: vec![Type::I64],
-        result: Type::I64,
+        results: vec![Type::I64],
         code,
         height: 2,
         host: false,
         throws: false,
-        tells: 0,
     }
 }
 
@@ -185,12 +193,11 @@ fn large_product() -> Compiled {
     Compiled {
         parameters: vec![Type::I64; 2],
         locals: vec![Type::I32],
-        result: Type::I32,
+        results: vec![Type::I32],
         code,
         height: 4,
         host: false,
         throws: false,
-        tells: 0,
     }
 }
 
@@ -363,9 +370,17 @@ struct Writer<'a, 'p> {
     module: &'a mut Module<'p>,
     function: &'a Function,
     callee: Callee,
-    /// What an actor that replies sends back.
-    reply: Option<Type>,
     wrapped: bool,
+    /// What the message has, or what the actor was started with.
+    inputs: &'a Mail,
+    /// The slot for each word of it that is a reference.
+    slots: BTreeMap<usize, usize>,
+    /// Holds each word that is either a reference or a number.
+    mixed: BTreeMap<usize, usize>,
+    /// Holds the reply that `respond_with` gives, if that is how the actor replies.
+    reply: Vec<usize>,
+    /// Holds all words but the last of what the last call returned, until they are stored.
+    returned: Vec<usize>,
     code: Code,
     /// The locals of the module, parameters first, and the ones not in use.
     locals: Vec<Type>,
@@ -392,15 +407,19 @@ struct Writer<'a, 'p> {
 }
 
 impl<'a, 'p> Writer<'a, 'p> {
-    fn new(module: &'a mut Module<'p>, function: &'a Function, callee: Callee, reply: Option<Type>, wrapped: bool) -> Step<Self> {
+    fn new(module: &'a mut Module<'p>, function: &'a Function, callee: Callee, inputs: &'a Mail, wrapped: bool) -> Step<Self> {
         let mut all = BTreeMap::new();
         uses(&function.body, &mut all);
         let mut writer = Writer {
             module,
             function,
             callee,
-            reply,
             wrapped,
+            inputs,
+            slots: BTreeMap::new(),
+            mixed: BTreeMap::new(),
+            reply: Vec::new(),
+            returned: Vec::new(),
             code: Code::default(),
             locals: Vec::new(),
             free: Vec::new(),
@@ -429,15 +448,14 @@ impl<'a, 'p> Writer<'a, 'p> {
                 }
             }
             Callee::Hook(_) => {
-                let message = writer.message();
-                writer.known.insert(0, message);
+                let behind = inputs.words.len();
                 // There is one message type.
-                writer.known.insert(ORDINAL, Value::constant(Type::I64, 0));
-                if writer.uses.contains_key(&SEQUENCE) {
+                writer.known.insert(behind + ORDINAL, Value::constant(Type::I64, 0));
+                if writer.uses.contains_key(&(behind + SEQUENCE)) {
                     return refuse("mail.sequence");
                 }
             }
-            Callee::Receive(_) | Callee::Modulo | Callee::LargeProduct => {}
+            Callee::Start(_) | Callee::Receive(_) | Callee::Modulo | Callee::LargeProduct => {}
         }
         Ok(writer)
     }
@@ -448,10 +466,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             return Ok(limit("parameters of one function", parameters, MAX_LOCALS)?);
         }
         let result = self.result_type()?;
-        // The reply that `respond_with` gives is the result.
-        if self.replies_by_mail() {
-            self.result = Some(self.local(result)?);
-        }
+        self.take_inputs()?;
         let function = self.function;
         let body: Vec<&Instruction> = function.body.iter().collect();
         if self.wrapped {
@@ -461,48 +476,118 @@ impl<'a, 'p> Writer<'a, 'p> {
         } else {
             self.statements(&body, true)?;
         }
-        let last = match (self.last.take(), self.result) {
-            (Some(last), _) => last,
-            (None, Some(local)) => self.read(local),
-            // It has no result, or never comes this far.
-            (None, None) => Value::constant(result, 0),
-        };
-        if let Some(threw) = self.threw {
-            let both = [self.module.thrown(), self.read(threw)];
-            self.emit(&Value::apply(&both, Type::I32, |code| code.op(STORE)));
+        // All words but the last, or those of the reply that `respond_with` gave. One is missing if it never returns.
+        let word = |word| (self.words.get(&word)).map_or_else(|| Value::constant(Type::I64, 0), |local| self.read(*local));
+        let before = (0..self.returned_words() - 1).map(word);
+        let mut results: Vec<Value> = before.chain(self.reply.iter().map(|local| self.read(*local))).collect();
+        if let Some(result) = result {
+            let last = match (self.last.take(), self.result) {
+                (Some(last), _) => last,
+                (None, Some(local)) => self.read(local),
+                // It never comes this far.
+                (None, None) => Value::constant(result, 0),
+            };
+            results.push(if matches!(self.callee, Callee::Receive(_)) {
+                widened(last)
+            } else {
+                last
+            });
         }
-        // A cleanup may have called such a function too, so this comes last.
-        let words = std::mem::take(&mut self.words);
-        for (word, local) in &words {
-            let both = [self.module.returned(*word), self.read(*local)];
-            self.emit(&Value::apply(&both, Type::I64, |code| code.op(STORE64)));
+        results.extend(self.threw.map(|threw| self.read(threw)));
+        for (below, value) in results.iter().enumerate() {
+            self.height = self.height.max(below + value.height);
+            self.code.append(&value.code);
         }
-        self.emit(&last);
         let mut locals = self.locals;
         let own = locals.split_off(parameters);
         Ok(Compiled {
             parameters: locals,
             locals: own,
-            result,
+            results: results.iter().map(|value| value.ty).collect(),
             code: self.code,
             height: self.height,
             host: self.host,
             throws: self.threw.is_some(),
-            tells: words.len(),
         })
     }
 
-    fn replies_by_mail(&self) -> bool {
-        self.reply.is_some() && self.function.result == Ty::Void
+    /// How many words the function returns.
+    fn returned_words(&self) -> usize {
+        let result = match self.callee {
+            Callee::Receive(index) | Callee::Plain(index) | Callee::Caught(index) => self.module.program.functions[index].result,
+            _ => Ty::Void,
+        };
+        self.module.program.widths.of(result)
     }
 
-    fn result_type(&self) -> Step<Type> {
-        match (self.reply, self.function.result) {
-            (Some(reply), _) => Ok(reply),
-            (None, Ty::Void) => Ok(Type::I32),
-            (None, Ty::ActorRef(_)) => refuse("a function that returns a reference to an actor"),
-            (None, ty) => self.ty(ty),
+    /// What `return` gives, or for one of several words the last.
+    fn result_type(&self) -> Step<Option<Type>> {
+        match self.function.result {
+            Ty::Void => Ok(None),
+            ty => Ok(Some(self.ty(ty)?)),
         }
+    }
+
+    /// Puts the actors that the message refers to in slots, and says where the program finds its words.
+    fn take_inputs(&mut self) -> Step<()> {
+        for (word, _) in self.inputs.sent().enumerate().filter(|(_, reference)| *reference) {
+            let slot = self.module.slot()?;
+            self.slots.insert(word, slot);
+            self.host = true;
+            self.code.constant(Type::I32, slot as i64);
+            self.code.op(RECEIVE);
+            self.code.bytes.push(word as u8);
+        }
+        for (at, (word, when)) in self.inputs.mixed.iter().enumerate() {
+            let number = self.input(*word, false);
+            let local = self.local(Type::I64)?;
+            self.store(local, &number);
+            let test = |(word, case): &(usize, i64)| {
+                let both = [self.word(*word), Value::constant(Type::I64, *case)];
+                Value::apply(&both, Type::I32, |code| code.op(EQ64))
+            };
+            let join = |op: u8| move |one: Value, other: Value| Value::apply(&[one, other], Type::I32, |code| code.op(op));
+            let all = when.iter().filter_map(|when| when.iter().map(test).reduce(join(AND)));
+            let reference = all.reduce(join(OR)).expect("when it is a reference");
+            self.emit(&reference);
+            self.enter()?;
+            self.code.begin_if();
+            let slot = self.slots[&(self.inputs.words.len() + at)];
+            self.store(local, &Value::constant(Type::I64, slot as i64));
+            self.code.begin_else();
+            self.code.end();
+            self.blocks -= 1;
+            self.mixed.insert(*word, local);
+        }
+        match self.callee {
+            // It sees them as its first locals.
+            Callee::Hook(_) | Callee::Start(_) => {
+                for word in 0..self.inputs.words.len() {
+                    let Some(uses) = self.uses.get(&word).copied() else { continue };
+                    let ty = self.local_type(word)?;
+                    let value = self.input(word, ty == self.input_type(word));
+                    if let Some(local) = self.mixed.get(&word) {
+                        self.homes.insert(word, *local);
+                        continue;
+                    }
+                    if uses.sets == 0 {
+                        self.known.insert(word, value);
+                        continue;
+                    }
+                    let home = self.local(ty)?;
+                    self.homes.insert(word, home);
+                    self.store(home, &value);
+                }
+            }
+            Callee::Receive(_) if self.function.result == Ty::Void => {
+                for _ in 0..self.module.reply.words.len() {
+                    let word = self.local(Type::I64)?;
+                    self.reply.push(word);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn ty(&self, ty: Ty) -> Step<Type> {
@@ -543,14 +628,31 @@ impl<'a, 'p> Writer<'a, 'p> {
         Value::of(code, self.locals[local])
     }
 
-    fn message(&self) -> Value {
-        let ty = self.module.message;
+    fn input_type(&self, word: usize) -> Type {
+        self.module.ty(self.inputs.words[word]).unwrap_or(Type::I64)
+    }
+
+    /// A word as it came.
+    fn word(&self, word: usize) -> Value {
         let mut code = Code::default();
-        code.op(INPUT);
-        let mut value = Value::of(code, ty);
-        if ty == Type::I32 {
+        code.op(WORD);
+        code.bytes.push(word as u8);
+        Value::of(code, Type::I64)
+    }
+
+    /// A word of the message, as what it is or as an i64.
+    fn input(&self, word: usize, native: bool) -> Value {
+        if let Some(slot) = self.slots.get(&word) {
+            return Value::constant(if native { Type::I32 } else { Type::I64 }, *slot as i64);
+        }
+        if let Some(local) = self.mixed.get(&word) {
+            return self.read(*local);
+        }
+        let mut value = self.word(word);
+        if self.input_type(word) == Type::I32 {
             // Any number but 0 is true, so that the program only ever sees 0 and 1.
-            value = Value::apply(&[value, Value::constant(ty, 0)], ty, |code| code.op(NE));
+            value = Value::apply(&[value, Value::constant(Type::I64, 0)], Type::I32, |code| code.op(NE64));
+            value = if native { value } else { widened(value) };
         }
         value.stable = true;
         value
@@ -968,7 +1070,8 @@ impl<'a, 'p> Writer<'a, 'p> {
         }
         match value {
             Some(value) if self.function.result != Ty::Void => {
-                let value = self.value_kept(value, self.result_type()?, kept)?;
+                let wanted = self.ty(self.function.result)?;
+                let value = self.value_kept(value, wanted, kept)?;
                 if self.blocks == 0 {
                     // The very last statement: the value stays on the stack.
                     self.last = Some(value);
@@ -1010,15 +1113,11 @@ impl<'a, 'p> Writer<'a, 'p> {
 
     fn assign(&mut self, index: usize, value: &Source, kept: &mut Vec<usize>) -> Step<()> {
         let uses = self.uses[&index];
-        let declared = self.function.local_types[index];
         if uses.all == 1 {
             return self.discard(value, kept);
         }
         let ty = self.local_type(index)?;
         let once = uses.lets == 1 && uses.sets == 0;
-        if matches!(declared, Ty::ActorRef(_)) && !once {
-            return refuse("a variable reference to an actor");
-        }
         let value = self.value_kept(value, ty, kept)?;
         // Only what the message or the program fixes: a local could be given back before this one.
         if once && value.stable {
@@ -1057,7 +1156,7 @@ impl<'a, 'p> Writer<'a, 'p> {
     fn type_of(&self, value: &Source) -> Option<Type> {
         use Binary::*;
         match Part::of(value) {
-            Some(Part::Content(_) | Part::Returned(_)) => return Some(Type::I64),
+            Some(Part::Content(_) | Part::Returned(_) | Part::Message(_)) => return Some(Type::I64),
             Some(Part::ContentOf(_)) => return None,
             Some(Part::Return(..)) => return Some(Type::I32),
             None => {}
@@ -1074,9 +1173,9 @@ impl<'a, 'p> Writer<'a, 'p> {
                 _ => Type::I64,
             }),
             Source::Choose(_, yes, no) => self.type_of(yes).or_else(|| self.type_of(no)),
-            Source::Field(_, 1, mail) if self.is_mail(mail) => Some(self.module.message),
+            Source::Field(_, 1, mail) if self.is_mail(mail) => Some(self.input_type(0)),
             Source::Field(_, 2, mail) if self.is_mail(mail) => Some(Type::I64),
-            Source::Field(class, _, _) | Source::New(class, _, _) => self.module.records.get(class).copied(),
+            Source::Field(class, _, _) | Source::New(class, _, _) => self.module.ty(Ty::Class(*class)),
             Source::Call(function, _) | Source::CallOrdered(function, _, _) => match self.module.program.functions[*function].result {
                 Ty::Void => Some(Type::I32),
                 ty => self.module.ty(ty),
@@ -1104,7 +1203,12 @@ impl<'a, 'p> Writer<'a, 'p> {
             Source::Binary(And | Or, _, right) => !simple(right),
             // Where an error is caught, a fault has to be found before it happens.
             Source::Binary(op, _, _) => self.catches() && !matches!(op, Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitOr | BitXor),
-            Source::Unary(Unary::Negate, _) | Source::Call(..) | Source::CallOrdered(..) => self.catches(),
+            Source::Unary(Unary::Negate, _) => self.catches(),
+            // Nothing or several words: that is no value for the next instruction.
+            Source::Call(function, _) | Source::CallOrdered(function, _, _) => {
+                let result = self.module.program.functions[*function].result;
+                self.catches() || result == Ty::Void || self.module.program.widths.of(result) > 1
+            }
             Source::Block(code, _) | Source::StateGuard(code, _) | Source::ActorInline(code, _) => !code.is_empty(),
             Source::Cli(op, _) => !matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
             _ => false,
@@ -1188,11 +1292,12 @@ impl<'a, 'p> Writer<'a, 'p> {
                 };
                 self.choose(condition, yes, no, ty, kept)?
             }
-            Source::New(class, _, fields) => match (self.module.records.get(class).copied(), fields.as_slice()) {
+            Source::New(class, _, fields) => match (self.module.ty(Ty::Class(*class)), fields.as_slice()) {
                 (Some(ty), [field]) => self.operand(field, Some(ty), kept)?,
-                _ => return refuse("an object that is not one int or bool"),
+                (Some(ty), []) => Value::constant(ty, 0),
+                _ => return refuse("this object"),
             },
-            Source::Field(_, 1, mail) if self.is_mail(mail) => self.message(),
+            Source::Field(_, 1, mail) if self.is_mail(mail) => self.input(0, true),
             Source::Field(_, 2, mail) if self.is_mail(mail) => Value::constant(Type::I64, 0),
             Source::Field(_, _, object)
                 if matches!(object.as_ref(), Source::Local(at)
@@ -1200,9 +1305,9 @@ impl<'a, 'p> Writer<'a, 'p> {
             {
                 return refuse("a field of an error");
             }
-            Source::Field(class, _, object) => match self.module.records.get(class).copied() {
+            Source::Field(class, _, object) => match self.module.ty(Ty::Class(*class)) {
                 Some(ty) => self.operand(object, Some(ty), kept)?,
-                None => return refuse("an object that is not one int or bool"),
+                None => return refuse("a field of this object"),
             },
             Source::Call(function, arguments) => self.call(*function, arguments, None, kept)?,
             Source::CallOrdered(function, arguments, slots) => self.call(*function, arguments, Some(slots), kept)?,
@@ -1243,21 +1348,24 @@ impl<'a, 'p> Writer<'a, 'p> {
         Ok(match part {
             Part::Content(value) => {
                 let ty = self.type_of(value).unwrap_or(Type::I64);
-                let value = self.operand(value, Some(ty), kept)?;
-                match (ty, value.constant) {
-                    (Type::I64, _) => value,
-                    (_, Some(known)) => Value::constant(Type::I64, known),
-                    _ => Value::apply(&[value], Type::I64, |code| code.op(EXTEND)),
-                }
+                widened(self.operand(value, Some(ty), kept)?)
             }
             Part::ContentOf(value) => {
                 let value = self.operand(value, Some(Type::I64), kept)?;
-                match wanted {
-                    Some(Type::I32) => Value::apply(&[value], Type::I32, |code| code.op(NARROW)),
+                match (wanted, value.constant) {
+                    (Some(Type::I32), Some(known)) => Value::constant(Type::I32, known),
+                    (Some(Type::I32), None) => Value::apply(&[value], Type::I32, |code| code.op(NARROW)),
                     _ => value,
                 }
             }
-            Part::Returned(word) => Value::apply(&[self.module.returned(word)], Type::I64, |code| code.op(LOAD64)),
+            Part::Returned(word) => {
+                let value = self.read(self.returned[word]);
+                if word + 1 == self.returned.len() {
+                    kept.append(&mut self.returned);
+                }
+                value
+            }
+            Part::Message(word) => self.input(word, false),
             Part::Return(word, value) => {
                 let value = self.operand(value, Some(Type::I64), kept)?;
                 let local = match self.words.get(&word) {
@@ -1315,7 +1423,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             (Binary::ArithmeticShiftRight, _) => (SHR64, Type::I64),
             (Binary::LogicalShiftRight, _) => (SHR64_UNSIGNED, Type::I64),
             (Binary::Mod, _) => {
-                let function = self.module.function(Callee::Modulo, None)?;
+                let function = self.module.function(Callee::Modulo)?;
                 return Ok(self.called(function, &both));
             }
             _ => return refuse("a string"),
@@ -1370,7 +1478,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 test(LT64, wide(XOR64, sum, twice), number(0))
             }
             (Mul, _) => {
-                let function = self.module.function(Callee::LargeProduct, None)?;
+                let function = self.module.function(Callee::LargeProduct)?;
                 self.called(function, &operands)
             }
             (Div, _) => {
@@ -1414,7 +1522,7 @@ impl<'a, 'p> Writer<'a, 'p> {
         } else {
             Callee::Plain(function)
         };
-        let function = self.module.function(callee, None)?;
+        let function = self.module.function(callee)?;
         let types = self.module.functions[function].parameters.clone();
         let Some(slots) = slots.filter(|slots| !slots.is_sorted()) else {
             let wanted: Vec<_> = arguments.iter().zip(&types).map(|(value, ty)| (value, Some(*ty))).collect();
@@ -1433,22 +1541,39 @@ impl<'a, 'p> Writer<'a, 'p> {
         self.returned(function, &values, kept)
     }
 
-    /// The result of a call, after a look at whether it has one.
+    /// The result of a call, or the last word of it, after a look at whether it has one.
     fn returned(&mut self, function: usize, arguments: &[Value], kept: &mut Vec<usize>) -> Step<Value> {
-        let result = self.called(function, arguments);
-        if !self.module.functions[function].throws {
-            return Ok(result);
+        let call = self.called(function, arguments);
+        let Compiled { results, throws, .. } = &self.module.functions[function];
+        let (results, throws) = (results.clone(), *throws);
+        if results.len() == 1 && !throws {
+            return Ok(call);
         }
-        let result = self.keep(&result, kept)?;
-        self.throw_if(&Value::apply(&[self.module.thrown()], Type::I32, |code| code.op(LOAD)))?;
-        Ok(result)
+        self.emit(&call);
+        let mut found = Vec::new();
+        for ty in results.iter().rev() {
+            let local = self.local(*ty)?;
+            self.code.set(local);
+            found.push(local);
+        }
+        found.reverse();
+        let threw = throws.then(|| found.pop().expect("whether it threw"));
+        let last = found.pop();
+        self.returned = found;
+        kept.extend(threw.into_iter().chain(last));
+        if let Some(threw) = threw {
+            self.throw_if(&self.read(threw))?;
+        }
+        Ok(last.map_or_else(|| Value::constant(Type::I32, 0), |last| self.read(last)))
     }
 
+    /// Pushes the results, in order.
     fn called(&mut self, function: usize, arguments: &[Value]) -> Value {
         let callee = &self.module.functions[function];
         self.host |= callee.host;
-        let mut value = Value::apply(arguments, callee.result, |code| code.call(function, callee.steps()));
-        value.height = value.height.max(callee.height);
+        let last = callee.results.last().copied().unwrap_or(Type::I32);
+        let mut value = Value::apply(arguments, last, |code| code.call(function, callee.steps()));
+        value.height = value.height.max(callee.height).max(callee.results.len());
         value
     }
 
@@ -1471,20 +1596,26 @@ impl<'a, 'p> Writer<'a, 'p> {
                 nothing
             }
             CliOp::ActorStageReply(_) | CliOp::ActorStageReplyV2(_) => {
-                let (Some(result), true, [_, given]) = (self.result, self.replies_by_mail(), arguments) else {
+                if self.reply.is_empty() {
                     return refuse("respond_with outside the receiver");
-                };
-                let given = self.operand(given, Some(self.locals[result]), kept)?;
-                self.store(result, &given);
+                }
+                let wanted: Vec<_> = arguments[1..].iter().map(|word| (word, Some(Type::I64))).collect();
+                let given = self.operands(&wanted, kept)?;
+                for (word, value) in self.reply.clone().into_iter().zip(&given) {
+                    self.store(word, value);
+                }
                 nothing
             }
             CliOp::MailSend(actor, _, _, _) => {
-                let [target, message] = arguments else {
-                    return Err(Stop::Refused("E_NOMINAL_ATTOASSEMBLY_SEND".into()));
+                let mail = self.module.mail_message(*actor)?;
+                let wanted = [Type::I32].into_iter().chain(mail.sent().map(sent_as));
+                let wanted: Vec<_> = arguments.iter().zip(wanted.map(Some)).collect();
+                let all = self.operands(&wanted, kept)?;
+                let last = |code: &mut Code| {
+                    code.op(SEND);
+                    code.bytes.extend(shape(&mail));
                 };
-                let wanted = self.module.mail_message(*actor)?;
-                let both = self.operands(&[(target, Some(Type::I32)), (message, Some(wanted))], kept)?;
-                self.host(both, |code| code.op(SEND), kept)?
+                self.host(all, last, kept)?
             }
             CliOp::ActorStop => {
                 let [target] = arguments else {
@@ -1494,20 +1625,21 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.host(vec![target], |code| code.op(STOP), kept)?
             }
             CliOp::MailSpawn(actor, _, _, None) => {
-                if !arguments.is_empty() {
-                    return refuse("an actor started with arguments");
-                }
+                let start = self.module.mail_start(*actor)?;
+                let sent = start.iter().flat_map(Mail::sent);
+                let wanted: Vec<_> = arguments.iter().zip(sent.map(|word| Some(sent_as(word)))).collect();
                 // One slot for each place that starts an actor. A reference never outlives the turn, and is never
                 // assigned again, so the place can use its slot again the next time.
-                let slot = self.module.slots;
-                if slot == MAX_SLOTS {
-                    return Ok(limit("places that start an actor", slot + 1, MAX_SLOTS)?);
-                }
-                self.module.slots += 1;
-                let (slot, kind) = (Value::constant(Type::I32, slot as i64), self.module.kinds[*actor]);
-                let started = Value::apply(std::slice::from_ref(&slot), Type::I32, |code| {
-                    code.op(SPAWN);
+                let (slot, kind) = (self.module.slot()?, self.module.kinds[*actor]);
+                let slot = Value::constant(Type::I32, slot as i64);
+                let mut all = vec![slot.clone()];
+                all.append(&mut self.operands(&wanted, kept)?);
+                let started = Value::apply(&all, Type::I32, |code| {
+                    code.op(if start.is_some() { SPAWN_WITH } else { SPAWN });
                     code.bytes.push(kind as u8);
+                    if let Some(start) = &start {
+                        code.bytes.extend(shape(start));
+                    }
                 });
                 self.host = true;
                 self.emit(&started);
@@ -1518,6 +1650,11 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.code.end();
                 self.blocks -= 1;
                 slot
+            }
+            CliOp::MailRestarted => {
+                let mut code = Code::default();
+                code.op(FIRST);
+                negated(Value::of(code, Type::I32))
             }
             CliOp::ThreadCreate(..) | CliOp::ThreadRun | CliOp::ThreadRunResult(..) => {
                 return Err(Stop::Refused("E_THREAD: a tenant VM cannot start threads".into()));
@@ -1538,6 +1675,26 @@ impl<'a, 'p> Writer<'a, 'p> {
         let load = if cell.ty == Type::I64 { LOAD64 } else { LOAD };
         mixed(Value::apply(&[place(index)], cell.ty, |code| code.op(load)), cell.first)
     }
+}
+
+/// An i32 as an i64.
+fn widened(value: Value) -> Value {
+    match (value.ty, value.constant) {
+        (Type::I64, _) => value,
+        (_, Some(known)) => Value::constant(Type::I64, known),
+        _ => Value::apply(&[value], Type::I64, |code| code.op(EXTEND)),
+    }
+}
+
+/// What the stack holds for a word that is sent: for a reference its slot.
+fn sent_as(reference: bool) -> Type {
+    if reference { Type::I32 } else { Type::I64 }
+}
+
+/// The count of the words and what each is, as the format has it.
+pub(crate) fn shape(mail: &Mail) -> impl Iterator<Item = u8> {
+    let tags = mail.sent().map(|reference| if reference { 3 } else { 2 });
+    [mail.sent().count() as u8].into_iter().chain(tags)
 }
 
 /// Where a state field lies.
@@ -1575,12 +1732,15 @@ fn own_call(value: &Source, own: usize) -> Option<(&[Source], Option<&[usize]>)>
     }
 }
 
-fn type_name(ty: Ty) -> &'static str {
+pub(crate) fn type_name(ty: Ty) -> &'static str {
     match ty {
         Ty::Double => "double",
         Ty::Text => "String",
-        Ty::Void => "void",
-        Ty::Class(_) => "a class that is not one int or bool",
+        Ty::Void => "a reference to an actor in the place of something else",
+        Ty::ActorRef(_) => "a reference to an actor",
+        Ty::Error | Ty::ErrorClass(_) => "an error",
+        Ty::Class(_) => "a class that holds itself or more than 64 values",
+        Ty::Owning(_) => "an enum that holds an object or array",
         Ty::Array(_) => "Array",
         Ty::Option(_) => "Option",
         Ty::Result(_) => "Result",

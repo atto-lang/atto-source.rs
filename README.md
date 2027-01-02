@@ -2,6 +2,21 @@
 
 # atto-source.rs: AttoLang Rust compiler
 
+## Shared return values
+
+For a shared result, use `fnc view(Item x): Borrow<Item> { return x; }` or
+`fnc view<lt! a>(Borrow<Item, lt=a> x): Borrow<Item, lt=a> { return x; }`.
+Both `lt!` and `lifetime!` bind names in a generic parameter list.
+Calling either spelling in a function body produces `E_LIFETIME_CONTEXT`.
+In this compiler, pure private helpers may forward the result of an earlier
+checked helper to a straight-line caller. The original owner stays borrowed
+until the last read. Recursive calls and arbitrary effectful bodies are
+outside this lowering.
+
+The shared-return workflow checks both profiles and runs the borrowing
+corpus on the default release compiler. From the pinned platform checkout,
+run `node tests/implicit-borrow-rust-wasm.mjs /path/to/attoc` to reproduce it.
+
 ## Guest execution requirements
 
 [Atto execution policy](https://github.com/atto-lang/atto-spec/pull/951) requires **full guest AOT** even during development and debugging. OresVM dispatches compiled entries. No Atto interpreter, first-use compilation or fallback is permitted. Reject unsupported paths before emitting executable code.
@@ -600,7 +615,7 @@ be backed by actual Rust/Wasm guest tests rather than syntax acceptance.
 - Instance methods see a read-only `self`. Only the constructor assigns fields (`E_OWNERSHIP`), and fixed fields reject even that (`E_IMMUTABLE`).
 - Objects move. `val b = a`, passing `a` as an argument and `return a` all transfer ownership. Using `a` afterwards is `E_MOVED`, and so is moving an outer object inside a loop. Field reads, method calls on `a` and printing `a` do not move it.
 - Explicit prefix `borrow! owner` and `borrow! mut owner` admit lexical class loans with simultaneous immutable readers or one exclusive mutable writer; `copy! value` and `share! value` accept only verified immutable scalars; `take! owner` invalidates named locals. Parenthesized operands (e.g. `borrow!(owner)`) remain accepted for compatibility, but the formatter's canonical syntax omits grouping around a bare name. Owned class loans cannot escape by return, argument, assignment or take. A shared loan can be copied with `copy!!`, and a method called on a loan may return an object when every `return` in it provably gives a new one. Moves from loop-external locals are checked in every repeated position, including `while` conditions and `for` condition/update expressions; a `for` initializer executes once and may transfer ownership. This is a bounded native/browser Wasm subset, **not** generalized inter-actor sharing, mutable scalar loans, Arc, suspension, or callable lifetime inference.
-- Actors are isolated. Their bodies cannot reach classes of their file, or enums that can hold an object or an array (`E_ISOLATION`). They can call its functions, and those it imports, if nothing such a function reaches throws or handles an error, has cleanup to run, waits, starts an actor or sends to one. Parameters and results are plain values, text, such an enum, `Option<int>` and the like, or arrays. Actor state is private and changes only through mail.
+- Actors are isolated. Their bodies cannot reach classes of their file, or enums that can hold an object or an array (`E_ISOLATION`). They can call its functions, and those it imports, if the function catches every error that can occur in it, and nothing it reaches has cleanup to run, waits, starts an actor or sends to one. Parameters and results are plain values, text, such an enum, `Option<int>` and the like, or arrays. Actor state is private and changes only through mail. It can be an `int`, `bool`, `float`, `string` or an enum of plain values.
 - `spawn` takes no positional arguments and actors have no constructor (`E_ACTOR`). One actor per module may declare `init { int seed; }` with 1 to 32 `int` fields. Its `on_start()` begins with `const data = self.take_init();` and sets its one `int` field in a critical write. Each `spawn Name() with { init { seed = 1; } }` in `main` evaluates its values once, in source order. Such a module imports `actor_spawn_init(type, values…)` instead of `actor_spawn`, and `actor_init` takes the same values. A host keeps them to restart the actor. The playground host does not provide this import yet, so it refuses the module. `receive` is actor-local: it cannot be `pub`, takes exactly one `ActorMail<T>` and returns `void`.
 
 The following are rejected, with the code shown:

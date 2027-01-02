@@ -157,7 +157,7 @@ fn package_ok(package: &str) -> bool {
 /// their own root, so `+` and `../` never leave the package they are written in.
 fn relative_path(from: &str, rel: &str, pos: Pos) -> R<String> {
     // Only `package_imports::lower` writes this prefix; it refuses it in sources.
-    if let Some(linked) = rel.strip_prefix('+').filter(|path| path.starts_with(package_graph::PREFIX)) {
+    if let Some(linked) = package_graph::imported_path(rel) {
         if path_ok(linked) { return Ok(linked.to_owned()); }
         return Err(err(pos, "E_IMPORT_PATH", "invalid linked package path"));
     }
@@ -434,7 +434,7 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         // Only a module may have a dotted name. An alias is one identifier.
         // A package import may bind a dotted name, as in `net.tools.run()`.
         let from_package = |at: usize| matches!(t.get(at + 1).map(|x| &x.tok),
-            Some(Tok::Str(s)) if s.starts_with(&format!("+{}", package_graph::PREFIX)));
+            Some(Tok::Str(s)) if package_graph::imported_path(s).is_some());
         let (name, mut from_at) = if namespace_import {
             ident(&t, name_at)?;
             let (dotted, next) = crate::module_names::header_name(&t, name_at)?;
@@ -1458,6 +1458,37 @@ fn names_own(t: &[Token], i: usize) -> bool {
     !as_type && (0..t.len()).any(binds)
 }
 
+/// Whether the name at `i` can only be a class of the entry. Classes are often
+/// called like a file, a variable or an enum case of another author. So except
+/// after `new` and `extends`, this needs a file in which nothing can give the
+/// name to something else: each use is a type or stands before a dot. `modules`
+/// are the file's own, which no `new` can mean.
+fn class_use(t: &[Token], i: usize, imported: &BTreeSet<&str>, modules: &BTreeSet<&str>) -> bool {
+    let Some(Tok::Ident(name)) = t.get(i).map(|t| &t.tok) else { return false };
+    let named = |at: &usize| word(t, *at, name);
+    let before = |at: usize| at.checked_sub(1).map(|at| &t[at].tok);
+    let after = |at: usize| t.get(at + 1).map(|t| &t.tok);
+    let follows = |at: usize, words: &[&str]| matches!(before(at), Some(Tok::Ident(word)) if words.contains(&word.as_str()));
+    let kinds = ["class", "struct", "record", "enum", "trait", "interface", "actor"];
+    if before(i) == Some(&Tok::Dot) || imported.contains(name.as_str())
+        || (0..t.len()).filter(named).any(|at| follows(at, &kinds)) { return false; }
+    // `new Pc`, `extends Pc`, `extends Base, Pc`
+    let constructs = |at: usize| follows(at, &["new"]) || (0..at).rev().map(|at| &t[at].tok)
+        .find(|tok| !matches!(tok, Tok::Comma | Tok::Dot) && !matches!(tok, Tok::Ident(word) if !["extends", "implements", "as"].contains(&word.as_str())))
+        .is_some_and(|tok| matches!(tok, Tok::Ident(word) if word == "extends"));
+    // `fnc same<A, B>(…)`
+    let type_parameter = |at: usize| (0..at).rev().find(|&open| !matches!(t[open].tok, Tok::Ident(_) | Tok::Comma))
+        .is_some_and(|open| t[open].tok == Tok::Lt && open > 1 && (follows(open - 1, &kinds) || follows(open - 1, &["fnc", "mtd", "type"])));
+    let only_a_use = |at: usize| constructs(at) || before(at) == Some(&Tok::Dot) || !type_parameter(at)
+        && (matches!(before(at), Some(Tok::Colon | Tok::Lt)) || match after(at) {
+            Some(Tok::Dot | Tok::Gt) => true,
+            // `Pc name`, but not `let Pc as int` or `for int Pc in`
+            Some(Tok::Ident(next)) => !["as", "in", "of"].contains(&next.as_str()) && !follows(at, &["for", "on", "fnc", "mtd", "module"]),
+            _ => false,
+        });
+    constructs(i) || !modules.contains(name.as_str()) && !crate::enum_scope::all_own_names(t).iter().any(named) && (0..t.len()).filter(named).all(only_a_use)
+}
+
 /// Whether every call of `name` in this file reaches the function of that name
 /// that the file declares. `module_lower` gives up on a name that the file also
 /// uses in another way, and the call could then reach the entry's function.
@@ -1465,6 +1496,52 @@ fn calls_own(t: &[Token], name: &str) -> bool {
     let uses = || (0..t.len()).filter(|&at| word(t, at, name) && (at == 0 || t[at - 1].tok != Tok::Dot));
     uses().any(|at| at > 0 && word(t, at - 1, "fnc"))
         && uses().all(|at| t.get(at + 1).map(|t| &t.tok) == Some(&Tok::LParen))
+}
+
+/// Whether the name at `i` can only be a function that is used as a value: it
+/// stands where a value does, and nothing before it gives the name to a variable,
+/// a parameter or a field, and nothing in the file to an enum case.
+fn function_value(t: &[Token], i: usize) -> bool {
+    let Some(Tok::Ident(name)) = t.get(i).map(|t| &t.tok) else { return false };
+    let before = |at: usize| at.checked_sub(1).map(|at| &t[at].tok);
+    let after = |at: usize| t.get(at + 1).map(|t| &t.tok);
+    let ends = |at: usize| matches!(after(at), Some(Tok::Comma | Tok::RParen | Tok::Semi | Tok::RBracket | Tok::RBrace));
+    let operand = |at: usize| match before(at) {
+        Some(Tok::Ident(word)) => ["return", "and", "or", "not", "do", "then", "else", "in", "is", "if", "over"].contains(&word.as_str()),
+        Some(Tok::LParen) if at > 1 && word(t, at - 2, "catch") => false,
+        // `Array<int> name`, `int[] name`, `int? name`, `x.name`
+        Some(Tok::Gt | Tok::RBracket | Tok::Question | Tok::Dot) | None => false,
+        _ => true,
+    };
+    // The names in `(a, b) -> …`, `Some(a) when …` and `let [a, b] = …`, also nested.
+    let in_pattern = |at: usize| {
+        let mut depth = 0i32;
+        for end in at + 1..t.len() {
+            match t[end].tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace if depth > 0 => depth -= 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => match after(end) {
+                    Some(Tok::Arrow | Tok::FatArrow | Tok::Assign | Tok::LeftArrow | Tok::Colon | Tok::Pipe) => return true,
+                    Some(Tok::Ident(word)) => return ["when", "if", "in", "of"].contains(&word.as_str()),
+                    Some(Tok::Comma | Tok::RParen | Tok::RBracket | Tok::RBrace) => {}
+                    _ => return false,
+                },
+                Tok::Semi | Tok::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    };
+    // `|a, b| -> …`: the next `|` stands behind a name or a type, and closes the list.
+    let closure_parameter = |at: usize| (0..at).rev().take_while(|&start| !matches!(t[start].tok, Tok::Semi | Tok::LBrace | Tok::RBrace))
+        .any(|start| t[start].tok == Tok::Pipe) && (at + 1..t.len()).take_while(|&end| !matches!(t[end].tok, Tok::Semi | Tok::LBrace | Tok::RBrace))
+        .find(|&end| t[end].tok == Tok::Pipe)
+        .is_some_and(|end| matches!(before(end), Some(Tok::Ident(_) | Tok::Gt | Tok::RBracket | Tok::Question)));
+    let uses = |at: usize| before(at) == Some(&Tok::Question) && after(at) == Some(&Tok::Colon)
+        || operand(at) && ends(at) && !in_pattern(at) && !closure_parameter(at);
+    let harmless = |at: usize| before(at) == Some(&Tok::Dot) || after(at) == Some(&Tok::LParen) || uses(at);
+    uses(i) && !crate::enum_scope::all_own_names(t).iter().any(|&at| word(t, at, name))
+        && (0..i).filter(|&at| word(t, at, name)).all(harmless)
 }
 
 /// Validate file-local import authority before flattening source scopes.
@@ -1477,7 +1554,8 @@ fn preflight_file_authority(
     provider_names: &BTreeSet<&str>,
     entry_modules: &BTreeSet<&str>,
     root_funcs: &BTreeMap<String, ()>,
-    entry_records: &BTreeSet<String>,
+    // Whether each type of the entry is a class.
+    entry_types: &BTreeMap<String, bool>,
     // What an imported file takes from the entry's unit; `None` is the entry.
     taken: Option<&BTreeSet<String>>,
 ) -> R<()> {
@@ -1515,7 +1593,8 @@ fn preflight_file_authority(
             ));
         }
         if taken.is_some_and(|names| names.contains(name)) { continue; }
-        if !is_entry && entry_records.contains(name) && !names_own(&tokens, i) {
+        let taken_type = |&class: &bool| if class { class_use(&tokens, i, &imported, &owned) } else { !names_own(&tokens, i) };
+        if !is_entry && entry_types.get(name).is_some_and(taken_type) {
             return Err(err(
                 token.pos,
                 "E_VISIBILITY",
@@ -1526,10 +1605,11 @@ fn preflight_file_authority(
         // imported module just because the final guest has one symbol table.
         if !is_entry
             && root_funcs.contains_key(name)
-            && tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen)
-            && (i == 0 || tokens[i - 1].tok != Tok::Dot)
-            && (i == 0 || !word(&tokens, i - 1, "fnc"))
-            && !calls_own(&tokens, name)
+            && (tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen)
+                && (i == 0 || tokens[i - 1].tok != Tok::Dot)
+                && (i == 0 || !word(&tokens, i - 1, "fnc"))
+                && !calls_own(&tokens, name)
+                || function_value(&tokens, i))
         {
             return Err(err(
                 token.pos,
@@ -1754,9 +1834,10 @@ fn compile_linked_impl(
         })
         .collect();
     // These need no lowering, but they belong to their file in the same way.
-    let entry_types: BTreeSet<String> = entry_records.iter().cloned().chain(pre.windows(3).filter_map(|tokens| match &tokens[2].tok {
-        Tok::Ident(name) if ["enum", "trait", "interface", "actor"].iter().any(|kind| word(tokens, 1, kind))
-            && ["define", "pub", "serial"].iter().any(|before| word(tokens, 0, before)) => Some(name.clone()),
+    let entry_types: BTreeMap<String, bool> = entry_records.iter().map(|name| (name.clone(), false)).chain(pre.windows(3).filter_map(|tokens| match &tokens[2].tok {
+        // `class` is no name, and more words than these can stand before it.
+        Tok::Ident(name) if word(tokens, 1, "class") || ["enum", "trait", "interface", "actor"].iter().any(|kind| word(tokens, 1, kind))
+            && ["define", "pub", "serial"].iter().any(|before| word(tokens, 0, before)) => Some((name.clone(), word(tokens, 1, "class"))),
         _ => None,
     })).collect();
     // The discovery parse must see the same concrete functions as the

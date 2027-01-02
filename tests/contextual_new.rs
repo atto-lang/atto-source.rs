@@ -60,3 +60,58 @@ fn reordered_expressions_use_nonlexable_typed_temporaries_in_source_order() {
     assert!(atto_compiler::compile(&source).is_ok());
     assert!(atto_compiler::compile(&source.replace("y:1+1", "y:true")).is_err());
 }
+
+/// atto-spec chapter 28, "Owner-approved constructor field lifecycle": a
+/// constructor may give `let`, `val` and `final` fields their first value, and
+/// a declaration initializer already is one.
+#[test]
+fn contextual_new_names_exactly_the_fields_that_the_constructor_takes() {
+    let class = |x: &str, y: &str, extra: &str, construct: &str| format!("
+define class Point as
+    pub {x} x;
+    pub {y} y;
+    {extra}
+    constructor(int a, int b) {{ self.x = a; self.y = b; }}
+    pub sum(): int {{ return self.x + self.y; }}
+end
+pub fnc main(): int {{ val Point p = {construct}; return p.sum(); }}
+");
+    let same = |x: &str, y: &str, extra: &str| {
+        let source = |construct| atto_compiler::compile(&class(x, y, extra, construct));
+        let explicit = source("new Point(40, 2)").expect("ordinary constructor");
+        for construct in ["new {x: 40, y: 2}", "new {y: 2, x: 40}"] {
+            assert_eq!(source(construct).unwrap_or_else(|e| panic!("{x}, {y}, {extra}: {e}")), explicit);
+        }
+    };
+    for (x, y) in [("let int", "let int"), ("val int", "val int"), ("let int", "final int"), ("int", "val int")] {
+        same(x, y, "");
+    }
+    for extra in ["pub let int count = 7;", "pub val bool on = true;", "pub final int top = 9;",
+        "pub final String name = \"p\";"] {
+        same("final int", "let int", extra);
+        for construct in ["new {x: 40, y: 2, count: 1}", "new {x: 40, y: 2, top: 1}", "new {x: 40}"] {
+            assert!(atto_compiler::compile(&class("final int", "let int", extra, construct)).is_err(),
+                "{extra} {construct}");
+        }
+    }
+    let error = atto_compiler::compile(&class("let int", "let int", "pub let int count = 7;",
+        "new {x: 40, count: 2}")).unwrap_err();
+    assert_eq!(error.code, "E_CONTEXTUAL_NEW");
+    assert!(error.to_string().contains("'count'"), "{error}");
+}
+
+/// What the spec leaves open stays refused: a field that the constructor sets
+/// by itself, a declared value that it replaces, and a private field.
+#[test]
+fn contextual_new_still_needs_a_constructor_that_only_copies_its_parameters() {
+    for (fields, constructor) in [
+        ("pub final int x; pub final int y;", "constructor(int a) { self.x = a; self.y = 0; }"),
+        ("pub final int x; pub let int y = 1;", "constructor(int a) { self.x = a; self.y = 2; }"),
+        ("pub final int x; private let int y = 1;", "constructor(int a) { self.x = a; }"),
+        ("pub let int y = 1;", "constructor() { }"),
+    ] {
+        let given = if fields.contains(" x;") { "x: 40" } else { "" };
+        let source = format!("define class Point as {fields} {constructor} end\npub fnc main(): int {{ val Point p = new {{{given}}}; return 0; }}\n");
+        assert_eq!(atto_compiler::compile(&source).unwrap_err().code, "E_CONTEXTUAL_NEW", "{source}");
+    }
+}
