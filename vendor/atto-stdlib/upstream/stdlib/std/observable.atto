@@ -23,9 +23,9 @@
 //   other function, use the operators of std/stream on values().
 // - A cancelled or failed emit() may already have reached some subscribers.
 // - An error is passed on by message, as a new Error.
-import module stream from "atto.std/stream";
-import module time from "atto.std/time";
-import module timer from "atto.std/timer";
+import module stream from std.stream;
+import module time from std.time;
+import module timer from std.timer;
 
 define module observable as
   define pub class Observation<T> as
