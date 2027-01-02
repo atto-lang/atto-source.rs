@@ -66,9 +66,9 @@ fn replies(name: &str, pick: &str, body: &str, count: usize) -> Vec<i64> {
     let mut kept = machine::empty(&plan);
     (0..count as i64)
         .map(|n| {
-            machine::turn(&plan, n, &mut kept, 1_000_000)
+            machine::turn(&plan, &[n], &mut kept, 1_000_000)
                 .unwrap_or_else(|_| panic!("turn {n} failed\n{source}"))
-                .0
+                .0[0]
         })
         .collect()
 }
@@ -93,7 +93,7 @@ fn a_catch_gets_exactly_the_faults() {
             EDGES.len()
         );
         for (way, value) in [("here", *operation), ("called", "apply(x, y)")] {
-            let body = format!("{both}    try {{ out = {value}; }} catch (e) {{ out = 77; }}");
+            let body = format!("{both}    try {{ set out <- {value}; }} catch (e) {{ set out <- 77; }}");
             for (n, reply) in replies(&format!("fault{index}{way}"), &helper, &body, pairs)
                 .into_iter()
                 .enumerate()
@@ -108,7 +108,8 @@ fn a_catch_gets_exactly_the_faults() {
             for known in ["x", "y"] {
                 let value = operation.replace(known, &number(*constant));
                 let other = if known == "x" { "y" } else { "x" };
-                let body = format!("    val int {other} = pick(mail.value.n);\n    try {{ out = {value}; }} catch (e) {{ out = 77; }}");
+                let body =
+                    format!("    val int {other} = pick(mail.value.n);\n    try {{ set out <- {value}; }} catch (e) {{ set out <- 77; }}");
                 let name = format!("fault{index}{known}{at}");
                 for (n, reply) in replies(&name, &pick, &body, EDGES.len()).into_iter().enumerate() {
                     let (x, y) = if known == "x" {

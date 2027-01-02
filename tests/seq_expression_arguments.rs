@@ -40,7 +40,7 @@ fn local_assignment_steps_are_checked_and_yield_new_value() {
     for src in [
         "fnc foo(int v): int { return v * 2; } pub fnc main(): int { let int z = 10; const int x = 5; return foo(seq! (z += x, z)); }",
         "fnc foo(int v): int { return v * 2; } pub fnc main(): int { let int z = 10; const int x = 5; return foo(seq z += x, z); }",
-        "pub fnc main(): int { let int z = 10; return seq! (z = 42, z); }",
+        "pub fnc main(): int { let int z = 10; return seq! (set z <- 42, z); }",
         // Mutating a function-local variable does not by itself violate purity.
         "pure fnc p(): int { let int z = 41; return seq! (z += 1, z); } pub fnc main(): int { return p(); }",
         "pub fnc main(): int { let int z = 10; return (> z += 32, z); }",

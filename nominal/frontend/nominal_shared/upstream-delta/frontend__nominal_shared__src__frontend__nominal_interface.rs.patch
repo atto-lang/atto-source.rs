@@ -5,11 +5,12 @@
 -pub(crate) struct ActorType {
 -    pub(crate) name: String,
 -    pub(crate) layout: ActorValueLayout,
+-}
+-pub(crate) enum ActorKind {
 +pub struct ActorType {
 +    pub name: String,
 +    pub layout: ActorValueLayout,
- }
--pub(crate) enum ActorKind {
++}
 +pub enum ActorKind {
      /// `receive(ActorMail<T>): void`. Its position among the general actors.
 @@ -16,13 +16,13 @@
@@ -34,3 +35,53 @@
 -    pub(crate) state: Vec<Option<ActorType>>,
 +    pub state: Vec<Option<ActorType>>,
  }
+@@ -34,3 +34,3 @@
+ #[derive(Default)]
+-pub(crate) struct Widths {
++pub struct Widths {
+     records: BTreeMap<i64, Record>,
+@@ -43,3 +43,3 @@
+ /// value, which is the number of a case.
+-pub(crate) type Reference = (usize, Vec<(usize, i64)>);
++pub type Reference = (usize, Vec<(usize, i64)>);
+ struct Record {
+@@ -64,3 +64,3 @@
+     }
+-    pub(crate) fn of(&self, ty: Ty) -> usize {
++    pub fn of(&self, ty: Ty) -> usize {
+         Self::schema(ty).map_or(1, |schema| self.of_schema(schema))
+@@ -68,3 +68,3 @@
+     /// The same for the record of a `Value`.
+-    pub(crate) fn of_schema(&self, schema: i64) -> usize {
++    pub fn of_schema(&self, schema: i64) -> usize {
+         self.records
+@@ -74,3 +74,3 @@
+     /// What this word of the record is. Nothing if the record is one word itself.
+-    pub(crate) fn word_of_schema(&self, schema: i64, word: usize) -> Option<Ty> {
++    pub fn word_of_schema(&self, schema: i64, word: usize) -> Option<Ty> {
+         self.records.get(&schema)?.words.get(word).copied()
+@@ -78,3 +78,3 @@
+     /// The words of one element of an array.
+-    pub(crate) fn element(&self, array: Ty) -> Option<&[Ty]> {
++    pub fn element(&self, array: Ty) -> Option<&[Ty]> {
+         match array {
+@@ -86,3 +86,3 @@
+     /// and something else in others.
+-    pub(crate) fn words(&self, ty: Ty) -> Vec<Ty> {
++    pub fn words(&self, ty: Ty) -> Vec<Ty> {
+         let record = Self::schema(ty).and_then(|schema| self.records.get(&schema));
+@@ -91,3 +91,3 @@
+     /// When such a word is a reference. It says nothing about those of a `Result`.
+-    pub(crate) fn references(&self, ty: Ty) -> &[Reference] {
++    pub fn references(&self, ty: Ty) -> &[Reference] {
+         let record = Self::schema(ty).and_then(|schema| self.records.get(&schema));
+@@ -96,3 +96,3 @@
+     /// The first word of this field, cell or case, and how many it has.
+-    pub(crate) fn part(&self, schema: i64, at: usize) -> (usize, usize) {
++    pub fn part(&self, schema: i64, at: usize) -> (usize, usize) {
+         let part = self
+@@ -104,3 +104,3 @@
+     /// The word of a field that this error class declares or inherits.
+-    pub(crate) fn error_field(&self, class: usize, field: usize) -> Option<usize> {
++    pub fn error_field(&self, class: usize, field: usize) -> Option<usize> {
+         self.error_fields.get(class)?.get(field).copied()

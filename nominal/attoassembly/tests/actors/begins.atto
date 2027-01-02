@@ -1,0 +1,74 @@
+// Actors that reply and have a start step. `init(...)` runs once, and `on_start` again after a restart.
+define enum Mode { Open, Shut }
+define class Ask implements UnaryRequest<Told> as
+  pub val int add;
+  pub val String name;
+end
+define class Told as
+  pub val int total;
+  pub val int starts;
+  pub val int entries;
+  pub val String names;
+  pub val Array<int> all;
+end
+define serial actor Shop receives Ask sends Told as
+  state { let int total = 5; let int starts = 0; let String names = "first"; let Array<int> all; let bool big = false; }
+  init(int by, Array<int> given, String name): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> {
+      set s.total <- s.total + by;
+      set s.starts <- s.starts + 1;
+      set s.all <- Array.of(given.size);
+      for (let int i = 0; i < given.size; i++) { s.all.add(given[i]); }
+      s.all.add(by);
+      set s.names <- s.names + "-" + name;
+    });
+    if by < 0 { return; }
+    self.handle_state(critical-write |s| -> { set s.big <- by > 100; });
+  }
+  receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val int add = mail.value.add;
+    val String name = mail.value.name;
+    self.handle_state(critical-write |s| -> {
+      set s.total <- s.total + add;
+      s.all.add(s.total);
+      if name.length > 0 { set s.names <- s.names + "-" + name; }
+    });
+    if add < 0 do panic! new Error("negative"); fi
+    val bool big = self.handle_state(critical-read |s| -> s.big);
+    val int total = self.handle_state(critical-read |s| -> s.total) + (big ? 1000000 : 0);
+    val int starts = self.handle_state(critical-read |s| -> s.starts);
+    val String names = self.handle_state(critical-read |s| -> s.names);
+    let mut Array<int> all = [];
+    val int size = self.handle_state(critical-read |s| -> {
+      for (let int i = 0; i < s.all.size; i++) { all.add(s.all[i]); }
+      return s.all.size;
+    });
+    mail.respond_with(new Told(total, starts, size, names, take! all));
+  }
+end
+define serial actor Diary receives Ask sends Told as
+  state { let int total; let int starts = 0; let String names = ""; let Array<int> all; }
+  on_start(): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> {
+      set s.total <- 7;
+      set s.all <- Array.of(1, 2);
+      set s.starts <- s.starts + 1;
+      set s.names <- s.names + "s";
+    });
+  }
+  receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val int add = mail.value.add;
+    self.handle_state(critical-write |s| -> { set s.total <- s.total + add; s.all.add(add); });
+    if add < 0 do panic! new Error("negative"); fi
+    val int total = self.handle_state(critical-read |s| -> s.total);
+    val int starts = self.handle_state(critical-read |s| -> s.starts);
+    val String names = self.handle_state(critical-read |s| -> s.names);
+    let mut Array<int> all = [];
+    val int size = self.handle_state(critical-read |s| -> {
+      for (let int i = 0; i < s.all.size; i++) { all.add(s.all[i]); }
+      return s.all.size;
+    });
+    mail.respond_with(new Told(total, starts, size, names, take! all));
+  }
+end
+pub fnc main(): int { return 0; }

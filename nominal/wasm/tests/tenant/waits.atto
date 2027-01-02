@@ -1,0 +1,140 @@
+// Receives that wait for files in every place where code can wait. `Log` gets what they say.
+import namespace fs from std.fs;
+define class Line as
+  pub val String text;
+end
+define actor Log as
+  state { let int lines = 0; }
+  receive(ActorMail<Line> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { s.lines += 1; });
+  }
+end
+define class Tally as
+  pub let int count;
+  let String last;
+  pub fnc add(String text): void { set self.count <- self.count + 1; set self.last <- text; }
+  pub fnc text(): String { return to_string(self.count) + self.last; }
+end
+define class Ask as
+  pub val ActorRef<Log> to;
+  pub val String what;
+  pub val String path;
+  pub val int number;
+end
+susp fnc size(String path): int {
+  val text = await fs.read_text(path);
+  return text.length;
+}
+// Its caller's frame holds the same object.
+susp fnc described(Tally tally, String path): String {
+  val before = tally.count;
+  val text = await fs.read_text(path);
+  return to_string(before) + text + tally.text();
+}
+susp fnc guarded(String path, ActorRef<Log> log): String {
+  let int step = 1;
+  try {
+    set step <- step + 1;
+    val first = await fs.read_text(path);
+    set step <- step + 1;
+    if first eq "stop" do return "stopped" + to_string(step); fi
+    val second = await fs.read_text(first);
+    set step <- step + 1;
+    return second + to_string(step);
+  } catch (fs.FsError e) {
+    val other = await fs.read_text("other");
+    return e.message + "/" + other + to_string(step);
+  } finally {
+    log.send(new Line("finally" + to_string(step)));
+  }
+}
+// Its `finally` always fails. That is the error, unless the block had failed already: then the actor panics.
+susp fnc late(String path): void {
+  try {
+    val text = await fs.read_text(path);
+    if text eq "stop" do throw! new Error("first"); fi
+  } finally { throw! new Error("late"); }
+}
+// Errors are kept too, whatever their class has.
+susp fnc failures(String path): String {
+  let String all = "";
+  val none = trap! await fs.read_text(path);
+  val some = trap! await size("other");
+  try { throw! new Error("plain"); }
+  catch (e) { val text = await fs.read_text("other"); set all <- e.message + text; }
+  try { await fs.write_text("", ""); val text = await fs.read_text(path); }
+  catch (fs.FsError e) { val text = await fs.read_text("other"); set all <- all + "," + e.operation + e.path + text + to_string(e.kind == fs.FsErrorKind.not_found); }
+  do match none over
+    on Ok(text) -> { set all <- all + "?"; }
+    on Err(e) -> { set all <- all + "," + e.message; }
+  end
+  do match some over
+    on Ok(length) -> { set all <- all + "," + to_string(length); }
+    on Err(e) -> { set all <- all + "?"; }
+  end
+  return all;
+}
+susp fnc loops(String path, int limit): String {
+  let String all = "";
+  let mut Array<int> sizes = new Array<int>();
+  for (let int i = 0; i < limit; set i <- i + 1) {
+    if i == 1 do continue; fi
+    if i == 4 do break; fi
+    val before = all;
+    val text = await fs.read_text(path + to_string(i));
+    sizes.add(text.length);
+    set all <- before + to_string(i) + text;
+  }
+  let int sum = 0;
+  for (val each of sizes) {
+    val more = await size(path + to_string(each));
+    set sum <- sum + each * 100 + more;
+  }
+  while true do
+    val last = await fs.read_text(path);
+    if last.length > 2 do break; fi
+    set sum <- sum + 1;
+  done
+  return all + ":" + to_string(sum) + ":" + to_string(sizes.size);
+}
+define actor Reader as
+  state { let int seen = 0; let String last = "none"; }
+  susp receive(ActorMail<Ask> mail): void using state.read, state.write {
+    val what = mail.value.what;
+    val path = mail.value.path;
+    val given = mail.value.number;
+    val log = mail.value.to;
+    val number = self.handle_state(critical-write |s| -> { s.seen += 1; return s.seen; });
+    let String said = "?";
+    if what eq "read" do
+      set said <- await fs.read_text(path);
+    fi
+    if what eq "write" do
+      val written = trap! await fs.write_text(path, "n" + to_string(given));
+      do match written over
+        on Ok(_) -> { set said <- "written"; }
+        on Err(error) -> { set said <- error.message; }
+      end
+    fi
+    if what eq "tally" do
+      val tally = new Tally(given, "-");
+      val first = await described(tally, path);
+      tally.add(first);
+      val second = await described(tally, path);
+      set said <- second + "|" + tally.text();
+    fi
+    if what eq "guarded" do set said <- await guarded(path, log); fi
+    if what eq "failures" do set said <- await failures(path); fi
+    if what eq "loops" do set said <- await loops(path, given); fi
+    if what eq "late" do
+      try { await late(path); } catch (e) { set said <- e.message; }
+    fi
+    if what eq "nested" do
+      set said <- to_string(given + await size(await fs.read_text(path)));
+    fi
+    if what eq "fail" do panic! new Error("asked to"); fi
+    val last = self.handle_state(critical-write |s| -> { val was = s.last; set s.last <- what; return was; });
+    log.send(new Line(to_string(number) + " " + what + " " + said + " after " + last));
+  }
+end
+pub fnc main(): int { return 0; }

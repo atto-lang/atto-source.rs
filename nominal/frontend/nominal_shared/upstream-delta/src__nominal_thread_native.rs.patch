@@ -1,16 +1,16 @@
 --- a/src/nominal_thread_native.rs
 +++ b/src/nominal_thread_native.rs
-@@ -19,3 +19,3 @@
+@@ -15,3 +15,3 @@
  pub(super) fn declare_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      program: &Program,
-@@ -36,3 +36,3 @@
+@@ -32,3 +32,3 @@
  pub(super) fn emit_entries(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -63,3 +63,3 @@
+@@ -59,3 +59,3 @@
  fn emit_entry(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

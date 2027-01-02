@@ -14,7 +14,7 @@ fn scalar_sources_remain_live() {
         "let a = 0; let b = 21; set a <- b; return a + b;",
         "let a = 0; set a <- 42; return a;",
         "let a = 0; set a <- 21 + 21; return a;",
-        "let a = 0; let b = 21; set a = b; return a + b;",
+        "let a = 0; let b = 21; set a <- b; return a + b;",
     ] {
         let wasm = compile(&program(body)).expect(body);
         assert_eq!(&wasm[..8], b"\0asm\x01\0\0\0");

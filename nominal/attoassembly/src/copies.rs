@@ -30,9 +30,11 @@ fn copies(code: &[Instruction], found: &mut impl FnMut(usize, usize)) {
     for instruction in code {
         match instruction {
             Instruction::Let(to, Source::Local(from)) => found(*to, *from),
-            Instruction::Let(_, value) | Instruction::Set(_, value) | Instruction::Eval(value) | Instruction::Return(Some(value)) => {
-                copies_inside(value, found)
-            }
+            Instruction::Let(_, value)
+            | Instruction::Set(_, value)
+            | Instruction::Eval(value)
+            | Instruction::Throw(value)
+            | Instruction::Return(Some(value)) => copies_inside(value, found),
             Instruction::If(condition, yes, no) => {
                 copies_inside(condition, found);
                 copies(yes, found);
@@ -67,9 +69,11 @@ fn code(list: &mut Vec<Instruction>, same: &BTreeMap<usize, usize>) {
     list.retain(|instruction| !matches!(instruction, Instruction::Let(to, Source::Local(_)) if same.contains_key(to)));
     for instruction in list {
         match instruction {
-            Instruction::Let(_, found) | Instruction::Set(_, found) | Instruction::Eval(found) | Instruction::Return(Some(found)) => {
-                value(found, same)
-            }
+            Instruction::Let(_, found)
+            | Instruction::Set(_, found)
+            | Instruction::Eval(found)
+            | Instruction::Throw(found)
+            | Instruction::Return(Some(found)) => value(found, same),
             Instruction::If(condition, yes, no) => {
                 value(condition, same);
                 code(yes, same);
@@ -96,8 +100,16 @@ fn value(found: &mut Source, same: &BTreeMap<usize, usize>) {
             }
         }
         Source::SumUnwrap(_, _, operand) | Source::Unary(_, operand) | Source::Field(_, _, operand) => value(operand, same),
-        Source::Binary(_, left, right) => [left, right].into_iter().for_each(|side| value(side, same)),
-        Source::Choose(condition, yes, no) => [condition, yes, no].into_iter().for_each(|part| value(part, same)),
+        Source::TextField(_, _, operand) | Source::TextLength(operand) | Source::ToText(_, operand) => value(operand, same),
+        Source::TextCodepoints(operand) | Source::TextFromCodepoints(_, operand) => value(operand, same),
+        Source::Binary(_, left, right)
+        | Source::StartsWith(left, right)
+        | Source::TextContains(left, right)
+        | Source::ArrayGet(left, right)
+        | Source::TextSplit(left, right) => [left, right].into_iter().for_each(|side| value(side, same)),
+        Source::Choose(one, two, three) | Source::Replace(one, two, three) | Source::ArraySet(one, two, three, _) => {
+            [one, two, three].into_iter().for_each(|part| value(part, same))
+        }
         Source::New(_, _, values) | Source::Call(_, values) | Source::CallOrdered(_, values, _) | Source::Cli(_, values) => {
             values.iter_mut().for_each(|part| value(part, same))
         }

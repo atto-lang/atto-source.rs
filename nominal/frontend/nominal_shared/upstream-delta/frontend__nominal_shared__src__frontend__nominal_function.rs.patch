@@ -1,11 +1,11 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_function.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_function.rs
-@@ -32,3 +32,3 @@
+@@ -47,3 +47,3 @@
  #[derive(Clone, Default)]
--pub(crate) struct Targets(Rc<RefCell<Vec<(usize, usize)>>>);
-+pub struct Targets(Rc<RefCell<Vec<(usize, usize)>>>);
+-pub(crate) struct Targets(Rc<RefCell<Vec<(usize, usize)>>>, Rc<Cell<Option<usize>>>);
++pub struct Targets(Rc<RefCell<Vec<(usize, usize)>>>, Rc<Cell<Option<usize>>>);
  impl Targets {
-@@ -37,3 +37,3 @@
+@@ -56,3 +56,3 @@
      }
 -    pub(crate) fn list(&self) -> Vec<(usize, usize)> {
 +    pub fn list(&self) -> Vec<(usize, usize)> {

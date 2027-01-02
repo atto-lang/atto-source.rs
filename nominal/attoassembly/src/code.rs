@@ -44,28 +44,73 @@ pub const GE64: u8 = 0x71;
 pub const EXTEND: u8 = 0x72;
 pub const NARROW: u8 = 0x73;
 pub const GET: u8 = 0x20;
-pub const INPUT: u8 = 0x43;
+/// A word of the message, by its number.
+pub const WORD: u8 = 0x43;
+/// Puts the actor that such a word refers to in a slot.
+pub const RECEIVE: u8 = 0x46;
 pub const LOAD: u8 = 0x30;
 pub const STORE: u8 = 0x31;
 pub const LOAD64: u8 = 0x74;
 pub const STORE64: u8 = 0x75;
 pub const SPAWN: u8 = 0x40;
+/// Starts an actor that has a start step, with words.
+pub const SPAWN_WITH: u8 = 0x45;
 pub const SEND: u8 = 0x41;
 pub const STOP: u8 = 0x42;
+/// Whether the start step runs for the first time.
+pub const FIRST: u8 = 0x47;
+/// The rest is only in version 9. Takes memory, and says where it begins.
+pub const TAKE: u8 = 0x48;
+/// How much memory is in use.
+pub const USED: u8 = 0x49;
+pub const RELEASE: u8 = 0x4a;
+pub const LOAD8: u8 = 0x76;
+pub const STORE8: u8 = 0x77;
+pub const COPY: u8 = 0x78;
+pub const COMPARE: u8 = 0x79;
+/// The length of the tail of the message.
+pub const TAIL: u8 = 0x4b;
+pub const SEND_TAIL: u8 = 0x4c;
+pub const SPAWN_TAIL: u8 = 0x4d;
+pub const REPLY_TAIL: u8 = 0x4e;
+/// A word of the state, by its number in two bytes.
+pub const KEPT_GET: u8 = 0x54;
+pub const KEPT_SET: u8 = 0x55;
+pub const KEPT_TAIL: u8 = 0x56;
+pub const KEEP_TAIL: u8 = 0x57;
 pub const FAIL: u8 = 0x7f;
 pub const END: u8 = 0xff;
+/// The half of the word of a string that says where it begins.
+pub const LOW: i64 = 0xffff_ffff;
+
+/// Instructions after every call is expanded.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Steps {
+    pub all: usize,
+    /// Those that use the slot of an actor. They are slow to compile, so the format allows fewer.
+    pub slots: usize,
+}
+
+impl std::ops::AddAssign for Steps {
+    fn add_assign(&mut self, other: Steps) {
+        self.all += other.all;
+        self.slots += other.slots;
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Code {
     pub bytes: Vec<u8>,
-    /// Instructions after every call is expanded.
-    pub steps: usize,
+    pub steps: Steps,
 }
 
 impl Code {
     pub fn op(&mut self, op: u8) {
         self.bytes.push(op);
-        self.steps += 1;
+        self.steps += Steps {
+            all: 1,
+            slots: usize::from(matches!(op, 0x40..=0x42 | 0x44..=0x46 | 0x4c | 0x4d)),
+        };
     }
 
     pub fn constant(&mut self, ty: Type, value: i64) {
@@ -91,7 +136,7 @@ impl Code {
         self.bytes.push(local as u8);
     }
 
-    pub fn call(&mut self, function: usize, steps: usize) {
+    pub fn call(&mut self, function: usize, steps: Steps) {
         self.bytes.extend([0x22, function as u8]);
         self.steps += steps;
     }
@@ -115,6 +160,17 @@ impl Code {
 
     pub fn break_if(&mut self) {
         self.op(0x28);
+    }
+
+    pub fn kept(&mut self, op: u8, word: usize) {
+        self.op(op);
+        self.bytes.extend((word as u16).to_le_bytes());
+    }
+
+    /// Writes instructions at a place where the stack is empty.
+    pub fn insert(&mut self, at: usize, other: Code) {
+        self.bytes.splice(at..at, other.bytes);
+        self.steps += other.steps;
     }
 
     pub fn append(&mut self, other: &Code) {
@@ -180,19 +236,39 @@ const NAMES64: [&str; 17] = [
 
 /// One line per instruction of a whole module, indented by block.
 pub fn listing(module: &[u8]) -> String {
-    let mut out = String::new();
-    let mut at = 11;
-    for function in 0..module[10] {
+    let memory = module[4] == 9;
+    let mut at = if memory { 11 } else { 9 };
+    // A count and that many types.
+    let types = |at: &mut usize| {
+        let count = module[*at] as usize;
+        *at += 1 + count;
+        let names = module[*at - count..*at]
+            .iter()
+            .map(|tag| ["i32", "i64", "actor"][*tag as usize - 1]);
+        names.collect::<Vec<_>>()
+    };
+    let mut out = format!("message ({})\n", types(&mut at).join(" "));
+    at += 1;
+    let start = module[at - 1];
+    if start > 0 {
+        out += &format!("start ({})\n", types(&mut at).join(" "));
+    }
+    at += usize::from(start == 2);
+    at += 1;
+    for function in 0..module[at - 1] {
         let (parameters, locals) = (module[at] as usize, module[at + 1] as usize);
-        let tags = &module[at + 2..at + 2 + parameters + locals + 1];
-        let types: Vec<&str> = tags.iter().map(|tag| if *tag == 1 { "i32" } else { "i64" }).collect();
+        let named: Vec<&str> = (module[at + 2..at + 2 + parameters + locals].iter())
+            .map(|tag| if *tag == 1 { "i32" } else { "i64" })
+            .collect();
+        at += 2 + named.len();
+        let results = types(&mut at);
         out += &format!(
-            "function {function} ({}) locals ({}) -> {}\n",
-            types[..parameters].join(" "),
-            types[parameters..parameters + locals].join(" "),
-            types[parameters + locals]
+            "function {function} ({}) locals ({}) -> ({})\n",
+            named[..parameters].join(" "),
+            named[parameters..].join(" "),
+            results.join(" ")
         );
-        at += 2 + tags.len() + 1;
+        at += 1;
         let mut depth = 1;
         loop {
             let op = module[at];
@@ -208,7 +284,11 @@ pub fn listing(module: &[u8]) -> String {
                 GET => format!("get {}", number(1)),
                 0x21 => format!("set {}", number(1)),
                 0x22 => format!("call {}", number(1)),
-                0x40 => format!("spawn {}", number(1)),
+                SPAWN => format!("spawn {}", number(1)),
+                SPAWN_WITH => {
+                    at += 1;
+                    format!("spawn {} with ({})", module[at - 1], types(&mut at).join(" "))
+                }
                 0x61..=0x71 => format!("i64.{}", NAMES64[op as usize - 0x61]),
                 MUL => "i32.mul".into(),
                 AND => "i32.and".into(),
@@ -227,8 +307,28 @@ pub fn listing(module: &[u8]) -> String {
                 NARROW => "i32.narrow_i64".into(),
                 LOAD64 => "i64.load".into(),
                 STORE64 => "i64.store".into(),
-                INPUT => "message".into(),
-                SEND => "send".into(),
+                WORD => format!("word {}", number(1)),
+                RECEIVE => format!("receive {}", number(1)),
+                SEND => format!("send ({})", types(&mut at).join(" ")),
+                SEND_TAIL => format!("send ({}) with a tail", types(&mut at).join(" ")),
+                SPAWN_TAIL => {
+                    at += 2;
+                    format!("spawn {} with ({}) and a tail", module[at - 2], types(&mut at).join(" "))
+                }
+                KEPT_GET => format!("kept {}", number(2)),
+                KEPT_SET => format!("keep {}", number(2)),
+                KEPT_TAIL => "kept_tail".into(),
+                KEEP_TAIL => "keep_tail".into(),
+                REPLY_TAIL => "reply_tail".into(),
+                TAIL => "tail".into(),
+                TAKE => "take".into(),
+                USED => "used".into(),
+                RELEASE => "release".into(),
+                LOAD8 => "i64.load8".into(),
+                STORE8 => "i64.store8".into(),
+                COPY => "copy".into(),
+                COMPARE => "compare".into(),
+                FIRST => "first".into(),
                 STOP => "stop".into(),
                 FAIL => "fail".into(),
                 END => break,

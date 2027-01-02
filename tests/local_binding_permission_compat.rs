@@ -16,8 +16,8 @@ fn check(body: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
 #[test]
 fn legacy_bindings_write_through_let_and_val_but_not_const() {
     assert!(check("let c = new Cell(); c.value = 42; return c.value;").is_ok());
-    assert!(check("let c = new Cell(); c = new Cell(); return c.value;").is_ok());
-    assert_eq!(check("val c = new Cell(); c = new Cell(); return c.value;").unwrap_err().code, "E_IMMUTABLE");
+    assert!(check("let c = new Cell(); set c <- new Cell(); return c.value;").is_ok());
+    assert_eq!(check("val c = new Cell(); set c <- new Cell(); return c.value;").unwrap_err().code, "E_IMMUTABLE");
     for fixed in ["val", "val mut", "const mut"] {
         assert!(check(&format!("{fixed} c = new Cell(); c.value = 42; return c.value;")).is_ok(), "{fixed}");
     }

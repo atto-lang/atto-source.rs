@@ -1,12 +1,5 @@
 --- a/src/nominal_actor_v2_native.rs
 +++ b/src/nominal_actor_v2_native.rs
-@@ -4,4 +4,4 @@
- use crate::nominal_frontend::{
--    ActorValueLayout, CliOp, MAIL_SCHEMA, REPLY_ERROR_SCHEMA, REQUEST_ERROR_SCHEMA,
--    SupervisorSelection,
-+    ActorValueLayout, CliOp, SupervisorSelection, MAIL_SCHEMA, REPLY_ERROR_SCHEMA,
-+    REQUEST_ERROR_SCHEMA,
- };
 @@ -11,4 +11,4 @@
      pub(super) struct V2Imports<T>{$(pub(super) $field:T,)+}
 -    impl V2Imports<FuncId>{pub(super) fn declare(module:&mut ObjectModule)->Result<Self,String>{Ok(Self{$($field:declare(module,$symbol,Linkage::Import,$argc,&[I32])?,)+})}
@@ -14,27 +7,37 @@
 +    impl V2Imports<FuncId>{pub(super) fn declare(module:&mut IrModule)->Result<Self,String>{Ok(Self{$($field:declare(module,$symbol,Linkage::Import,$argc,&[I32])?,)+})}
 +    pub(super) fn references(&self,module:&mut IrModule,ctx:&mut cranelift_codegen::Context)->V2Imports<FuncRef>{V2Imports{$($field:module.declare_func_in_func(self.$field,&mut ctx.func),)+}}}
  };}
-@@ -65,3 +65,3 @@
+@@ -66,3 +66,3 @@
  impl ChannelProbeImports<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
          let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
-@@ -78,3 +78,3 @@
+@@ -79,3 +79,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -93,3 +93,3 @@
+@@ -101,3 +101,3 @@
+ impl ChannelStartImports<FuncId> {
+-    pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
++    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
+         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
+@@ -110,3 +110,3 @@
+         self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         ctx: &mut cranelift_codegen::Context,
+@@ -121,3 +121,3 @@
  impl PipeImports<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
          let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
-@@ -107,3 +107,3 @@
+@@ -135,3 +135,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -128,7 +128,3 @@
+@@ -156,7 +156,3 @@
  }
 -pub(super) fn data(
 -    module: &mut ObjectModule,
@@ -43,54 +46,54 @@
 -) -> Result<DataId, String> {
 +pub(super) fn data(module: &mut IrModule, name: &str, bytes: Vec<u8>) -> Result<DataId, String> {
      let id = module
-@@ -154,3 +150,3 @@
+@@ -182,3 +178,3 @@
  pub(super) fn reloc_layout(
 -    module: &ObjectModule,
 +    module: &IrModule,
      desc: &mut DataDescription,
-@@ -165,3 +161,3 @@
+@@ -193,3 +189,3 @@
  pub(super) fn declare_layouts(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      program: &Program,
-@@ -175,5 +171,3 @@
+@@ -203,5 +199,3 @@
          }
 -        if let Some(generic) = &actor.generic
 -            && generic.v2
 -        {
 +        if let Some(generic) = actor.generic.as_ref().filter(|generic| generic.v2) {
              for protocol in &generic.protocols {
-@@ -245,3 +239,3 @@
+@@ -274,3 +268,3 @@
  impl AccessIds<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
          Ok(Self {
-@@ -255,3 +249,3 @@
+@@ -284,3 +278,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -268,3 +262,3 @@
+@@ -297,3 +291,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          imports: &Imports<FuncId>,
-@@ -822,3 +816,3 @@
+@@ -919,3 +913,3 @@
  fn callback(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -1069,3 +1063,3 @@
+@@ -1166,3 +1160,3 @@
  fn layout_table(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -1096,3 +1090,3 @@
+@@ -1193,3 +1187,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -1284,3 +1278,3 @@
+@@ -1386,3 +1380,3 @@
  pub(super) fn emit_pipe_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

@@ -1,0 +1,140 @@
+// References to actors in the state: a field, an `Option` and an enum. Every desk fails if a note is not for it, so the turns
+// and restarts of the whole tenant say whether each note went where it should.
+define class Note as
+  pub val String to;
+end
+define serial actor Desk as
+  state { let String name = ""; }
+  init(String name): void using state.write { self.handle_state(critical-write |s| -> { set s.name <- name; }); }
+  receive(ActorMail<Note> mail): void using state.read {
+    val String name = self.handle_state(critical-read |s| -> s.name);
+    if !(mail.value.to eq name) do panic! new Error("not for this desk"); fi
+  }
+end
+define enum Route { Nobody, One { to: ActorRef<Desk> }, Two { label: String, left: ActorRef<Desk>, right: ActorRef<Desk> } }
+define enum Order { Swap { times: int }, Plan, Follow, Fail }
+define serial actor Clerk as
+  state {
+    val ActorRef<Desk> first;
+    let ActorRef<Desk> current;
+    let String name;
+    let Option<ActorRef<Desk>> spare = None;
+    let String spared = "";
+    let Route route = Route.Nobody;
+    let String planned = "";
+    let String other = "";
+    let int made = 0;
+  }
+  init(ActorRef<Desk> first, String name): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.first <- first; set s.current <- first; set s.name <- name; });
+  }
+  on_start(): void using state.read {
+    val to = self.handle_state(critical-read |s| -> s.first);
+    to.send(new Note("first"));
+  }
+  receive(ActorMail<Order> mail): void using state.read, state.write {
+    do match mail.value over
+      on Swap { times } -> {
+        for (let int i = 0; i < times; i++) {
+          val old = self.handle_state(critical-read |s| -> s.current);
+          val String before = self.handle_state(critical-read |s| -> s.name);
+          val int made = self.handle_state(critical-read |s| -> s.made);
+          val String name = "desk " + to_string(made);
+          val next = spawn Desk(name);
+          self.handle_state(critical-write |s| -> {
+            set s.current <- next;
+            set s.name <- name;
+            set s.made <- made + 1;
+            if i == 1 { set s.spare <- Some(old); set s.spared <- before; }
+          });
+          // The state may have lost `old` by now, and these must not take its place, nor that of each other.
+          val other = spawn Desk("other");
+          val aside = spawn Desk("aside");
+          old.send(new Note(before));
+          other.send(new Note("other"));
+          aside.send(new Note("aside"));
+          next.send(new Note(name));
+        }
+      }
+      on Plan -> {
+        val to = self.handle_state(critical-read |s| -> s.current);
+        val String name = self.handle_state(critical-read |s| -> s.name);
+        val String spared = self.handle_state(critical-read |s| -> s.spared);
+        do match self.handle_state(critical-read |s| -> s.spare) over
+          on Some(other) -> {
+            self.handle_state(critical-write |s| -> { set s.route <- Route.Two { label: "both", left: to, right: other }; set s.planned <- name; set s.other <- spared; });
+          }
+          on None -> { self.handle_state(critical-write |s| -> { set s.route <- Route.One { to: to }; set s.planned <- name; }); }
+        end
+      }
+      on Follow -> {
+        val String planned = self.handle_state(critical-read |s| -> s.planned);
+        do match self.handle_state(critical-read |s| -> s.route) over
+          on Nobody -> { }
+          on One { to } -> { to.send(new Note(planned)); }
+          on Two { label, left, right } -> {
+            val String other = self.handle_state(critical-read |s| -> s.other);
+            if !(label eq "both") do panic! new Error("another label"); fi
+            left.send(new Note(planned));
+            right.send(new Note(other));
+          }
+        end
+      }
+      on Fail -> {
+        self.handle_state(critical-write |s| -> { set s.route <- Route.Nobody; set s.spare <- None; set s.name <- "lost"; });
+        panic! new Error("asked to");
+      }
+    end
+  }
+end
+define serial actor Boss as
+  state { let Option<ActorRef<Clerk>> clerk = None; }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val int what = mail.value;
+    do match self.handle_state(critical-read |s| -> s.clerk) over
+      on None -> {
+        val clerk = spawn Clerk(spawn Desk("first"), "first");
+        self.handle_state(critical-write |s| -> { set s.clerk <- Some(clerk); });
+        clerk.send(Order.Plan);
+        clerk.send(Order.Follow);
+      }
+      on Some(clerk) -> {
+        if what == 0 { clerk.send(Order.Fail); } else { clerk.send(Order.Swap { times: what }); }
+        clerk.send(Order.Follow);
+        clerk.send(Order.Plan);
+        clerk.send(Order.Follow);
+      }
+    end
+  }
+end
+// So few slots that the first free one is that of `old`, if nobody says that it is in use.
+define serial actor Pair as
+  state { let Option<ActorRef<Desk>> current = None; let int made = 0; }
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    do match self.handle_state(critical-read |s| -> s.current) over
+      on None -> {
+        val only = spawn Desk("desk 0");
+        self.handle_state(critical-write |s| -> { set s.current <- Some(only); });
+        only.send(new Note("desk 0"));
+      }
+      on Some(_) -> {
+        for (let int i = 0; i < mail.value; i++) {
+          val made = self.handle_state(critical-read |s| -> s.made);
+          do match self.handle_state(critical-read |s| -> s.current) over
+            on Some(old) -> {
+              val String name = "desk " + to_string(made + 1);
+              val next = spawn Desk(name);
+              self.handle_state(critical-write |s| -> { set s.current <- Some(next); set s.made <- made + 1; });
+              val other = spawn Desk("other");
+              old.send(new Note("desk " + to_string(made)));
+              other.send(new Note("other"));
+              next.send(new Note(name));
+            }
+            on None -> { panic! new Error("nobody"); }
+          end
+        }
+      }
+    end
+  }
+end
+pub fnc main(): int { return 0; }

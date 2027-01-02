@@ -1113,11 +1113,17 @@ fn main() -> ExitCode {
         }
         Input::Discovered(path) => {
             let label = path.clone();
-            (label, atto_compiler::package_resolver::compile_discovered(Path::new(&path)))
+            let mut warnings = Vec::new();
+            let result = atto_compiler::package_resolver::compile_discovered_with_warnings(Path::new(&path), &mut warnings);
+            for line in warnings { eprintln!("{line}"); }
+            (label, result)
         }
         Input::Package { root, entry } => {
             let label = format!("{root}/{entry}");
-            (label, atto_compiler::package_resolver::compile_package(Path::new(&root), &entry))
+            let mut warnings = Vec::new();
+            let result = atto_compiler::package_resolver::compile_package_with_warnings(Path::new(&root), &entry, &mut warnings);
+            for line in warnings { eprintln!("{line}"); }
+            (label, result)
         }
         Input::LockedPackage { root, entry, digest } => {
             let label = format!("{root}/{entry}");

@@ -1,0 +1,48 @@
+// Tuples of different types. One with an object in it is the owner of that object. Adapted from
+// tests of atto-source.llvm.
+define class Box as pub let int n; pub constructor(int n) { self.n = n; } end
+fnc check(int id, bool good): void { if (!good) { throw! new Error("case " + to_string(id)); } }
+
+fnc both(int n): (int, string) { return (n, "x" + n.to_string()); }
+fnc text((int, string) p): string { return p[1] + p[0].to_string(); }
+fnc copied(): void {
+  val p = both(4);
+  val q = p;
+  val (n, s) = p;
+  val (bool, double, string) three = (true, 2.0, "z");
+  check(1, text(q) == "x44" && text(p) + s == "x44x4" && n == 4);
+  check(2, three[0] && three[1] == 2.0 && three[2] == "z");
+}
+
+fnc pair<A, B>(rebind A a, rebind B b): (A, B) { return (take! a, take! b); }
+fnc split(bool ok): (Box, Option<Array<int>>) {
+  if ok; do return (new Box(40), Some([1, 2])); fi
+  return (new Box(0), None);
+}
+fnc look((Box, Array<int>) t): int { return t[0].n + t[1].size; }
+fnc owned(): void {
+  val (b, xs) = split(true);
+  val t = pair(take! b, (take! xs).unwrap());
+  check(3, look(t) == 42);
+  let mut (c, ys) = take! t;
+  set c.n <- 100;
+  ys.add(3);
+  val (d, none) = split(false);
+  check(4, ys.size == 3 && c.n == 100 && d.n == 0 && none.is_none());
+}
+
+fnc elsewhere(): void {
+  let mut Array<(Box, string)> list = new Array<(Box, string)>();
+  list.add((new Box(5), "five"));
+  list.add((new Box(6), "six"));
+  let int sum = 0;
+  for (const x of list) { set sum <- sum + x[0].n + x[1].length; }
+  val (last, name) = list.pop().unwrap();
+  check(5, sum == 18 && last.n == 6 && name == "six" && list.size == 1);
+  val p = (20, "b");
+  val f = || : int -> { val (q, r) = p; return q + r.length; };
+  val Option<(int, bool)> some = Some((3, true));
+  check(6, f() == 21 && (match some over on Some(s) -> s[0], on None -> 0 end) == 3);
+}
+
+pub fnc main(): int { copied(); owned(); elsewhere(); return 42; }

@@ -107,8 +107,8 @@ const cases = [
   ['throw-through-call', limited('try { return make(0 - 1); } catch (e) { return 42; }'), null, WASM_ONLY],
   ['throw-runs-finally', limited(`let int x = 2;
   try {
-    try { x = make(0 - 1); } finally { x = x + 30; }
-  } catch (e) { x = x + 10; }
+    try { set x <- make(0 - 1); } finally { set x <- x + 30; }
+  } catch (e) { set x <- x + 10; }
   return x;`), null, WASM_ONLY],
   ['throw-to-trap', limited(`match trap make(0 - 1) over
     on Ok(value) -> { return value; }
@@ -117,7 +117,7 @@ const cases = [
   // Each failed construction leaves the next one unaffected.
   ['throw-in-loop', limited(`let int total = 0;
   for (let i = 0 - 2; i < 3; i++) {
-    try { total = total + make(i) + 1; } catch (e) { total = total + 18; }
+    try { set total <- total + make(i) + 1; } catch (e) { set total <- total + 18; }
   }
   return total;`), null, WASM_ONLY],
   ['method-throw-not-taken', account('return a.take_out(8) + a.balance - 8;'), null, WASM_ONLY],
@@ -130,8 +130,8 @@ const cases = [
   ['method-throw-static', account('try { return Account.positive(0); } catch (e) { return Account.positive(42); }'), null, WASM_ONLY],
   ['method-throw-runs-finally', account(`let int x = 2;
   try {
-    try { x = a.take_out(51); } finally { x = x + 30; }
-  } catch (e) { x = x + 10; }
+    try { set x <- a.take_out(51); } finally { set x <- x + 30; }
+  } catch (e) { set x <- x + 10; }
   return x;`), null, WASM_ONLY],
   ['method-throw-to-trap', account(`match trap a.take_out(51) over
     on Ok(value) -> { return value; }
@@ -139,7 +139,7 @@ const cases = [
   end`), null, WASM_ONLY],
   ['method-throw-in-loop', account(`let int failed = 0;
   for (let i = 0; i < 4; i++) {
-    try { a.take_out(20); } catch (e) { failed = failed + 1; }
+    try { a.take_out(20); } catch (e) { set failed <- failed + 1; }
   }
   return failed * 16 + a.balance;`), null, WASM_ONLY],
   ['method-unwrap', account('return a.first(Some(42));'), null, WASM_ONLY],

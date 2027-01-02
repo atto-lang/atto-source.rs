@@ -20,7 +20,7 @@
 -fn fields(module: &mut ObjectModule, name: &str, fields: &[MailField]) -> Result<DataId, String> {
 +fn fields(module: &mut IrModule, name: &str, fields: &[MailField]) -> Result<DataId, String> {
      let mut table = Table::records(fields.len(), FIELD);
-@@ -95,3 +95,3 @@
+@@ -98,3 +98,3 @@
  pub(super) fn emit(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

@@ -1,6 +1,6 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_purity.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_purity.rs
-@@ -579,3 +579,3 @@
+@@ -750,3 +750,3 @@
  mod tests {
 -    use crate::nominal_frontend::check;
 +    use crate::check;

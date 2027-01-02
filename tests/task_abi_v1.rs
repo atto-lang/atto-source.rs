@@ -470,8 +470,8 @@ assert.equal(x.panic_code.value,0);
 fn implicit_cooperation_cannot_carry_an_enclosing_lexical_loan() {
     let prefix = "define class Payload as pub let int value = 42; end\n";
     for loop_src in [
-        "while n < 10000 do n = n + 1; done",
-        "loop { n = n + 1; if n eq 10000 then break; fi }",
+        "while n < 10000 do set n <- n + 1; done",
+        "loop { set n <- n + 1; if n eq 10000 then break; fi }",
         "for (let i = 0; i < 10000; i++) { set n <- n + 1; }",
     ] {
         let src=format!("{prefix} pub susp fnc main(): int {{ val payload = new Payload(); val view = borrow! payload; let n = 0; {loop_src} return view.value; }}");
@@ -982,7 +982,7 @@ fn every_admitted_call_form_of_a_task_starter_waits_for_its_result() {
         ("return fire::call(42);", "42\\n"),
         ("return 42 |> fire;", "42\\n"),
         ("let int s = 1; s += fire(41); return s;", "41\\n"),
-        ("let int i = 0; while fire(i) < 2 do i = i + 1; done return i + 40;", "0\\n1\\n2\\n"),
+        ("let int i = 0; while fire(i) < 2 do set i <- i + 1; done return i + 40;", "0\\n1\\n2\\n"),
         ("val f = start(42); return fire(await f);", "42\\n"),
         // The value is printed before the detached task runs.
         ("stdio.println(fire(7) + 1); return 42;", "8\\n7\\n"),

@@ -2013,7 +2013,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             check::lower_forwarded_scalar_callback(&mut program);
         }
         bounded_sequence_guest::lower(&mut program);
-        bounded_set_guest::lower_queries(&mut program)
+        bounded_set_guest::lower_queries(&mut program)?
     } else { None };
     if let Some(contract) = policy { contract.verify(&program)?; }
     index_export::enter_library(&mut program);

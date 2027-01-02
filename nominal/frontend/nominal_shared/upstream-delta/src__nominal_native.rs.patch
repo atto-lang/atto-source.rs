@@ -2,7 +2,7 @@
 +++ b/src/nominal_native.rs
 @@ -1,2 +1,2 @@
 -//! Independent native code generation for the synchronous nominal graph.
-+//! Nominal graph SSA planning pinned from atto-source.cranelift 259894674973.
++//! Nominal graph SSA planning pinned from atto-source.cranelift 0c9251a900f3.
  //! Checked record/String ABI operations are shared with native runtimes; the
 @@ -4,15 +4,12 @@
  use crate::nominal_frontend::{
@@ -25,80 +25,90 @@
 -use cranelift_object::ObjectBuilder;
 +use cranelift_module::{DataDescription, FuncId, Linkage};
  use std::collections::{BTreeMap, BTreeSet};
-@@ -45,2 +42,4 @@
+@@ -48,2 +45,6 @@
  use control::{Control, Reason};
 +#[path = "nominal_actor_sites.rs"]
 +pub(crate) mod actor_sites;
- #[path = "nominal_mail_native.rs"]
-@@ -49,7 +48,5 @@
++#[path = "nominal_counted.rs"]
++pub(crate) mod counted;
+ #[path = "nominal_actor_code.rs"]
+@@ -57,4 +58,3 @@
  mod mail_schema;
 -#[path = "nominal_module.rs"]
 -mod object;
 +use crate::nominal_llvm_ir::IrModule;
- use actor_v2::{AccessIds, ChannelProbeImports, LayoutData, PipeImports, V2Imports};
+ use actor_v2::{
+@@ -63,3 +63,2 @@
  use mail::MailImports;
 -use object::ObjectModule;
  
-@@ -89,3 +86,3 @@
+@@ -109,3 +108,3 @@
  fn declare(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -231,3 +228,3 @@
+@@ -267,3 +266,3 @@
      fn declare(
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          program: &Program,
-@@ -462,3 +459,3 @@
+@@ -579,3 +578,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -610,3 +607,3 @@
+@@ -780,3 +779,3 @@
          &self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -627,3 +624,3 @@
+@@ -798,3 +797,3 @@
  fn serve_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -647,3 +644,3 @@
+@@ -818,3 +817,3 @@
  fn task_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -678,3 +675,3 @@
+@@ -851,3 +850,3 @@
  fn v2_refs(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      ctx: &mut cranelift_codegen::Context,
-@@ -729,2 +726,3 @@
- /// What a function does with `Instruction::Cover`.
-+#[allow(dead_code)] // this backend refuses coverage and call counters
- #[derive(Clone, Copy)]
-@@ -757,3 +755,3 @@
+@@ -958,3 +957,3 @@
              let counter = row * 3 + event as u32;
 -            crate::linked_native::count_to(builder, base, counter, CALLS_MAX);
-+            unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter} {CALLS_MAX}");
++            counted::count_to(builder, base, counter, CALLS_MAX);
          }
-@@ -2096,3 +2094,3 @@
+@@ -1444,9 +1443,3 @@
+     /// Field `index` of a record with this schema and, if given, this many fields.
+-    fn read_field(
+-        &mut self,
+-        record: Value,
+-        schema: i64,
+-        fields: Option<usize>,
+-        index: Value,
+-    ) -> Value {
++    fn read_field(&mut self, record: Value, schema: i64, fields: Option<usize>, index: Value) -> Value {
+         let schema = constant(self.builder, schema);
+@@ -2445,3 +2438,3 @@
                  let counter = order[site as usize];
 -                crate::linked_native::count_hit(self.builder, base, counter);
-+                unreachable!("E_COVERAGE_UNSUPPORTED {base} {counter}");
++                counted::count_hit(self.builder, base, counter);
              }
-@@ -2598,3 +2596,3 @@
+@@ -2952,3 +2945,3 @@
  fn emit_function(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -2935,3 +2933,3 @@
+@@ -3324,3 +3317,3 @@
  fn emit_wrapper(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -3032,82 +3030,11 @@
+@@ -3421,88 +3414,11 @@
  
 -fn object_module() -> Result<ObjectModule, String> {
 -    let mut flags = settings::builder();
@@ -141,13 +151,14 @@
 -}
 -
 -/// The object of a program from `parse_covered` whose spawns, sends and failures
--/// tell the runtime their statement: row `rows[i]` of the list named `digest` for site `i`.
+-/// tell the runtime their statement: site `i` is `rows[i]` in the list named `digest`.
 -#[allow(dead_code)] // used by the CLI, not the library build
 -pub(crate) fn emit_actor_sites(
 +pub(crate) fn emit_with_address_sanitizer(
      program: &Program,
 -    digest: [u8; 32],
--    rows: &[Option<u32>],
+-    rows: &[SiteRow],
+-    says: Says,
 -) -> Result<Vec<u8>, String> {
 -    emit_with(program, |module| {
 -        let name = "atto_source_mail_sites_v1";
@@ -157,18 +168,20 @@
 -        let mut data = DataDescription::new();
 -        data.define(digest.into());
 -        module.define_data(list, &data).map_err(|e| e.to_string())?;
--        Ok(Counters::Sites(list, rows))
+-        Ok(Counters::Sites(list, rows, says))
 -    })
 -}
 -
--/// The same program with the hooks of a fuzzer (docs/FUZZ_OBJECT_V1.md).
+-/// The program with what `add` puts next to it, and with the hooks of a fuzzer if it is for
+-/// one (docs/FUZZ_OBJECT_V1.md).
 -#[allow(dead_code)] // used by the CLI, not the library build
 -pub(crate) fn emit_hooked(
 -    program: &Program,
 -    coverage: bool,
 -    arrays: bool,
+-    add: impl FnOnce(&mut dyn Module) -> Result<(), String>,
 -) -> Result<Vec<u8>, String> {
--    emit_with(program, |module| {
+-    let (mut module, _) = build(program, |module| {
 -        if coverage {
 -            module.cover()?;
 -        }
@@ -176,7 +189,10 @@
 -            module.watch_arrays()?;
 -        }
 -        Ok(Counters::Refused)
--    })
+-    })?;
+-    add(&mut module)?;
+-    module.close()?;
+-    module.finish().emit().map_err(|e| e.to_string())
 -}
 -
 -/// The same object without its counters: exactly the bytes of the plain program.
@@ -187,20 +203,55 @@
 +) -> Result<String, String> {
 +    emit_with(program, sanitize_address, |_| Ok(Counters::Refused))
  }
-@@ -3116,5 +3043,6 @@
+@@ -3511,8 +3427,5 @@
+ /// name and the SHA-256 of its code, as in `atto_source_mail_code_v1`.
+-#[allow(dead_code)] // used by the CLI, not the library build
+ pub(crate) fn actor_code(program: &Program) -> Result<String, String> {
+     let (_, code) = build(program, |_| Ok(Counters::Refused))?;
+-    Ok(code
+-        .ok_or("E_ACTOR_CODE: the program has no general actors")?
+-        .to_string())
++    Ok(code.ok_or("E_ACTOR_CODE: the program has no general actors")?.to_string())
+ }
+@@ -3521,13 +3434,6 @@
      program: &Program,
 -    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 -) -> Result<Vec<u8>, String> {
--    let mut module = object_module()?;
+-    if program.uses_durable_calls {
+-        return Err(
+-            "E_EVENT_SOURCED_CALL: this kind of object cannot have event-sourced actors so far"
+-                .into(),
+-        );
+-    }
+-    let (mut module, _) = build(program, counters)?;
+-    module.close()?;
+-    module.finish().emit().map_err(|e| e.to_string())
 +    sanitize_address: bool,
 +    counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
 +) -> Result<String, String> {
++    build(program, counters)?.0.finish_llvm(sanitize_address)
+ }
+@@ -3536,8 +3442,5 @@
+     program: &Program,
+-    counters: impl FnOnce(&mut ObjectModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
+-) -> Result<(ObjectModule, Option<actor_code::ActorCode>), String> {
+-    let mut module = object_module()?;
+-    if !program.mail_actors.is_empty() {
+-        module.record();
+-    }
++    counters: impl FnOnce(&mut IrModule) -> Result<Counters<'a, cranelift_module::DataId>, String>,
++) -> Result<(IrModule, Option<actor_code::ActorCode>), String> {
 +    let mut module = IrModule::new();
      if module.target_config().pointer_type() != I64 {
-@@ -3392,4 +3320,3 @@
-     }
--    module.close()?;
--    module.finish().emit().map_err(|e| e.to_string())
--}
-+    module.finish_llvm(sanitize_address)
-+}
+@@ -3812,3 +3715,10 @@
+             mail::emit_descriptors(&mut module, &graph, program)?;
+-            code = Some(mail::emit_code(&mut module, program)?);
++            let mut recorder = actor_code::Recorder::default();
++            for (id, function) in module.functions() {
++                recorder.function(*id, function, module.declarations());
++            }
++            for (id, data) in module.data() {
++                recorder.data(*id, data);
++            }
++            code = Some(mail::emit_code(&mut module, &recorder, program)?);
+         }

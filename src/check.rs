@@ -19,12 +19,12 @@ use crate::diag::{Diagnostic, Pos};
 use crate::checked_const_i64::{self, Scalar as ConstScalar};
 
 mod generator_lower;
+mod actor_loan_escape;
+mod borrow_projections;
 mod binding_permissions;
 use binding_permissions::BindingPermissions;
+pub(crate) use binding_permissions::read_only_object;
 
-pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
-    BindingPermissions::local(kind, true).can_write_referent()
-}
 mod loan_liveness;
 mod loop_loans;
 mod paths;
@@ -121,6 +121,8 @@ pub enum Import {
     ActorSpawn,
     /// `actor_send(ref: i32, value: i64)`: enqueue one message
     ActorSend,
+    /// `actor_send_bytes(ref: i32, offset << 32 | length)`: the same for text and records
+    ActorSendBytes,
     /// Private Worker-owned state-container creation/lexical admission hooks.
     StateRegister,
     StateEnter,
@@ -130,7 +132,7 @@ pub enum Import {
 }
 
 impl Import {
-    pub const ALL: [Import; 12] = [
+    pub const ALL: [Import; 13] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
@@ -138,6 +140,7 @@ impl Import {
         Import::PrintF64,
         Import::ActorSpawn,
         Import::ActorSend,
+        Import::ActorSendBytes,
         Import::StateRegister,
         Import::StateEnter,
         Import::StateLeave,
@@ -153,6 +156,7 @@ impl Import {
             Import::PrintF64 => "print_f64",
             Import::ActorSpawn => "actor_spawn",
             Import::ActorSend => "actor_send",
+            Import::ActorSendBytes => "actor_send_bytes",
             Import::StateRegister => "state_register",
             Import::StateEnter => "state_enter",
             Import::StateLeave => "state_leave",
@@ -548,6 +552,9 @@ pub struct TActor {
     pub payload_values: Option<u32>,
     /// `(state global, initializer)` in declaration order.
     pub inits: Vec<(u32, TE)>,
+    /// What the initializers need, in the slots after the actor type and the
+    /// locals of earlier actors.
+    pub init_locals: Vec<Type>,
     /// The same fields by name, for the hot-upgrade state manifest.
     pub state: Vec<crate::actor_state_manifest_v1::StateField>,
     /// Function index of `receive(value: i64, sequence: i64)`.
@@ -565,6 +572,17 @@ pub enum ArithErrors {
     Records([i64; 3]),
 }
 
+/// Enums with fields that leave a turn: the fields of every variant, by `Type::Data`.
+#[derive(Clone, Debug, Default)]
+pub struct Records {
+    /// What actor state can reach.
+    pub state: BTreeMap<u32, Vec<Vec<Type>>>,
+    /// What mail can reach.
+    pub mail: BTreeMap<u32, Vec<Vec<Type>>>,
+    /// The number of variants of each `Type::Enum`.
+    pub enum_sizes: Vec<u32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct TProgram {
     pub funcs: Vec<TFunc>,
@@ -580,6 +598,7 @@ pub struct TProgram {
     pub heap: bool,
     /// Types of the actor-state globals, indexed by `TExpr::GlobalGet`.
     pub globals: Vec<Type>,
+    pub records: Records,
     pub actors: Vec<TActor>,
     /// String values exist: the module carries memory and the string helpers.
     pub strings: bool,
@@ -642,6 +661,9 @@ struct MethodInfo {
 /// The v2 guest mailbox carries one i64. A nominal envelope may expose a
 /// single public integer projection, never the sender's object address.
 /// Keep the nominal type through admission and compare it before lowering.
+/// Mail that the host carries as bytes, since every actor has its own memory.
+fn is_byte_mail(ty: Type) -> bool { matches!(ty, Type::Str | Type::Data(_)) }
+
 fn integer_mail_field(classes: &[ClassInfo], ty: Type) -> Option<&FieldInfo> {
     let Type::Class(id) = ty else { return None };
     let class = classes.get(id as usize)?;
@@ -2197,9 +2219,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
             let ok = match ty {
                 Type::Int | Type::Bool | Type::Float | Type::Str => true,
                 Type::Enum(_) => true,
-                // The memory of a turn is given back after it, and a record
-                // lies in that memory.
-                Type::Data(_) => !actor,
+                Type::Data(_) => true,
                 Type::Class(child) => !actor && !f.referent_mutable && f.binding != FieldBinding::Const &&
                     f.mode != FieldMode::ActorState && immutable_copy_leaves[child as usize] &&
                     matches!(f.init.as_ref().map(|e| &e.kind), Some(ExprKind::New(name, args))
@@ -2207,15 +2227,16 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
                 _ => false,
             };
             if !ok {
+                if !actor { borrow_projections::reject(p, owner, f, ty, &res)?; }
                 return Err(Diagnostic::new(
                     f.pos,
                     "E_UNSUPPORTED_TYPE",
                     format!(
-                        "field '{owner}.{}' has type {}; {} fields may be int, bool, float{} in the browser compiler",
+                        "field '{owner}.{}' has type {}; {} fields may be int, bool, float, string or an enum{} in the browser compiler",
                         f.name,
                         tn_plain(ty, tn, &class_names, enums, &actor_names),
                         if actor { "actor" } else { "class" },
-                        if actor { ", string or an enum without fields" } else { ", string or an enum" }
+                        if actor { " of plain values" } else { "" }
                     ),
                 ));
             }
@@ -2367,12 +2388,15 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
-                if !matches!(t, Type::Int | Type::Bool | Type::Enum(_)) && integer_mail_field(&classes, t).is_none() {
+                if let Type::Class(index) = t {
+                    actor_loan_escape::reject(p, &a.name, &class_names[index as usize])?;
+                }
+                if !matches!(t, Type::Int | Type::Bool | Type::Enum(_)) && !is_byte_mail(t) && integer_mail_field(&classes, t).is_none() {
                     return Err(Diagnostic::new(
                         r.pos,
                         "E_UNSUPPORTED_TYPE",
                         format!(
-                            "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool, an enum without fields or a plain single-public-int class",
+                            "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool, string, an enum of plain values or a plain single-public-int class",
                             tn_plain(t, tn, &class_names, enums, &actor_names)
                         ),
                     ));
@@ -2628,7 +2652,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         let mut new_locals = vec![me];
         for (f, fi) in c.fields.iter().zip(&info.fields) {
             let first = (info.ctor_params.len() + new_locals.len()) as u32;
-            if let Some(v) = field_init(&g, f, fi.ty, &c.name, Some((first, &mut new_locals)), &mut imports, &mut data)? {
+            if let Some(v) = field_init(&g, f, fi.ty, &c.name, false, (first, &mut new_locals), &mut imports, &mut data)? {
                 field_inits.push((fi.slot, fi.ty, v));
             }
         }
@@ -2791,13 +2815,17 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         let info = &g.actors[ai];
         let owner = Owner::Actor { a: ai as u32 };
         let mut inits = Vec::new();
+        let mut init_locals = Vec::new();
+        let earlier: usize = tactors.iter().map(|a: &TActor| a.init_locals.len()).sum();
         for (f, fi) in a.fields.iter().zip(&info.fields) {
-            inits.push((fi.slot, field_init(&g, f, fi.ty, &a.name, None, &mut imports, &mut data)?
+            let first = (1 + earlier + init_locals.len()) as u32;
+            inits.push((fi.slot, field_init(&g, f, fi.ty, &a.name, true, (first, &mut init_locals), &mut imports, &mut data)?
                 .ok_or_else(|| Diagnostic::new(f.pos, "E_INIT", "actor fields require initializers"))?));
         }
         if let (Some(r), Some(ridx)) = (&a.receive, info.receive_idx) {
             let label = format!("{}.receive", a.name);
-            let named = [("$value", Type::Int, false), ("$sequence", Type::Int, false)];
+            let value = if is_byte_mail(info.payload) { info.payload } else { Type::Int };
+            let named = [("$value", value, false), ("$sequence", Type::Int, false)];
             let body = body_check(
                 &g,
                 BodyCheckInput {
@@ -2809,7 +2837,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
             )?;
             let tfunc = TFunc {
                 name: label,
-                params: vec![Type::Int, Type::Int],
+                params: vec![value, Type::Int],
                 ret: Type::Void,
                 locals: body.1,
                 body: body.0,
@@ -2869,6 +2897,7 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
                 _ => None,
             },
             inits,
+            init_locals,
             state: a.fields.iter().zip(&info.fields).map(|(f, fi)| crate::actor_state_manifest_v1::StateField {
                 name: fi.name.clone(),
                 ty: fi.ty,
@@ -2885,10 +2914,14 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
-    for (actor, callee, pos) in g.actor_calls.take() {
+    let actor_calls = g.actor_calls.take();
+    let errors = if actor_calls.is_empty() { Vec::new() } else { escaping_errors(&funcs) };
+    for (actor, callee, pos) in actor_calls {
         let resumes = |at: usize| tasks.iter().any(|t| t.function as usize == at)
             || p.funcs.get(at).is_some_and(|f| f.is_generator || f.is_suspending);
-        if let Some(why) = crate::actor_stack_bound::call_effect(&funcs, resumes, callee as usize) {
+        let why = crate::actor_stack_bound::call_effect(&funcs, resumes, callee as usize)
+            .or_else(|| errors[callee as usize].any().then_some("can end with an error that it does not catch"));
+        if let Some(why) = why {
             return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
                 "actor '{}' cannot call '{}': it {why}",
                 g.actors[actor as usize].name, p.funcs[callee as usize].name)));
@@ -3008,17 +3041,35 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         }
         Some(ArithErrors::Records(packed))
     };
+    let reach = |mut reached: Vec<Type>| {
+        let mut records = BTreeMap::new();
+        while let Some(ty) = reached.pop() {
+            let Type::Data(i) = ty else { continue };
+            if records.contains_key(&i) { continue; }
+            let variants: Vec<Vec<Type>> = g.data.get(i).fields().iter().map(|fields| fields.iter().map(|f| f.1).collect()).collect();
+            reached.extend(variants.iter().flatten());
+            records.insert(i, variants);
+        }
+        records
+    };
+    let records = Records {
+        state: reach(globals.clone()),
+        mail: reach(tactors.iter().map(|a| a.payload).collect()),
+        enum_sizes: p.enums.iter().map(|e| e.variants.len() as u32).collect(),
+    };
+    let byte_mail = tactors.iter().any(|a| is_byte_mail(a.payload));
     globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
         funcs,
         main,
         imports,
         data,
-        heap: !p.classes.is_empty() || concat || adt_memory_access || matches!(arith_errors, Some(ArithErrors::Records(_))) || !generators.is_empty() || !tasks.is_empty(),
+        heap: !p.classes.is_empty() || !records.state.is_empty() || byte_mail || concat || adt_memory_access || matches!(arith_errors, Some(ArithErrors::Records(_))) || !generators.is_empty() || !tasks.is_empty(),
         generators,
         tasks,
         task_main,
         globals,
+        records,
         actors: tactors,
         strings,
         guest_eh,
@@ -3475,14 +3526,9 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
     all
 }
 
-/// Infer escaping effects by monotone fixed point, so recursion and
-/// mutually recursive call groups converge without unsound assumptions.
-/// Validate each cleanup body with those exact effects. A callee that
-/// catches its own throw, or a call wrapped in \`trap\`, can now be used
-/// safely within cleanup; an escaping raise can never be suppressed by
-/// an ordinary catch/trap. Unreachable-code precision remains deliberately
-/// conservative until the CFG effect solver is complete.
-fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
+/// The errors that leave each function, by monotone fixed point, so recursion
+/// and mutually recursive call groups converge without unsound assumptions.
+fn escaping_errors(funcs: &[TFunc]) -> Vec<EscapeEffects> {
     let mut effects = vec![EscapeEffects::default(); funcs.len()];
     loop {
         let mut changed = false;
@@ -3493,8 +3539,17 @@ fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
                 changed = true;
             }
         }
-        if !changed { break; }
+        if !changed { return effects; }
     }
+}
+
+/// Validate each cleanup body with those exact effects. A callee that
+/// catches its own throw, or a call wrapped in \`trap\`, can now be used
+/// safely within cleanup; an escaping raise can never be suppressed by
+/// an ordinary catch/trap. Unreachable-code precision remains deliberately
+/// conservative until the CFG effect solver is complete.
+fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
+    let effects = escaping_errors(funcs);
     // A clause list asserts an upper bound on the ordinary exceptional
     // channels, not merely an annotation for documentation. Omission of a
     // clause inside an explicit list means that effect cannot escape.
@@ -3617,13 +3672,13 @@ fn may_defer(f: &Field) -> bool {
         && f.mode == if f.binding.rebindable() { FieldMode::Constructor } else { FieldMode::Final }
 }
 
-/// `locals` belongs to the function of a class that runs the initializers; its
-/// next slot comes first. An actor has none.
+/// `locals` belongs to the function that runs the initializers; its next slot
+/// comes first.
+#[allow(clippy::too_many_arguments)]
 fn field_init(
-    g: &Globals, f: &Field, ty: Type, owner: &str, locals: Option<(u32, &mut Vec<Type>)>,
+    g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, (first, locals): (u32, &mut Vec<Type>),
     imports: &mut Vec<Import>, data: &mut Vec<u8>,
 ) -> R<Option<TE>> {
-    let actor = locals.is_none();
     let Some(init) = f.init.as_ref() else {
         // Defense in depth: a missing value may only represent the checked
         // ordinary-class constructor obligation. Actor/state/const fields
@@ -3653,9 +3708,9 @@ fn field_init(
         ));
     }
     let mut cx = FnCx::new(g, Owner::FieldInit { actor }, Type::Void, imports, data);
-    if let Some((first, _)) = locals { cx.nparams = first; }
+    cx.nparams = first;
     let v = cx.consume_expected(init, ty)?;
-    if let Some((_, all)) = locals { all.append(&mut cx.locals); }
+    locals.append(&mut cx.locals);
     if v.ty != ty {
         return Err(type_err(
             init.pos,
@@ -4418,7 +4473,7 @@ fn leaves(body: &[TStmt]) -> bool {
 // Independently re-establish the parser's restricted critical-write profile.
 // Do not trust source rewrites or public AST construction to preserve it.
 // Bound traversal before ordinary recursive expression checking.
-fn state_write_ast(body: &[Stmt]) -> bool {
+fn state_write_ast(body: &[Stmt], is_enum: &dyn Fn(&str) -> bool) -> bool {
     let mut budget = 65536usize;
     for stmt in body {
         let Stmt::FieldAssign { target, value, .. } = stmt else { return false; };
@@ -4433,6 +4488,11 @@ fn state_write_ast(body: &[Stmt]) -> bool {
                 ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::SelfRef) => {},
                 ExprKind::Member(base, field) if field == "value"
                     && matches!(&base.kind, ExprKind::Var(mail) if mail != "s") => {},
+                // Building a variant reads nothing but its fields.
+                ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::Var(name) if is_enum(name)) => {},
+                ExprKind::New(name, args) if crate::ast::variant_parts(name).is_some_and(|(owner, ..)|
+                    is_enum(owner.split('#').next().unwrap_or(owner))) =>
+                    todo.extend(args.iter().rev().map(|arg| (arg, depth + 1))),
                 ExprKind::Unary(_, a) => todo.push((a.as_ref(), depth + 1)),
                 ExprKind::Binary(_, a, b) => {
                     todo.push((b.as_ref(), depth + 1));
@@ -5781,7 +5841,7 @@ impl<'a> FnCx<'a> {
             // A guard holds no lock: the runtime runs one turn of an actor at a
             // time, and the body has no call, suspension, loop or nested guard.
             Stmt::StateWrite { body, pos } if matches!(self.owner, Owner::Actor { .. }) => {
-                if self.state_write_scope || self.state_read_scope || !state_write_ast(body) {
+                if self.state_write_scope || self.state_read_scope || !state_write_ast(body, &|name| self.lookup(name).is_none() && self.g.enum_(name).is_some()) {
                     return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires non-nested pure state assignments"));
                 }
@@ -5797,7 +5857,7 @@ impl<'a> FnCx<'a> {
                     _ => return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires a protected state container method")),
                 };
-                if self.state_write_scope || self.state_read_scope || !state_write_ast(body) {
+                if self.state_write_scope || self.state_read_scope || !state_write_ast(body, &|name| self.lookup(name).is_none() && self.g.enum_(name).is_some()) {
                     return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires non-nested pure state assignments"));
                 }
@@ -7002,8 +7062,8 @@ impl<'a> FnCx<'a> {
                 // Parameter modes have separate ownership diagnostics. A parameter
                 // that is both retained and written must still fail the check below.
                 if slot >= self.nparams && cfg!(feature = "local-owner-permissions") && !writable_referent {
-                    return Err(Diagnostic::new(pos, "E_IMMUTABLE",
-                        "direct class field writes require a 'val', 'const mut' or 'let mut' binding"));
+                    return Err(Diagnostic::new(pos, "E_IMMUTABLE", self.read_only_local(slot,
+                        "direct class field writes require a 'val', 'const mut' or 'let mut' binding")));
                 }
                 if !writable_referent || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
@@ -7489,7 +7549,7 @@ impl<'a> FnCx<'a> {
             && matches!(owner_ty, Type::Class(_)) && !writable
         {
             return Err(Diagnostic::new(pos, "E_IMMUTABLE",
-                "a mutable class loan requires a writable owner"));
+                self.read_only_local(owner, "a mutable class loan requires a writable owner")));
         }
         // A field offset is a declaration-checked projection, not an index
         // or caller-supplied alias root. For now, only direct-new class roots
@@ -8513,16 +8573,9 @@ impl<'a> FnCx<'a> {
     #[inline(never)]
     fn expr_cold(&mut self, e: &Expr) -> R<TE> {
         let pos = e.pos;
-        if let Owner::FieldInit { actor } = self.owner {
+        if let Owner::FieldInit { .. } = self.owner {
             if let ExprKind::Member(base, variant) = &e.kind {
                 if let ExprKind::Var(n) = &base.kind {
-                    if actor {
-                        return Err(Diagnostic::new(
-                            pos,
-                            "E_UNSUPPORTED",
-                            "actor field initializers must be int, bool, float or string constants",
-                        ));
-                    }
                     return self.enum_value(n, variant, base.pos, pos);
                 }
             }
@@ -9090,7 +9143,7 @@ impl<'a> FnCx<'a> {
                         }
                         "value" => Ok(TE {
                             e: TExpr::Local(0),
-                            ty: Type::Int,
+                            ty: if is_byte_mail(payload) { payload } else { Type::Int },
                         }),
                         "sequence" => Ok(TE {
                             e: TExpr::Local(1),
@@ -9625,7 +9678,7 @@ impl<'a> FnCx<'a> {
                 }
                 let (payload, actor_name) = (actor.payload, actor.name.clone());
                 self.arity("ActorRef.send", 1, args.len(), pos)?;
-                let v = self.value(&args[0])?;
+                let v = if matches!(payload, Type::Data(_)) { self.consume_as(&args[0], payload)? } else { self.value(&args[0])? };
                 if v.ty != payload {
                     return Err(type_err(
                         args[0].pos,
@@ -9645,7 +9698,7 @@ impl<'a> FnCx<'a> {
                     }
                     self.field_get(v, &field.name, args[0].pos)?
                 } else { v };
-                self.imports.push(Import::ActorSend);
+                self.imports.push(if is_byte_mail(payload) { Import::ActorSendBytes } else { Import::ActorSend });
                 Ok(TE {
                     e: TExpr::Send {
                         target: Box::new(recv),
@@ -9702,6 +9755,13 @@ impl<'a> FnCx<'a> {
         Ok(TE { e: TExpr::Call(idx, targs), ty: ret })
     }
 
+    /// Why the object of a local cannot change: its declaration, or else `other`.
+    fn read_only_local(&self, slot: u32, other: &str) -> String {
+        self.scopes.iter().flatten().find(|local| local.slot == slot)
+            .and_then(|local| local.permissions.read_only_object(&local.name))
+            .unwrap_or_else(|| other.to_owned())
+    }
+
     fn instance_call(&mut self, recv: TE, c: u32, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         let class = &self.g.classes[c as usize];
         let m = match class.methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
@@ -9743,8 +9803,28 @@ impl<'a> FnCx<'a> {
             TExpr::Local(slot) if !self.moved.contains_key(slot) => Some(*slot),
             _ => None,
         };
+        let is_array = scalar_arrays::is_array(self.g, Type::Class(c)).is_some();
+        // `self` is not read as a value, so nothing checked its loans yet.
+        if live_receiver.is_some_and(|slot| self.loans.values().any(|loan|
+            loan.owner == slot && loan.mutable && loan.field.is_none())) {
+            return Err(Diagnostic::new(pos, "E_BORROW",
+                "cannot use this object while it is lent to a method that changes it"));
+        }
+        // A method that changes its object borrows it before the arguments are
+        // evaluated (atto-spec language/implicit-argument-borrow-v1.md, step 2),
+        // so no argument may read the object. Arrays evaluate the arguments of
+        // their members first, also those with a layout.
+        let array = is_array || cname.starts_with(crate::layout_array_lower::CLASS_PREFIX);
+        let writes = live_receiver.filter(|_| m.mutable_receiver && !array);
+        if let Some(slot) = writes {
+            if let Some(tr) = self.trace.as_mut() { tr.unavailable("loan of a method receiver"); }
+            self.hold(slot, true);
+        }
+        let shared = if writes.is_some() { None } else { live_receiver };
+        let checked = self.args_of(m.idx, shared, &label, args, &m.params);
+        if writes.is_some() { self.release(); }
         let mut targs = vec![recv];
-        targs.extend(self.args_of(m.idx, live_receiver, &label, args, &m.params)?);
+        targs.extend(checked?);
         if live_receiver.is_some_and(|slot| self.moved.contains_key(&slot)) {
             return Err(Diagnostic::new(pos, "E_BORROW",
                 "cannot move a method receiver while evaluating its arguments"));
@@ -9753,7 +9833,6 @@ impl<'a> FnCx<'a> {
             if live_receiver.is_some_and(|slot| self.read_only_params.contains(&slot)) {
                 return Err(receives::read_only_param(pos));
             }
-            let is_array = scalar_arrays::is_array(self.g, Type::Class(c)).is_some();
             // A mutable loan of the whole object is exclusive while it lives.
             let loan = live_receiver.and_then(|slot| self.loans.get(&slot));
             let lent_to_write = loan.is_some_and(|loan| loan.mutable && loan.field.is_none());
@@ -9776,9 +9855,11 @@ impl<'a> FnCx<'a> {
                         local.slot == slot && local.permissions.can_write_referent())
             });
             if !exclusive && !lent_to_write {
-                return Err(Diagnostic::new(pos, "E_OWNERSHIP", if is_array {
+                let why = if is_array {
                     "cannot change this array through this name; declare the array with let mut or val"
-                } else { "mutable class method requires a fresh mutable owner without an active loan" }));
+                } else { "mutable class method requires a fresh mutable owner without an active loan" };
+                return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+                    live_receiver.map_or_else(|| why.to_owned(), |slot| self.read_only_local(slot, why))));
             }
         }
         Ok(TE {
@@ -9843,6 +9924,14 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        let named = crate::parser::Parser::has_named_arguments(args);
+        if named && (!self.g.names.contains_key(name)
+            || self.g.overloads.contains_key(&(name.to_string(), args.len()))
+            || self.g.presence_families.contains_key(name))
+        {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "named arguments require a direct function with an unambiguous signature"));
+        }
         if crate::bounded_sequence_guest::is_marker(name) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "expected a bounded local collection with valid static keys and persistent operations"));
@@ -10217,7 +10306,11 @@ impl<'a> FnCx<'a> {
             }
         };
         self.actor_call(idx, name, &params, ret, pos)?;
-        let targs = self.args_of(idx, None, name, args, &params)?;
+        let targs = if named {
+            self.named_args_of(idx, name, args, &params, pos)?
+        } else {
+            self.args_of(idx, None, name, args, &params)?
+        };
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: ret,

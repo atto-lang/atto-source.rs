@@ -1,49 +1,74 @@
 --- a/src/nominal_mail_native.rs
 +++ b/src/nominal_mail_native.rs
-@@ -2,5 +2,5 @@
+@@ -2,7 +2,7 @@
  //! (NativeSourceMailActorsV1.h).
+-use super::actor_code::ActorCode;
 -use super::actor_v2::{LayoutData, data, fill_layout, put32, put64, reloc_layout};
++use super::actor_code::{ActorCode, Recorder};
 +use super::actor_v2::{data, fill_layout, put32, put64, reloc_layout, LayoutData};
  use super::*;
--use crate::nominal_frontend::{CliOp, MailActorProgram, SEND_ERROR_SCHEMA, SupervisorSelection};
-+use crate::nominal_frontend::{CliOp, MailActorProgram, SupervisorSelection, SEND_ERROR_SCHEMA};
- use cranelift_module::DataId;
-@@ -39,3 +39,3 @@
+ use crate::nominal_frontend::{
+-    CliOp, MailActorProgram, REPLY_ERROR_SCHEMA, SEND_ERROR_SCHEMA, Says, SupervisorSelection,
++    CliOp, MailActorProgram, Says, SupervisorSelection, REPLY_ERROR_SCHEMA, SEND_ERROR_SCHEMA,
+ };
+@@ -51,3 +51,3 @@
  impl MailImports<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule, program: &Program) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule, program: &Program) -> Result<Self, String> {
          let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
-@@ -71,3 +71,3 @@
-     /// Lets spawns, sends and failures say which statement they are.
--    pub(super) fn declare_sites(&mut self, module: &mut ObjectModule) -> Result<(), String> {
-+    pub(super) fn declare_sites(&mut self, module: &mut IrModule) -> Result<(), String> {
-         let mut import = |name, count| declare(module, name, Linkage::Import, count, &[]);
-@@ -79,3 +79,3 @@
+@@ -106,3 +106,3 @@
+         &mut self,
+-        module: &mut ObjectModule,
++        module: &mut IrModule,
+         says: Says,
+@@ -122,3 +122,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -306,3 +306,3 @@
+@@ -428,3 +428,3 @@
  fn layout_array(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -329,3 +329,3 @@
+@@ -451,3 +451,3 @@
  pub(super) fn export(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -346,3 +346,3 @@
+@@ -464,6 +464,10 @@
+ /// because it covers everything else.
+-pub(super) fn emit_code(module: &mut ObjectModule, program: &Program) -> Result<ActorCode, String> {
++pub(super) fn emit_code(
++    module: &mut IrModule,
++    recorder: &Recorder,
++    program: &Program,
++) -> Result<ActorCode, String> {
+     let actors = program.mail_actors.iter();
+     let names: Vec<_> = actors.map(|actor| actor.name.clone()).collect();
+-    let code = module.recorded().finish(module.declarations(), &names)?;
++    let code = recorder.finish(module.declarations(), &names)?;
+     let mut bytes = vec![0; 8];
+@@ -485,5 +489,5 @@
  /// only renames an argument still fits.
 -fn emit_arguments(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
+-    let actors = program.mail_actors.iter();
+-    let texts: Vec<_> = actors.map(|actor| actor.arguments.as_str()).collect();
 +fn emit_arguments(module: &mut IrModule, program: &Program) -> Result<(), String> {
-     let actors = &program.mail_actors;
-@@ -369,3 +369,3 @@
++    let actors = &program.mail_actors;
++    let texts: Vec<_> = actors.iter().map(|actor| actor.arguments.as_str()).collect();
+     emit_texts(module, "arguments", &texts)
+@@ -492,3 +496,3 @@
+ /// One text for each descriptor, in the same order.
+-fn emit_texts(module: &mut ObjectModule, name: &str, rows: &[&str]) -> Result<(), String> {
++fn emit_texts(module: &mut IrModule, name: &str, rows: &[&str]) -> Result<(), String> {
+     let mut bytes = vec![0; rows.len() * TEXT];
+@@ -514,3 +518,3 @@
  /// accepts new actor code while it runs reads this table.
 -fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -402,3 +402,3 @@
+@@ -547,3 +551,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

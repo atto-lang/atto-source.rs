@@ -1,0 +1,49 @@
+// Options in the state of a general actor. A turn that fails leaves the old ones whole.
+define enum Mark { Plain, Cut { depth: int, deep: bool } }
+fnc marked(Option<Mark> mark): int {
+  do match mark over
+    on None -> { return 0; }
+    on Some(m) -> {
+      do match m over
+        on Plain -> { return 1; }
+        on Cut { depth, deep } -> { return depth * 2 + (deep ? 1 : 0); }
+      end
+    }
+  end
+}
+// 99 stands for a missing number.
+fnc score(Option<int> last, Option<int> best, Option<Mark> mark): int {
+  return last.unwrap_or(99) * 100000 + best.unwrap_or(99) * 1000 + marked(mark) * 10;
+}
+define serial actor Keeper as
+  state {
+    let Option<int> last = None;
+    let Option<int> best = None;
+    let Option<Mark> mark = None;
+  }
+  // 0 forgets everything and 5 fails after the first field is written. A large number has to fit the state, or the turn
+  // fails: an actor of this kind cannot answer in another way.
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val int n = mail.value;
+    if n >= 1000 {
+      val int now = self.handle_state(critical-read |s| -> score(s.last, s.best, s.mark));
+      if now != n { panic! new Error("another state"); }
+      return;
+    }
+    if n == 0 {
+      self.handle_state(critical-write |s| -> {
+        set s.last <- None;
+        set s.best <- None;
+        set s.mark <- None;
+      });
+      return;
+    }
+    self.handle_state(critical-write |s| -> {
+      set s.last <- Some(n);
+      val int inverse = Integer.div_trunc(100, n - 5);
+      if n > s.best.unwrap_or(0) { set s.best <- Some(n); }
+      if n == 1 { set s.mark <- Some(Mark.Plain); } else { set s.mark <- Some(Mark.Cut { depth: n, deep: inverse > 0 }); }
+    });
+  }
+end
+pub fnc main(): int { return 0; }

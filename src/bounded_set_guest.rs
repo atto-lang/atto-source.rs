@@ -5,8 +5,9 @@
 //! General collection types, aliases, mutation, export and actor transport
 //! remain outside this profile and use the existing fail-closed checker.
 use crate::ast::*;
-use crate::diag::Pos;
-use std::collections::BTreeSet;
+use crate::check::read_only_object;
+use crate::diag::{Diagnostic, Pos};
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_SLOTS: usize = 16;
 const CLASS: &str = "__atto_local_set_v1";
@@ -225,7 +226,8 @@ fn map_storage(n: usize, pos: Pos) -> ClassDecl {
 
 /// Same closed-program restrictions as the Set profile. Never rewrite a
 /// shadowed factory or permit collection escape, mutation or actor transport.
-pub(crate) fn lower_map(p: &mut Program) {
+/// `refused` gets the error for a write to a map whose binding is read-only.
+pub(crate) fn lower_map(p: &mut Program, refused: &mut Option<Diagnostic>) {
     if !p.classes.is_empty() || !p.enums.is_empty() || !p.actors.is_empty()
         || p.actor_interface.is_some() || !p.type_names.is_empty()
         || !p.array_types.is_empty() || p.funcs.len() != 1 { return; }
@@ -239,7 +241,7 @@ pub(crate) fn lower_map(p: &mut Program) {
     let mut owners = BTreeSet::new();
     const MAX_MAP_OWNERS: usize = 8;
     let mut queried = false;
-    let mut mutable_owners = BTreeSet::new();
+    let mut declared = BTreeMap::new();
     let mut writes = Vec::new();
     let mut updates = Vec::new();
     for (index, s) in prefix.iter().enumerate() {
@@ -247,7 +249,10 @@ pub(crate) fn lower_map(p: &mut Program) {
         // No insertion of a new key, deletion, returned old value or aliasing.
         if let Stmt::Expr(Expr { kind: ExprKind::MethodCall(base, method, args), pos }) = s {
             let ExprKind::Var(owner) = &base.kind else { return; };
-            if method != "insert" || !mutable_owners.contains(owner) || args.len()!=2 { return; }
+            let Some(owner_kind)=declared.get(owner) else { return; };
+            if method != "insert" || args.len()!=2 { return; }
+            *refused=read_only_object(*owner_kind, owner).map(|why|Diagnostic::new(*pos,"E_IMMUTABLE",why));
+            if refused.is_some() { return; }
             let Some(key)=static_key(&args[0]) else { return; };
             let Some((_, pairs, _))=factory.as_ref() else { return; };
             let Some(cell)=pairs.chunks_exact(2).position(|pair|static_key(&pair[0])==Some(key)) else { return; };
@@ -266,7 +271,7 @@ pub(crate) fn lower_map(p: &mut Program) {
                 let Some(flat) = map_args(args, &locals) else { return; };
                 factory = Some((index, flat, *pos));
                 owners.insert(name.clone());
-                if crate::check::local_owner_writable(*kind) { mutable_owners.insert(name.clone()); }
+                declared.insert(name.clone(), *kind);
                 continue;
             }
         }
@@ -275,7 +280,9 @@ pub(crate) fn lower_map(p: &mut Program) {
         if let ExprKind::MethodCall(base,method,args)=&init.kind {
             if method=="update_existing" {
                 let ExprKind::Var(owner)=&base.kind else{return;};
-                if !mutable_owners.contains(owner)||args.len()!=2||*kind==BindKind::Const
+                let Some(owner_kind)=declared.get(owner) else{return;};
+                *refused=read_only_object(*owner_kind,owner).map(|why|Diagnostic::new(init.pos,"E_IMMUTABLE",why));
+                if refused.is_some()||args.len()!=2||*kind==BindKind::Const
                     ||ty.is_some_and(|t|t!=Type::Bool)||updates.len()>=32
                     ||!scalar(&args[0],&locals,None,&mut false)||!scalar(&args[1],&locals,None,&mut false){return;}
                 updates.push((index,owner.clone(),name.clone(),*kind,args[0].clone(),args[1].clone(),*pos));
@@ -290,7 +297,7 @@ pub(crate) fn lower_map(p: &mut Program) {
             if *kind != BindKind::Const && ty.is_none() && owners.len() < MAX_MAP_OWNERS
                 && matches!(&source.kind, ExprKind::Var(n) if owners.contains(n)) {
                 owners.insert(name.clone());
-                if crate::check::local_owner_writable(*kind) { mutable_owners.insert(name.clone()); }
+                declared.insert(name.clone(), *kind);
                 continue;
             }
         }
@@ -400,6 +407,17 @@ mod map_copy_guest_tests {
     const READ_ONLY_UPDATE: &str = "const c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);";
     #[cfg(feature = "local-owner-permissions")]
     const READ_ONLY_UPDATE: &str = "let c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);";
+    #[cfg(feature = "local-owner-permissions")]
+    #[test]
+    fn a_plain_let_map_is_read_only() {
+        for owner in ["let c=copy! m;", "let c=Map.of(Entry.of(1,42));"] {
+            for write in ["c.insert(1,22);", "val ok=c.update_existing(1,9);"] {
+                let m=if owner.contains("copy!") { "let m=Map.of(Entry.of(1,42));" } else { "" };
+                let error=compile(&format!("pub fnc main(): int {{ {m} {owner} {write} return c.get_or(1,0); }}")).unwrap_err();
+                assert!(error.code=="E_IMMUTABLE" && error.message.contains("let mut c"),"{owner} {write}: {error}");
+            }
+        }
+    }
 
     #[test]
     fn fixed_map_owner_can_change_its_contents() {
@@ -495,10 +513,12 @@ impl GeneratedQueries {
     }
 }
 
-pub(crate) fn lower_queries(p: &mut Program) -> Option<GeneratedQueries> {
-    if !p.classes.is_empty() { return None; }
+pub(crate) fn lower_queries(p: &mut Program) -> Result<Option<GeneratedQueries>, Diagnostic> {
+    if !p.classes.is_empty() { return Ok(None); }
     lower(p);
-    if !p.classes.is_empty() { return Some(GeneratedQueries(CLASS)); }
-    lower_map(p);
-    (!p.classes.is_empty()).then_some(GeneratedQueries(MAP_CLASS))
+    if !p.classes.is_empty() { return Ok(Some(GeneratedQueries(CLASS))); }
+    let mut refused = None;
+    lower_map(p, &mut refused);
+    if let Some(error) = refused { return Err(error); }
+    Ok((!p.classes.is_empty()).then_some(GeneratedQueries(MAP_CLASS)))
 }

@@ -3,22 +3,7 @@
 //! The evaluator works on the tree the text is made from. It knows nothing about the compiler or about AttoAssembly.
 use std::fmt::Write;
 
-pub struct Random(pub u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    pub fn below(&mut self, count: usize) -> usize {
-        (self.next() >> 11) as usize % count
-    }
-    pub fn one_in(&mut self, count: usize) -> bool {
-        self.below(count) == 0
-    }
-}
+pub use super::random_numbers::Random;
 
 /// An int or a bool, as its number.
 #[derive(Clone)]
@@ -767,7 +752,7 @@ impl Text<'_> {
                 let _ = writeln!(self.out, "{pad}let {} v{index} = {};", self.ty(*index), self.value(value));
             }
             Statement::Assign(index, value) => {
-                let _ = writeln!(self.out, "{pad}v{index} = {};", self.value(value));
+                let _ = writeln!(self.out, "{pad}set v{index} <- {};", self.value(value));
             }
             Statement::DeclareMaybe(index, maybe) => {
                 let _ = writeln!(self.out, "{pad}let {} m{index} = {};", self.sums[*index].name(), self.maybe(maybe));
@@ -802,7 +787,7 @@ impl Text<'_> {
             Statement::While(index, rounds, body) => {
                 let _ = writeln!(
                     self.out,
-                    "{pad}let int v{index} = 0;\n{pad}while v{index} < {rounds} do\n{pad}  v{index} = v{index} + 1;"
+                    "{pad}let int v{index} = 0;\n{pad}while v{index} < {rounds} do\n{pad}  set v{index} <- v{index} + 1;"
                 );
                 self.block(body, depth + 1);
                 let _ = writeln!(self.out, "{pad}done");
