@@ -46,8 +46,7 @@ fn run(source: &str) -> String {
 fn program(kind: &str, functions: &str, body: &str, main: &str) -> String {
     format!("{functions}
 define {kind} Counter as
-  let int total = 0;
-  let String note = \"-\";
+  state {{ let int total = 0; let String note = \"-\"; }}
   receive(ActorMail<int> mail): void using state.read, state.write {{ val int n = mail.value; {body} }}
 end
 pub fnc main(): int {{ {main} return 0; }}
