@@ -35,6 +35,19 @@ impl Lower<'_, '_> {
                 put!(self, "i64.const 0 i64.const 0");
                 self.object(-1 - *index as i64, 6);
             }
+            CliOp::MailDirectory(mode, schema) if args.len() == 2 => {
+                self.output.found.timers = true;
+                self.all(args)?;
+                put!(self, "i64.const {mode} call directory_op");
+                if *mode == 2 {
+                    self.scratch = self.scratch.max(1);
+                    let missing = self.output.text("actor unavailable");
+                    put!(self, "local.tee t0 i64.eqz if missing =>i64
+                        i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA}
+                        i64.const 3 i64.const {missing} call sum call sum
+                        else i64.const {schema} i64.const 1 local.get t0 call sum end");
+                }
+            }
             CliOp::MailObserve(mode) if args.len() == 1 => {
                 // A standalone actor has one incarnation. Each observer owns
                 // a private detached bit alongside the reference it watches.

@@ -241,7 +241,7 @@ fn write_module(program: &Program, needs: Needs) -> Result<(Module, Needs), Stri
             })
             .collect(),
         functions,
-        globals: vec![("heap", output.next as i32), ("failed", 0), ("error", 0), ("timer_owner", 0)],
+        globals: vec![("heap", output.next as i32), ("failed", 0), ("error", 0), ("timer_owner", 0), ("directory", 0)],
         data: output.data,
         pages,
         max_pages: Some(MAX_PAGES),
