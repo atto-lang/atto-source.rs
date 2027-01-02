@@ -161,7 +161,7 @@ add('inside the package: the program itself', 11, {
 const kinds = { 'baz/src/net/http.atto': `use namespace http;
 define pub const int limit = 40;
 define pub struct Point as int x; int y; end
-define pub enum Light as Red, Green; end
+define pub enum Light as Red Green end
 define pub trait Doubled as
   pub fnc doubled(int n): int { return n * 2; }
 end
@@ -172,7 +172,7 @@ define pub actor Worker as
   receive(ActorMail<int> mail): void { return; }
 end
 pub extension mtd (int self) raised(): int { return self + 1; }
-define pub[pkg] enum Inner as One, Two; end
+define pub[pkg] enum Inner as One Two end
 define pub[pkg] const int secret = 4;
 define pub[pkg] actor Quiet as
   receive(ActorMail<int> mail): void { return; }
