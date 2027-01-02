@@ -27,7 +27,7 @@ fn names(text: &str, before: &str, after: &str) -> BTreeSet<String> {
 }
 
 fn embedded() -> BTreeSet<String> {
-    names(&fs::read_to_string("src/shared_units.rs").unwrap(), "\"", "\"")
+    names(&fs::read_to_string("src/shared_units.rs").unwrap(), "\"", "\",")
 }
 
 /// The module an import of this file names: its own, or else the file's name.

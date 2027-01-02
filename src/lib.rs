@@ -135,7 +135,6 @@ pub mod lexer;
 pub mod architecture_metadata_v1;
 mod js_scalar;
 pub mod library;
-#[cfg(atto_packed_units)]
 mod unpack;
 mod shared_units;
 pub mod io_shorthand;

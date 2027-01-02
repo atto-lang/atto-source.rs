@@ -1,38 +1,38 @@
-//! Packs the library files that `src/shared_units.rs` lists. As plain text they
-//! took 255 KB of the browser compiler, which may have at most 4 MiB.
-//! The output depends only on the files, so every machine writes the same bytes.
+//! `src/shared_units.packed` holds the library files that `src/shared_units.rs`
+//! lists. As plain text they took 255 KB of the browser compiler, which may have
+//! at most 4 MiB. After a change of a file or of the list, write it again with
 //!
-//! A build without Cargo (`rustc src/lib.rs`) has no `atto_packed_units` and
-//! embeds the plain files.
-use std::{collections::BTreeMap, env, fs, path::PathBuf};
+//!     ATTO_WRITE_PACKED=1 cargo test --test shared_library_pack
+//!
+//! The file is in the repository because a `build.rs` would make the compiler's
+//! bytes differ between macOS and Linux.
+use std::{collections::BTreeMap, env, fs};
 
-#[path = "src/unpack.rs"]
+#[path = "../src/unpack.rs"]
 mod unpack;
 use unpack::{unpack, MIN_COPY};
 
-const LIST: &str = "src/shared_units.rs";
+const PACKED: &str = "src/shared_units.packed";
 /// How many earlier places with the same start to compare.
 const MAX_TRIES: usize = 256;
 
-fn main() {
-    println!("cargo:rustc-check-cfg=cfg(atto_packed_units)");
-    println!("cargo:rustc-cfg=atto_packed_units");
-    for file in ["build.rs", "src/unpack.rs", LIST] { println!("cargo:rerun-if-changed={file}"); }
-
-    let list = fs::read_to_string(LIST).expect(LIST);
-    let (mut text, mut ends) = (Vec::new(), Vec::new());
-    for name in list.lines().filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix('"')) {
-        let file = format!("vendor/atto-stdlib/upstream/stdlib/{name}.atto");
-        println!("cargo:rerun-if-changed={file}");
-        text.extend(fs::read(&file).unwrap_or_else(|error| panic!("{file}: {error}")));
-        ends.push(text.len());
+#[test]
+fn the_packed_file_is_up_to_date() {
+    let mut text = Vec::new();
+    let list = fs::read_to_string("src/shared_units.rs").unwrap();
+    for name in list.lines().filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\",")) {
+        let file = fs::read(format!("vendor/atto-stdlib/upstream/stdlib/{name}.atto")).unwrap();
+        assert!(!file.contains(&0), "{name} has a zero byte, which ends a file in the packed text");
+        text.extend(file);
+        text.push(0);
     }
-    let packed = pack(&text);
-    assert!(unpack(&packed, text.len()) == text, "the packed library text does not read back");
-
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    fs::write(out.join("shared_units.bin"), packed).expect("shared_units.bin");
-    fs::write(out.join("shared_unit_ends.rs"), format!("&{ends:?}\n")).expect("shared_unit_ends.rs");
+    let mut packed = Vec::new();
+    number(&mut packed, text.len());
+    packed.extend(pack(&text));
+    assert!(unpack(&packed) == text, "the packed text does not read back");
+    if env::var_os("ATTO_WRITE_PACKED").is_some() { fs::write(PACKED, &packed).unwrap(); }
+    assert!(fs::read(PACKED).is_ok_and(|current| current == packed),
+        "{PACKED} is out of date: run ATTO_WRITE_PACKED=1 cargo test --test shared_library_pack");
 }
 
 fn pack(text: &[u8]) -> Vec<u8> {

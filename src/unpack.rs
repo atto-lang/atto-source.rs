@@ -1,7 +1,6 @@
-//! The reader of the packed library text. `build.rs` writes that text and uses
-//! this same file to check that it reads back exactly.
+//! The reader of the packed library text. `tests/shared_library_pack.rs` writes that text.
 //!
-//! The data is a list of steps. A step is one byte with two counts of four
+//! The data starts with the size of the text. Then comes a list of steps. A step is one byte with two counts of four
 //! bits, then new bytes, then a copy of earlier output:
 //! - high bits: how many new bytes follow,
 //! - low bits: the length of the copy, minus `MIN_COPY`.
@@ -11,10 +10,10 @@
 
 pub const MIN_COPY: usize = 4;
 
-/// Unpack `data`, which holds exactly `size` bytes of text.
-pub fn unpack(data: &[u8], size: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(size);
+pub fn unpack(data: &[u8]) -> Vec<u8> {
     let mut at = 0;
+    let size = number(data, &mut at);
+    let mut out = Vec::with_capacity(size);
     while out.len() < size {
         let step = data[at];
         at += 1;
