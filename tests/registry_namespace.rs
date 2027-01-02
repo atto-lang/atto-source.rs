@@ -569,7 +569,7 @@ fn authenticated_external_class_typed_locals_keep_instances_distinct() {
         ("val a: Data = new Data(42); return a.value;","E_PRIVATE"),
         ("val a: Data = new Data(42); val a: Data = new Data(0); return a.answer(0);","E_DUPLICATE"),
         ("val a: Data = new Data(42); val b: Data = a; return b.answer(0);","E_UNSUPPORTED"),
-        ("val a: Data = new Data(42); a = new Data(0); return a.answer(0);","E_UNSUPPORTED"),
+        ("val a: Data = new Data(42); set a <- new Data(0); return a.answer(0);","E_UNSUPPORTED"),
         ("val a: Data = new Data(42); return a;","E_UNSUPPORTED"),
         ("val p: Data = new Data(42); return p.answer(0);","E_UNSUPPORTED"),
         ("val a: Data = new Data(42); return a.answer(0)+1;","E_UNSUPPORTED"),

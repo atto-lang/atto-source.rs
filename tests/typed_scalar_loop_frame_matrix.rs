@@ -75,10 +75,10 @@ fn generated_loop_matrix(){
  for (a,b,c) in [(42,7,9),(0,1,2),(100,200,300),(9223372036854775807i64,11,17),(99,99,99),(13,21,34)]{
   for first in [false,true]{for second in [false,true]{for shape in 0..4{
    let (body,want)=match shape{
-    0=>("while flag { val y=b; x=y; flag=false; } return x;",if first{b}else{a}),
+    0=>("while flag { val y=b; set x <- y; set flag <- false; } return x;",if first{b}else{a}),
     1=>("while flag { let inner=second; while inner { set x <- b; set inner <- false; } set flag <- false; } return x;",if first&&second{b}else{a}),
-    2=>("for (let again=first; again; again=false) do if second then x=b; continue; fi x=c; done return x;",if first{if second{b}else{c}}else{a}),
-    _=>("loop { if flag then x=b; flag=false; continue; fi if second then x=c; fi break; } return x;",if second{c}else if first{b}else{a})
+    2=>("for (let again=first; again; set again <- false) do if second then set x <- b; continue; fi set x <- c; done return x;",if first{if second{b}else{c}}else{a}),
+    _=>("loop { if flag then set x <- b; set flag <- false; continue; fi if second then set x <- c; fi break; } return x;",if second{c}else if first{b}else{a})
    };
    let source=format!("pub fnc main(): int {{ val a={a}; val b={b}; val c={c}; val first={first}; val second={second}; let flag=first; let x=a; {body} }}");
    let (bytes,g)=compile_with_scalar_loop_frame(&source).unwrap_or_else(|e|panic!("{source}: {e}"));

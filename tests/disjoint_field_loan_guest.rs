@@ -58,7 +58,7 @@ fn long_gap_before_last_use_keeps_loan_live_without_repeated_suffix_scans() {
          pub fnc main(): int { let person = new Person(); val name_view = borrow! person.name; let int n = 0;\n",
     );
     for _ in 0..220 {
-        source.push_str("n = n + 1;\n");
+        source.push_str("set n <- n + 1;\n");
     }
     let positive = format!("{source}stdio.println(name_view); person.name = \"Bob\"; return person.age; }}");
     accepted("long_gap_last_use", &positive);

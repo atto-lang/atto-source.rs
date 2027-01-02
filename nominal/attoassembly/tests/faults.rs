@@ -108,7 +108,7 @@ fn a_catch_gets_exactly_the_faults() {
             for known in ["x", "y"] {
                 let value = operation.replace(known, &number(*constant));
                 let other = if known == "x" { "y" } else { "x" };
-                let body = format!("    val int {other} = pick(mail.value.n);\n    try {{ out = {value}; }} catch (e) {{ out = 77; }}");
+                let body = format!("    val int {other} = pick(mail.value.n);\n    try {{ set out <- {value}; }} catch (e) {{ set out <- 77; }}");
                 let name = format!("fault{index}{known}{at}");
                 for (n, reply) in replies(&name, &pick, &body, EDGES.len()).into_iter().enumerate() {
                     let (x, y) = if known == "x" {

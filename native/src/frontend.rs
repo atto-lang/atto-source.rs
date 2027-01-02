@@ -1113,6 +1113,16 @@ impl Parser {
                     self.require_word("set")?;
                 }
                 let target = self.expect(Kind::Identifier)?;
+                if self.peek() == Some(Kind::Equals) {
+                    return Err(ParseError {
+                        offset: target.start,
+                        class: "assign_needs_arrow",
+                        message: format!(
+                            "E_ASSIGN_NEEDS_ARROW: write `set {} <- value` to give a variable a new value",
+                            target.text
+                        ),
+                    });
+                }
                 let (mutable, previous) = current.get(&target.text).cloned().ok_or_else(|| {
                     self.ssa_error("unknown_name", "set requires an existing scalar")
                 })?;
