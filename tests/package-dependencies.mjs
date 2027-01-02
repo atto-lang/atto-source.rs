@@ -456,6 +456,14 @@ add('own names: a class of the program, the own namespace', 9, { ...mine(pc(70).
   'baz/src/net/http.atto': 'use namespace http;\npub fnc f(): int { return 9; }\npub fnc answer(): int { return http.f(); }\n',
   'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto', http: 'src/net/http.atto' } }),
   'app/src/main.atto': `import http as web from pkg '@acme.bar.baz';\n${pc(70).replace('Pc', 'http')}pub fnc main(): int { return web.answer(); }\n` });
+for (const [id, want, more] of [['', 'E_VISIBILITY'], [', with a class of its own', 9, pc(9)]]) {
+  const http = (text) => `use namespace http;\n${text}`.replaceAll('Pc', 'http');
+  add(`own names: new and the name of the own namespace${id}`, want, {
+    ...mine('', ''), 'baz/src/lib.atto': 'pub fnc answer(): int { return 0; }\n',
+    'baz/src/net/http.atto': http(newPc), ...(more && { 'baz/src/net/own.atto': http(more) }),
+    'baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto', http: 'src/net/http.atto' } }),
+    'app/src/main.atto': `import http as web from pkg '@acme.bar.baz';\n${pc(70).replace('Pc', 'http')}pub fnc main(): int { return web.answer(); }\n` });
+}
 for (const list of ['Aa, Pc', 'Aa, Pc, Bb']) add(`own names: a class of the program in a list of parents, ${list}`, 'E_VISIBILITY', mine(pc(70),
   `define class Aa as\nend\ndefine class Bb as\nend\nfnc z(): int { let Pc = 1; return Pc; }\ndefine class S extends ${list} as\nend\npub fnc answer(): int { return new S().get(); }\n`));
 add('own names: a function as a value before a condition', 'E_VISIBILITY', mine(pick(70), 'fnc ap(fnc() => int f, bool b): int { return f(); }\npub fnc answer(): int { val x = true; return ap(pick, x || false); }\n'));

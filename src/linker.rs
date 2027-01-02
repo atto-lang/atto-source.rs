@@ -1461,8 +1461,9 @@ fn names_own(t: &[Token], i: usize) -> bool {
 /// Whether the name at `i` can only be a class of the entry. Classes are often
 /// called like a file, a variable or an enum case of another author. So except
 /// after `new` and `extends`, this needs a file in which nothing can give the
-/// name to something else: each use is a type or stands before a dot.
-fn class_use(t: &[Token], i: usize, imported: &BTreeSet<&str>) -> bool {
+/// name to something else: each use is a type or stands before a dot. `modules`
+/// are the file's own, which no `new` can mean.
+fn class_use(t: &[Token], i: usize, imported: &BTreeSet<&str>, modules: &BTreeSet<&str>) -> bool {
     let Some(Tok::Ident(name)) = t.get(i).map(|t| &t.tok) else { return false };
     let named = |at: &usize| word(t, *at, name);
     let before = |at: usize| at.checked_sub(1).map(|at| &t[at].tok);
@@ -1485,7 +1486,7 @@ fn class_use(t: &[Token], i: usize, imported: &BTreeSet<&str>) -> bool {
             Some(Tok::Ident(next)) => !["as", "in", "of"].contains(&next.as_str()) && !follows(at, &["for", "on", "fnc", "mtd", "module"]),
             _ => false,
         });
-    constructs(i) || !crate::enum_scope::all_own_names(t).iter().any(named) && (0..t.len()).filter(named).all(only_a_use)
+    constructs(i) || !modules.contains(name.as_str()) && !crate::enum_scope::all_own_names(t).iter().any(named) && (0..t.len()).filter(named).all(only_a_use)
 }
 
 /// Whether every call of `name` in this file reaches the function of that name
@@ -1592,7 +1593,7 @@ fn preflight_file_authority(
             ));
         }
         if taken.is_some_and(|names| names.contains(name)) { continue; }
-        let taken_type = |&class: &bool| if class { !owned.contains(name.as_str()) && class_use(&tokens, i, &imported) } else { !names_own(&tokens, i) };
+        let taken_type = |&class: &bool| if class { class_use(&tokens, i, &imported, &owned) } else { !names_own(&tokens, i) };
         if !is_entry && entry_types.get(name).is_some_and(taken_type) {
             return Err(err(
                 token.pos,
