@@ -133,7 +133,7 @@ fn global_const_identity_conflicts_fail_closed_regardless_of_arity_and_order() {
 
 #[test]
 fn a_let_callable_can_change_and_a_const_cannot() {
-    for body in ["let F f = |x:int| :int -> x; f = |y:int| :int -> y+1; return f(41);", "const F f=|x:int| :int -> x; val alias = f; return alias(42);"] {
+    for body in ["let F f = |x:int| :int -> x; set f <- |y:int| :int -> y+1; return f(41);", "const F f=|x:int| :int -> x; val alias = f; return alias(42);"] {
         let source = format!("type F=(int)=>int; pub fnc main():int {{ {body} }}");
         atto_compiler::compile(&source).unwrap_or_else(|d| panic!("{source}: {d}"));
     }

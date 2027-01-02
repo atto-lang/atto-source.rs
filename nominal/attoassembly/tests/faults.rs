@@ -93,7 +93,7 @@ fn a_catch_gets_exactly_the_faults() {
             EDGES.len()
         );
         for (way, value) in [("here", *operation), ("called", "apply(x, y)")] {
-            let body = format!("{both}    try {{ out = {value}; }} catch (e) {{ out = 77; }}");
+            let body = format!("{both}    try {{ set out <- {value}; }} catch (e) {{ set out <- 77; }}");
             for (n, reply) in replies(&format!("fault{index}{way}"), &helper, &body, pairs)
                 .into_iter()
                 .enumerate()
