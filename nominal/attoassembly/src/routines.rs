@@ -37,6 +37,15 @@ pub enum Routine {
     Outside,
     /// The same string, as a copy in new memory.
     Moved,
+    /// The elements of an array as if they were a string. No array is an empty one.
+    Whole,
+    /// A copy of the elements of an array with strings, and behind it these strings. Their words then count from the second operand.
+    Packed,
+    /// The array with these elements, which came from outside. A bit of the fourth operand says whether that word of an element is
+    /// a string, which has to be in the first bytes of the memory, and one of the fifth whether it is a bool.
+    Opened,
+    /// Gives the first array the elements of the second, which nobody uses any more.
+    Given,
     /// The same string, if it began before the mark. If not, as a copy in new memory, and as if that began so much earlier.
     Collected,
     /// The same for an array. It can have several names, so it notes in the header that this is done.
@@ -285,6 +294,58 @@ impl Routine {
                  to text off text len copy
                  text len 32 << to |",
             ),
+            Routine::Whole => ("array", "r", I64, "array 0 != if array load =r else end r"),
+            Routine::Packed => (
+                "array begin words texts",
+                "word to at stop n text new r",
+                I64,
+                "begin =r
+                 array 0 != if
+                   array load =word
+                   word len take =to
+                   to word off word len copy
+                   to =at
+                   to word len + =stop
+                   loop
+                     at stop >= leave?
+                     texts n >> 1 & 0 != if
+                       at load =text
+                       text len take =new
+                       new text off text len copy
+                       at new begin - text len 32 << | store
+                     else end
+                     at 8 + =at
+                     n 1 + =n
+                     n words == if 0 =n else end
+                   end
+                   to word len 32 << | =r
+                 else end
+                 r",
+            ),
+            Routine::Opened => (
+                "word most words texts bools",
+                "at stop n one array",
+                I64,
+                "word len words 8 * / words 8 * * word len != if fail else end
+                 texts bools | 0 != if
+                   word off =at
+                   at word len + =stop
+                   loop
+                     at stop >= leave?
+                     at load =one
+                     texts n >> 1 & 0 != one off one len + most > both? if fail else end
+                     bools n >> 1 & 0 != one 0 < one 1 > either? both? if fail else end
+                     at 8 + =at
+                     n 1 + =n
+                     n words == if 0 =n else end
+                   end
+                 else end
+                 16 take =array
+                 array word store
+                 array 8 + word len store
+                 array",
+            ),
+            Routine::Given => ("to from", "", I64, "to from load store to 8 + from 8 + load store to"),
             Routine::Collected => (
                 "text mark by",
                 "to r",

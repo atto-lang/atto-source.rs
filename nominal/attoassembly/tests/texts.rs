@@ -12,6 +12,7 @@ mod strings;
 
 use atto_assembly_validator::structured::{Program, plan_tenant};
 use atto_nominal_attoassembly::{Actor, Limits, compile_within};
+use machine::Effect;
 use std::path::Path;
 use strings::Item;
 
@@ -95,6 +96,150 @@ fn everything(limits: &Limits) {
     assert_eq!(ask(1, "", ""), answer("kept", 0, "log:_ä,_more,_/"));
     assert_eq!(ask(9, "round ", ""), answer("many", 0, "log:_ä,_more,_/round 1999"));
     assert_eq!(ask(0, "", ""), answer("", 0, "log:_ä,_more,_/round 1999"));
+}
+
+fn array<T: Clone + Into<Item>>(all: &[T]) -> Item {
+    all.into()
+}
+
+#[test]
+fn an_actor_gets_and_gives_arrays() {
+    for limits in [Limits::default(), LITTLE] {
+        let actors = actors("baskets", &limits);
+        let (actor, plan) = &actors[0];
+        let mut kept = strings::nothing(plan);
+        let mut ask = |what: i64, items: &[Item], owner: &str, numbers: &[i64], labels: &[&str]| {
+            let message = [what.into(), array(items), owner.into(), array(numbers), array(labels)];
+            strings::ask(plan, &actor.reply_words, &mut kept, &message, 50_000_000)
+        };
+        let item = |name: &str, count: i64, fresh: i64| [Item::from(name), count.into(), fresh.into()];
+        let none: [i64; 0] = [];
+        let items = [item("pear", 3, 1), item("", 0 - 4, 0), item("ä€𝄞", 5, 1)].concat();
+        assert_eq!(
+            ask(1, &items, "Ann", &[7, 8], &[]),
+            Ok(vec![
+                array(&["Ann's_pear", "Ann's_", "Ann's_ä€𝄞"]),
+                23.into(),
+                array(&[6i64, -8, 10]),
+                array(&[0i64, 1, 0])
+            ])
+        );
+        let nothing = Ok(vec![array(&none), 0.into(), array(&none), array(&none)]);
+        assert_eq!(ask(1, &[], "", &[], &[]), nothing);
+        assert_eq!(ask(0, &items, "Ann", &[], &["x"]), nothing);
+        let lines: Vec<String> = (0..6)
+            .map(|at| format!("{}:{}................", at * 500, ["one", "two", ""][at * 500 % 3]))
+            .collect();
+        let counts: Vec<i64> = (0..6).map(|at| at * 500 + 3).collect();
+        assert_eq!(
+            ask(2, &[], "", &[1, 2], &["one", "two", ""]),
+            Ok(vec![array(&lines), (7500 + 18 + 3).into(), array(&counts), array(&none)])
+        );
+        assert_eq!(
+            ask(3, &items, "", &[2], &[]),
+            Ok(vec![array(&["ä€𝄞"]), 2.into(), array(&none), array(&none)])
+        );
+        let line = "1000Ann................";
+        assert_eq!(
+            ask(4, &items, "Ann", &[], &[]),
+            Ok(vec![
+                array(&[line, "and", &format!("{line}!")]),
+                1000.into(),
+                array(&[1000i64, 5]),
+                array(&[1i64])
+            ])
+        );
+        assert_eq!(ask(3, &items, "", &[3], &[]), Err(machine::Failure::Trap));
+        assert_eq!(ask(2, &[], "", &[1, 2], &[]), Err(machine::Failure::Trap));
+        // No bool, and words that are no array.
+        assert_eq!(ask(1, &item("pear", 3, 2), "", &[], &[]), Err(machine::Failure::Trap));
+        assert_eq!(ask(1, &item("pear", 3, 1)[..2], "", &[], &[]), Err(machine::Failure::Trap));
+        let (words, tail) = strings::packed(&[1.into(), array(&items), "".into(), array(&none), array(&none)]);
+        for (at, word) in [
+            (1, 1 << 32),
+            (1, 24 << 32 | 1 << 20),
+            (3, 7 << 32),
+            (3, 8 << 32 | tail.len() as i64),
+            (4, -1),
+        ] {
+            let mut words = words.clone();
+            words[at] = word;
+            let given = machine::turn_with_tail(plan, &words, &tail, None, &mut strings::nothing(plan), 1_000_000);
+            assert_eq!(given.map(|done| done.reply), Err(machine::Failure::Trap), "{at} {word}");
+        }
+        // A string of an element that ends behind the message.
+        let mut broken = tail.clone();
+        broken[4] = 200;
+        let given = machine::turn_with_tail(plan, &words, &broken, None, &mut strings::nothing(plan), 1_000_000);
+        assert_eq!(given.map(|done| done.reply), Err(machine::Failure::Trap));
+    }
+}
+
+#[test]
+fn an_actor_keeps_arrays() {
+    for limits in [Limits::default(), LITTLE] {
+        let actors = actors("baskets", &limits);
+        let (_, plan) = &actors[2];
+        let seen = &actors[1].0.message_words;
+        let mut kept = strings::nothing(plan);
+        let (mut a, mut log, mut marks, mut turns, mut total): (Vec<i64>, String, Vec<i64>, i64, i64) = Default::default();
+        let steps = [
+            (0, 9),
+            (1, 4),
+            (1, 6),
+            (5, 77),
+            (4, 1),
+            (2, 0),
+            (0, 0),
+            (3, 40),
+            (1, 8),
+            (4, 2),
+            (2, 0),
+            (5, 1),
+            (3, 1),
+            (0, 0),
+        ];
+        for (what, number) in steps {
+            let more = [number, turns, 1];
+            let (words, tail) = strings::packed(&[what.into(), number.into(), array(&more), 1.into(), "".into()]);
+            let done = machine::turn_with_tail(plan, &words, &tail, None, &mut kept, 10_000_000);
+            match what {
+                1 => {
+                    a.push(number);
+                    marks.push((number > 5).into());
+                }
+                2 => {
+                    (0..20).for_each(|at| a.push((at * 100).to_string().len() as i64 + 24));
+                    log = "1900........................".into();
+                }
+                3 => a = vec![number, number + 1, 7],
+                4 if a.len() < 6 => {
+                    assert_eq!(done, Err(machine::Failure::Trap));
+                    continue;
+                }
+                4 => {
+                    a[0] = number;
+                    a[5] = 1;
+                }
+                5 => log += &format!("+{number}"),
+                _ => {}
+            }
+            total += more.iter().sum::<i64>();
+            turns += 1;
+            let done = done.unwrap_or_else(|failure| panic!("{what} {number}: {failure:?}"));
+            let Some(Effect::SendTail(_, words, tail)) = done.effects.last() else {
+                panic!("{:?}", done.effects)
+            };
+            let wanted = vec![
+                total.into(),
+                array(&a),
+                log.as_str().into(),
+                array(&marks),
+                array(&vec![2i64; marks.len()]),
+            ];
+            assert_eq!(strings::opened(words, tail, seen), wanted, "{what} {number}");
+        }
+    }
 }
 
 /// What `churn` in lists.atto gives.
@@ -331,8 +476,8 @@ fn random_with_arrays(seed: u64, count: usize, limits: &Limits) -> [usize; 5] {
         let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("arrays{seed}-{}.atto", limits.turn));
         std::fs::write(&path, &source).expect("write");
         let checked = atto_nominal_source::parse_file(&path).unwrap_or_else(|error| panic!("{error}: {}", about()));
-        let actor = match compile_within(&checked, limits) {
-            Ok(mut actors) => actors.remove(0),
+        let (actor, out) = match compile_within(&checked, limits) {
+            Ok(mut actors) => (actors.pop().expect("an actor"), actors.pop().map(|out| out.message_words)),
             Err(error) if error.contains("E_NOMINAL_ATTOASSEMBLY_LIMIT") => {
                 counts[1] += 1;
                 continue;
@@ -341,32 +486,52 @@ fn random_with_arrays(seed: u64, count: usize, limits: &Limits) -> [usize; 5] {
         };
         let plan = plan_tenant(&actor.module).unwrap_or_else(|error| panic!("{error}: {}", about()));
         counts[0] += 1;
-        let (mut turns, mut kept) = (0, strings::nothing(&plan));
+        let (mut state, mut kept) = (program.first(), strings::nothing(&plan));
+        if actor.start_words.is_some() {
+            let started = machine::turn_with_tail(&plan, &[], &[], Some(true), &mut kept, 1_000_000);
+            started.unwrap_or_else(|failure| panic!("{failure:?}: {}", about()));
+        }
         for (at, n) in NUMBERS.into_iter().enumerate() {
-            let (one, two) = (TEXTS[at], TEXTS[(at * 3 + number) % 8]);
-            let Some(answer) = program.turn(n, one, two) else {
+            let texts = |from: usize| (0..from % 4).map(move |more| TEXTS[(from + more * 3) % 8].to_string());
+            let sent = random_arrays::Sent {
+                n,
+                one: TEXTS[at].into(),
+                two: TEXTS[(at * 3 + number) % 8].into(),
+                x: (0..(at + number) % 5).map(|more| n + more as i64 * 3).collect(),
+                w: texts(at + number).collect(),
+                p: texts(at + 2).zip([n, 9, -2]).collect(),
+            };
+            let Some(expected) = program.turn(&sent, &mut state) else {
                 counts[4] += 1;
                 continue;
             };
-            let expected = match answer {
-                Ok((all, sum, last)) => {
-                    turns += 1;
-                    counts[2] += 1;
-                    Ok(vec![all.into(), (sum + 1000 * turns).into(), last.into()])
-                }
-                Err(()) => {
-                    counts[3] += 1;
-                    Err(machine::Failure::Trap)
-                }
+            counts[if expected.is_ok() { 2 } else { 3 }] += 1;
+            let pairs = sent
+                .p
+                .iter()
+                .flat_map(|(text, number)| [Item::from(text.clone()), Item::from(*number)]);
+            let message = [
+                n.into(),
+                sent.one.into(),
+                sent.two.into(),
+                array(&sent.x),
+                array(&sent.w),
+                Item::Array(pairs.collect()),
+                1.into(),
+            ];
+            let message = if program.general { &message[..] } else { &message[..6] };
+            let given = if program.general {
+                let (words, tail) = strings::packed(message);
+                machine::turn_with_tail(&plan, &words, &tail, None, &mut kept, 50_000_000).map(|done| {
+                    let Some(Effect::SendTail(_, words, tail)) = done.effects.last() else {
+                        panic!("{:?}: {}", done.effects, about())
+                    };
+                    strings::opened(words, tail, out.as_ref().expect("the other actor"))
+                })
+            } else {
+                strings::ask(&plan, &actor.reply_words, &mut kept, message, 50_000_000)
             };
-            let given = strings::ask(
-                &plan,
-                &actor.reply_words,
-                &mut kept,
-                &[n.into(), one.into(), two.into()],
-                50_000_000,
-            );
-            assert_eq!(given, expected, "message {at} {n} {one:?} {two:?} of {}", about());
+            assert_eq!(given, expected.map_err(|()| machine::Failure::Trap), "message {at} of {}", about());
         }
     }
     counts

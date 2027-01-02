@@ -117,13 +117,13 @@ fn unsupported_parts_are_refused_by_name() {
             "an array of values that hold Array",
         ),
         (
-            "array_in_a_message",
-            "define class Big as pub val Array<int> all; end\n".to_string() + &actor(quiet, "Big", "", ""),
-            "a message that holds Array",
+            "array_of_doubles_in_a_message",
+            "define class Big as pub val Array<double> all; end\n".to_string() + &actor(quiet, "Big", "", ""),
+            "a message with an array of values that hold double",
         ),
         (
-            "array_in_the_state",
-            actor("state { let Array<int> a = []; }", "int", "", ""),
+            "array_of_doubles_in_the_state",
+            actor("state { let Array<double> a = []; }", "int", "", ""),
             "a state field that holds Array",
         ),
         (

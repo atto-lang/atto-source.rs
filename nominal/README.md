@@ -84,9 +84,11 @@ tenant VM. This is experimental: no Atto host accepts AttoAssembly from stranger
   case where it has a number in another, the message has a word for each, and the references come last.
 - A string is a word too, and its bytes come behind the words. Everything the language does with strings is there, except
   a `double` as text.
-- An array is a local value: a variable, an argument, a result or a field of an object. Its elements are `int`, `bool`,
-  `String`, enums, `Option` and `Result` of those, and objects made of them. An index that is not there is an error like a
-  fault of arithmetic. An array cannot be in another array, a message, a reply or the state yet.
+- The elements of an array are `int`, `bool`, `String`, enums, `Option` and `Result` of those, and objects made of them. An
+  index that is not there is an error like a fault of arithmetic. A message, a reply and what an actor is started with can
+  have arrays as fields of their object; the elements travel behind the words, and a turn fails before it begins if they are
+  not what the type says. The state of a general actor can have arrays of `int`, `bool` and enums without fields. An array
+  cannot be in another array yet, and no array can hold references.
 - The strings and arrays of one turn have 64 KiB, with all that it makes on the way, those in the state 16 KiB, and those of a start
   16 KiB. `--turn`, `--state` and `--start` change that. Every round of a loop gives back what nobody can reach any more.
   A turn that needs more fails, and its actor restarts.

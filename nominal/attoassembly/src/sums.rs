@@ -8,7 +8,7 @@
 //! A local of such a type becomes one local for each word, a parameter one parameter and a result one result. What is left
 //! is a function with ints, bools and references only, apart from the forms that `Part` recognises.
 use crate::function::{Callee, Uses, type_name, uses};
-use crate::{Mail, Module, unsupported};
+use crate::{Mail, Module, in_tail, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Value as Source, Widths};
 use std::collections::BTreeMap;
 
@@ -130,7 +130,7 @@ fn put(address: Source, word: usize, value: Source) -> Instruction {
 
 /// Whoever moves strings and arrays has to find them, so their locals keep that type.
 fn in_memory(word: Ty) -> bool {
-    matches!(word, Ty::Text | Ty::Array(_))
+    in_tail(word)
 }
 
 fn is_error(ty: Ty) -> bool {
@@ -1039,7 +1039,7 @@ fn loaded(address: usize, word: usize) -> Source {
 }
 
 /// Whether an array can have such a word in its elements.
-fn kept(word: Ty) -> bool {
+pub(crate) fn kept(word: Ty) -> bool {
     matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_) | Ty::Text)
 }
 

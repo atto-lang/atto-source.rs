@@ -10,7 +10,7 @@ use crate::code::*;
 use crate::copies;
 use crate::routines::Routine;
 use crate::sums::{self, Access, Part};
-use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, Mail, Module, limit, unsupported};
+use crate::{Compiled, MAX_BLOCKS, MAX_LOCALS, Mail, Module, elements, in_tail, limit, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, LoopScratch, Ty, Unary, Value as Source};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1711,6 +1711,15 @@ impl<'a, 'p> Writer<'a, 'p> {
                 self.emit(&both);
                 nothing
             }
+            CliOp::MailStateArray(array, touched) => self.state_array(*array, *touched > 0),
+            CliOp::MailStateAssign(array) => {
+                let [value] = arguments else {
+                    return Err(Stop::Refused("E_NOMINAL_ATTOASSEMBLY_STATE".into()));
+                };
+                let value = self.operand(value, Some(Type::I64), kept)?;
+                self.assign_state_array(*array, value, kept)?;
+                nothing
+            }
             CliOp::ActorStageReply(_) | CliOp::ActorStageReplyV2(_) => {
                 if self.reply.is_empty() {
                     return refuse("respond_with outside the receiver");
@@ -1724,13 +1733,13 @@ impl<'a, 'p> Writer<'a, 'p> {
             }
             CliOp::MailSend(actor, _, _, _) => {
                 let mail = self.module.mail_message(*actor)?;
-                if mail.has_text() {
+                if mail.has_tail() {
                     self.module.text()?;
                 }
                 let wanted = [Type::I32].into_iter().chain(mail.sent().map(sent_as));
                 let wanted: Vec<_> = arguments.iter().zip(wanted.map(Some)).collect();
                 let all = self.operands(&wanted, kept)?;
-                if mail.has_text() {
+                if mail.has_tail() {
                     let (all, block) = self.packed(all, 1, &mail, kept)?;
                     let last = |code: &mut Code| {
                         code.op(SEND_TAIL);
@@ -1763,7 +1772,7 @@ impl<'a, 'p> Writer<'a, 'p> {
                 let slot = Value::constant(Type::I32, slot as i64);
                 let mut all = vec![slot.clone()];
                 all.append(&mut self.operands(&wanted, kept)?);
-                let tail = match start.as_ref().filter(|start| start.has_text()) {
+                let tail = match start.as_ref().filter(|start| start.has_tail()) {
                     Some(start) => {
                         self.module.text()?;
                         let (packed, _) = self.packed(all, 1, start, kept)?;

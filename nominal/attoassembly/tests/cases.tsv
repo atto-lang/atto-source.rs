@@ -1,5 +1,5 @@
 # Columns are separated by one tab. guest: a file in actors. kind: position of the actor in it. messages: for each its words
-# with commas between them, `t` and `f` for 1 and 0, `-` for a message without words, ' before a string, `start:` before what an actor is started
+# with commas between them, `t` and `f` for 1 and 0, `-` for a message without words, ' before a string, [1;2;3] for an array, `start:` before what an actor is started
 # with, or `empty` and `bytes:N` for what is no message. answers: the words of each reply, `-` if it has none. end: good turns
 # and restarts of the whole tenant after a shutdown, `-` if not checked. The first rows come from
 # tests/tenant-vm/atto-suite/cases.tsv in atto-source.llvm, with the same answers.
@@ -36,3 +36,5 @@ strings	notes	0	20000	2,'añb,'€𝄞 3,'abcabcab,'ab 3,'abc,' 4,'tw,'! 5,'x012
 strings-between-actors	letters	2	2000	'Ann ' 'a-name-that-is-rather-long	- - -	18 0
 a-string-that-is-not-there	letters	0	2000	4294967296 'copy_of_x 'x	GuestError - ActorRestarted	-
 arrays	lists	0	50000	1,',100 2,',6 3,'ab,4 4,'row,25 5,'n,7 6,',12 7,',9 8,',9 9,',3 10,',150 11,'abcb,2 12,'aä€,128512 13,',1	',328350 '-3_0_5_5_6_7_9_,7 '[äab][ab][][abab]ababnone,4 '[row22][row23!][row24!]25/15,row0..:6L,row..:5L,row2..:6L,row3..:6L,row4..:6L,row5.:5L,row6.:5L,row7.:5L,row8.:5L,row9.:5L,0 'rows5,n0,n1,n3,n4,n6,8 ',4096 'no_9,0 ActorRestarted 'truefalsetrue,121 '148296,298[bag][149]298[bag][149],0 '.c.a.[abcbxx],103 '€äaA😀B,3 ActorRestarted	11 2
+arrays-in-requests-and-replies	baskets	0	50000	1,['pear;3;t;';-4;f;'ä€;5;t],'Ann,[7;8],[] 1,[],',[],[] 2,[],',[1;2],['one;'two;'] 3,['a;1;t;'b;2;f],',[1],[] 3,['a;1;t],',[1],[] 4,[],'Ann,[],[] 1,['pear;3],',[],[]	['Ann's_pear;'Ann's_;'Ann's_ä€],23,[6;-8;10],[0;1;0] [],0,[],[] ['0:one................;'500:................;'1000:two................;'1500:one................;'2000:................;'2500:two................],7521,[3;503;1003;1503;2003;2503],[] ['b],1,[],[] ActorRestarted ['1000Ann................;'and;'1000Ann................!],1000,[1000;5],[1] ActorRestarted	5 2
+arrays-between-actors	baskets	4	20000	'Ann 'a-long-name-of-a-planner	- -	20 0

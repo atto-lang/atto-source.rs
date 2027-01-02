@@ -5,7 +5,7 @@ fn number(value: i64) -> Value {
     Value::constant(Type::I64, value)
 }
 
-fn loaded(address: Value) -> Value {
+pub(super) fn loaded(address: Value) -> Value {
     Value::apply(&[address], Type::I64, |code| code.op(LOAD64))
 }
 

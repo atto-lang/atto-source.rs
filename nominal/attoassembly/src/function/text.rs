@@ -27,6 +27,8 @@ pub(super) struct Round {
 enum Place {
     Local(usize),
     State(usize),
+    /// An array of numbers in the state.
+    StateArray(usize),
     /// With the words of an element, and which of them are strings.
     Array(usize, usize, i64),
 }
@@ -84,7 +86,7 @@ impl Writer<'_, '_> {
     /// Calls one of the functions for strings.
     pub(super) fn routine(&mut self, routine: Routine, operands: &[Value]) -> Step<Value> {
         self.module.text()?;
-        self.module.arrays |= matches!(routine, Routine::NewArray | Routine::Split | Routine::Codepoints);
+        self.module.arrays |= matches!(routine, Routine::NewArray | Routine::Split | Routine::Codepoints | Routine::Opened);
         let function = self.module.function(Callee::Text(routine))?;
         Ok(self.called(function, operands))
     }
@@ -96,10 +98,10 @@ impl Writer<'_, '_> {
         self.routine(routine, &values)
     }
 
-    /// The strings of the message have to be in its tail. Everything else relies on that.
+    /// The strings of the message have to be in its tail. Everything else relies on that. Its arrays get their headers.
     pub(super) fn check_texts(&mut self) -> Step<()> {
         let (inputs, mut wrong) = (self.inputs, None);
-        for word in (0..inputs.words.len()).filter(|word| inputs.words[*word] == Ty::Text) {
+        for word in (0..inputs.words.len()).filter(|word| in_tail(inputs.words[*word])) {
             let mut code = Code::default();
             code.op(TAIL);
             let outside = self.routine(Routine::Outside, &[self.word(word), Value::of(code, Type::I64)])?;
@@ -113,7 +115,30 @@ impl Writer<'_, '_> {
             writer.code.op(FAIL);
             Ok(())
         };
-        self.when(wrong, fail, |_| Ok(()))
+        self.when(wrong, fail, |_| Ok(()))?;
+        for word in 0..inputs.words.len() {
+            let ty = inputs.words[word];
+            // The function of a general actor sees the words as locals.
+            let unused = !matches!(self.callee, Callee::Receive(_)) && !self.uses.contains_key(&word);
+            if !matches!(ty, Ty::Array(_)) || unused {
+                continue;
+            }
+            let (mut code, held) = (Code::default(), elements(self.module.program, ty));
+            code.op(TAIL);
+            let mask = |wanted| (held.iter().enumerate()).fold(0, |mask, (at, held)| mask | i64::from(*held == wanted) << at);
+            let operands = [
+                self.word(word),
+                Value::of(code, Type::I64),
+                number(held.len() as i64),
+                number(mask(Ty::Text)),
+                number(mask(Ty::Bool)),
+            ];
+            let array = self.routine(Routine::Opened, &operands)?;
+            let local = self.local(Type::I64)?;
+            self.store(local, &array);
+            self.mixed.insert(word, local);
+        }
+        Ok(())
     }
 
     // The state.
@@ -138,14 +163,35 @@ impl Writer<'_, '_> {
         let cell = self.module.state[index];
         self.set_word(index, widened(mixed(value, cell.first)));
         if cell.text {
-            self.text_state = true;
-            self.set_word(self.module.text_mark(), number(2));
+            self.change_state();
         }
+    }
+
+    fn change_state(&mut self) {
+        self.text_state = true;
+        self.set_word(self.module.text_mark(), number(2));
+    }
+
+    /// An array of the state, for someone who may change it or not.
+    pub(super) fn state_array(&mut self, array: usize, changes: bool) -> Value {
+        self.text_state = true;
+        if changes {
+            self.change_state();
+        }
+        self.kept_word(self.module.array_cell(array))
+    }
+
+    /// The array of the state stays where it is, because it may have a name already.
+    pub(super) fn assign_state_array(&mut self, array: usize, value: Value, kept: &mut Vec<usize>) -> Step<()> {
+        let to = self.state_array(array, true);
+        let given = self.routine(Routine::Given, &[to, value])?;
+        self.keep(&given, kept)?;
+        Ok(())
     }
 
     fn text_cells(&self) -> Vec<usize> {
         let cells = self.module.state.iter().enumerate();
-        cells.filter(|(_, cell)| cell.text).map(|(at, _)| at).collect()
+        cells.filter(|(_, cell)| cell.text || cell.array).map(|(at, _)| at).collect()
     }
 
     fn when(&mut self, condition: Value, yes: impl FnOnce(&mut Self) -> Step<()>, no: impl FnOnce(&mut Self) -> Step<()>) -> Step<()> {
@@ -167,21 +213,10 @@ impl Writer<'_, '_> {
 
     /// Stores the reply and the state. Gives what the function returns, which has to be found before that.
     pub(super) fn end_turn(&mut self, mut results: Vec<Value>) -> Step<Vec<Value>> {
-        if self.module.arrays {
-            // So that no array is at 0.
-            let nothing = self.local(Type::I64)?;
-            let mut first = Value::apply(&[number(8)], Type::I64, |code| code.op(TAKE)).code;
-            first.set(nothing);
-            self.code.insert(0, first);
-            self.free.push(nothing);
-        }
         let reply = self.module.reply.clone();
-        let replies = matches!(self.callee, Callee::Receive(_)) && reply.has_text();
-        if !replies && !self.text_state {
-            return Ok(results);
-        }
+        let replies = matches!(self.callee, Callee::Receive(_)) && reply.has_tail();
         for value in &mut results {
-            if !value.stable {
+            if (replies || self.text_state) && !value.stable {
                 *value = self.keep(value, &mut Vec::new())?;
             }
         }
@@ -197,6 +232,14 @@ impl Writer<'_, '_> {
             self.begin_state()?;
             self.code.append(&body);
         }
+        if self.module.arrays {
+            // So that no array is at 0.
+            let nothing = self.local(Type::I64)?;
+            let mut first = Value::apply(&[number(8)], Type::I64, |code| code.op(TAKE)).code;
+            first.set(nothing);
+            self.code.insert(0, first);
+            self.free.push(nothing);
+        }
         Ok(results)
     }
 
@@ -209,7 +252,11 @@ impl Writer<'_, '_> {
         self.code.set(base);
         self.height = self.height.max(2);
         for cell in self.text_cells() {
-            let moved = wide(ADD64, self.kept_word(cell), self.read(base));
+            let mut moved = wide(ADD64, self.kept_word(cell), self.read(base));
+            if self.module.state[cell].array {
+                let (none, whole) = (number(0), number(1));
+                moved = self.routine(Routine::Opened, &[moved, none.clone(), whole, none.clone(), none])?;
+            }
             self.set_word(cell, moved);
         }
         let first = self.module.first_texts.clone();
@@ -231,7 +278,12 @@ impl Writer<'_, '_> {
         let (base, cells) = (self.base.expect("a local for it"), self.text_cells());
         let (mark, changed) = (self.module.text_mark(), self.mark_is(2));
         let store = |writer: &mut Self| {
-            let texts = cells.iter().map(|cell| writer.kept_word(*cell)).collect();
+            let held = |cell: &usize| {
+                let (word, array) = (writer.kept_word(*cell), writer.module.state[*cell].array);
+                let word = if array { writer.routine(Routine::Whole, &[word])? } else { word };
+                Ok((word, None))
+            };
+            let texts = cells.iter().map(held).collect::<Step<Vec<_>>>()?;
             let (texts, [begin, length]) = writer.together(texts, &mut Vec::new())?;
             for (cell, text) in cells.iter().zip(texts) {
                 writer.set_word(*cell, text);
@@ -242,8 +294,14 @@ impl Writer<'_, '_> {
         };
         let restore = |writer: &mut Self| {
             for cell in &cells {
-                // An empty one may have moved to the very beginning.
-                let moved = writer.routine(Routine::Slid, &[writer.kept_word(*cell), writer.read(base), writer.read(base)])?;
+                let (word, base) = (writer.kept_word(*cell), writer.read(base));
+                let moved = if writer.module.state[*cell].array {
+                    // Nobody changed it.
+                    wide(SUB64, arrays::loaded(word), base)
+                } else {
+                    // An empty one may have moved to the very beginning.
+                    writer.routine(Routine::Slid, &[word, base.clone(), base])?
+                };
                 writer.set_word(*cell, moved);
             }
             Ok(())
@@ -253,24 +311,29 @@ impl Writer<'_, '_> {
 
     // What leaves the turn.
 
-    /// The same strings next to each other, as words that count from the first, and where they are and how long they are.
-    fn together(&mut self, mut texts: Vec<Value>, all: &mut Vec<usize>) -> Step<(Vec<Value>, [Value; 2])> {
-        if let [text] = texts.as_mut_slice() {
+    /// The same strings next to each other, as words that count from the first, and where they are and how long they are. An array
+    /// with strings comes with the words of its elements and which of them are strings.
+    fn together(&mut self, texts: Vec<(Value, Option<[i64; 2]>)>, all: &mut Vec<usize>) -> Step<(Vec<Value>, [Value; 2])> {
+        if let [(text, None)] = texts.as_slice() {
             // It is a block already.
             let text = self.repeatable(text.clone(), all)?;
             let size = wide(AND64, text.clone(), number(!LOW));
             return Ok((vec![size], [beginning(text.clone()), length(text)]));
         }
         let begin = self.keep(&used(), all)?;
-        for text in &mut texts {
-            let copy = self.routine(Routine::Moved, std::slice::from_ref(text))?;
-            *text = self.keep(&copy, all)?;
+        let mut words = Vec::new();
+        for (text, strings) in texts {
+            let copy = match strings {
+                Some(strings) => self.routine(Routine::Packed, &[text, begin.clone(), number(strings[0]), number(strings[1])])?,
+                None => self.routine(Routine::Moved, &[text])?,
+            };
+            words.push(self.keep(&copy, all)?);
         }
         let size = self.keep(&wide(SUB64, used(), begin.clone()), all)?;
-        for text in &mut texts {
+        for text in &mut words {
             *text = self.routine(Routine::Slid, &[text.clone(), begin.clone(), begin.clone()])?;
         }
-        Ok((texts, [begin, size]))
+        Ok((words, [begin, size]))
     }
 
     /// The operands of an instruction that wants the strings of its words behind them. The first `before` are no words.
@@ -283,7 +346,7 @@ impl Writer<'_, '_> {
         kept: &mut Vec<usize>,
     ) -> Step<(Vec<Value>, Option<Value>)> {
         let places: Vec<usize> = (0..mail.words.len())
-            .filter(|word| mail.words[*word] == Ty::Text)
+            .filter(|word| in_tail(mail.words[*word]))
             .map(|word| word + before)
             .collect();
         // All of them are found in the order of the source.
@@ -292,11 +355,21 @@ impl Writer<'_, '_> {
                 *value = self.keep(value, kept)?;
             }
         }
-        let (texts, [begin, length]) = self.together(places.iter().map(|place| values[*place].clone()).collect(), kept)?;
+        let mut texts = Vec::new();
+        for place in &places {
+            let (value, ty) = (values[*place].clone(), mail.words[place - before]);
+            texts.push(match (ty, self.strings(ty)) {
+                (Ty::Text, _) => (value, None),
+                (_, 0) => (self.routine(Routine::Whole, &[value])?, None),
+                (_, mask) => (value, Some([elements(self.module.program, ty).len() as i64, mask])),
+            });
+        }
+        let copies = !matches!(texts.as_slice(), [(_, None)]);
+        let (texts, [begin, length]) = self.together(texts, kept)?;
         for (place, text) in places.iter().zip(texts) {
             values[*place] = text;
         }
-        let own = (places.len() > 1).then(|| begin.clone());
+        let own = copies.then(|| begin.clone());
         values.extend([begin, length]);
         Ok((values, own))
     }
@@ -382,7 +455,9 @@ impl Writer<'_, '_> {
                 continue;
             }
             match self.homes.get(&local) {
-                Some(home) if array && uses.lets == 0 && round.homes.contains(&local) => places.push(self.array_place(local, *home)),
+                Some(home) if array && uses.lets == 0 && round.homes.contains(&local) => {
+                    places.push(self.array_place(self.function.local_types[local], *home))
+                }
                 _ if array => return None,
                 Some(home) if uses.lets == 0 && round.homes.contains(&local) => places.push(Place::Local(*home)),
                 _ => return None,
@@ -408,7 +483,8 @@ impl Writer<'_, '_> {
                     Source::ArrayGet(array, _) => array,
                     operand => operand,
                 };
-                let numbers = |array: &Source| matches!(array, Source::Local(local) if self.array_texts(*local) == 0);
+                let numbers =
+                    |array: &Source| matches!(array, Source::Local(local) if self.strings(self.function.local_types[*local]) == 0);
                 match access {
                     Access::At | Access::Inside | Access::Maybe | Access::Count => note(array),
                     Access::Slot if numbers(array) => note(array),
@@ -444,24 +520,29 @@ impl Writer<'_, '_> {
             .collect()
     }
 
-    fn array_texts(&self, local: usize) -> i64 {
-        let element = self.module.program.widths.element(self.function.local_types[local]);
-        let words = element.into_iter().flatten().enumerate();
+    /// Which words of an element of such an array are strings.
+    fn strings(&self, array: Ty) -> i64 {
+        let words = elements(self.module.program, array).iter().enumerate();
         words.filter(|(_, word)| **word == Ty::Text).fold(0, |mask, (at, _)| mask | 1 << at)
     }
 
-    fn array_place(&self, local: usize, home: usize) -> Place {
-        let element = self.module.program.widths.element(self.function.local_types[local]);
-        Place::Array(home, element.map_or(1, <[Ty]>::len), self.array_texts(local))
+    fn array_place(&self, ty: Ty, home: usize) -> Place {
+        Place::Array(home, elements(self.module.program, ty).len().max(1), self.strings(ty))
     }
 
-    /// The strings of the state and of the reply.
+    /// The strings and arrays of the state and of the reply.
     fn elsewhere(&self) -> Vec<Place> {
         let state = if self.text_state { self.text_cells() } else { Vec::new() };
-        let reply = self.reply.iter().zip(&self.module.reply.words).filter(|(_, ty)| **ty == Ty::Text);
-        (state.into_iter().map(Place::State))
-            .chain(reply.map(|(local, _)| Place::Local(*local)))
-            .collect()
+        let state = state.into_iter().map(|cell| match self.module.state[cell].array {
+            true => Place::StateArray(cell),
+            false => Place::State(cell),
+        });
+        let reply = self.reply.iter().zip(&self.module.reply.words).filter(|(_, ty)| in_tail(**ty));
+        let reply = reply.map(|(local, ty)| match ty {
+            Ty::Text => Place::Local(*local),
+            ty => self.array_place(*ty, *local),
+        });
+        state.chain(reply).collect()
     }
 
     /// Before a function that calls itself last.
@@ -496,7 +577,7 @@ impl Writer<'_, '_> {
         let mark = round.mark;
         let arguments = (0..self.function.parameters).filter_map(|at| match self.function.local_types[at] {
             Ty::Text => Some(Place::Local(at)),
-            Ty::Array(_) => Some(self.array_place(at, at)),
+            ty @ Ty::Array(_) => Some(self.array_place(ty, at)),
             _ => None,
         });
         let places: Vec<Place> = arguments.chain(self.elsewhere()).collect();
@@ -506,14 +587,14 @@ impl Writer<'_, '_> {
     fn held(&self, place: Place) -> Value {
         match place {
             Place::Local(local) | Place::Array(local, ..) => self.read(local),
-            Place::State(word) => self.kept_word(word),
+            Place::State(word) | Place::StateArray(word) => self.kept_word(word),
         }
     }
 
     fn hold(&mut self, place: Place, value: Value) {
         match place {
             Place::Local(local) | Place::Array(local, ..) => self.store(local, &value),
-            Place::State(word) => self.set_word(word, value),
+            Place::State(word) | Place::StateArray(word) => self.set_word(word, value),
         }
     }
 
@@ -533,7 +614,7 @@ impl Writer<'_, '_> {
             for place in places {
                 let (mut held, mark) = (writer.held(*place), writer.read(mark));
                 let routine = match *place {
-                    Place::Array(_, _, 0) => Routine::CollectedArray,
+                    Place::Array(_, _, 0) | Place::StateArray(_) => Routine::CollectedArray,
                     Place::Array(_, words, texts) => {
                         let operands = [held, mark.clone(), by.clone(), number(words as i64), number(texts)];
                         held = writer.routine(Routine::CollectedElements, &operands)?;
@@ -549,7 +630,10 @@ impl Writer<'_, '_> {
             writer.emit(&Value::apply(&[writer.read(mark), begin, size.clone()], Type::I64, |code| {
                 code.op(COPY)
             }));
-            for place in places.iter().filter(|place| matches!(place, Place::Array(..))) {
+            for place in places
+                .iter()
+                .filter(|place| matches!(place, Place::Array(..) | Place::StateArray(_)))
+            {
                 let ready = writer.routine(Routine::Ready, &[writer.held(*place)])?;
                 writer.hold(*place, ready);
             }

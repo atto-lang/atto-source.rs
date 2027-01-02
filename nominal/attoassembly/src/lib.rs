@@ -14,7 +14,7 @@
 //!
 //! An actor that has to do with strings is a version 9 module, which has memory for each turn, and any other a version 8 one.
 //! A string is a word that says where its bytes are in that memory. They travel behind the words of a message, a reply or the
-//! state, and the words then count from the first of those bytes.
+//! state, and the words then count from the first of those bytes. The elements of arrays travel the same way.
 mod code;
 mod copies;
 mod function;
@@ -88,13 +88,16 @@ pub struct Actor {
 }
 
 /// What a word of a message is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Word {
     /// An int, a bool as 0 or 1, or the number of a case.
     Number,
     Actor,
     /// A string: its first byte behind the words, and above 32 bits how many there are.
     Text,
+    /// An array: the same for its elements, which are words of eight bytes. These are the words of one element. The strings
+    /// in them are behind the words of the message too.
+    Array(Vec<Word>),
 }
 
 pub(crate) fn unsupported<T>(what: &str) -> Result<T, String> {
@@ -179,11 +182,13 @@ impl Mail {
         for (word, _) in &mail.mixed {
             mail.words[*word] = Ty::Int;
         }
-        if let Some(word) = mail
-            .words
-            .iter()
-            .find(|word| !matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_) | Ty::ActorRef(_) | Ty::Text))
-        {
+        for word in mail.words.iter().filter(|word| matches!(word, Ty::Array(_))) {
+            if let Some(held) = elements(program, *word).iter().find(|held| !sums::kept(**held)) {
+                return unsupported(&format!("{what} with an array of values that hold {}", function::type_name(*held)));
+            }
+        }
+        let known = |word: &Ty| sums::kept(*word) || matches!(word, Ty::ActorRef(_) | Ty::Array(_));
+        if let Some(word) = mail.words.iter().find(|word| !known(word)) {
             return unsupported(&format!("{what} that holds {}", function::type_name(*word)));
         }
         let count = mail.words.len() + mail.mixed.len();
@@ -193,16 +198,18 @@ impl Mail {
         Ok(mail)
     }
 
-    pub fn has_text(&self) -> bool {
-        self.words.contains(&Ty::Text)
+    /// Whether some of it travels behind the words.
+    pub fn has_tail(&self) -> bool {
+        self.words.iter().any(|word| in_tail(*word))
     }
 
     /// What to tell the host about each word.
-    fn described(&self) -> Vec<Word> {
+    fn described(&self, program: &Program) -> Vec<Word> {
+        let plain = |word: &Ty| if *word == Ty::Text { Word::Text } else { Word::Number };
         let word = |(at, reference)| match self.words.get(at) {
-            Some(Ty::Text) => Word::Text,
+            Some(Ty::Array(_)) => Word::Array(elements(program, self.words[at]).iter().map(plain).collect()),
             _ if reference => Word::Actor,
-            _ => Word::Number,
+            word => word.map_or(Word::Number, plain),
         };
         self.sent().enumerate().map(word).collect()
     }
@@ -214,12 +221,24 @@ impl Mail {
     }
 }
 
+/// Whether such a word says where something is that lies elsewhere.
+pub(crate) fn in_tail(word: Ty) -> bool {
+    matches!(word, Ty::Text | Ty::Array(_))
+}
+
+/// The words of an element of such an array.
+pub(crate) fn elements(program: &Program, array: Ty) -> &[Ty] {
+    program.widths.element(array).unwrap_or(&[])
+}
+
 /// A state field and the value it starts with.
 #[derive(Clone, Copy)]
 pub(crate) struct Cell {
     pub ty: Type,
     pub first: i64,
     pub text: bool,
+    /// Its word is that of the bytes of the elements. While a turn runs it is where the header lies, and that never changes.
+    pub array: bool,
 }
 
 pub(crate) struct Compiled {
@@ -272,7 +291,10 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         return unsupported("an actor with more than one message type");
     };
     for field in &signature.fields {
-        let kept = |word: &Ty| matches!(word, Ty::Int | Ty::Bool | Ty::Enum(_) | Ty::Text);
+        let kept = |word: &Ty| match word {
+            Ty::Array(_) => matches!(elements(program, *word), [Ty::Int | Ty::Bool | Ty::Enum(_)]),
+            word => sums::kept(*word),
+        };
         if let Some(word) = program.widths.words(field.ty).iter().find(|word| !kept(word)) {
             return unsupported(&format!("a state field that holds {} ({})", function::type_name(*word), field.name));
         }
@@ -292,11 +314,13 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                         ty: Type::I64,
                         first: *first,
                         text: false,
+                        array: false,
                     }),
                     (Ty::Bool, Source::Int(first)) => Ok(Cell {
                         ty: Type::I32,
                         first: *first,
                         text: false,
+                        array: false,
                     }),
                     (Ty::Text, Source::Text(first)) => {
                         if !first.is_empty() {
@@ -306,6 +330,7 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                             ty: Type::I64,
                             first: 0,
                             text: true,
+                            array: false,
                         })
                     }
                     _ => unsupported(&format!("this state field of an actor that replies ({})", field.name)),
@@ -354,12 +379,12 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         known: BTreeMap::new(),
         open: Vec::new(),
     };
-    if module.message.has_text() || module.reply.has_text() || module.has_text_state() {
+    if module.message.has_tail() || module.reply.has_tail() || module.has_text_state() {
         module.text()?;
     }
     if let Some((task, types)) = start {
         let arguments = Mail::of(program, &types, "an argument of init")?;
-        if arguments.has_text() {
+        if arguments.has_tail() {
             module.text()?;
         }
         module.start = Some((module.start_step(task, &arguments)?, arguments));
@@ -371,9 +396,9 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         name: interface.name.clone(),
         message: message_type.name.clone(),
         reply: interface.replies.first().map(|reply| reply.name.clone()),
-        message_words: module.message.described(),
-        start_words: module.start.as_ref().map(|(_, arguments)| arguments.described()),
-        reply_words: module.reply.described(),
+        message_words: module.message.described(program),
+        start_words: module.start.as_ref().map(|(_, arguments)| arguments.described(program)),
+        reply_words: module.reply.described(program),
         module: module.assemble(serial)?,
     })
 }
@@ -387,8 +412,15 @@ fn cells(program: &Program, mail: usize) -> Result<Vec<Cell>, String> {
                 ty,
                 first: 0,
                 text: *kind == 3,
+                array: false,
             }),
-            None => unsupported("a state field that is not an int, bool or String"),
+            None if *kind == 4 => Ok(Cell {
+                ty: Type::I64,
+                first: 0,
+                text: false,
+                array: true,
+            }),
+            None => unsupported("a state field that is not an int, bool, String or array of numbers"),
         })
         .collect()
 }
@@ -433,6 +465,16 @@ fn first_values(default: &Source, state: &mut [Cell]) -> Result<(), String> {
             let [Instruction::Let(local, value), writes @ ..] = code.as_slice() else {
                 return computed();
             };
+            // Every array begins empty.
+            let nothing = |value: &Source| matches!(value, Source::ArrayNew(values) if values.is_empty());
+            let assigns = |write: &Instruction| matches!(write, Instruction::Eval(Source::Cli(CliOp::MailStateAssign(_), _)));
+            if writes.iter().all(assigns) && !writes.is_empty() {
+                return match value {
+                    Source::New(_, _, arrays) if arrays.iter().all(nothing) => Ok(()),
+                    value if nothing(value) => Ok(()),
+                    _ => computed(),
+                };
+            }
             let Source::Product(_, cells) = value else { return computed() };
             let writes = writes.iter().map(|write| match write {
                 Instruction::Eval(write) => Ok(write),
@@ -476,13 +518,19 @@ impl Module<'_> {
     }
 
     pub(crate) fn has_text_state(&self) -> bool {
-        self.state.iter().any(|cell| cell.text)
+        self.state.iter().any(|cell| cell.text || cell.array)
     }
 
     /// A word of the state behind the fields: 0 if nothing ever looked at the strings, 2 once a turn has changed one, and 1
     /// when that is stored.
     pub(crate) fn text_mark(&self) -> usize {
         self.state.len()
+    }
+
+    /// The word of the state with this array.
+    pub(crate) fn array_cell(&self, array: usize) -> usize {
+        let mut cells = self.state.iter().enumerate().filter(|(_, cell)| cell.array);
+        cells.nth(array).expect("an array in the state").0
     }
 
     /// What a general actor of the program takes.
@@ -554,12 +602,12 @@ impl Module<'_> {
         out.extend((kept as u16).to_le_bytes());
         if let Some(limits) = self.limits {
             out.push(if self.has_text_state() { log2(limits.state) } else { 0 });
-            out.push(u8::from(self.message.has_text()) | u8::from(self.reply.has_text()) << 1);
+            out.push(u8::from(self.message.has_tail()) | u8::from(self.reply.has_tail()) << 1);
         }
         out.extend(function::shape(&self.message));
         match (&self.start, self.limits) {
             (None, _) => out.push(0),
-            (Some((_, arguments)), Some(limits)) if arguments.has_text() => {
+            (Some((_, arguments)), Some(limits)) if arguments.has_tail() => {
                 out.push(2);
                 out.extend(function::shape(arguments));
                 out.push(log2(limits.start));

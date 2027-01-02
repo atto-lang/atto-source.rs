@@ -19,6 +19,15 @@ fn cxx(arguments: &[&Path]) {
     assert!(command.status().expect("a C++ compiler").success());
 }
 
+/// What a word of a reply is, as in actors.tsv.
+fn letters(word: &Word) -> String {
+    match word {
+        Word::Text => "s".into(),
+        Word::Array(element) => format!("a({})", element.iter().map(letters).collect::<String>()),
+        _ => "n".into(),
+    }
+}
+
 /// The program `name` as one guest from each backend, linked with the host.
 /// Also what the words of a reply of each actor are.
 fn hosts(folder: &Path, name: &str) -> (Vec<(&'static str, PathBuf)>, Vec<String>) {
@@ -37,10 +46,7 @@ fn hosts(folder: &Path, name: &str) -> (Vec<(&'static str, PathBuf)>, Vec<String
         ),
         ("llvm", clang.compile_tenant_module(&modules).expect("a guest")),
     ];
-    let kinds = |actor: &atto_nominal_attoassembly::Actor| {
-        let letter = |word: &Word| if *word == Word::Text { 's' } else { 'n' };
-        actor.reply_words.iter().map(letter).collect()
-    };
+    let kinds = |actor: &atto_nominal_attoassembly::Actor| actor.reply_words.iter().map(letters).collect();
     let linked = std::thread::scope(|scope| {
         let links = guests.map(|(backend, guest)| {
             scope.spawn(move || {
