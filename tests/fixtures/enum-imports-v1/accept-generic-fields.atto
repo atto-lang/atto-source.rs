@@ -1,0 +1,13 @@
+// expect-exit: 42
+import enum Poll, enum Tree, fnc sum, fnc leaf from "./support/shapes.atto";
+fnc get(Poll<int> p): int {
+  match p over
+    on Poll.Pending -> { return 1; }
+    on Poll.Ready { item } -> { return item; }
+    on Poll.Failed { error } -> { return error; }
+  end
+}
+pub fnc main(): int {
+  let Tree<int> t = Tree.Node { left: leaf(10), value: 20, right: leaf(7) };
+  return sum(t) + get(Poll<int>.Ready { item: 4 }) + get(Poll<int>.Pending);
+}
