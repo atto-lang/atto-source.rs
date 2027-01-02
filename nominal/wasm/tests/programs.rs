@@ -95,10 +95,16 @@ fn recursion_deeper_than_the_native_limit_runs() {
 #[test]
 fn local_request_turns_return_their_own_receipts() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/actor-api-v1");
-    for name in ["typed-ask", "correlated", "stopped"] {
+    for name in ["typed-ask", "correlated", "stopped", "deadline"] {
         assert_eq!(run(&fixtures.join(format!("{name}.atto"))).unwrap(), "42\n", "{name}");
     }
-    for name in ["reject-bare-handler", "reject-request-type", "reject-reply-type"] {
+    for name in [
+        "reject-bare-handler",
+        "reject-request-type",
+        "reject-reply-type",
+        "reject-timeout-type",
+        "reject-timeout-positional",
+    ] {
         assert!(
             compile(&fixtures.join(format!("{name}.atto")))
                 .unwrap_err()

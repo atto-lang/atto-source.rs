@@ -11738,7 +11738,12 @@ mod library_checks {
             }
         "#;
         assert_eq!(check(source, &[]), Ok(()));
+        let timed = source.replace("new Add(41)", "new Add(41), timeout_ms: 5000");
+        assert_eq!(check(&timed, &[]), Ok(()));
         for invalid in [
+            timed.replace("timeout_ms: 5000", "5000"),
+            timed.replace("timeout_ms: 5000", "timeout_ms: false"),
+            timed.replace("target.ask", "target.request"),
             source.replace("mail.value.n + 1", "false"),
             source.replace("new Add(41)", "41"),
             source.replace("mail.reply", "mail.respond_with(1).unwrap(); mail.reply"),
