@@ -228,6 +228,63 @@ impl FnCx<'_> {
         Ok(())
     }
 
+    // Consume the slice immediately. No alias can escape, and an index must be
+    // in the window even when the backing array has more elements after it.
+    pub(super) fn slice_read(&mut self, slice: &Expr, index: Option<&Expr>, pos: Pos) -> R<TE> {
+        let ExprKind::Slice { base, start, end, step: None } = &slice.kind else {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "strided array slices need a strided view"));
+        };
+        let Some(array) = self.lent_array(base)? else {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "slice reads require a named scalar array"));
+        };
+        let TExpr::Local(owner) = array.e else {
+            return Err(type_err(pos, "slice receiver must be an array local"));
+        };
+        let element = is_array(self.g, array.ty).expect("lent array");
+        let mut steps = Vec::new();
+        let mut operand = |expr: &Expr| -> R<TE> {
+            // A call could change the owner while evaluating bounds.
+            if !matches!(expr.kind, ExprKind::Int(_) | ExprKind::Var(_))
+                && !matches!(&expr.kind, ExprKind::Unary(UnOp::Neg, e) if matches!(e.kind, ExprKind::Int(_))) {
+                return Err(Diagnostic::new(expr.pos, "E_UNSUPPORTED", "use an integer local or literal for a slice bound"));
+            }
+            let value = self.value(expr)?;
+            if value.ty != Type::Int { return Err(type_err(expr.pos, "slice bounds must be int")); }
+            let slot = self.temp(Type::Int, expr.pos)?;
+            steps.push(TStmt::Set(slot, value));
+            Ok(local(slot, Type::Int))
+        };
+        let lo = start.as_deref().map(&mut operand).transpose()?.unwrap_or_else(|| int(0));
+        let size = field(&array, SIZE);
+        let hi = end.as_deref().map(&mut operand).transpose()?.unwrap_or_else(|| size.clone());
+        let relative = index.map(&mut operand).transpose()?;
+        let arith = |op, a, b| TE { e: TExpr::Bin(op, Box::new(a), Box::new(b)), ty: Type::Int };
+        let cmp = |op, a, b| TE { e: TExpr::Bin(op, Box::new(a), Box::new(b)), ty: Type::Bool };
+        let choose = |test, a, b| TE { e: TExpr::Ternary(Box::new(test), Box::new(a), Box::new(b)), ty: Type::Int };
+        let check = |bad| TStmt::If(vec![(bad, vec![TStmt::Panic(10)])], None);
+        let mut normalize = |bound: TE| -> R<TE> {
+            let slot = self.temp(Type::Int, pos)?;
+            let n = local(slot, Type::Int);
+            steps.push(TStmt::Set(slot, choose(cmp(BinOp::Lt, bound.clone(), int(0)),
+                arith(BinOp::Add, size.clone(), bound.clone()), bound)));
+            steps.push(check(cmp(BinOp::Lt, n.clone(), int(0))));
+            steps.push(check(cmp(BinOp::Gt, n.clone(), size.clone())));
+            Ok(n)
+        };
+        let lo = normalize(lo)?;
+        let hi = normalize(hi)?;
+        let width = choose(cmp(BinOp::Gt, hi.clone(), lo.clone()),
+            arith(BinOp::Sub, hi, lo.clone()), int(0));
+        let result = if let Some(i) = relative {
+            steps.push(check(cmp(BinOp::Lt, i.clone(), int(0))));
+            steps.push(check(cmp(BinOp::Ge, i.clone(), width)));
+            let absolute = self.temp(Type::Int, pos)?;
+            steps.push(TStmt::Set(absolute, arith(BinOp::Add, lo, i)));
+            cell(owner, absolute, element)
+        } else { width };
+        Ok(TE { ty: result.ty, e: TExpr::Sequence(steps, Box::new(result)) })
+    }
+
     /// `a[i]`, and `a[i] = v` when `value` is there.
     pub(super) fn array_element(&mut self, base: &Expr, args: &[Expr], pos: Pos) -> R<TE> {
         let array = self.value(base)?;

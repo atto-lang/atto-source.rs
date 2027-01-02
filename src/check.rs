@@ -7962,6 +7962,14 @@ impl<'a> FnCx<'a> {
                 let obj = self.value(base)?;
                 self.member_on(obj, name, e.pos)
             }
+            ExprKind::Index(base, index) if matches!(base.kind, ExprKind::Slice { .. }) =>
+                self.slice_read(base, Some(index), e.pos),
+            ExprKind::MethodCall(base, name, args) if matches!(base.kind, ExprKind::Slice { .. }) =>
+                match (name.as_str(), args.as_slice()) {
+                    ("len", []) => self.slice_read(base, None, e.pos),
+                    ("get", [index]) => self.slice_read(base, Some(index), e.pos),
+                    _ => Err(type_err(e.pos, "a slice supports len() and get(int)")),
+                },
             ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
                 let recv = self.value(base)?;
                 self.method_on(base, recv, name, args, e.pos)
