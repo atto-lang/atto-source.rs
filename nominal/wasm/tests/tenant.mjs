@@ -294,6 +294,47 @@ class Waits {
   said() { return this.vm.sent('Log').map(([text]) => text); }
 }
 
+// A VM with a `Browser`. `pages` has the answers: [status, headers, body], or the name of an error.
+class Pages {
+  constructor(pages = {}) {
+    this.vm = new Tenant(join(folder, 'pages.wasm'));
+    this.pages = pages;
+    this.calls = [], this.waiting = [];
+    this.log = this.vm.start('Log');
+    this.browser = this.vm.start('Browser');
+    this.actor = this.vm.actors[this.browser - 1];
+    const answers = this.vm.kinds[this.actor.kind].messages.slice(1);
+    same(answers.map(answer => answer.shape), [['T', 'I', ['R', 'S', 'S']], ['T', 'I', ['R', ['T', 'I', ['A', ['T', 'S', 'S']], 'S'], 'S']]]);
+    [this.file, this.web] = answers;
+    this.vm.files = (service, message) => {
+      const { name, messages } = this.vm.kinds[service];
+      const type = messages.find(type => same_start(type.prefix, message));
+      if (name === 'atto.std.fs') this.waiting.push([this.file, type.value(message)[0], { ok: 'saved ' }]);
+      else {
+        same([name, messages.length], ['atto.std.http', 1]);
+        const [id, method, url, headers, body] = type.value(message);
+        same([method, headers, body], ['GET', [], '']);
+        this.calls.push(url);
+        const page = this.pages[url] ?? 'not_resolved';
+        this.waiting.push([this.web, id, typeof page === 'string' ? { err: page } : { ok: page }]);
+      }
+      return 1;
+    };
+  }
+  ask(what, url) { return this.vm.ask(this.browser, 0, [this.log, what, url]); }
+  next(at = 0) {
+    const [[type, id, outcome]] = this.waiting.splice(at, 1);
+    return this.vm.turn(this.browser, type.frame([id, outcome]));
+  }
+  // What the log got once nothing waits any more.
+  all() {
+    while (this.waiting.length) same(this.next(), []);
+    same(this.actor.waits, 0);
+    return this.vm.sent('Log').map(([text]) => text);
+  }
+  get(url) { this.calls = []; this.ask('page', url); return this.all()[0].replace(/^\d+ /, ''); }
+}
+
 const folder = process.argv[2];
 const checks = {
   'the frame of a known shape is the one other compilers write'() {
@@ -767,6 +808,86 @@ const checks = {
     ok(count > 3 && count < 11, String(count));
     same(w.ask('read', 'a'), undefined);
     same(w.actor.waits, 1);
+  },
+
+  'an actor waits for a web server'() {
+    const p = new Pages({ 'http://a/': [200, [['X-Tea', '1'], ['B', ''], ['x-tea', 'ü']], 'hé'], 'http://a/no': [404, [], 'gone'], 'http://t/': 'timeout' });
+    same(p.get('http://a/#part'), '200 ok http://a/ hé');
+    same(p.calls, ['http://a/']);
+    same(p.get('http://a/no'), '404 not ok http://a/no gone');
+    same(p.get('http://t/'), 'get http://t/: timeout');
+    same(p.get('http://b/'), 'get http://b/: not_resolved');
+    for (const what of ['headers', 'twice', 'trap']) p.ask(what, 'http://a/');
+    p.ask('trap', 'http://t/');
+    same(p.all(), ['5 3 2,1,ü 0', '6 hé then get http://a/: body_consumed', '7 got 200', '8 no: get http://t/: timeout']);
+    p.vm.files = undefined; // no service in this VM
+    p.ask('page', 'http://a/');
+    same(p.all(), ['9 get http://a/: permission_denied']);
+    p.vm.files = () => -1; // it takes no more
+    p.ask('page', 'http://a/');
+    same(p.all(), ['10 get http://a/: resource_limit']);
+    same(p.actor.restarts, 0);
+  },
+
+  'web servers and files answer in any order'() {
+    const p = new Pages({ 'http://a/': [200, [], 'A'], 'http://b/': [201, [], 'B'] });
+    p.ask('save', 'http://a/'), p.ask('save', 'http://b/'), p.ask('page', 'http://b/');
+    same(p.actor.waits, 3);
+    same(p.next(1), []), same(p.next(2), []), same(p.next(1), []);
+    same(p.all(), ['2 saved 201B', '3 201 ok http://b/ B', '1 saved 200A']);
+  },
+
+  'an answer of the wrong service fails the turn'() {
+    const p = new Pages({ 'http://a/': [200, [], 'A'] });
+    p.ask('page', 'http://a/');
+    p.waiting[0][0] = p.file, p.waiting[0][2] = { ok: 'x' };
+    same(p.next(), 'failed');
+    same(p.actor.restarts, 1);
+    same(p.get('http://a/'), '200 ok http://a/ A'); // and nothing waits after it
+  },
+
+  'redirects are followed, each as a call of its own'() {
+    const to = location => [302, [['Server', 'x'], ['LOCATION', location]], 'moved'];
+    const page = [200, [], 'P'];
+    const from = 'http://a:8/x/y/z?q=/1';
+    const leads = { // RFC 3986, 5.4
+      'http://b/': 'http://b/', 'HTTPS://b/?u=a:b': 'HTTPS://b/?u=a:b', '//b/c': 'http://b/c', '/c/./d/../e': 'http://a:8/c/e', 'w': 'http://a:8/x/y/w',
+      '../w?k=//v?': 'http://a:8/x/w?k=//v?', '../../../../w': 'http://a:8/w', '..': 'http://a:8/x/', '.': 'http://a:8/x/y/', './': 'http://a:8/x/y/',
+      '?r=2': 'http://a:8/x/y/z?r=2', 'w#part': 'http://a:8/x/y/w', '/w?u=http://c/': 'http://a:8/w?u=http://c/',
+    };
+    for (const [location, url] of Object.entries(leads)) {
+      const p = new Pages({ [from]: to(location), [url]: page });
+      same([location, p.get(from), p.calls], [location, `200 ok ${url} P`, [from, url]]);
+    }
+    for (const location of ['ftp://b/', 'mailto:x', 'http:b', 'javascript:1//2']) {
+      const p = new Pages({ [from]: to(location) });
+      same([p.get(from), p.calls], [`get ${from}: invalid_request`, [from]]);
+    }
+    // No path in the first address, a status that only looks like one, and no place to go to.
+    same(new Pages({ 'http://a?q': to('w'), 'http://a/w': page }).get('http://a?q'), '200 ok http://a/w P');
+    same(new Pages({ 'http://a/': [304, [['Location', '/b']], ''] }).get('http://a/'), '304 not ok http://a/ ');
+    same(new Pages({ 'http://a/': [301, [], 'where?'] }).get('http://a/'), '301 not ok http://a/ where?');
+    // The server that a redirect leads to may be one that is denied.
+    same(new Pages({ 'http://a/': to('http://c/'), 'http://c/': 'permission_denied' }).get('http://a/'), 'get http://c/: permission_denied');
+    const chain = Object.fromEntries(Array.from({ length: 11 }, (_, n) => [`http://a/${n}`, to(String(n + 1))]));
+    const ten = new Pages({ ...chain, 'http://a/10': page }), eleven = new Pages({ ...chain, 'http://a/11': page });
+    same([ten.get('http://a/0'), ten.calls.length], ['200 ok http://a/10 P', 11]);
+    same([eleven.get('http://a/0'), eleven.calls.length], ['get http://a/11: too_many_redirects (many)', 11]);
+  },
+
+  'a module has a kind for each service that it can ask'() {
+    const services = name => new Tenant(join(folder, name)).kinds.map(kind => kind.name).filter(name => name.startsWith('atto.'));
+    same(services('pages.wasm'), ['atto.std.fs', 'atto.std.http']);
+    same(services('waits.wasm'), ['atto.std.fs']);
+  },
+
+  'a page can be asked for by a kept call and by a function value'() {
+    const p = new Pages({ 'http://a/x': [200, [], 'one'], 'http://a/x2': [404, [], 'two'] });
+    p.ask('kept', 'http://a/x');
+    same(p.all(), ['1 saved 200one']);
+    same(p.calls, ['http://a/x']);
+    p.ask('function', 'http://a/x');
+    same(p.all(), ['2 200 ok http://a/x one and 404 not ok http://a/x2 two']);
   },
 
   'the kind of the service takes no turns'() {
