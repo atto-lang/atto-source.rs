@@ -80,3 +80,27 @@ fn specific_label_diagnostics() {
         assert_eq!(compile(&PREFIX.replace("CALL", call)).unwrap_err().code, code, "{call}");
     }
 }
+
+#[test]
+fn multi_generic_inference_binds_witnesses_by_parameter_name() {
+    let src = "fnc pick<T,U>(T first, U second): U {return second;}
+        pub fnc main(): int {val first=\"api.com\"; val second=443; return CALL
+        }";
+    for (bare, control) in [
+        ("pick second: 443 first=\"api.com\"", "pick(second:443,first=\"api.com\");"),
+        ("pick first=\"api.com\" second: 443", "pick(\"api.com\",443);"),
+        ("pick :second :first", "pick(:second,:first);"),
+        ("pick :second first=true", "pick(second=second,first:true);"),
+    ] {
+        equivalent(src, bare, control);
+    }
+    for invalid in [
+        "pick first=42 first=true",
+        "pick :first",
+        "pick second=443 other=true",
+        "pick first=443 second=\"wrong\"",
+        "pick second=443first=true",
+    ] {
+        assert!(compile(&src.replace("CALL", invalid)).is_err(), "{invalid}");
+    }
+}

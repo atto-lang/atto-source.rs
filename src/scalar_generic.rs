@@ -396,28 +396,89 @@ fn explicit_slots(template: &Template, base: &[Token], cursor: &mut usize) -> Re
     Ok(slots)
 }
 
-// A single named value is already in declaration order. Validate its
-// spelling before removing the label. Never reorder runtime expressions.
-fn value_start(template: &Template, actual: &[Token]) -> Result<usize, Diagnostic> {
-    let pun = matches!(actual, [a, b] if a.tok == Tok::Colon && word(b).is_some()
-        && b.pos.line == a.pos.line && b.pos.col == a.pos.col + 1);
-    if !pun && (actual.len() < 2 || !matches!(actual[1].tok, Tok::Colon | Tok::Assign)
-        || word(&actual[0]).is_none()) {
-        return Ok(0);
-    }
-    let formals = &template.source[template.binder_end + 1..];
-    let label = match formals {
-        [_, name, close, ..] if close.tok == Tok::RParen => word(name),
-        [name, colon, _, close, ..] if colon.tok == Tok::Colon && close.tok == Tok::RParen => word(name),
+// Runtime labels are distinct from named type arguments. Reorder only
+// the type witnesses. The ordinary checked binder still sees each runtime
+// expression, its label and its original source position in lexical order.
+fn value_label(actual: &[Token]) -> Option<(&str, usize)> {
+    match actual {
+        [colon, name, ..] if colon.tok == Tok::Colon && name.pos.line == colon.pos.line
+            && name.pos.col == colon.pos.col + 1 => Some((word(name)?, 1)),
+        [name, sep, ..] if matches!(sep.tok, Tok::Colon | Tok::Assign) => Some((word(name)?, 2)),
         _ => None,
-    };
-    if pun && label.is_some() && word(&actual[1]) == label {
-        return Ok(1);
     }
-    if pun || word(&actual[0]) != label || actual.len() == 2 || actual.iter().any(|t| t.tok == Tok::Comma) {
-        return Err(error(actual[0].pos, "E_TYPE", "expected the sole declared runtime parameter name and value"));
+}
+
+fn named_witnesses(
+    template: &Template, prefix: &[Token], args: &[Token], pos: Pos,
+) -> Result<Vec<Token>, Diagnostic> {
+    let end = pair(&template.source, template.binder_end, Tok::LParen, Tok::RParen)
+        .ok_or_else(|| error(pos, "E_SYNTAX", "unclosed generic formal list"))?;
+    let mut names = BTreeMap::new();
+    for (index, formal) in template.source[template.binder_end + 1..end]
+        .split(|t| t.tok == Tok::Comma).enumerate() {
+        let name = match formal {
+            [_, name] => word(name),
+            [name, colon, _] if colon.tok == Tok::Colon => word(name),
+            _ => None,
+        }.ok_or_else(|| error(pos, "E_INFER", "expected a scalar generic formal"))?;
+        if names.insert(name, index).is_some() {
+            return Err(error(pos, "E_DUPLICATE", "duplicate generic formal"));
+        }
     }
-    Ok(2)
+    let mut slots = vec![None; names.len()];
+    for actual in args.split(|t| t.tok == Tok::Comma) {
+        let (label, skip) = value_label(actual)
+            .ok_or_else(|| error(pos, "E_NAMED_ORDER", "expected a named generic argument"))?;
+        let index = *names.get(label)
+            .ok_or_else(|| error(actual[0].pos, "E_NAMED_UNKNOWN", "unknown generic argument label"))?;
+        let value = &actual[skip..];
+        if value.is_empty() || (skip == 1 && value.len() != 1) {
+            return Err(error(actual[0].pos, "E_SYNTAX", "invalid named generic argument"));
+        }
+        if slots[index].replace(local_witness(prefix, value).unwrap_or(value)).is_some() {
+            return Err(error(actual[0].pos, "E_NAMED_DUPLICATE", "duplicate generic argument label"));
+        }
+    }
+    let mut witnesses = Vec::new();
+    for slot in slots {
+        let value = slot.ok_or_else(|| error(pos, "E_NAMED_MISSING", "missing generic argument"))?;
+        if !witnesses.is_empty() { witnesses.push(Token { tok: Tok::Comma, pos }); }
+        witnesses.extend_from_slice(value);
+    }
+    Ok(witnesses)
+}
+
+// Bare calls in this pass have a bounded scalar witness for each item.
+// Add list delimiters for the ordinary parser without moving the values.
+fn bare_values(base: &[Token], at: usize) -> Result<(Vec<Token>, usize), Diagnostic> {
+    let pos = base[at].pos;
+    let mut cursor = at + 1;
+    let mut args = Vec::new();
+    let mut previous_end = pos.col + word(&base[at]).unwrap().chars().count() as u32;
+    while let Some(first) = base.get(cursor) {
+        if first.pos.line != pos.line || matches!(first.tok, Tok::Semi | Tok::RParen) { break; }
+        let Some((_, skip)) = value_label(&base[cursor..]) else {
+            return Err(error(first.pos, "E_INFER", "expected a named scalar argument"));
+        };
+        if first.pos.col <= previous_end {
+            return Err(error(first.pos, "E_SYNTAX", "separate bare arguments with whitespace"));
+        }
+        let value = base.get(cursor + skip).filter(|v| v.pos.line == pos.line)
+            .ok_or_else(|| error(first.pos, "E_SYNTAX", "expected a scalar argument value"))?;
+        let width = match &value.tok {
+            Tok::Ident(name) => name.chars().count(),
+            Tok::Str(text) => text.chars().count() + 2,
+            Tok::Int(Some(n)) => n.to_string().len(),
+            Tok::Float(_) => 1,
+            _ => return Err(error(value.pos, "E_INFER", "expected a direct scalar value")),
+        };
+        previous_end = value.pos.col + width as u32;
+        if !args.is_empty() { args.push(Token { tok: Tok::Comma, pos: first.pos }); }
+        args.extend_from_slice(&base[cursor..=cursor + skip]);
+        cursor += skip + 1;
+    }
+    if args.is_empty() { return Err(error(pos, "E_INFER", "generic callable cannot escape as a value")); }
+    Ok((args, cursor))
 }
 
 // The scalar pass runs before ordinary type checking. Only an immutable,
@@ -1273,26 +1334,22 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             None
         };
         let bare = base.get(args_at).map(|t| &t.tok) != Some(&Tok::LParen);
-        let (begin, end) = if bare {
-            let first = base.get(args_at).ok_or_else(|| error(base[at].pos, "E_INFER", "generic callable cannot escape as a value"))?;
-            let len = if first.tok == Tok::Colon { 2 } else { 3 };
-            let end = args_at + len;
-            if explicit.is_some() || first.pos.line != base[at].pos.line
-                || first.pos.col <= base[at].pos.col + templates[tid].name.chars().count() as u32
-                || end > base.len() || base[end - 1].pos.line != first.pos.line
-                || base.get(end).is_some_and(|next| next.pos.line == first.pos.line
-                    && !matches!(next.tok, Tok::Semi | Tok::RParen))
-                || value_start(&templates[tid], &base[args_at..end])? == 0 {
-                return Err(error(base[at].pos, "E_INFER", "generic callable cannot escape as a value"));
+        let bare_args;
+        let (actuals, end) = if bare {
+            if explicit.is_some() {
+                return Err(error(base[at].pos, "E_INFER", "explicit generic arguments require a parenthesized call"));
             }
-            (args_at, end)
+            let (args, end) = bare_values(&base, at)?;
+            bare_args = args;
+            (bare_args.as_slice(), end)
         } else {
-            (args_at + 1, pair(&base, args_at, Tok::LParen, Tok::RParen)
-                .ok_or_else(|| error(base[at].pos, "E_SYNTAX", "unclosed generic call"))?)
+            let end = pair(&base, args_at, Tok::LParen, Tok::RParen)
+                .ok_or_else(|| error(base[at].pos, "E_SYNTAX", "unclosed generic call"))?;
+            (&base[args_at + 1..end], end)
         };
         // The first compiler profile must not silently leave nested generic
         // calls in rewritten arguments, which could change overload meaning.
-        if base[begin..end]
+        if actuals
             .iter()
             .any(|token| word(token).is_some_and(|name| templates.iter().any(|candidate| candidate.name == name)))
         {
@@ -1304,11 +1361,13 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         }
         let inferred = context(&base, at, if bare { end - 1 } else { end });
         let template = &templates[tid];
-        let first = begin + value_start(template, &base[begin..end])?;
-        let mut witness = &base[first..end];
-        if first != begin && template.parameters.len() == 1 {
-            witness = local_witness(&base[..at], witness).unwrap_or(witness);
-        }
+        let ordered;
+        let witness = if value_label(actuals).is_some() {
+            ordered = named_witnesses(template, &base[..at], actuals, base[at].pos)?;
+            ordered.as_slice()
+        } else {
+            actuals
+        };
         let types = bind_types(template, explicit, witness, inferred, base[at].pos)?;
         let key = (tid, types.clone());
         if !requested.contains_key(&key) {
@@ -1326,18 +1385,10 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             tok: Tok::Ident(generated.clone()),
             pos: base[at].pos,
         });
-        if bare {
-            // Parenthesize only the statically bound single operand. Preserve
-            // the source locations, including the line terminator after it.
-            out.push(Token { tok: Tok::LParen, pos: base[args_at].pos });
-            out.extend_from_slice(&base[first..end]);
-            out.push(Token { tok: Tok::RParen, pos: base[end - 1].pos });
-            at = end;
-        } else {
-            out.push(base[args_at].clone());
-            out.extend_from_slice(&base[first..=end]);
-            at = end + 1;
-        }
+        out.push(Token { tok: Tok::LParen, pos: base[args_at].pos });
+        out.extend_from_slice(actuals);
+        out.push(Token { tok: Tok::RParen, pos: base[if bare { end - 1 } else { end }].pos });
+        at = if bare { end } else { end + 1 };
     }
     if templates
         .iter()
