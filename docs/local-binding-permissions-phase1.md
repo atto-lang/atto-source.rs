@@ -6,8 +6,19 @@ This is deliberately NOT source admission for val mut or the strict four-way lan
 
 Tests: two unit truth-table checks and two focused compile-test groups. Not executed during authoring; source-local exact-head CI required.
 
-## Default build, 2027-01-01
+## The rule since 2027-01-02
 
-A class object held by `val`, `val mut` or `const mut` may now change in the default build, as in the local bindings v2 table of atto-spec chapter 27. A `const` object may not: it refuses direct writes, writing methods, `borrow! mut` and a `mut` parameter. Plain `let` still may change its object here. Only the `local-owner-permissions` feature makes it read-only, because existing programs depend on it.
+The checker now follows the local bindings v2 table of atto-spec chapter 27:
+
+| Declaration | The name can be set again | Its object may change |
+| --- | --- | --- |
+| `const`, `@`, type-first | No | No |
+| `let` | Yes | No |
+| `val`, `const mut`, `val mut` | No | Yes |
+| `let mut` | Yes | Yes |
+
+Changing an object means writing a field or an element, calling a method that changes it, lending it with `borrow! mut`, or passing it with `borrow!` to a `mut` parameter. A read-only declaration refuses each of these with `E_IMMUTABLE`, and the message says what to write instead. Numbers, booleans and strings have nothing inside to change, so `set x <- 2;` works for a plain `let`.
+
+Until this date a plain `let` could change its object, and the `local-owner-permissions` option turned the rule on. The option is gone.
 
 Methods declared outside their class carry the receiver as written: `(mut self: X)` and `(mut X self)` may write, `(self: X)` and `(X self)` promise not to, and `(X)` and `(X _)` leave it to the body. `tests/field_receivers.rs` checks this.
