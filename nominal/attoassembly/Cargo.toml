@@ -14,5 +14,5 @@ overflow-checks = true
 
 [dev-dependencies]
 atto-assembly-validator = { git = "https://github.com/atto-lang/atto-assembly-validator.rs", rev = "8b9ce95debfed42940de8dd03b2b8e50b5627de4" }
-atto-assembly-cranelift = { git = "https://github.com/atto-lang/atto-assembly-aot.cranelift", rev = "cca53f5d3a114dd6e01d23bf69ef2423dc1dfd82" }
-atto-assembly-llvm = { git = "https://github.com/atto-lang/atto-assembly-aot.llvm", rev = "28f72ad99f306367f63dfbd05522c4d38e2bdacb" }
+atto-assembly-cranelift = { git = "https://github.com/atto-lang/atto-assembly-aot.cranelift", rev = "fc96f72b4f4f2f0b1c2afb0b5ef723e1ebc44e92" }
+atto-assembly-llvm = { git = "https://github.com/atto-lang/atto-assembly-aot.llvm", rev = "35bf578559d8dfa2ab544748906cdbf99721935d" }
