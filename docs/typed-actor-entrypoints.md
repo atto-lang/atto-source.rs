@@ -85,3 +85,32 @@ This PR provides typed receiver ingestion, **not** the full canonical
 `critical-read`/`critical-write` and actor-state attachement. Those
 semantics are tracked in atto-platform-conformance#114 and must be
 reconciled with actor-state PRs #418 and #167.
+## Supervisor admission in the browser frontend
+
+The supervisor declaration is a parser preview. A valid block records the
+strategy, restart count and rolling window on the supervisor AST.
+
+```atto
+define supervisor Workers as
+    policy{
+        strategy: #one_for_one,
+        max_restarts: 3,
+        within_ms: 10000
+    }
+    async on_start() -> void {
+        await self.spawn_actor(Worker(), restart: #transient);
+    }
+end
+```
+
+Each field occurs once. A zero count disables retries and the window must
+be positive. The frontend accepts restart symbols on direct
+`self.spawn_actor` and `self.spawn_supervisor` calls in supervisor methods.
+Parsing alone establishes no authority. Both compiler entry points reject
+supervisor execution with `E_UNSUPPORTED` until the runtime can enforce
+CONTROL ownership and recovery. This also applies to a supervisor without
+a policy block. Full decision hooks and runtime recovery remain outstanding.
+
+Run `cargo test --test supervisor_policy` for parser and admission coverage.
+The Wasm conformance harness also checks that rejected declarations leave
+the artifact buffer empty.
