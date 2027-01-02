@@ -1,0 +1,4 @@
+// expect: 36
+
+import module Settings from "./support/settings.atto";
+pub fnc main(): int { return Settings.width + Settings.twice(); }

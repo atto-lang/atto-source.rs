@@ -1505,6 +1505,11 @@ impl Parser {
                 self.parse_scalar_denotation()?;
                 continue;
             }
+            if let Some(value_at) = self.constant_ahead() {
+                self.i += value_at;
+                prog.consts.push(self.parse_file_constant()?);
+                continue;
+            }
             if denotation_prefix { self.resolve_scalar_denotations()?; }
             denotation_prefix = false;
             let public = self.is_word("pub");
@@ -2737,6 +2742,34 @@ impl Parser {
     }
 
     /// After `define enum`: `Name as Variant { Variant } end`.
+    /// `define const`, `define pub const` or `pub define const`: how many
+    /// tokens stand before the type. A module checks who may see it.
+    fn constant_ahead(&self) -> Option<usize> {
+        let words = [self.word_at(0), self.word_at(1), self.word_at(2)];
+        match words {
+            [Some("define"), Some("const"), _] => Some(2),
+            [Some("define"), Some("pub"), Some("const")] | [Some("pub"), Some("define"), Some("const")] => Some(3),
+            _ => None,
+        }
+    }
+
+    /// `T name = value;` or `T name as value;`
+    fn parse_file_constant(&mut self) -> R<ConstDecl> {
+        let at = self.pos();
+        if self.is_word("mut") {
+            return Err(Diagnostic::new(at, "E_GLOBAL_MUTABLE", "a file or namespace holds no variables: a constant cannot be 'mut'"));
+        }
+        let ty = if self.eat_word(crate::linker::CONSTANT_IMPORT) { None } else { Some(self.parse_type()?) };
+        if ty.is_some_and(|ty| !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str)) {
+            return Err(unsupported(at, "constants that are not int, bool, double or string"));
+        }
+        let (name, pos) = self.ident("a constant name")?;
+        if !self.eat(&Tok::Assign) && !self.eat_word("as") { return Err(self.expected("'=' or 'as' and the value of the constant")); }
+        let value = self.parse_expr()?;
+        if !self.eat(&Tok::Semi) { return Err(self.expected("';'")); }
+        Ok(ConstDecl { name, pos, ty, value })
+    }
+
     fn parse_enum(&mut self) -> R<EnumDecl> {
         let (name, pos) = self.ident("an enum name")?;
         reject_intrinsic_type_name(&name, pos)?;
@@ -3861,7 +3894,11 @@ impl Parser {
         // return-first declaration, never a name-first or receiver form.
         if !has_keyword && !self.is_return_first_header() {
             if let Some(w) = self.word_at(0) {
-                if UNSUPPORTED_STMT.contains(&w) || matches!(w, "val" | "let" | "const") {
+                if matches!(w, "val" | "let" | "var") {
+                    return Err(Diagnostic::new(self.pos(), "E_GLOBAL_MUTABLE", format!(
+                        "a file or namespace holds no variables, so '{w}' cannot stand here; write 'define const' for a value that never changes")));
+                }
+                if UNSUPPORTED_STMT.contains(&w) || w == "const" {
                     return Err(unsupported(self.pos(), &format!("top-level '{w}'")));
                 }
             }

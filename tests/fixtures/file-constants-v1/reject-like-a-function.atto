@@ -1,0 +1,5 @@
+// expect: E_DUPLICATE
+
+define const int foo = 1;
+fnc foo(): int { return 2; }
+pub fnc main(): int { return foo; }

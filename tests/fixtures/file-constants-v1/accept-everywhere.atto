@@ -1,0 +1,17 @@
+// expect: 39
+
+define const int size = 3;
+define const string word = "abc";
+define class Box1 as
+  pub let int held = size * 2;
+  pub grow(mut self): int { self.held = self.held + size; return self.held; }
+end
+fnc add(int a, int b): int { return a + b; }
+pub fnc main(): int {
+  let box1 = new Box1();
+  let sum = add(size, box1.grow());
+  const int twice = size * 2;
+  for let i = 0; i < size; i++ { set sum <- sum + i; }
+  while sum < size * 7 { set sum <- sum + size; }
+  return sum + twice + word.length() + add(copy! size, size) + 3;
+}

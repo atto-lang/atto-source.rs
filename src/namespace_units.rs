@@ -101,8 +101,8 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
                 let named = NAMED.contains(&word.as_str());
                 let constant = word == "const" && !loose;
                 let name_at = if constant {
-                    // `const Type name = …`
-                    (i + 1..t.len()).find(|&at| matches!(t[at].tok, Tok::Assign | Tok::Semi)).map_or(t.len(), |at| at - 1)
+                    // `const Type name = …` or `const Type name as …`
+                    (i + 1..t.len()).find(|&at| matches!(t[at].tok, Tok::Assign | Tok::Semi) || text(t, at) == Some("as")).map_or(t.len(), |at| at - 1)
                 } else if function && is(t, i + 1, &Tok::Star) && text(t, i + 2) == Some("gen") {
                     i + 3
                 } else if word == "state" && text(t, i + 1) == Some("container") {
@@ -118,7 +118,9 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
                 let public_at = has("pub");
                 let scoped = public_at.is_some_and(|at| is(t, at + 1, &Tok::LBracket));
                 let internal_at = has("internal");
-                let access = if internal_at.is_some() { Access::Internal }
+                // A name that `import const` binds belongs to its file.
+                let imported = constant && text(t, i + 1) == Some(linker::CONSTANT_IMPORT);
+                let access = if internal_at.is_some() || imported { Access::Internal }
                     else if public_at.is_some() && !scoped { Access::Public }
                     else { Access::Shared };
                 let (mut full, mut end) = (name.to_owned(), name_at + 1);
@@ -141,9 +143,10 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
     out
 }
 
-/// A file that declares a type or a module, or imports one by its kind.
+/// A file that declares a type, a module or a constant, or imports one by its kind.
 pub(crate) fn names_types(source: &str) -> bool {
-    lexer::lex(source).is_ok_and(|t| declarations(&t).iter().any(|d| NAMED.contains(&d.kind.as_str())))
+    lexer::lex(source).is_ok_and(|t| declarations(&t).iter().any(|d| d.kind == "const" || NAMED.contains(&d.kind.as_str()))
+        || (1..t.len()).any(|i| text(&t, i) == Some("const") && text(&t, i - 1) == Some("import")))
 }
 
 /// The body of the function whose parameters start at `i` is `{ … }`.
@@ -500,12 +503,14 @@ fn check_imports(path: &str, files: &BTreeMap<&str, File>) -> R<()> {
     let allowed = |target: &str, name: &str, kind: Option<Kind>, pos: Pos| -> R<()> {
         let Some(other) = files.get(target) else { return Ok(()) };
         let same = other.scope.is_some() && other.scope == file.scope;
-        let what = match kind { Some(Kind::Class) => "class", Some(Kind::Type) => "struct", Some(Kind::Fnc) => "function", _ => "declaration" };
+        let what = match kind { Some(Kind::Class) => "class", Some(Kind::Type) => "struct", Some(Kind::Enum) => "enum",
+            Some(Kind::Const) => "constant", Some(Kind::Fnc) => "function", _ => "declaration" };
         let Some(decl) = other.decls.iter().find(|d| d.name == name) else {
             return Err(err(pos, "E_UNBOUND", format!("'{target}' declares no {what} '{name}'")));
         };
-        let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Type) => decl.kind == "struct", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
-        if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not a {what}"))); }
+        let right = match kind { Some(Kind::Class) => decl.kind == "class", Some(Kind::Type) => decl.kind == "struct", Some(Kind::Enum) => decl.kind == "enum",
+            Some(Kind::Const) => decl.kind == "const", Some(Kind::Fnc) => decl.kind == "fnc", _ => true };
+        if !right { return Err(err(pos, "E_IMPORT_KIND", format!("'{name}' in '{target}' is not {} {what}", if what == "enum" { "an" } else { "a" }))); }
         match decl.access {
             Access::Internal => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' is internal to '{target}'"))),
             Access::Shared if !same => Err(err(pos, "E_PRIVATE", format!("{what} '{name}' in '{target}' is not public"))),
@@ -744,6 +749,11 @@ impl<'a> Joiner<'a> {
         }
         let at = offsets(&file.header.body, t);
         for decl in file.decls.iter().filter(|d| d.access == Access::Internal) {
+            // `limit = Edge.limit`, where the edge leads into this unit: the
+            // name means the same thing in every file of it.
+            let edge = file.header.imports.iter().find(|import| text(t, decl.at + 2) == Some(import.local.as_str()));
+            if edge.is_some_and(|edge| paths.contains(&edge.path.as_str())) && decl.kind == "const"
+                && text(t, decl.at - 1) == Some(linker::CONSTANT_IMPORT) && text(t, decl.at + 4) == Some(decl.first()) { continue; }
             let seen = paths.iter().any(|other| *other != path && {
                 let t = &self.files[other].tokens;
                 (0..t.len()).any(|i| bare(t, i) && text(t, i) == Some(decl.first()))
