@@ -338,3 +338,26 @@ fn forwarding_proves_actual_argument_order_and_rejects_invalid_helpers() {
         assert!(compile(&bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn lifetime_separator_is_checked_before_comments_are_discarded() {
+    use atto_compiler::lexer::lex;
+    for binder in ["lt!", "lifetime!"] {
+        for gap in ["/*no space*/", "//no space\n", "\u{a0}"] {
+            let decl = format!("fnc id<T, {binder}{gap}a>(Borrow<T, lt=a> x): Borrow<T, lt=a> {{ return x; }}");
+            assert_eq!(lex(&decl).unwrap_err().code, "E_BANG_KEYWORD_WHITESPACE", "{decl}");
+        }
+        for gap in [" ", "\t", "\r\n", " /* origin */ ", " // origin\n"] {
+            let decl = VIEW.replace("lt! a", &format!("{binder}{gap}a"));
+            compile(&program(&decl, "return view(one).value;")).unwrap();
+        }
+        for gap in ["", " ", " /* nested /* gap */ */ "] {
+            let body = format!("{binder}{gap}(one, result); return 42;");
+            assert_eq!(compile(&program("", &body)).unwrap_err().code, "E_LIFETIME_CONTEXT");
+        }
+    }
+    for name in ["lt", "lifetime"] {
+        let decl = format!("fnc {name}(int x): int {{ return x; }}");
+        compile(&program(&decl, &format!("return {name}(42);"))).unwrap();
+    }
+}
