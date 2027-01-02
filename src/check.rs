@@ -9767,7 +9767,7 @@ impl<'a> FnCx<'a> {
             });
             if !exclusive && !lent_to_write {
                 return Err(Diagnostic::new(pos, "E_OWNERSHIP", if is_array {
-                    "cannot change this array through this name"
+                    "cannot change this array through this name; declare the array with let mut or val"
                 } else { "mutable class method requires a fresh mutable owner without an active loan" }));
             }
         }

@@ -52,10 +52,12 @@ fn explicit_mut_preserves_owner_guards() {
 }
 
 #[test]
-fn direct_replacement_preserves_but_never_recreates_freshness() {
+fn fresh_replacement_and_owner_moves_preserve_uniqueness() {
     check("let mut x = new Cell(); x.value = 3; set x <- new Cell(); x.value = 7; return x.value;").unwrap();
-    let alias = "let mut x = new Cell(); val y = new Cell(); x = y; set x <- new Cell(); x.value = 4; return x.value;";
-    assert_eq!(check(alias).unwrap_err().code, "E_OWNERSHIP");
+    // Plain assignment moves a unique object. It leaves no alias to y.
+    let moved = "let mut x = new Cell(); val y = new Cell(); x = y;";
+    check(&format!("{moved} x.value = 2; set x <- new Cell(); x.value = 4; return x.value;")).unwrap();
+    assert_eq!(check(&format!("{moved} return y.value;")).unwrap_err().code, "E_MOVED");
 }
 
 #[test]
@@ -72,8 +74,15 @@ fn a_loan_cannot_upgrade_its_owner() {
 
 #[test]
 fn arrow_does_not_acquire_an_existing_owner() {
-    let src = "let x = new Cell(); val y = new Cell(); set x <- y; return x.value;";
-    assert_eq!(check(src).unwrap_err().code, "E_OWNERSHIP");
+    // decisions/2026-12-31-arrow-borrows.md: a plain object on the right
+    // lends. Both names can read, and neither can write during the loan.
+    let loan = "let mut x = new Cell(); val y = new Cell(); set x <- y;";
+    check(&format!("{loan} return x.value + y.value;")).unwrap();
+    for write in ["x.value = 2;", "y.value = 2;"] {
+        let source = format!("{loan} {write} return x.value + y.value;");
+        assert_eq!(check(&source).unwrap_err().code, "E_BORROW", "{source}");
+    }
+    check(&format!("{loan} set x <- new Cell(); x.value = 3; y.value = 4; return x.value + y.value;")).unwrap();
 }
 
 #[test]

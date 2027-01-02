@@ -188,7 +188,7 @@ pub fnc main(): int {{ {binding} c = new Counter(); return c.hit(); }}"#);
 fn a_compound_write_is_the_operation_and_the_write() {
     for (short, long) in [("x -= 2;", "x = x - 2;"), ("x *= 3;", "x = x * 3;"), ("x -= y * 2;", "x = x - y * 2;"),
         ("a[1] -= 2;", "a[1] = a[1] - 2;"), ("a[y] *= 3;", "a[y] = a[y] * 3;")] {
-        let program = |write: &str| main(&format!("let int x = 7; val int y = 1; let a = [4, 5, 6]; {write} return x + a[1] + y;"));
+        let program = |write: &str| main(&format!("let int x = 7; val int y = 1; let mut a = [4, 5, 6]; {write} return x + a[1] + y;"));
         assert_eq!(compile(&program(short)).unwrap_or_else(|e| panic!("{short}: {e}")), compile(&program(long)).unwrap(), "{short}");
     }
     for (write, expected) in [("y -= 1;", "E_IMMUTABLE"), ("x - = 1;", "E_SYNTAX"), ("x + 1 -= 1;", "E_ASSIGN_TARGET"), ("x -= true;", "E_TYPE")] {
@@ -206,4 +206,19 @@ define class Cell as
 end
 "#.to_owned() + &main("val c = new Cell(); c.put(7); return c.get();");
     assert_eq!(code(&source), "ok");
+}
+
+#[test]
+fn array_compound_assignment_needs_referent_access() {
+    for binding in ["val", "let mut", "const mut", "let", "const"] {
+        let source = main(&format!("{binding} a = [4, 5, 6]; a[1] -= 2; return a[1];"));
+        let result = compile(&source);
+        if matches!(binding, "val" | "let mut" | "const mut") {
+            result.unwrap_or_else(|e| panic!("{binding}: {e}"));
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "E_IMMUTABLE", "{binding}");
+            assert!(error.message.contains("'val a'"), "{}", error.message);
+        }
+    }
 }
