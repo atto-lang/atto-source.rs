@@ -702,6 +702,30 @@ its recursive path (operators, member and method chains) in small
 chains included, fits in 1.5 MiB of stack in a debug build (measured with
 `examples/stackprobe.rs`), so `compile()` is safe on a default 2 MiB thread.
 
+## Local owner permissions
+
+The default build follows [chapter 27](https://github.com/atto-lang/atto-spec/blob/main/spec/27-implicit-const-and-const-mut.md) for ordinary local class owners and scalar arrays. A plain `let` allows replacing a binding. Use `let mut` when the program also writes through it. A fixed `val` owner permits interior writes under the same ownership checks as `const mut`.
+
+```atto
+define class Counter as
+  pub let int n = 40;
+  pub add(int by): void { set self.n <- self.n + by; }
+end
+pub fnc main(): int {
+  let mut counter = new Counter();
+  counter.add(2);
+  return counter.n;
+}
+```
+
+To build with the old writable `let` rule while retaining all three browser export groups, use
+
+```sh
+cargo build --locked --no-default-features --features browser-strict-export,browser-js-export,browser-index-export
+```
+
+Cargo combines features. Enabling `local-owner-permissions` on any dependency edge selects the current rule. See [the migration notes](docs/local-binding-permissions-phase1.md) for the binding table.
+
 ## Build and test
 
 ```sh
