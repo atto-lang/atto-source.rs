@@ -20,7 +20,7 @@ define actor Late receives N sends Seen as
     self.handle_state(critical-write |s| -> { s.turns += 1; });
     let int answer = 0;
     try { set answer <- late(mail.value.n); } catch (e) { set answer <- 0 - 1; }
-    mail.respond_with(new Seen(answer * 100 + self.handle_state(critical-read |s| -> s.turns)));
+    mail.respond_with(new Seen(answer * 100 + self.handle_state(critical-read |s| -> s.turns))).unwrap();
     return;
   }
 end

@@ -19,7 +19,7 @@ define serial actor Signal receives Go sends Now as
       on _ -> { }
     end
     self.handle_state(critical-write |s| -> { set s.last <- (if light == Light.Green then 1 else 0 fi); });
-    mail.respond_with(new Now(next(light)));
+    mail.respond_with(new Now(next(light))).unwrap();
     return;
   }
 end

@@ -80,7 +80,7 @@ define serial actor Drawing receives N sends Seen as
   receive(ActorMail<N> mail): void using state.read, state.write {
     val int n = mail.value.n;
     self.handle_state(critical-write |s| -> { set s.drawn <- s.drawn + 1; });
-    mail.respond_with(new Seen(turn(n)));
+    mail.respond_with(new Seen(turn(n))).unwrap();
     return;
   }
 end

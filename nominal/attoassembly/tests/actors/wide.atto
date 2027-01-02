@@ -24,7 +24,7 @@ define serial actor Wide receives N sends Out as
     val Option<int> kept = Some(pick(n).unwrap());
     val int all = joined(7, pick(n).unwrap(), 8);
     val trio = new Trio(1, pick(n).unwrap(), 3);
-    mail.respond_with(new Out(take! trio, all * 10 + kept.unwrap_or(0)));
+    mail.respond_with(new Out(take! trio, all * 10 + kept.unwrap_or(0))).unwrap();
     return;
   }
 end

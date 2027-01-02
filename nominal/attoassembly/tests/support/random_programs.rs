@@ -830,7 +830,7 @@ impl Text<'_> {
                 let _ = writeln!(self.out, "{pad}return {};", self.maybe(maybe));
             }
             Statement::Reply(value) => {
-                let _ = writeln!(self.out, "{pad}mail.respond_with(new R({}));\n{pad}return;", self.value(value));
+                let _ = writeln!(self.out, "{pad}mail.respond_with(new R({})).unwrap();\n{pad}return;", self.value(value));
             }
             Statement::Panic => self.out += &format!("{pad}panic! new Error(\"over\");\n"),
         }

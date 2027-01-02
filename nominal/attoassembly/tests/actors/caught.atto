@@ -27,7 +27,7 @@ define serial actor Careful receives N sends Seen as
     } finally {
       self.handle_state(critical-write |s| -> { s.cleaned += 1; });
     }
-    mail.respond_with(new Seen(got + self.handle_state(critical-read |s| -> s.caught * 1000 + s.cleaned * 100000)));
+    mail.respond_with(new Seen(got + self.handle_state(critical-read |s| -> s.caught * 1000 + s.cleaned * 100000))).unwrap();
     return;
   }
 end

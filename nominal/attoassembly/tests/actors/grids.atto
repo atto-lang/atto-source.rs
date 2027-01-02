@@ -164,9 +164,9 @@ fnc answer(int what, int n): String {
 }
 // The actors
 define serial actor Grids receives Ask sends String as
-  receive(ActorMail<Ask> mail): void { mail.respond_with(answer(mail.value.what, mail.value.n)); }
+  receive(ActorMail<Ask> mail): void { mail.respond_with(answer(mail.value.what, mail.value.n)).unwrap(); }
 end
 define serial actor Loops receives Ask sends String as
-  receive(ActorMail<Ask> mail): void { mail.respond_with(later(mail.value.what, mail.value.n)); }
+  receive(ActorMail<Ask> mail): void { mail.respond_with(later(mail.value.what, mail.value.n)).unwrap(); }
 end
 pub fnc main(): int { return 0; }

@@ -22,7 +22,7 @@ define serial actor Unwraps receives N sends Found as
     let int got = 0;
     if n == 9 { set got <- odd(n + 1).unwrap(); } else { set got <- either(n); }
     self.handle_state(critical-write |s| -> { set s.turns <- s.turns + 1; });
-    mail.respond_with(new Found(got));
+    mail.respond_with(new Found(got)).unwrap();
     return;
   }
 end

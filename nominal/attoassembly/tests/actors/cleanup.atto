@@ -13,14 +13,14 @@ define serial actor Closing receives N sends Seen as
     defer self.handle_state(critical-write |s| -> { s.closed += 1; });
     for (let int i = 0; i < 4; i++) {
       try {
-        if i == n { mail.respond_with(new Seen(self.handle_state(critical-read |s| -> s.closed))); return; }
+        if i == n { mail.respond_with(new Seen(self.handle_state(critical-read |s| -> s.closed))).unwrap(); return; }
         if n == 9 { throw! new Error("nine"); }
         if n == 8 { break; }
       } finally {
         self.handle_state(critical-write |s| -> { s.closed += 10; });
       }
     }
-    mail.respond_with(new Seen(0 - self.handle_state(critical-read |s| -> s.closed)));
+    mail.respond_with(new Seen(0 - self.handle_state(critical-read |s| -> s.closed))).unwrap();
     return;
   }
 end

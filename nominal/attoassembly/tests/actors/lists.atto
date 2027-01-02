@@ -204,7 +204,7 @@ define serial actor Lists receives Ask sends Answer as
       end
     }
     if what == 13 { set found <- text.split_literal("").size; }
-    mail.respond_with(new Answer(out, found));
+    mail.respond_with(new Answer(out, found)).unwrap();
   }
 end
 pub fnc main(): int { return 0; }

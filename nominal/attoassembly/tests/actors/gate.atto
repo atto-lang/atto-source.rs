@@ -11,9 +11,9 @@ define serial actor Gate receives Knock sends Open as
   receive(ActorMail<Knock> mail): void using state.read, state.write {
     val bool loud = mail.value.loud;
     val int before = self.handle_state(critical-write |s| -> { val int was = s.knocks; s.knocks += 1; return was; });
-    if loud && (before == 0 || fails(before)) { mail.respond_with(new Open(false)); return; }
+    if loud && (before == 0 || fails(before)) { mail.respond_with(new Open(false)).unwrap(); return; }
     self.handle_state(critical-write |s| -> { set s.closed <- !s.closed; });
-    mail.respond_with(new Open(!self.handle_state(critical-read |s| -> s.closed)));
+    mail.respond_with(new Open(!self.handle_state(critical-read |s| -> s.closed))).unwrap();
     return;
   }
 end
