@@ -71,8 +71,13 @@ impl Declarations {
         Ty::Channel(id)
     }
     pub(super) fn actor_value_layout(&self, ty: Ty) -> Result<ActorValueLayout, String> {
+        self.value_layout(ty, false)
+    }
+    /// With `stays`, also of what an actor can keep but not send: errors and products.
+    pub(super) fn value_layout(&self, ty: Ty, stays: bool) -> Result<ActorValueLayout, String> {
         fn visit(
             d: &Declarations,
+            stays: bool,
             ty: Ty,
             stack: &mut Vec<Ty>,
             layout: &mut ActorValueLayout,
@@ -121,11 +126,17 @@ impl Declarations {
                     (7, Declarations::sum_schema(ty).unwrap(), vec![ok, err], 0)
                 }
                 Ty::Array(id) => (8, 0, vec![d.array_element(id)], 0),
+                Ty::Product(id) if stays => {
+                    let (element, count) = d.product_types.borrow()[id];
+                    (4, Declarations::product_schema(id), vec![element; count], 0)
+                }
+                // Its class, which `Program::error_layouts` lists, is in the record.
+                Ty::Error | Ty::ErrorClass(_) if stays => (11, ERROR_SCHEMA, vec![], 0),
                 _ => return Err(error("non-Sendable actor/task transfer shape")),
             };
             let mut edges = Vec::new();
             for child in children {
-                edges.push(visit(d, child, stack, layout)?);
+                edges.push(visit(d, stays, child, stack, layout)?);
             }
             let child_begin = layout.edges.len() as u64;
             let child_count = edges.len() as u64;
@@ -146,7 +157,7 @@ impl Declarations {
             edges: vec![],
             root: 0,
         };
-        layout.root = visit(self, ty, &mut vec![], &mut layout)?;
+        layout.root = visit(self, stays, ty, &mut vec![], &mut layout)?;
         Ok(layout)
     }
     pub(super) fn actor_index(&self, unit: usize, ty: &TypeSyntax) -> Result<usize, String> {
@@ -780,6 +791,7 @@ impl Checker<'_> {
             uses_cli: true,
             uses_channel_probe: false,
             uses_nio: false,
+            uses_files: false,
             tail_initial_reads: 0,
             channel_reads: 0,
             tasks: Vec::new(),

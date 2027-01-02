@@ -61,7 +61,6 @@ fn library_source(specifier: &str) -> Option<&'static str> {
         "core/utf8_width_v1" => Some(include_str!("../../../stdlib/core/utf8_width_v1.atto")),
         // These compiler-owned namespace interfaces carry only a trusted
         // typed provider binding. Their operations require native admission.
-        "std/fs" => Some("define pub module fs as end"),
         "std/http" => Some("define pub module http as end"),
         "std/stream" => Some("define pub module stream as end"),
         "std/rx" => Some("define pub module rx as end"),
@@ -1853,7 +1852,6 @@ impl SourceGraph<'_> {
                 if self.module_bytes == MAX_MODULE_BYTES
                     && (import.specifier.contains("alloc/string")
                         || import.specifier.contains("std/json_text_object")
-                        || import.specifier.ends_with("std/fs")
                         || import.specifier.ends_with("std/http")
                         || import.specifier.ends_with("std/db/sqlite")
                         || import.specifier.ends_with("std/stream")

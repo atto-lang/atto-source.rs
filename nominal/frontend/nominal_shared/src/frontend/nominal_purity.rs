@@ -376,7 +376,9 @@ fn actor_cli(op: CliOp) -> bool {
             op,
             CliOp::Bytes(..)
                 | CliOp::ByteOptionSet(_)
-                | CliOp::Nio(NioOp::Sleep | NioOp::ThreadJoin(_))
+                | CliOp::Nio(
+                    NioOp::Sleep | NioOp::ThreadJoin(_) | NioOp::ReadText | NioOp::WriteText
+                )
                 | CliOp::ThreadCreate(..)
                 | CliOp::ThreadRun
                 | CliOp::ThreadRunResult(_)

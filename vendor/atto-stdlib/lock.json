@@ -6,6 +6,10 @@
   },
   "units": [
     {
+      "source": "stdlib/std/fs.atto",
+      "source_sha256": "ee50fc245b3e7a4ab02cceb78bbbb8eb305713976ce33ce77db8b993d3a73f1e"
+    },
+    {
       "source": "stdlib/actor/actor_heap.atto",
       "output": "library/actor/actor_heap.atto",
       "source_sha256": "01405e34d01fb69075046464abde7c2d282aa9f727815199d152525ca96f9fcd",

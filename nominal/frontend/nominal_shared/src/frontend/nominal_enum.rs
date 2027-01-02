@@ -133,6 +133,9 @@ impl Pattern {
 /// One checked arm: its test, its bindings, its guard and its body.
 type Lowered<'p, T> = (Value, Vec<(Ty, &'p str, Value)>, Option<&'p Expr>, &'p T);
 
+/// Variants of an enum without fields, which is only a number.
+const MAX_PLAIN_VARIANTS: usize = 256;
+
 impl Parser {
     /// `define enum Name { A, B { x: int } }`, or `define enum Name as A = 1
     /// B: int = 2 end`.
@@ -180,7 +183,13 @@ impl Parser {
                 return Err(error("E_DUPLICATE: duplicate enum variant"));
             }
             variants.push((variant, fields));
-            if variants.len() > MAX_FIELDS {
+            let plain = variants.iter().all(|(_, fields)| fields.is_empty());
+            let limit = if plain {
+                MAX_PLAIN_VARIANTS
+            } else {
+                MAX_FIELDS
+            };
+            if variants.len() > limit {
                 return Err(error("enum variant limit"));
             }
             if !self.eat(",") && braces && self.peek() != close {
