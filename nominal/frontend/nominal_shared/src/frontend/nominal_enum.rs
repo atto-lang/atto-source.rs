@@ -395,6 +395,7 @@ impl Parser {
         let named = match &callee {
             Expr::Member(..) => true,
             Expr::Name(name) => name.starts_with(char::is_uppercase),
+            Expr::Type(_) => true,
             _ => false,
         };
         if !named || token(0) != "{" || token(2) != ":" {

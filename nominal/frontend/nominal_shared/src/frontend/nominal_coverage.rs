@@ -484,9 +484,10 @@ impl Parser {
         }
         let at = self.cover_condition(start);
         if let Some(plan) = self.cover_all()
-            && let (Some(site), Some(&position)) = (plan.sites.last_mut(), plan.positions.get(at))
+            && let (Some(site), Some(&position)) = (plan.current, plan.positions.get(at))
         {
-            (site.line, site.column) = position;
+            // Not the last one, which may be a statement of a closure in the expression.
+            (plan.sites[site].line, plan.sites[site].column) = position;
         }
     }
     /// The `let`, `val` or `const` statement at `head` begins.

@@ -8,100 +8,35 @@
 +use super::actor_v2::{data, fill_layout, put32, put64, reloc_layout, LayoutData};
  use super::*;
  use crate::nominal_frontend::{
--    CliOp, MailActorProgram, SEND_ERROR_SCHEMA, Says, SupervisorSelection,
+-    CliOp, MailActorProgram, REPLY_ERROR_SCHEMA, SEND_ERROR_SCHEMA, Says, SupervisorSelection,
 +    CliOp, MailActorProgram, Says, SupervisorSelection, REPLY_ERROR_SCHEMA, SEND_ERROR_SCHEMA,
  };
-@@ -37,2 +37,5 @@
-     output: Option<T>,
-+    /// Only in a program where such an actor answers requests.
-+    request: Option<T>,
-+    reply: Option<T>,
-     /// Only in a program that keeps arrays in actor state, so that every
-@@ -48,4 +51,8 @@
+@@ -51,3 +51,3 @@
  impl MailImports<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule, program: &Program) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule, program: &Program) -> Result<Self, String> {
          let mut import = |name, count| declare(module, name, Linkage::Import, count, &[I32]);
-+        let answers = program
-+            .mail_actors
-+            .iter()
-+            .any(|actor| !actor.answers.is_empty());
-         Ok(Self {
-@@ -74,2 +81,8 @@
-                 .transpose()?,
-+            request: answers
-+                .then(|| import("atto_source_mail_request_v1", 8))
-+                .transpose()?,
-+            reply: answers
-+                .then(|| import("atto_source_mail_reply_v1", 4))
-+                .transpose()?,
-             arrays: program
-@@ -93,3 +106,3 @@
+@@ -106,3 +106,3 @@
          &mut self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          says: Says,
-@@ -109,3 +122,3 @@
+@@ -122,3 +122,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -132,2 +145,4 @@
-             output: self.output.map(&mut r),
-+            request: self.request.map(&mut r),
-+            reply: self.reply.map(&mut r),
-             arrays: self.arrays.map(|arrays| StateArrayImports {
-@@ -254,2 +269,10 @@
-     }
-+    /// The layout of what message `ordinal` of an actor is answered with.
-+    fn mail_answer(&mut self, actor: usize, ordinal: usize) -> Result<Value, String> {
-+        let answers = self.value_layouts.answers.get(actor);
-+        let layout = *answers
-+            .and_then(|all| all.get(ordinal))
-+            .ok_or("E_MAIL_ANSWER")?;
-+        Ok(self.builder.ins().symbol_value(I64, layout))
-+    }
-     pub(super) fn mail_operation(&mut self, op: CliOp, args: Vec<Value>) -> Result<Value, String> {
-@@ -294,2 +317,28 @@
-             }
-+            CliOp::MailRequest(actor, ordinal, site) => {
-+                self.mail_site(site)?;
-+                let (target, payload, limit) = match args.as_slice() {
-+                    [target, payload] => (*target, *payload, None),
-+                    [target, payload, limit] => (*target, *payload, Some(*limit)),
-+                    _ => return Err("E_MAIL_REQUEST_ARITY".into()),
-+                };
-+                let access = self.value_access()?;
-+                let reply = self.mail_answer(actor, ordinal)?;
-+                let ordinal = constant(self.builder, ordinal as i64);
-+                let limited = constant(self.builder, i64::from(limit.is_some()));
-+                let limit = limit.unwrap_or(limited);
-+                let request = runtime.request.ok_or("E_MAIL_ACTOR_RUNTIME")?;
-+                let values = vec![target, ordinal, payload, access, reply, limited, limit];
-+                Ok(self.http_out(request, values))
-+            }
-+            CliOp::MailReply(actor, ordinal, schema) => {
-+                let [value] = args.as_slice() else {
-+                    return Err("E_MAIL_REPLY_ARITY".into());
-+                };
-+                let access = self.value_access()?;
-+                let layout = self.mail_answer(actor, ordinal)?;
-+                let reply = runtime.reply.ok_or("E_MAIL_ACTOR_RUNTIME")?;
-+                let values = vec![*value, layout, access];
-+                self.cli_checked(reply, values, schema, REPLY_ERROR_SCHEMA, false)
-+            }
-             CliOp::MailRestarted => Ok(self.http_out(runtime.restarted, vec![])),
-@@ -379,3 +428,3 @@
+@@ -428,3 +428,3 @@
  fn layout_array(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -402,3 +451,3 @@
+@@ -451,3 +451,3 @@
  pub(super) fn export(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      name: &str,
-@@ -415,6 +464,10 @@
+@@ -464,6 +464,10 @@
  /// because it covers everything else.
 -pub(super) fn emit_code(module: &mut ObjectModule, program: &Program) -> Result<ActorCode, String> {
 +pub(super) fn emit_code(
@@ -114,7 +49,7 @@
 -    let code = module.recorded().finish(module.declarations(), &names)?;
 +    let code = recorder.finish(module.declarations(), &names)?;
      let mut bytes = vec![0; 8];
-@@ -436,5 +489,5 @@
+@@ -485,5 +489,5 @@
  /// only renames an argument still fits.
 -fn emit_arguments(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 -    let actors = program.mail_actors.iter();
@@ -123,31 +58,18 @@
 +    let actors = &program.mail_actors;
 +    let texts: Vec<_> = actors.iter().map(|actor| actor.arguments.as_str()).collect();
      emit_texts(module, "arguments", &texts)
-@@ -443,3 +496,3 @@
+@@ -492,3 +496,3 @@
  /// One text for each descriptor, in the same order.
 -fn emit_texts(module: &mut ObjectModule, name: &str, rows: &[&str]) -> Result<(), String> {
 +fn emit_texts(module: &mut IrModule, name: &str, rows: &[&str]) -> Result<(), String> {
      let mut bytes = vec![0; rows.len() * TEXT];
-@@ -465,3 +518,3 @@
+@@ -514,3 +518,3 @@
  /// accepts new actor code while it runs reads this table.
 -fn emit_contracts(module: &mut ObjectModule, program: &Program) -> Result<(), String> {
 +fn emit_contracts(module: &mut IrModule, program: &Program) -> Result<(), String> {
      let actors = &program.mail_actors;
-@@ -498,3 +551,3 @@
+@@ -547,3 +551,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -515,3 +568,3 @@
-         // How it takes its turns: 1 one message at a time, 2 on a carrier of its own,
--        // 4 only when a host starts it.
-+        // 4 only when a host starts it. 8: it implements a protocol.
-         put64(
-@@ -519,3 +572,6 @@
-             base + 72,
--            u64::from(actor.serial) | u64::from(actor.isolated) << 1 | u64::from(actor.hosted) << 2,
-+            u64::from(actor.serial)
-+                | u64::from(actor.isolated) << 1
-+                | u64::from(actor.hosted) << 2
-+                | u64::from(actor.converses) << 3,
-         );

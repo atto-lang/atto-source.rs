@@ -159,11 +159,15 @@ impl Parser {
         }
         self.type_arguments_before(|parser| parser.peek() == "(")
     }
-    /// `Poll<int>` directly before the `.` of a variant. A comparison never
-    /// has a `.` there.
+    /// `Poll<int>` directly before the `.` of a variant or the fields of a
+    /// struct. A comparison never has a `.` or `{ name:` there.
     pub(super) fn variant_owner(&mut self, owner: &Expr) -> Option<Expr> {
         let name = owner_path(owner)?;
-        let args = self.type_arguments_before(|parser| parser.peek() == ".")?;
+        let args = self.type_arguments_before(|parser| {
+            parser.peek() == "."
+                || parser.peek() == "{"
+                    && parser.tokens.get(parser.at + 2).is_some_and(|v| v == ":")
+        })?;
         Some(owner_type(name, args))
     }
     /// `Poll.Pending with <T=int>`, which means `Poll<T=int>.Pending`.
@@ -763,6 +767,8 @@ struct Expander {
     site: Site,
     /// Copies whose own types and calls are still to be expanded.
     queue: VecDeque<(usize, Copy)>,
+    /// `T` of each `InvertedArray<T>` whose `T` is a copy, by the unit that writes it.
+    stores: Vec<(usize, TypeSyntax)>,
     /// Copies of methods, made once their class is there.
     method_queue: VecDeque<(MethodKey, String, Vec<TypeSyntax>)>,
 }
@@ -832,6 +838,9 @@ pub(super) fn expand(units: &mut [RawUnit], answers: &Answers) -> Result<Templat
     }
     expander.remember_signatures()?;
     expander.remember_enums();
+    for (unit, row) in expander.stores {
+        units[unit].stores.push(row);
+    }
     let mut templates = expander.templates;
     templates.functions = expander.functions;
     templates.enums = expander.enums;
@@ -1128,7 +1137,18 @@ impl Expander {
                 Ok(())
             }
             Node::Expr(Expr::Member(owner, _)) => self.variant(unit, owner),
+            Node::Expr(Expr::Variant(built, _)) => self.complete_struct(unit, built),
             _ => Ok(()),
+        }
+    }
+    /// `Pair { a: 1 }` names its type arguments, as `new Pair<int>(1)` does.
+    fn complete_struct(&self, unit: usize, built: &Expr) -> Result<(), String> {
+        let path = owner_path(built).and_then(|path| self.place(unit, &path));
+        match path.filter(|key| self.classes.contains_key(key)) {
+            Some((_, name)) => Err(error(format!(
+                "E_GENERIC: write the type arguments, as in {name}<...> {{ field: value }}"
+            ))),
+            None => Ok(()),
         }
     }
     /// `Poll.Ready` where `Poll` is generic. The type arguments that are not
@@ -1244,6 +1264,13 @@ impl Expander {
         }
         for argument in &mut ty.args {
             self.ty(unit, argument)?;
+        }
+        if let ([name], [row]) = (ty.name.as_slice(), ty.args.as_slice())
+            && name == "InvertedArray"
+            && row.name.first().is_some_and(|name| name == UNIT)
+            && !self.stores.iter().any(|(_, known)| known.name == row.name)
+        {
+            self.stores.push((unit, row.clone()));
         }
         let Some(key) = self.place(unit, &ty.name) else {
             return Ok(());

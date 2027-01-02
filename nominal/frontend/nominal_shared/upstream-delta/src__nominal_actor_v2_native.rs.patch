@@ -63,43 +63,45 @@
 -        {
 +        if let Some(generic) = actor.generic.as_ref().filter(|generic| generic.v2) {
              for protocol in &generic.protocols {
-@@ -221,3 +215,4 @@
-     for actor in &program.mail_actors {
--        shapes.extend(actor.messages.iter().chain(&actor.init).cloned());
-+        let values = actor.messages.iter().chain(&actor.init);
-+        shapes.extend(values.chain(&actor.answers).cloned());
-     }
-@@ -273,3 +268,3 @@
+@@ -274,3 +268,3 @@
  impl AccessIds<FuncId> {
 -    pub(super) fn declare(module: &mut ObjectModule) -> Result<Self, String> {
 +    pub(super) fn declare(module: &mut IrModule) -> Result<Self, String> {
          Ok(Self {
-@@ -283,3 +278,3 @@
+@@ -284,3 +278,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          ctx: &mut cranelift_codegen::Context,
-@@ -296,3 +291,3 @@
+@@ -297,3 +291,3 @@
          self,
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          imports: &Imports<FuncId>,
-@@ -873,3 +868,3 @@
+@@ -874,3 +868,3 @@
  fn callback(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -1120,3 +1115,3 @@
+@@ -1121,3 +1115,3 @@
  fn layout_table(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -1147,3 +1142,3 @@
+@@ -1148,3 +1142,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -1337,3 +1332,3 @@
+@@ -1286,3 +1280,6 @@
+             (56, i64::from(actor.unary)),
+-            (60, i64::from(actor.serial)),
++            (
++                60,
++                i64::from(actor.serial) | i64::from(actor.converses) << 1,
++            ),
+             (64, 0),
+@@ -1338,3 +1335,3 @@
  pub(super) fn emit_pipe_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

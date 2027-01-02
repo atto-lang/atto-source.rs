@@ -141,6 +141,10 @@ impl Declarations {
                 ("$product", vec![element; count])
             }
             Ty::Function(at) => self.function_parts(at),
+            Ty::Class(at) => {
+                let rows = self.classes[at].rows?;
+                ("InvertedArray", vec![Ty::Class(rows)])
+            }
             _ => return None,
         })
     }
@@ -158,8 +162,9 @@ impl Declarations {
         match ty {
             Ty::Class(class) => {
                 let class = &self.classes[class];
-                let plain = class.store.is_none() && class.rows.is_none();
-                plain.then(|| (class.unit, class.name.clone()))
+                // A store is written as `InvertedArray<T>`.
+                let named = class.rows.is_none();
+                named.then(|| (class.unit, class.name.clone()))
             }
             Ty::Interface(interface) => named(&self.interface_names, interface),
             Ty::Enum(at) | Ty::Data(at) | Ty::Owning(at) => named(&self.enum_names, at),

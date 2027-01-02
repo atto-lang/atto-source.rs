@@ -1,0 +1,45 @@
+// A call that changes one field of an object leaves the other fields free, and a number that was read
+// is a copy. Adapted from a test of atto-source.cranelift.
+define class Item as
+  pub let mut int n = 1;
+  pub put(mut self)(int v): int { set self.n <- self.n + v; return self.n; }
+  pub get(): int { return self.n; }
+end
+define class Pack as
+  pub let mut int n = 2;
+  pub let mut Item a = new Item();
+  pub let mut Item b = new Item();
+  pub put(int v): int { set self.n <- self.n + v; return self.n; }
+  pub own(int v): int { return self.a.put(self.n + self.b.put(v)); }
+end
+fnc look(Item i): int { return i.n; }
+fnc both(mut Item i, int v): int { return i.put(v); }
+fnc pair(mut Item i, mut Item j): int { return i.put(j.put(1)); }
+fnc two(int v, mut Item i): int { return v * 100 + i.put(1); }
+fnc check(int id, int got, int expected): void {
+  if (got != expected) { throw! new Error("case " + to_string(id) + " gave " + to_string(got)); }
+}
+fnc pack(): Pack { return new Pack(); }
+
+fnc fields(): void {
+  let mut Pack p1 = pack(); check(1, p1.a.put(p1.n), 3);
+  let mut Pack p2 = pack(); check(2, p2.a.put(p2.b.get()), 2);
+  let mut Pack p3 = pack(); check(3, p3.a.put(look(p3.b)), 2);
+  let mut Pack p4 = pack(); check(4, p4.a.put(p4.b.put(5) + p4.b.n) + p4.b.n, 19);
+  let mut Pack p5 = pack(); check(5, p5.own(4), 8);
+  let mut Pack p6 = pack(); check(6, both(borrow! p6.a, p6.n), 3);
+  let mut Pack p7 = pack(); check(7, pair(borrow! p7.a, borrow! p7.b) * 10 + p7.b.n, 32);
+}
+
+fnc reads(): void {
+  let mut Item i1 = new Item(); check(11, i1.n * 100 + i1.put(1), 102);
+  let mut Item i2 = new Item(); check(12, two(i2.n, borrow! i2), 102);
+  let mut Pack p1 = pack(); check(13, two(p1.a.n, borrow! p1.a) + p1.put(0), 104);
+  let mut Pack p2 = pack(); check(14, p2.n * 100 + p2.a.put(p2.n + p2.b.n) + p2.put(1), 207);
+}
+
+pub fnc main(): int {
+  fields();
+  reads();
+  return 42;
+}
