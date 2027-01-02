@@ -121,6 +121,9 @@ impl Guest {
 impl Actor {
     fn of(program: &Program, interface: &ActorInterface) -> Result<Actor, String> {
         let signature = &program.actors[interface.actor];
+        if signature.converses {
+            return unsupported(&format!("the protocol actor {}", interface.name));
+        }
         // The host has nowhere to keep such a state, and an actor that only looks saved would lose it without a word.
         if let ActorKind::Mail(mail) = interface.kind {
             let mail = &program.mail_actors[mail];
@@ -129,9 +132,6 @@ impl Actor {
             }
             if mail.hosted {
                 return unsupported(&format!("the durable actor {}", interface.name));
-            }
-            if mail.converses {
-                return unsupported(&format!("the protocol actor {}", interface.name));
             }
             if !mail.answers.is_empty() {
                 return unsupported(&format!("requests to the general actor {}", interface.name));

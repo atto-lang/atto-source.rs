@@ -30,7 +30,6 @@ pub struct MailActorSignature {
     pub(super) message_layouts: Vec<ActorValueLayout>,
     pub(super) init_layouts: Vec<ActorValueLayout>,
     mail_name: String,
-    converses: bool,
     /// Initial state in declaration order, then a second start hook when the
     /// actor declares both init(...) and on_start().
     defaults: Vec<Option<Expr>>,
@@ -831,7 +830,6 @@ impl Declarations {
                 defaults,
                 on_start,
                 init_once,
-                converses: actor.converses,
                 durable: actor.durable,
                 outputs: actor.outputs,
                 methods,
@@ -839,6 +837,7 @@ impl Declarations {
             isolated: actor.isolated,
             serial: actor.serial,
             unary: false,
+            converses: actor.converses,
             function,
             fields,
             init: Some(init),
@@ -2111,7 +2110,7 @@ impl Declarations {
                     serial: actor.serial,
                     isolated: actor.isolated,
                     hosted: mail.durable || mail.outputs,
-                    converses: mail.converses,
+                    converses: actor.converses,
                     outputs: mail.outputs,
                     messages: mail.message_layouts.clone(),
                     answers: mail
