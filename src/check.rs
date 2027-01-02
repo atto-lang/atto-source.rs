@@ -9807,9 +9807,10 @@ impl<'a> FnCx<'a> {
         }
         // A method that changes its object borrows it before the arguments are
         // evaluated (atto-spec language/implicit-argument-borrow-v1.md, step 2),
-        // so no argument may read the object. Array members evaluate their
-        // arguments first.
-        let writes = live_receiver.filter(|_| m.mutable_receiver && !is_array);
+        // so no argument may read the object. Arrays evaluate the arguments of
+        // their members first, also those with a layout.
+        let array = is_array || cname.starts_with(crate::layout_array_lower::CLASS_PREFIX);
+        let writes = live_receiver.filter(|_| m.mutable_receiver && !array);
         if let Some(slot) = writes {
             if let Some(tr) = self.trace.as_mut() { tr.unavailable("loan of a method receiver"); }
             self.hold(slot, true);
