@@ -1,11 +1,13 @@
 // Runs one actor of the linked guest in many tenants of one process at the same time, and prints what each message gave.
 // Arguments: kind, deadline in ms, and the messages as in cases.tsv. The last line is good turns and restarts.
 #include "oreslang/runtime/TenantVm.hpp"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 using namespace oreslang::runtime::vm;
 extern "C" const OresVmGuestModule ores_vm_guest_module;
@@ -42,6 +44,16 @@ static std::string answer(const TurnResult& r) {
     return words.empty() ? "-" : all;
 }
 
+/// Waits for the turns that the answered ones caused. A tenant that is closing lets no actor send.
+static bool settled(const TenantVmHost& host, const VmHandle& vm) {
+    for (int i = 0; i < 20000; ++i) {
+        const VmSnapshot now = host.snapshot(vm);
+        if (now.status != Status::Ok || now.phase != Phase::Running || (now.inflight == 0 && now.running == 0)) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
 int main(int argc, char** argv) {
     constexpr int tenants = 8;
     TenantVmHost host;
@@ -63,6 +75,7 @@ int main(int argc, char** argv) {
     for (int t = 0; t < tenants; ++t) {
         std::string all;
         for (auto& turn : turns[t]) all += answer(turn.get()) + " ";
+        if (!settled(host, vms[t])) { std::puts("the tenant does not come to rest"); return 1; }
         host.begin_shutdown(vms[t]);
         const VmTerminal end = host.wait_closed(vms[t]);
         all += "| " + std::to_string(end.good_turns) + " " + std::to_string(end.actor_restarts);

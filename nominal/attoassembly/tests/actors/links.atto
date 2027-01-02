@@ -36,7 +36,7 @@ define actor Lead as
     if mail.value == 0 { relay.send(new Job(7, Some(one), Way.Back { to: two, add: 3 })); }
     if mail.value == 1 { relay.send(new Job(0, None, Way.Count { rounds: 5 })); }
     if mail.value == 2 { relay.send(new Job(8, Some(one), Way.Nowhere)); }
-    if mail.value == 3 { relay.send(new Job(7, Some(one), Way.Back { to: one, add: 4 })); }
+    if mail.value == 3 { relay.send(new Job(7, Some(one), Way.Back { to: one, add: 3 })); }
     if mail.value == 4 { relay.send(new Job(1, None, Way.Nowhere)); }
   }
 end
