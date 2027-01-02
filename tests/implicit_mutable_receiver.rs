@@ -221,3 +221,31 @@ fn array_compound_assignment_needs_referent_access() {
         }
     }
 }
+
+/// atto-spec language/implicit-argument-borrow-v1.md, resolution step 2: the
+/// receiver is lent before the arguments are evaluated, until the call starts.
+#[test]
+fn an_argument_cannot_read_the_object_that_the_method_changes() {
+    let class = COUNTER.replace("HEADER", "(int n)").replace("  let int count", "  pub let int count")
+        .replace("  add ", "  pub add ")
+        .replace("end\n", "  pub own_field(): int { return self.add(self.count); }\n  \
+            pub own_method(): int { return self.add(self.read()); }\n  \
+            pub same(int n): int { return n; }\n  \
+            pub reads(): int { return self.same(self.count) + self.same(self.read()); }\nend\n");
+    let without = |method: &str| class.lines().filter(|line| !line.contains(method)).collect::<Vec<_>>().join("\n") + "\n";
+    let good = without("own_");
+    let look = "pub fnc look(Counter c): int { return c.read(); }\n";
+    let checked = |body: &str| code(&format!("{good}\n{look}{}", main(body)));
+    assert_eq!(code(&(without("own_method") + &main("return 0;"))), "E_BORROW", "self.add(self.count)");
+    assert_eq!(code(&(without("own_field") + &main("return 0;"))), "E_BORROW", "self.add(self.read())");
+    for (argument, want) in [
+        ("c.count", "E_BORROW"), ("c.read()", "E_BORROW"), ("look(borrow! c)", "E_BORROW"), ("c.add(1)", "E_BORROW"),
+        ("1 + c.count", "E_BORROW"), ("d.count", "ok"), ("d.read()", "ok"), ("d.add(1)", "ok"), ("look(borrow! d)", "ok"),
+    ] {
+        let body = format!("let c = new Counter(); {OWNER} d = new Counter(); return c.add({argument});");
+        assert_eq!(checked(&body), want, "c.add({argument})");
+    }
+    // Read first, and the loan ends with the call.
+    assert_eq!(checked("let c = new Counter(); const n = c.count; c.add(n); return c.add(c.same(1) - 1);"), "E_BORROW");
+    assert_eq!(checked("let c = new Counter(); const n = c.count; c.add(n); return c.same(c.count) + c.count;"), "ok");
+}
