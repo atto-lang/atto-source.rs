@@ -38,6 +38,22 @@ def main(compiler, fixtures):
     entries = list(cases())
     if len(entries) != 128 or len({key for key, _, _ in entries}) != 128:
         raise ValueError('missing or repeated cases')
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = (b'define struct A { int n; } '
+                  b'fnc main(): int { const A a = A::make{42}; return a.n - 5000000000; }')
+        verify(compiler, root, source, -4999999958)
+        path, obj = root / 'input.atto', root / 'out.o'
+        path.write_bytes(source)
+        previous = obj.read_bytes()
+        result = run(compiler, '--struct-values', path, path)
+        if result.returncode != 1 or path.read_bytes() != source:
+            raise ValueError('source overwrite')
+        path.write_bytes(source.replace(b'{42}', b'{}'))
+        result = run(compiler, '--struct-values', path, obj)
+        if (result.returncode != 1 or not result.stderr.startswith('oresc: E_ARITY:')
+                or obj.read_bytes() != previous):
+            raise ValueError('stale artifact replaced or invalid shape accepted')
     good = denied = 0
     errors = []
     for key, source, expected in entries:
