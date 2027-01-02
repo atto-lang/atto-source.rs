@@ -1,0 +1,4 @@
+use namespace support.blind;
+define pub class Blind as
+  pub fnc read(int n): int { return n.grown(); }
+end

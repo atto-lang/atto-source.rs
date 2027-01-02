@@ -574,16 +574,14 @@ fn parse_scalar(
             });
         }
         match kind {
-            // Only a contiguous '<-' can pass the ordinary lexer gate: after the
-            // scalar type of a return-first header, or after the name in
-            // `set name <- value`. The parser rechecks the context.
+            // Only a contiguous '<-' after the scalar type or after `set name` can
+            // pass the ordinary lexer gate. The parser checks the context again.
             Kind::Lt
                 if !guarded
                     && prepared.as_bytes().get(range.end) == Some(&b'-')
                     && (tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int)
                         || matches!(tokens.as_slice(), [.., set, name]
-                            if set.kind == Kind::Identifier && set.text == "set"
-                                && name.kind == Kind::Identifier)) => {}
+                            if set.text == "set" && name.kind == Kind::Identifier)) => {}
             Kind::Lt | Kind::Le | Kind::Gt | Kind::Ge | Kind::And | Kind::Or if !guarded => {
                 // These were formerly lexer errors. Preserve the earlier typed
                 // HTTP actor header denial before the scalar token rejection.
@@ -853,7 +851,17 @@ impl Parser {
             }
             self.expect(Kind::Int)?;
             match self.peek() {
-                Some(Kind::Lt) => self.left_arrow("return-first marker '<-' must be contiguous")?,
+                Some(Kind::Lt) => {
+                    let less = self.expect(Kind::Lt)?;
+                    let minus = self.expect(Kind::Minus)?;
+                    if minus.start != less.end {
+                        return Err(ParseError {
+                            offset: minus.start,
+                            class: "syntax_error",
+                            message: "return-first marker '<-' must be contiguous".into(),
+                        });
+                    }
+                }
                 Some(Kind::ReturnFirstBullet) => {
                     self.expect(Kind::ReturnFirstBullet)?;
                 }
@@ -1012,18 +1020,14 @@ impl Parser {
         }
         // A source-level immutable binding must never silently turn into a
         // write; mutable declarations take the separate SSA path.
-        let at = self.cursor
-            + usize::from(
-                self.word("set")
-                    && self.tokens.get(self.cursor + 1).map(|t| t.kind) == Some(Kind::Identifier),
-            );
-        if let (Some(name), Some(op)) = (self.tokens.get(at), self.tokens.get(at + 1)) {
+        let name_at = self.cursor + usize::from(self.word("set"));
+        if let (Some(name), Some(op)) = (self.tokens.get(name_at), self.tokens.get(name_at + 1)) {
             let is_bound = name.kind == Kind::Identifier
                 && (params.iter().any(|param| param == &name.text)
                     || locals.iter().any(|local| local.name == name.text));
-            let compound_rhs = self.tokens.get(at + 2).map(|token| token.kind);
+            let compound_rhs = self.tokens.get(name_at + 2).map(|token| token.kind);
             let is_assignment = op.kind == Kind::Equals
-                || (at != self.cursor && op.kind == Kind::Lt)
+                || self.binding_arrow_at(name_at + 1)
                 || (matches!(op.kind, Kind::Plus | Kind::Minus)
                     && compound_rhs == Some(Kind::Equals));
             if is_bound && is_assignment {
@@ -1126,8 +1130,8 @@ impl Parser {
                     }
                     _ => None,
                 };
-                if !assignment && compound.is_none() && self.peek() == Some(Kind::Lt) {
-                    self.left_arrow("'<-' in a set statement must be contiguous")?;
+                if compound.is_none() && self.binding_arrow_at(self.cursor) {
+                    self.cursor += 2;
                 } else {
                     self.expect(Kind::Equals)?;
                 }
@@ -1205,20 +1209,6 @@ impl Parser {
         Ok((locals, result))
     }
 
-    /// `<-`, which the lexer delivers as two tokens.
-    fn left_arrow(&mut self, message: &str) -> Result<(), ParseError> {
-        let less = self.expect(Kind::Lt)?;
-        let minus = self.expect(Kind::Minus)?;
-        if minus.start != less.end {
-            return Err(ParseError {
-                offset: minus.start,
-                class: "syntax_error",
-                message: message.into(),
-            });
-        }
-        Ok(())
-    }
-
     fn ssa_error(&self, class: &'static str, message: &str) -> ParseError {
         ParseError {
             offset: self.pos(),
@@ -1268,6 +1258,15 @@ impl Parser {
             }
         }
         Ok(())
+    }
+
+    /// `<-`, which the lexer reads as `<` and `-`. A space between them is a comparison.
+    fn binding_arrow_at(&self, at: usize) -> bool {
+        matches!(
+            (self.tokens.get(at), self.tokens.get(at + 1)),
+            (Some(less), Some(minus))
+                if less.kind == Kind::Lt && minus.kind == Kind::Minus && less.end == minus.start
+        )
     }
 
     fn word(&self, word: &str) -> bool {

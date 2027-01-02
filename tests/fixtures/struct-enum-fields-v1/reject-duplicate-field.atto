@@ -1,0 +1,4 @@
+// expect: E_DUPLICATE
+define enum Level as Low High end
+define struct Gauge as Level level; Level level; end
+pub fnc main(): int { return 0; }

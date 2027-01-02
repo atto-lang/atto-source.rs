@@ -44,7 +44,7 @@ function train(seed){
  const cells=[...w,...Array(69).fill(0),...data.flat(),...Array(32).fill(0),91.25];
  const body=[];
  const put=(target,rhs)=>body.push(target+'='+rhs+';');
- const check=(target,x)=>body.push('if '+target+' neq '+literal(x)+' then return 7; fi');
+ const check=(target,x)=>body.push('if '+target+' neq '+literal(x)+' do return 7; fi');
  function emitForward(final){
    for(const i of batch){
      for(const j of hidden)put(z(i,j),b(3*j)+'*'+sample(i,0)+'+'+b(3*j+1)+'*'+sample(i,1)+'+'+b(3*j+2));
