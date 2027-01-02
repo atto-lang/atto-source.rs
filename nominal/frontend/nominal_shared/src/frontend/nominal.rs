@@ -51,7 +51,7 @@ mod errors;
 mod function;
 pub use function::Targets;
 #[allow(unused_imports)] // Used by the copy in atto-source.rs.
-pub use interface::{ActorInterface, ActorKind, ActorType, Widths};
+pub use interface::{ActorInterface, ActorKind, ActorType, Reference, Widths};
 #[path = "nominal_export.rs"]
 mod export;
 #[path = "nominal_actor.rs"]

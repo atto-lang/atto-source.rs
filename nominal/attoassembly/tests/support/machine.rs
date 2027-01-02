@@ -13,8 +13,12 @@ pub enum Failure {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Effect {
     Spawn(u8, i32),
-    Send(i32, i64),
+    /// With what the actor is started. A reference is given by its slot, here as in `Send`.
+    Start(u8, i32, Vec<i64>),
+    Send(i32, Vec<i64>),
     Stop(i32),
+    /// Puts the actor that this word of the message refers to in a slot.
+    Receive(u8, i32),
 }
 
 pub fn operate(op: Op64, x: i64, y: i64) -> Option<i64> {
@@ -40,12 +44,30 @@ pub fn operate(op: Op64, x: i64, y: i64) -> Option<i64> {
     }
 }
 
-/// One turn. `kept` is the state and changes only if the turn replies.
-pub fn turn(program: &Program, message: i64, kept: &mut [u8], fuel: usize) -> Result<(i64, Vec<Effect>), Failure> {
-    let steps = &program.steps;
+/// One turn and the words of its reply. `kept` is the state and changes only if the turn replies.
+pub fn turn(program: &Program, message: &[i64], kept: &mut [u8], fuel: usize) -> Result<(Vec<i64>, Vec<Effect>), Failure> {
+    run(program, &program.steps, message, false, kept, fuel)
+}
+
+/// The step that starts an actor. `first` says that it never succeeded before.
+#[allow(dead_code, reason = "only the random tests start actors")]
+pub fn start(program: &Program, arguments: &[i64], first: bool, kept: &mut [u8], fuel: usize) -> Result<Vec<Effect>, Failure> {
+    let words = program.words.as_ref().expect("a v8 module");
+    let start = words.start.as_ref().expect("a start step");
+    Ok(run(program, &start.steps, arguments, first, kept, fuel)?.1)
+}
+
+fn run(
+    program: &Program,
+    steps: &[Step],
+    message: &[i64],
+    first: bool,
+    kept: &mut [u8],
+    fuel: usize,
+) -> Result<(Vec<i64>, Vec<Effect>), Failure> {
     let mut memory = kept.to_vec();
     memory.resize(program.memory as usize, 0);
-    let (mut stack, mut locals, mut effects) = (Vec::<i64>::new(), vec![0i64; 256], Vec::new());
+    let (mut stack, mut locals, mut effects) = (Vec::<i64>::new(), vec![0i64; 64 * 64], Vec::new());
     let mut at = 0;
     // The step after the matching `Else` or `End` of the conditional that starts before `at`.
     let skip = |mut at: usize| {
@@ -64,7 +86,7 @@ pub fn turn(program: &Program, message: i64, kept: &mut [u8], fuel: usize) -> Re
     for _ in 0..fuel {
         let Some(step) = steps.get(at) else {
             kept.copy_from_slice(&memory[..program.kept as usize]);
-            return Ok((stack.pop().expect("a reply"), effects));
+            return Ok((stack, effects));
         };
         at += 1;
         let mut pop = || stack.pop().expect("an operand");
@@ -125,7 +147,9 @@ pub fn turn(program: &Program, message: i64, kept: &mut [u8], fuel: usize) -> Re
                     }
                 }
             }
-            Step::Input | Step::Input64 => stack.push(message),
+            Step::Word(word) => stack.push(message[word as usize]),
+            Step::Receive(word) => effects.push(Effect::Receive(word, pop() as i32)),
+            Step::First => stack.push(first.into()),
             Step::Load => {
                 let at = place(pop(), 4).ok_or(Failure::Trap)?;
                 stack.push(i32::from_le_bytes(memory[at..at + 4].try_into().expect("four bytes")).into());
@@ -148,9 +172,13 @@ pub fn turn(program: &Program, message: i64, kept: &mut [u8], fuel: usize) -> Re
                 effects.push(Effect::Spawn(kind, pop() as i32));
                 stack.push(1);
             }
-            Step::Send | Step::Send64 => {
-                let value = pop();
-                effects.push(Effect::Send(pop() as i32, value));
+            Step::SendWords(shape) | Step::SpawnWords(_, shape) => {
+                let words = stack.split_off(stack.len() - shape.words as usize);
+                let slot = stack.pop().expect("a slot") as i32;
+                effects.push(match *step {
+                    Step::SpawnWords(kind, _) => Effect::Start(kind, slot, words),
+                    _ => Effect::Send(slot, words),
+                });
                 stack.push(1);
             }
             Step::Stop => {

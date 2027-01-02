@@ -66,9 +66,9 @@ fn replies(name: &str, pick: &str, body: &str, count: usize) -> Vec<i64> {
     let mut kept = machine::empty(&plan);
     (0..count as i64)
         .map(|n| {
-            machine::turn(&plan, n, &mut kept, 1_000_000)
+            machine::turn(&plan, &[n], &mut kept, 1_000_000)
                 .unwrap_or_else(|_| panic!("turn {n} failed\n{source}"))
-                .0
+                .0[0]
         })
         .collect()
 }

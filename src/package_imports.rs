@@ -131,11 +131,11 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
             if path == "default" && selector.kind != Kind::Namespace {
                 return Err(err(pos, "E_SYNTAX", "only a namespace can be imported as 'default'"));
             }
-            let link = |file: &str| graph.linked_path(name, file);
+            let link = |file: &str| graph.import_path(name, file);
             match selector.kind {
                 Kind::Namespace => {
                     let (_, file) = target.manifest.select(text, path).map_err(at_pos)?;
-                    text_out.push_str(&format!("import * as {} from \"+{}\";", selector.binding, link(file)));
+                    text_out.push_str(&format!("import * as {} from \"{}\";", selector.binding, link(file)));
                 }
                 Kind::Module | Kind::Fnc | Kind::Class | Kind::Type | Kind::Enum | Kind::Const | Kind::Trait | Kind::Interface | Kind::Actor | Kind::Extension => {
                     let (file, declared) = declaration(&target.manifest, text, path, selector.kind).map_err(at_pos)?;
@@ -156,7 +156,7 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
                     if selector.kind != Kind::Module && declared.contains('.') {
                         return Err(err(pos, "E_PACKAGE_NAMESPACE", format!("'{name}' has no declaration '{declared}'")));
                     }
-                    text_out.push_str(&format!("import {kind} {declared} as {binding} from \"+{}\";", link(file)));
+                    text_out.push_str(&format!("import {kind} {declared} as {binding} from \"{}\";", link(file)));
                 }
                 _ => return Err(err(pos, "E_UNSUPPORTED", "this compiler does not link this kind of import from a package")),
             }
