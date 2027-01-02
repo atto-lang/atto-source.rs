@@ -1,0 +1,15 @@
+define serial actor Sink as
+    mailbox{capacity: 0, overflow: #reject}
+    receive(ActorMail<int> mail) -> void { return; }
+end
+
+pub susp fnc main() -> int {
+    val sink = await spawn Sink();
+    val accepted = sink.try_send_result(42);
+    if !accepted.is_ok() do return 1; fi
+    stop! sink;
+    await sink.get_done();
+    val closed = sink.try_send_result(43);
+    if closed.is_err() do return 42; fi
+    return 2;
+}
