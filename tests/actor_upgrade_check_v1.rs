@@ -30,7 +30,7 @@ impl Drop for Dir {
 }
 
 fn counter(kind: &str, mail: &str, fields: &str) -> String {
-    format!("define {kind}actor Counter as\n  {fields}\n  receive(ActorMail<{mail}> mail): void {{ return; }}\nend\n\
+    format!("define {kind}actor Counter as\n  state {{ {fields} }}\n  receive(ActorMail<{mail}> mail): void {{ return; }}\nend\n\
              pub fnc main(): int {{ val c = spawn Counter(); return 0; }}\n")
 }
 const V1: &str = "let int count = 0; let bool on = true;";

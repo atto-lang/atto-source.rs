@@ -39,6 +39,6 @@ fn real_parser_schema_only_no_implicit_array_support(){
  let actual=Schema::for_actor(&p.actors[0]).unwrap();
  let expected=Schema::new("Ledger",vec![field("count",Kind::Int),field("open",Kind::Bool),field("name",Kind::String)]).unwrap();
  assert_eq!(actual,expected);
- let p=Parser::new(lexer::lex("define durable actor A as state socket: Socket = 0; end").unwrap()).parse_program().unwrap();
+ let p=Parser::new(lexer::lex("define durable actor A as state { let Socket socket = 0; } end").unwrap()).parse_program().unwrap();
  assert!(Schema::for_actor(&p.actors[0]).is_err());
 }

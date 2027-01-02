@@ -102,8 +102,7 @@ fn run(source: &str, repeat: u32) -> String {
 fn waits(kind: &str) -> String {
     format!(r#"
 define {kind} Waits as
-  let int total = 0;
-  let String log = "";
+  state {{ let int total = 0; let String log = ""; }}
   susp receive(ActorMail<int> mail): void {{
     val String name = mail.value == 1 ? "one" : "two";
     val String label = name + "!";

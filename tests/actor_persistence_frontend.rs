@@ -67,7 +67,7 @@ fn custom_durable_hooks_are_not_silently_granted_authority() {
 
 #[test]
 fn nonpersistable_type_fails_before_disk_emission() {
-    let src = "define durable actor A as state socket: Socket = 0; end\n\
+    let src = "define durable actor A as state { let Socket socket = 0; } end\n\
                  pub fnc main(): int { return 0; }";
     let p = parse(src).unwrap();
     assert_eq!(ActorStateSchema::for_actor(&p.actors[0]).unwrap_err().code,
