@@ -1,0 +1,7 @@
+// expect: 12
+
+define const int limit = 100;
+fnc parameter(int limit): int { return limit; }
+fnc local(): int { let limit = 4; return limit; }
+fnc counted(): int { let sum = 0; for let limit = 0; limit < 3; limit++ { set sum <- sum + limit; } return sum; }
+pub fnc main(): int { return parameter(5) + local() + counted() + limit - 100; }

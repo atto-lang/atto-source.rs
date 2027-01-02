@@ -1,0 +1,4 @@
+// expect: E_GLOBAL_MUTABLE
+
+define const mut int counter = 0;
+pub fnc main(): int { return 0; }

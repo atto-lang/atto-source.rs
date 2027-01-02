@@ -357,6 +357,28 @@ test('a project imports enums from other files', async () => {
   assert.deepEqual(counts, {accept: 8, reject: 15});
 });
 
+test('a project shares constants between its files', async () => {
+  const limits = ['limits.atto', `use namespace limits;
+define const int base = 20;
+define pub const int max as base * 2;
+define pub const string unit = "m" + "s";`];
+  const main = ['main.atto', `import const max, unit as of_time from "./limits.atto";
+define const int extra = max / 20 > 1 ? 2 : 0;
+fnc hidden(int max): int { return max; }
+pub fnc main(): int { return (of_time eq "ms" ? max + extra : 0) + hidden(7) - 7; }`];
+  await runProject([main, limits], 42n);
+  const edit = ([path, source], from, to) => { assert.ok(source.includes(from), from); return [path, source.replace(from, to)]; };
+  for (const [records, code, file] of [
+    [[edit(main, 'const max', 'const base'), limits], 'E_PRIVATE', 1],
+    [[main, edit(limits, 'base * 2', 'base * 9223372036854775807')], 'E_CONST_OVERFLOW', 2],
+    [[main, edit(limits, 'int base = 20', 'int base = max')], 'E_CONST_CYCLE', 2],
+  ]) {
+    assert.equal(transitive(records), null);
+    assert.ok(lastError().includes(code), lastError());
+    assert.equal(api.project_error_file_v1(), file, lastError());
+  }
+});
+
 test('a project imports classes, structs and modules, and an error names its file', async () => {
   const shapes = ['shapes.atto', `use namespace shapes;
 define pub class Counter as

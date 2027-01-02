@@ -1,0 +1,7 @@
+use namespace shapes;
+define const int scale = 3;
+define const string unit = "cm";
+define pub class Base as
+  pub fnc scaled(int n): int { return n * scale; }
+  pub fnc measured(): bool { let size = |int n| -> n * scale; return unit eq "cm" and size(2) eq 6; }
+end
