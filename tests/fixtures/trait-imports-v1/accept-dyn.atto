@@ -1,11 +1,11 @@
 // expect: 16
-import interface Area from "./support/shapes.atto";
-define class Plate implements Area as
-  pub fnc area(): int { return 16; }
+import interface Rim from "./support/shapes.atto";
+define class Plate implements Rim as
+  pub fnc rim(): int { return 16; }
 end
-fnc size(Dyn<Area> item): int { return item.area(); }
+fnc size(Dyn<Rim> item): int { return item.rim(); }
 pub fnc main(): int {
   val Plate plate = new Plate();
-  val Dyn<Area> item = Dyn<Area>(take! plate);
+  val Dyn<Rim> item = Dyn<Rim>(take! plate);
   return size(item);
 }

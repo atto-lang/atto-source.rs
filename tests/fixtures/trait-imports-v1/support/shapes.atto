@@ -4,6 +4,9 @@ fnc less(int n): int { return n - 1; }
 define pub interface Area as
   area(): int;
 end
+define pub interface Rim as
+  rim(): int;
+end
 define pub trait Scaled as
   pub fnc scaled(int n): int { return less(n) * scale; }
 end
