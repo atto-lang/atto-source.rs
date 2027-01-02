@@ -213,7 +213,7 @@ for (let i = 0; i < ps.length; i++) { ps[i].x += ps[i].velocity; }
 stdio.println(ps.columns.x[1]);
 ```
 
-- `a[i].f`, `a.columns.f[i]` and `a.length` work with any `int` index. `=`, `+=`, `++` and `set a[i].f <- v` change an element of a `let` array.
+- `a[i].f`, `a.columns.f[i]` and `a.length` work with any `int` index. `=`, `+=`, `++` and `set a[i].f <- v` change an element of a `val` or `let mut` array.
 - The elements are stored in the requested order, and the generated code computes the address. The layout never changes a result.
 - A literal index outside the array is `E_LAYOUT_BOUNDS`. Any other bad index is a contained trap with panic code 10, as for plain arrays: `finally` runs and `catch` does not.
 - Limits: `int` fields, up to 8 per struct, and 1024 cells per array, counting empty lanes in the last `aosoa` block.
@@ -546,7 +546,7 @@ The compiler does not define any syntax of its own:
 | Entry point | zero-argument `main` returning `int` or `void` |
 | Generators (restricted) | One optional immutable `int` parameter, up to 16 persistent `int` locals and pure typed CFG `if`/`while`/`break`/`continue`, checked scalar arithmetic and computed `yield`; plus earlier canonical `CountTo`/limited lazy `yield*` profile. Owned fresh-handle `for ... in` and bounded guest-Wasm 65,536-step pull budgets. Borrowed objects, arbitrary effects, nested-scope binds and advanced cancellation remain gated. |
 | Types | `int` (i64), `bool` / `boolean`, `float` / `f64` (IEEE binary64), `string` / `String`, `void` (return only) |
-| Bindings | `val` / `const` / `let`, with `name: T`, `T name` or inferred; `const mut` / `let mut`; the immutable type-first form `int x = 7;` for exactly `int`, `bool`, `string` and `String` (Java `looksLikePrimitiveTypeFirstImmutableBinding`) |
+| Bindings | `val` / `const` / `let`, with `name: T`, `T name` or inferred; `const mut` / `let mut`, and an object declared with `const` or plain `let` is read-only; the immutable type-first form `int x = 7;` for exactly `int`, `bool`, `string` and `String` (Java `looksLikePrimitiveTypeFirstImmutableBinding`) |
 | Statements | assignment, `return`, `if … then … elif/elseif/else if … else … fi` and the brace form closed by `fi`, `while … do … done` / `while … { }`, `loop { }`, C-style `for (…; …; i++)`, `break`, `continue`, `block { }`, `match` (below) |
 | Expressions | Functional `|>` pipelines (`value |> named_fn |> named_fn(extra)`) lower to left-to-right ordinary calls, with the incoming value as the first argument; only named function stages are supported. `+ - *` on int and float, `/` with at least one float operand (an int operand widens, Java numeric promotion), `+` joining two strings, unary `- + !`, `< <= > >=` on numbers and on strings (Java `String.compareTo` order), `eq neq == != !eq` (strings by content), ternary `? :`, `,` (AND) and `\|` (OR) inside conditions, calls, `And` / `Or` / `Xor` |
 | Literals | decimal ints; floats exactly as the Java lexer: `1.5`, `1e3`, `2E-3`, `1_000.25` (digits on both sides of `.`) |
