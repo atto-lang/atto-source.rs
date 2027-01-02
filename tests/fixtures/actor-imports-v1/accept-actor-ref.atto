@@ -1,4 +1,4 @@
-// expect: 15 actors: Counter
+// expect: 15 actors: Counter Hidden Stepper
 import actor Counter from "./support/counters.atto";
 fnc feed(ActorRef<Counter> to, int n): void { to.send(n); return; }
 pub fnc main(): int {

@@ -12,7 +12,8 @@ import { createStateRuntime } from './browser/state-runtime.mjs';
 assert.ok(process.argv[2], 'usage: actor_imports.mjs <attoc>');
 const attoc = resolve(process.argv[2]);
 
-/** The names of the actors, as the `atto.actors` section gives them to a host. */
+/** The names of the actors, as the `atto.actors` section gives them to a host.
+ * Two of one name are told apart by an internal one, `other:Counter` here. */
 function names(module) {
   const [section] = WebAssembly.Module.customSections(module, 'atto.actors');
   const bytes = Buffer.from(section);
@@ -49,7 +50,7 @@ function run(wasm) {
     mail.forEach((value, turn) => own.exports.actor_receive(type, value, BigInt(turn)));
     own.state.complete();
   }
-  return `${lines.join(' ')} actors: ${names(module).sort().join(' ')}`;
+  return `${lines.join(' ')} actors: ${names(module).map((name) => name.replace(/^__atto_internal_module_.*_7_Counter$/, 'other:Counter')).sort().join(' ')}`;
 }
 
 const root = mkdtempSync(join(tmpdir(), 'atto-actor-imports-'));

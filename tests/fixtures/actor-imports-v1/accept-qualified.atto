@@ -1,4 +1,4 @@
-// expect: 14 103 actors: Counter Stepper
+// expect: 14 103 actors: Counter Hidden Stepper
 import namespace counters from "./support/counters.atto";
 pub fnc main(): int {
   val c = spawn counters.Counter();

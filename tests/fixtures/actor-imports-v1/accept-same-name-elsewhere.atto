@@ -1,4 +1,4 @@
-// expect: 200 18 actors: Counter
+// expect: 200 18 actors: Counter Hidden Stepper other:Counter
 import fnc launch from "./support/starts.atto";
 define actor Counter as
   receive(ActorMail<int> mail): void { stdio.println(mail.value * 100); return; }

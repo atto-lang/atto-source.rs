@@ -1,4 +1,4 @@
-// expect: 12 17 actors: Counter
+// expect: 12 17 actors: Counter Hidden Stepper
 import actor Counter from "./support/counters.atto";
 pub fnc main(): int {
   val c = spawn Counter();
