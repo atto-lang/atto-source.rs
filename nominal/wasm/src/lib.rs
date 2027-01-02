@@ -136,7 +136,7 @@ impl Output<'_> {
     }
 }
 
-const IMPORTS: [(&str, &[Kind], Option<Kind>); 8] = [
+const IMPORTS: [(&str, &[Kind], Option<Kind>); 10] = [
     ("print_str", &[Kind::I32, Kind::I32], None),
     ("print_newline", &[], None),
     ("monotonic_ns", &[], Some(Kind::I64)),
@@ -144,6 +144,8 @@ const IMPORTS: [(&str, &[Kind], Option<Kind>); 8] = [
     ("sleep_ms", &[Kind::I64], None),
     ("read_text", &[Kind::I32, Kind::I32], Some(Kind::I32)),
     ("write_text", &[Kind::I32, Kind::I32, Kind::I32, Kind::I32], Some(Kind::I32)),
+    ("env_state", &[Kind::I32, Kind::I32], Some(Kind::I32)),
+    ("env_text", &[Kind::I32, Kind::I32], Some(Kind::I32)),
     (host_waits::TAKES_TEXT, &[Kind::I32], None),
 ];
 
@@ -758,6 +760,7 @@ impl Lower<'_, '_> {
                 self.value(result)?;
             }
             Value::Http(..) | Value::HttpServe(..) => return unsupported("HTTP"),
+            Value::Cli(op @ (CliOp::EnvState | CliOp::EnvText), arguments) => self.environment(op, arguments)?,
             Value::Cli(op, arguments) if self.output.tenant.is_none() => self.local_request(op, arguments)?,
             Value::Cli(op, arguments) => self.actor_operation(op, arguments)?,
             Value::Await(_, pending)

@@ -311,15 +311,28 @@ impl Declarations {
     /// owner has to finish, such as a protocol handle, stays with that owner.
     pub(super) fn check_sendable(&self) -> Result<(), String> {
         for (name, ty) in self.limited(generics::Limit::Sendable) {
-            let argument = self.resolve_type(0, ty)?;
-            if self.must_use(argument).is_some() || self.actor_value_layout(argument).is_err() {
-                return Err(error(format!(
-                    "E_GENERIC_BOUND: {name} needs a Sendable type, and {} cannot go to a task",
-                    generics::shown(ty)
-                )));
-            }
+            self.goes_to_tasks(name, ty)?;
         }
         Ok(())
+    }
+    fn goes_to_tasks(&self, name: &str, ty: &TypeSyntax) -> Result<(), String> {
+        let argument = self.resolve_type(0, ty)?;
+        if self.must_use(argument).is_some() || self.actor_value_layout(argument).is_err() {
+            return Err(error(format!(
+                "E_GENERIC_BOUND: {name} needs a Sendable type, and {} cannot go to a task",
+                generics::shown(ty)
+            )));
+        }
+        Ok(())
+    }
+    /// A generic class cannot state `T: Sendable`, so each call of a suspending
+    /// method proves it for the type arguments of the class.
+    pub(super) fn class_goes_to_tasks(&self, class: usize, method: &str) -> Result<(), String> {
+        let copy = self.declared(Ty::Class(class));
+        let Some((_, arguments)) = copy.and_then(|copy| self.templates.origins.get(&copy)) else {
+            return Ok(());
+        };
+        (arguments.iter()).try_for_each(|ty| self.goes_to_tasks(method, ty))
     }
     /// Whether an owner that waits for its type arguments can become `ty`: the
     /// same enum, with every argument that is written.

@@ -73,11 +73,6 @@
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -923,3 +917,3 @@
-     let state = b.ins().iadd_imm_s(storage, state_offset);
--    let depth = constant(&mut b, control::IN_ACTOR);
-+    let depth = control::entry_depth(&mut b, &refs, control::IN_ACTOR);
-     let mut lower = Lower {
 @@ -1075,3 +1069,3 @@
  fn layout_table(
 -    module: &mut ObjectModule,

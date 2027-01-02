@@ -15,11 +15,6 @@
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -199,3 +199,3 @@
-     one_guard(&mut b, mail, fail);
--    let depth = constant(&mut b, 0);
-+    let depth = control::entry_depth(&mut b, &refs, 0);
-     let arrays = if refs.arrays.is_some() {
 @@ -254,3 +254,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,

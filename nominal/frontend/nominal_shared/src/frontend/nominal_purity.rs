@@ -57,6 +57,8 @@ pub(super) fn mailed(body: &[Instruction]) -> Mailed {
 pub(super) enum Reach {
     /// The function, or each implementation of an interface method.
     Functions(Vec<usize>),
+    /// A suspending function: the result comes with the `await` of the call.
+    Suspending(usize),
     /// An actor member, which has no function of its own: its entry site.
     Member(u32),
     /// A general actor, as an index of `Program::mail_actors`.
@@ -216,6 +218,9 @@ impl<'a> Effects<'a> {
                 self.value(replacement);
             }
             Value::New(_, _, fields) | Value::ArrayNew(fields) | Value::Product(_, fields) => {
+                if let Some(function) = held::target(value) {
+                    self.placed.push((self.site, Reach::Suspending(function)));
+                }
                 self.values(fields);
             }
             Value::Call(function, args) | Value::CallOrdered(function, args, _) => {
@@ -339,6 +344,7 @@ impl<'a> Effects<'a> {
             Value::SuspCall(function, args) => {
                 self.mark("suspending call");
                 self.calls.insert(*function);
+                self.placed.push((self.site, Reach::Suspending(*function)));
                 self.values(args);
             }
             Value::TrapCall(_, _, value) | Value::TrapFlat(_, value) => self.value(value),
@@ -484,6 +490,8 @@ fn pure_cli(op: CliOp) -> bool {
         op,
         CliOp::ArgsCount
             | CliOp::Arg
+            | CliOp::EnvState
+            | CliOp::EnvText
             | CliOp::ByteOptionNew(_)
             | CliOp::ByteOptionTake(_)
             | CliOp::Bytes(
