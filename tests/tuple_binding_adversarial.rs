@@ -21,7 +21,7 @@ fn shared_loan_prevents_rebinding_the_let_tuple_root() {
 pub fnc main(): int {
     let (a,b) as foo = (1,2);
     val hold = borrow! foo;
-    foo = (3,4);
+    set foo <- (3,4);
     return a+b+hold.e0;
 }
 "#;
@@ -57,7 +57,7 @@ pub fnc main(): int {
     let reject = r#"
 pub fnc main(): int {
     let (a,b) as const root = (4,5);
-    root = (3,7);
+    set root <- (3,7);
     return a;
 }
 "#;
@@ -97,7 +97,7 @@ fn unused_shared_tuple_loan_expires_before_rebinding() {
 pub fnc main(): int {
     let (a,b) as foo = (1,2);
     val hold = borrow! foo;
-    foo = (3,4);
+    set foo <- (3,4);
     return a+b;
 }
 "#;

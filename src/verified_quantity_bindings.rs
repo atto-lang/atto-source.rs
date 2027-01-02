@@ -660,12 +660,15 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
                 locals.insert(name, (slot, Refined { unit: v.unit, range: v.range, width }));
                 body.push(TStmt::Set(slot, v.ir));
             } else {
-                let name = identifier(p)?;
+                let mut name = identifier(p)?;
+                // `set a <- b;` says the same as the older `a = b;`.
+                let set = name == "set" && p.token().tok != Tok::Assign;
+                if set { name = identifier(p)?; }
                 let want = mutable.get(&name).ok_or_else(|| error(pos,"E_VERIFY_UNSUPPORTED",
                     "strict statement requires an existing mutable scalar binding"))?;
                 let slot = locals.get(&name).ok_or_else(|| error(pos,"E_VERIFY_UNSUPPORTED",
                     "assignment outside local scope"))?.0;
-                p.expect(Tok::Assign)?;
+                p.expect(if set { Tok::LeftArrow } else { Tok::Assign })?;
                 let v = expr(p, aliases, locals, funcs, 0, 0)?;
                 boundary(want, &v, pos, "E_REFINEMENT_BINDING")?;
                 p.expect(Tok::Semi)?;

@@ -7,11 +7,11 @@ fnc copy_prefix(PrefixCount count) -> int {
     let PrefixCount i = 0;
     while i < count {
         if i == 0 {
-            destination0 = source[i];
+            set destination0 <- source[i];
         } else {
-            destination1 = source[i];
+            set destination1 <- source[i];
         }
-        i = i + 1;
+        set i <- i + 1;
     }
     val destination = Array.of(destination0, destination1);
     return destination[0] + destination[1];

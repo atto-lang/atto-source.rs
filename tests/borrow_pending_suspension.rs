@@ -44,7 +44,7 @@ fn ready_scalar_await_does_not_require_pinned_loan() {
 fn ended_loan_does_not_block_pending_call() {
     let program = source(
         "let owner = new Payload(); let prior = 0; \
-         block { val view = borrow! owner; prior = view.value; } \
+         block { val view = borrow! owner; set prior <- view.value; } \
          val next = await next_value(); return prior + next;",
     );
     assert!(compile(&program).is_ok(), "closed lexical loan must not block a task");

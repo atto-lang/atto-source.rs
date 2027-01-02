@@ -1,7 +1,7 @@
 // grammar.ebnf param: type_ref [ "mut" ] IDENT
 // expect-exit: 5
 fnc inc(int mut a): int {
-  a = a + 1;
+  set a <- a + 1;
   return a;
 }
 

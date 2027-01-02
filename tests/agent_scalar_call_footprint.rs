@@ -18,7 +18,7 @@ fn resolved_calls_and_transitive_hazards_are_compiler_owned(){
 }
 #[test]
 fn loops_and_unsupported_programs_are_distinguished(){
-    let s="fnc main():int{let int i=0;while i != 2 {i=i+1;}return i;}";
+    let s="fnc main():int{let int i=0;while i != 2 {set i <- i+1;}return i;}";
     let (_,r)=footprint(s,"main.atto",&"a".repeat(40)).unwrap();
     assert!(r.contains("\"loop_sites\":1,\"transitive_checked_arithmetic\":true,\"transitive_loop\":true"));
     for s in ["fnc main():int{return true;}","fnc main():int{stdio.println(42);return 0;}"]{

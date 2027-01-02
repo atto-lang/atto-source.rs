@@ -1,0 +1,50 @@
+name: Nightly check report
+
+# Most narrow checks run only at night. This keeps one issue with those that fail:
+# "Nightly checks are failing on main". The tool and its tests are in
+# atto-lang/atto-automated-jobs, tools/workflow-replay.
+on:
+  schedule:
+    - cron: '23 17 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      TOOL_COMMIT: ec2c18bedb775ee6a93715fd7af31e7fb7d098a5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+      - name: Build the tool
+        shell: bash
+        run: |
+          git init -q "$RUNNER_TEMP/tool" && cd "$RUNNER_TEMP/tool"
+          git fetch -q --depth 1 https://github.com/atto-lang/atto-automated-jobs.git "$TOOL_COMMIT"
+          git checkout -q FETCH_HEAD
+          cargo build --release --locked --manifest-path tools/workflow-replay/Cargo.toml
+      - name: Update the issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          "$RUNNER_TEMP/tool/tools/workflow-replay/target/release/workflow-replay" nightly \
+            --source . --repository "$GITHUB_REPOSITORY" --skip-workflow nightly-report.yml \
+            --since "$(date -u -d '50 hours ago' +%FT%TZ)" --run "$RUN_URL" \
+            --date "$(date -u +%F)" --publish | tee -a "$GITHUB_STEP_SUMMARY"

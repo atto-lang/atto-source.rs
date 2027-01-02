@@ -9,10 +9,10 @@ fnc pick(int n): int {
   val w = borrow! c;
   let int k = 0;
   match n over
-    on 0 -> { c.x = 10; k = c.x; }
-    on 1 -> { k = v.x + 1; c.x = 5; k = k + c.x; }
-    on m when m > v.x + 4 -> { c = new C(); k = c.x + 20; }
-    on _ -> { k = w.x + v.x; }
+    on 0 -> { c.x = 10; set k <- c.x; }
+    on 1 -> { set k <- v.x + 1; c.x = 5; set k <- k + c.x; }
+    on m when m > v.x + 4 -> { set c <- new C(); set k <- c.x + 20; }
+    on _ -> { set k <- w.x + v.x; }
   end
   c.x = c.x + 1;
   return k;

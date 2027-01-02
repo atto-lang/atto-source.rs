@@ -64,6 +64,8 @@ fn value(expr: &Expr, bindings: &BTreeMap<String, Binding>) -> R<TE> {
                     format!("uninitialized or unknown generator local '{name}'")))?;
             TE { e: TExpr::Local(binding.local), ty: Type::Int }
         }
+        // `set a <- b`: every value here is a number or a bool, so the arrow copies it.
+        ExprKind::Ownership(OwnershipOp::BindingTransfer, _, inner) => return value(inner, bindings),
         ExprKind::Unary(UnOp::Neg, inner) => {
             if matches!(&inner.kind, ExprKind::Int(None)) {
                 TE { e: TExpr::I64(i64::MIN), ty: Type::Int }
