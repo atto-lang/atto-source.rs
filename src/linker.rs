@@ -1516,8 +1516,8 @@ fn function_value(t: &[Token], i: usize) -> bool {
     // The names in `(a, b) -> …`, `Some(a) when …` and `let [a, b] = …`, also nested.
     let in_pattern = |at: usize| {
         let mut depth = 0i32;
-        for end in at + 1..t.len() {
-            match t[end].tok {
+        for (end, token) in t.iter().enumerate().skip(at + 1) {
+            match token.tok {
                 Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
                 Tok::RParen | Tok::RBracket | Tok::RBrace if depth > 0 => depth -= 1,
                 Tok::RParen | Tok::RBracket | Tok::RBrace => match after(end) {
