@@ -5204,22 +5204,9 @@ impl Parser {
             Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
                 && *self.peek_at(2) == Tok::LeftArrow => {
                 self.advance();
-                let (name, _) = self.ident("a local variable name")?;
-                self.expect(Tok::LeftArrow, "'<-'")?;
-                let value = self.parse_expr()?;
-                Self::reject_self_set(&name, &value, pos)?;
-                // Preserve the established literal path. The checker decides
-                // from the type whether any other arrow copies, lends or moves.
-                let value = if matches!(&value.kind, ExprKind::Int(Some(_))) {
-                    value
-                } else {
-                    let rhs_pos = value.pos;
-                    Expr { kind: ExprKind::Ownership(OwnershipOp::BindingTransfer,
-                        false, Box::new(value)), pos: rhs_pos }
-                };
+                let written = self.parse_set_arrow(pos)?;
                 self.terminator()?;
-                // Existing checker owns mutability, exact type and scope.
-                Ok(Stmt::Assign { name, value, pos })
+                Ok(written)
             }
             Some("fnc") if matches!(self.peek_at(1), Tok::Ident(_))
                 && *self.peek_at(2) == Tok::Assign => {
@@ -6188,6 +6175,24 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
         }
         Ok(())
+    }
+
+    /// `name <- value` after `set`. The checker owns mutability, type and scope.
+    fn parse_set_arrow(&mut self, pos: Pos) -> R<Stmt> {
+        let (name, _) = self.ident("a local variable name")?;
+        self.expect(Tok::LeftArrow, "'<-'")?;
+        let value = self.parse_expr()?;
+        Self::reject_self_set(&name, &value, pos)?;
+        // The closed profile admits only scalar writes, which move nothing. An
+        // integer literal keeps its established path. For any other value the
+        // checker decides from the type whether the arrow copies, lends or moves.
+        let value = if self.implicit_local_loan_profile || matches!(&value.kind, ExprKind::Int(Some(_))) {
+            value
+        } else {
+            let rhs_pos = value.pos;
+            Expr { kind: ExprKind::Ownership(OwnershipOp::BindingTransfer, false, Box::new(value)), pos: rhs_pos }
+        };
+        Ok(Stmt::Assign { name, value, pos })
     }
 
     /// The operator of a `set`: none for `<-` and `=`.
@@ -8351,6 +8356,12 @@ impl Parser {
         let update_end = if paren { Tok::RParen } else { Tok::LBrace };
         let update = if *self.peek() == update_end || (!paren && self.is_word("do")) {
             None
+        } else if self.is_word("set") && matches!(self.peek_at(1), Tok::Ident(_))
+            && *self.peek_at(2) == Tok::LeftArrow {
+            // `set i <- i + 1` in the step writes as it does in a statement.
+            let upos = self.pos();
+            self.advance();
+            Some(Box::new(self.parse_set_arrow(upos)?))
         } else if self.explicit_scalar_set_at(0) {
             let mut staged = Vec::new();
             let _ = self.stage_scalar_set(&mut staged)?;

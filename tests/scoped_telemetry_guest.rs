@@ -219,7 +219,7 @@ pub fnc main(): int {
 "#,
     r#"
 telemetry.setEnabled(true);
-set observeNewline <- () => {};
+observeNewline = () => {};
 const expected = [
   [1n, 2, []],
   [2n, 1, ['inner']],
@@ -230,7 +230,7 @@ const expected = [
   [8n, 0, ['failure']],
 ];
 let seen = 0;
-set observePrint <- value => {
+observePrint = value => {
   assert.ok(seen < expected.length, 'unexpected guest observation');
   const [marker, active, names] = expected[seen++];
   const receipt = telemetry.drain();

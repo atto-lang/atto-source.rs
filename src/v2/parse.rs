@@ -467,6 +467,22 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::Bind { kind: BindKind::Const, target: BindTarget::Name(name), ty: Some(ty), init, pos })
             }
+            // `set a <- b;` writes one local or field, as `a = b;` does.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
+                && matches!(self.peek_at(2), Tok::LeftArrow | Tok::Dot) =>
+            {
+                self.advance();
+                let place = self.parse_expr()?;
+                let at = self.pos();
+                self.expect(Tok::LeftArrow, "'<-' after the place that `set` writes")?;
+                let value = self.parse_expr()?;
+                self.terminator()?;
+                match place.kind {
+                    Ex::Var(name) => Ok(Stmt::Assign { name, value, pos }),
+                    Ex::Member(target, field) => Ok(Stmt::FieldAssign { target: *target, field, value, pos }),
+                    _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET", "only a variable or a field can be assigned")),
+                }
+            }
             Some("yield") => {
                 self.advance();
                 let e = self.parse_expr()?;
@@ -738,6 +754,10 @@ impl Parser {
             None
         } else {
             let upos = self.pos();
+            let set = self.is_word("set") && matches!(self.peek_at(1), Tok::Ident(_));
+            if set {
+                self.advance();
+            }
             let (name, _) = self.ident("a loop variable")?;
             let step = |op: BinOp, name: String| Stmt::Assign {
                 value: Expr {
@@ -765,6 +785,10 @@ impl Parser {
                     name,
                     pos: upos,
                 }))
+            } else if set {
+                self.expect(Tok::LeftArrow, "'<-' after the loop variable that `set` writes")?;
+                let value = self.parse_expr()?;
+                Some(Box::new(Stmt::Assign { name, value, pos: upos }))
             } else {
                 self.expect(Tok::Assign, "'++', '--' or '='")?;
                 let value = self.parse_expr()?;

@@ -29,7 +29,7 @@ fn budget_and_capacity_guest_differential(){
 for(let budget=-1;budget<=249;budget++){
  const h=instance(budget);let expected='',cap=1,used=8,n=0,status=0;
  if(budget<8||budget>248)status=12;
- else for(;n<16;n++){if(n===cap){if(used+cap*16>budget){set status <- 12;break}used+=cap*16;cap*=2}expected+=(n+1)+'\n'}
+ else for(;n<16;n++){if(n===cap){if(used+cap*16>budget){status=12;break}used+=cap*16;cap*=2}expected+=(n+1)+'\n'}
  for(let repeat=0;repeat<2;repeat++){assert.equal(h.x.main(),status);assert.equal(h.output(),expected);h.clear()}
 }
 console.log('GROWING_WASM_BUDGET_PASS 502');
@@ -102,14 +102,14 @@ for(const budget of [8,23,24,55,56,119,120,247,248]){
    if(op===0){
     if(values.length===cap){
      const replacement=2*cap;
-     if(reserved+replacement*8>budget){set status <- 12;break;}
-     reserved+=replacement*8;set cap <- replacement;
+     if(reserved+replacement*8>budget){status=12;break;}
+     reserved+=replacement*8;cap=replacement;
     }
     values.push(BigInt(a));
    }else if(op===1){expected+=values.length+'\n';}
    else{
     const i=a===null?index:BigInt(a);
-    if(i<0n||i>=BigInt(values.length)){set status <- 10;break;}
+    if(i<0n||i>=BigInt(values.length)){status=10;break;}
     if(op===2)values[Number(i)]=BigInt(b);
     else expected+=values[Number(i)].toString()+'\n';
    }

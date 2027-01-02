@@ -104,7 +104,7 @@ fn historical_fixture_migrates_exactly_to_canonical_source() {
     assert_eq!(historical.matches("val remaining").count(), 1);
     assert_eq!(historical.matches("then q =").count(), 16);
     assert_eq!(
-        historical.replace("val remaining", "const remaining").replace("then q =", "then set q ="),
+        historical.replace("val remaining", "const remaining").replace("then q =", "then set q <-"),
         CANONICAL,
         "historical and canonical DSP algorithms must differ only in binding spelling"
     );

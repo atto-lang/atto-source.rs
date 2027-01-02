@@ -28,3 +28,16 @@ fn a_cooperative_actor_updates_its_total() {
     let (ok, _) = check("no-set", &include_str!("fixtures/m8/cooperative_sum.atto").replace("set i <-", "i <-"));
     assert!(!ok, "a bare arrow needs set");
 }
+
+/// The step of a `for` loop writes like a statement, also where the function may wait.
+#[test]
+fn a_loop_step_updates_any_local() {
+    for (name, program) in [
+        ("step", "pub susp fnc main(): int { let int sum = 0; for (let int i = 0; i < 7; set i <- i + 1) { await sleeper(1ms); set sum <- sum + i; } return sum; }"),
+        ("step-bool", "pub fnc main(): int { let x = 0; for (let flag = true; flag; set flag <- false) do set x <- 42; done return x; }"),
+        ("tuple", "pub fnc main(): int { let (a, b) as foo = (1, 2); set foo <- (3, 4); return a + b; }"),
+    ] {
+        let (ok, error) = check(name, program);
+        assert!(ok, "{name}: {error}");
+    }
+}
