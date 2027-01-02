@@ -112,7 +112,7 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
             }
             clause[i].tok = Tok::Ident(DEFAULT.into());
         }
-        let (import, _) = import_v2::parse_mixed(&clause, 0)?;
+        let (import, _) = import_v2::parse_linked(&clause, 0)?;
         let Source::Package(text) = &import.source else {
             return Err(err(pos, "E_SYNTAX", "expected a package name after pkg"));
         };

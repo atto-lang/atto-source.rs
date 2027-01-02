@@ -593,10 +593,17 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
             }
             i=next;continue;
         }
+        // The variants of an enum may have the names of structs.
+        if word(&first,i,"enum") {
+            if let Some((end,_))=crate::enum_scope::own_names(&first,i+1) {
+                out.extend_from_slice(&first[i..end]);
+                i=end;continue;
+            }
+        }
         if let Tok::Ident(name)=&first[i].tok {
             if let Some(decl)=declared.get(name) {
-                // After a dot stands the variant of an enum, as in `Step.Go { by: 1 }`.
-                let variant=i>0 && first[i-1].tok==Tok::Dot;
+                // `Step.Go { by: 1 }` makes a variant, and `on Go { by }` reads one.
+                let variant=i>0 && (first[i-1].tok==Tok::Dot || word(&first,i-1,"on"));
                 if !variant && i+1<first.len() && first[i+1].tok==Tok::LBrace && !is_body(&first,i+1) {
                     let (values,order,next)=keyed(&first,i+1,KeyedMode::Named)?;
                     // Read the result again: a value may hold another literal.

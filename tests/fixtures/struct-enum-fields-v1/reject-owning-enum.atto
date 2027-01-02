@@ -1,7 +1,7 @@
 // expect: E_UNSUPPORTED_TYPE
-define class Box as
+define class Crate as
   pub let int n = 1;
 end
-define enum Held { None, One { box: Box } }
+define enum Held { None, One { box: Crate } }
 define struct Gauge as Held held; end
 pub fnc main(): int { val g = Gauge{held: Held.None}; return 0; }

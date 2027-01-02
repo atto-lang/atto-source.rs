@@ -42,7 +42,7 @@ try {
     rmSync(join(root, 'src', name));
   }
   assert.deepEqual(failures, []);
-  assert.deepEqual(counts, { accept: 10, reject: 14 });
+  assert.deepEqual(counts, { accept: 10, reject: 15 });
   console.log(`structs with enum fields: ${counts.accept} ran, ${counts.reject} rejected`);
 } finally {
   rmSync(root, { recursive: true, force: true });
