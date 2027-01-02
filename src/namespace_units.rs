@@ -141,6 +141,11 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
     out
 }
 
+/// A file that declares a type or a module, or imports one by its kind.
+pub(crate) fn names_types(source: &str) -> bool {
+    lexer::lex(source).is_ok_and(|t| declarations(&t).iter().any(|d| NAMED.contains(&d.kind.as_str())))
+}
+
 /// The body of the function whose parameters start at `i` is `{ … }`.
 fn braced_body(t: &[Token], i: usize) -> bool {
     (i..t.len()).find(|&at| matches!(t[at].tok, Tok::LBrace | Tok::Semi | Tok::ColonColon) || text(t, at) == Some("end"))
