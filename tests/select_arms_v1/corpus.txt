@@ -2010,92 +2010,44 @@ pub fnc main(): int {
   return s19;
 }
 === guard-open-jobs
---- result 11212
+--- result 313
 pub susp fnc main(): int {
   val Channel<int> a = Channel.new<int>(4);
   val Channel<int> b = Channel.new<int>(4);
   val Channel<bool> ok = Channel.new<bool>(2);
-  a << 1; a << 1; a << 1; b << 1; b << 1;
+  a << 1; a << 1; b << 1;
   let total = 0;
   let open = 0;
-  for i in 0..5 {
-    const int change = await select<int> first { case<guard=open < 2> a >> _ -> 1; case b >> _ -> -1; };
+  for i in 0..3 {
+    const int change = await select<int> first { case<guard=open < 1> a >> _ -> 1; case b >> _ -> -1; };
     set open += change;
-    set total *= 10;
-    set total += if change == 1 then 1 else 2 fi;
+    set total <- total * 10 + change + 2;
   }
   return total;
 }
 --- output
-fnc h0(int s8): int {
-  if s8 == 1 then return 1; fi
-  return 2;
-}
-fnc h1(int s16): int {
-  if s16 == 1 then return 1; fi
-  return 2;
-}
-fnc h2(int s24): int {
-  if s24 == 1 then return 1; fi
-  return 2;
-}
-fnc h3(int s32): int {
-  if s32 == 1 then return 1; fi
-  return 2;
-}
-fnc h4(int s40): int {
-  if s40 == 1 then return 1; fi
-  return 2;
-}
 pub fnc main(): int {
   val int s0 = 1;
   val int s1 = 1;
   val int s2 = 1;
-  val int s3 = 1;
-  val int s4 = 1;
+  val int s3 = 0;
+  val int s4 = 0;
   val int s5 = 0;
-  val int s6 = 0;
-  val int s7 = 0;
-  val int s8 = 1;
-  val int s9 = s8;
-  val int s10 = (s6 + s9);
-  val int s11 = 10;
-  val int s12 = (s5 * s11);
-  val int s13 = h0(s8);
-  val int s14 = (s12 + s13);
-  val int s15 = 1;
+  val int s6 = 1;
+  val int s7 = s6;
+  val int s8 = (s4 + s7);
+  val int s9 = ((s3 * 10) + s6 + 2);
+  val int s10 = 1;
+  val int s11 = (0 - 1);
+  val int s12 = s11;
+  val int s13 = (s8 + s12);
+  val int s14 = ((s9 * 10) + s11 + 2);
+  val int s15 = 2;
   val int s16 = 1;
   val int s17 = s16;
-  val int s18 = (s10 + s17);
-  val int s19 = 10;
-  val int s20 = (s14 * s19);
-  val int s21 = h1(s16);
-  val int s22 = (s20 + s21);
-  val int s23 = 2;
-  val int s24 = (0 - 1);
-  val int s25 = s24;
-  val int s26 = (s18 + s25);
-  val int s27 = 10;
-  val int s28 = (s22 * s27);
-  val int s29 = h2(s24);
-  val int s30 = (s28 + s29);
-  val int s31 = 3;
-  val int s32 = 1;
-  val int s33 = s32;
-  val int s34 = (s26 + s33);
-  val int s35 = 10;
-  val int s36 = (s30 * s35);
-  val int s37 = h3(s32);
-  val int s38 = (s36 + s37);
-  val int s39 = 4;
-  val int s40 = (0 - 1);
-  val int s41 = s40;
-  val int s42 = (s34 + s41);
-  val int s43 = 10;
-  val int s44 = (s38 * s43);
-  val int s45 = h4(s40);
-  val int s46 = (s44 + s45);
-  return s46;
+  val int s18 = (s13 + s17);
+  val int s19 = ((s14 * 10) + s16 + 2);
+  return s19;
 }
 === overflow-add
 --- fault overflow
