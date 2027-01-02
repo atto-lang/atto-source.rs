@@ -665,7 +665,6 @@ pub(crate) fn absolute_entry(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-#[derive(Clone)]
 struct PackageRoot {
     directory: PathBuf,
     source_roots: Vec<PathBuf>,
@@ -1011,41 +1010,27 @@ fn dependency_directory(directory: &Path, path: &str) -> Result<PathBuf, String>
     Ok(base.join(suffix))
 }
 
-/// Reads what `owner` depends on. `open` holds the packages that the walk is in,
-/// from the root down. Packages may depend on each other: `cycles` gets one way
-/// round for each dependency that leads back to an open package.
 fn collect_path_dependencies(
     owner: &PackageRoot,
     packages: &mut HashMap<String, PackageRoot>,
-    open: &mut Vec<(String, PathBuf)>,
-    cycles: &mut Vec<String>,
+    visiting: &mut HashSet<String>,
+    depth: usize,
 ) -> Result<(), String> {
-    if open.len() > MAX_PACKAGE_DEPTH {
-        return Err("E_PACKAGE_LIMIT: dependency graph is too deep".into());
+    if depth > MAX_PACKAGE_DEPTH || !visiting.insert(owner.name.clone()) {
+        return Err("E_PACKAGE_CYCLE: cyclic or over-deep dependency graph".into());
     }
-    open.push((owner.name.clone(), owner.directory.clone()));
-    // In name order, so that the same graph always gives the same warnings.
-    let mut dependencies: Vec<_> = owner.dependencies.iter().collect();
-    dependencies.sort();
-    for (name, path) in dependencies {
+    for (name, path) in &owner.dependencies {
+        if visiting.contains(name) {
+            return Err("E_PACKAGE_CYCLE: path dependency cycle".into());
+        }
         let directory = dependency_directory(&owner.directory, path)?;
-        let from = open.iter().position(|(known, _)| known == name);
-        let known = from.map(|at| &open[at].1);
-        if let Some(known) = known.or_else(|| packages.get(name).map(|known| &known.directory)) {
-            if *known != directory {
+        if let Some(known) = packages.get(name) {
+            if known.directory != directory {
                 return Err("E_PACKAGE_DUPLICATE: package name resolves to multiple roots".into());
-            }
-            if *name == owner.name {
-                return Err(format!("E_PACKAGE_CYCLE: '{name}' depends on itself"));
-            }
-            if let Some(at) = from {
-                let mut way: Vec<_> = open[at..].iter().map(|(name, _)| name.as_str()).collect();
-                way.push(name);
-                cycles.push(way.join(" -> "));
             }
             continue;
         }
-        if packages.len() + open.len() >= MAX_PACKAGES {
+        if packages.len() + visiting.len() >= MAX_PACKAGES {
             return Err("E_PACKAGE_LIMIT: dependency graph is too large".into());
         }
         let manifest_path = directory.join(".atto.pkg.toml");
@@ -1056,26 +1041,11 @@ fn collect_path_dependencies(
                 "E_PACKAGE_NAME: declared dependency identity does not match manifest".into(),
             );
         }
-        collect_path_dependencies(&dependency, packages, open, cycles)?;
+        collect_path_dependencies(&dependency, packages, visiting, depth + 1)?;
         packages.insert(name.clone(), dependency);
     }
-    open.pop();
+    visiting.remove(&owner.name);
     Ok(())
-}
-
-/// Packages that depend on each other compile, but the registry refuses them.
-/// One compilation can load its graph more than once and warns once.
-fn warn_of_cycles(cycles: Vec<String>) {
-    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    let mut warned = WARNED.lock().unwrap_or_else(|lock| lock.into_inner());
-    for way in cycles {
-        if !warned.contains(&way) {
-            eprintln!(
-                "warning: W_PACKAGE_CYCLE: {way}; packages that depend on each other cannot be published"
-            );
-            warned.push(way);
-        }
-    }
 }
 
 fn resolve_package_export(
@@ -1500,16 +1470,7 @@ fn load_source_graph(
     let mut packages = HashMap::new();
     if let Some(root) = &root {
         root.admit_source(&entry)?;
-        let mut cycles = Vec::new();
-        collect_path_dependencies(root, &mut packages, &mut Vec::new(), &mut cycles)?;
-        warn_of_cycles(cycles);
-        // A package of a cycle may import the root like any other dependency.
-        if packages
-            .values()
-            .any(|package| package.dependencies.contains_key(&root.name))
-        {
-            packages.insert(root.name.clone(), root.clone());
-        }
+        collect_path_dependencies(root, &mut packages, &mut HashSet::new(), 0)?;
     }
     let mut graph = SourceGraph {
         packages: &packages,
