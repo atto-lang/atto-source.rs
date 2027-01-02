@@ -167,6 +167,15 @@ fn mutable_scalar_violations_fail_closed() {
             "let x = 7; const y = x; y = 1; return y;",
             "immutable_binding",
         ),
+        (
+            "let x = 7; const y = x; set y <- 1; return y;",
+            "immutable_binding",
+        ),
+        ("const y = 7; set y <- 1; return y;", "immutable_binding"),
+        ("let x = 7; set missing <- x; return x;", "unknown_name"),
+        // '<-' is one marker, and it needs `set`.
+        ("let x = 7; set x < - 2; return x;", "syntax_error"),
+        ("let x = 7; x <- 2; return x;", "syntax_error"),
         ("let x = 7; x *= 2; return x;", "syntax_error"),
         ("return x;", "unknown_name"),
     ] {
