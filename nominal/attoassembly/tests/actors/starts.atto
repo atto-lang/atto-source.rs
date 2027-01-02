@@ -1,0 +1,29 @@
+// An actor with `init` and `on_start`. After a restart only `on_start` runs again, with the state from the last good turn.
+// It cannot answer, so it fails if it is not what the message says.
+define class Check as
+  pub val int value;
+  pub val int starts;
+  pub val bool fail;
+end
+fnc doubled(int n): int { return n * 2; }
+define serial actor Kept as
+  state { let int value = 10; let int starts = 0; let bool given = true; }
+  init(int by, Option<int> more) using state.read, state.write {
+    self.handle_state(critical-write |s| -> {
+      set s.value <- s.value + doubled(by);
+      do match more over on Some(n) -> { s.value += n; } on None -> { set s.given <- false; } end
+    });
+  }
+  on_start(): void using state.read, state.write {
+    self.handle_state(critical-write |s| -> { s.starts += 1; });
+    if self.handle_state(critical-read |s| -> s.value) == 13 do panic! new Error("unlucky"); fi
+  }
+  receive(ActorMail<Check> mail): void using state.read, state.write {
+    val bool given = self.handle_state(critical-read |s| -> s.given);
+    val int value = self.handle_state(critical-read |s| -> s.value) + (given ? 0 : 1000);
+    val int starts = self.handle_state(critical-read |s| -> s.starts);
+    self.handle_state(critical-write |s| -> { s.value += 1; });
+    if mail.value.fail || mail.value.value != value || mail.value.starts != starts { panic! new Error("not that"); }
+  }
+end
+pub fnc main(): int { return 0; }

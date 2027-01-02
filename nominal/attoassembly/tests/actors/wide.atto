@@ -1,0 +1,31 @@
+// A Result whose error takes more places than its value. What stands beside the value must stay whole.
+define class N implements UnaryRequest<Out> as
+  pub val int n;
+end
+define class Trio as
+  pub val int a;
+  pub val int b;
+  pub val int c;
+end
+define class Out as
+  pub val Trio trio;
+  pub val int more;
+end
+fnc pick(int n): Result<int, Option<int>> {
+  if n > 9 { return Err(Some(n * 2)); }
+  if n < 0 { return Err(None); }
+  return Ok(n);
+}
+fnc joined(int a, int b, int c): int { return a * 100 + b * 10 + c; }
+define serial actor Wide receives N sends Out as
+  state { let int turns = 0; }
+  receive(ActorMail<N> mail): void {
+    val int n = mail.value.n;
+    val Option<int> kept = Some(pick(n).unwrap());
+    val int all = joined(7, pick(n).unwrap(), 8);
+    val trio = new Trio(1, pick(n).unwrap(), 3);
+    mail.respond_with(new Out(take! trio, all * 10 + kept.unwrap_or(0)));
+    return;
+  }
+end
+pub fnc main(): int { return 0; }
