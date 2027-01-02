@@ -22,7 +22,6 @@ const positives = [
   ['compound-mul', 'let mut x = 7; let y = set x *= 2; return y * 100 + x;', 1414n],
   ['arrow', 'let mut x = 10; let y = set x <- 14; return y * 100 + x;', 1414n],
   ['arrow-self', 'let mut x = 10; let y = set x <- x + 1; return y * 100 + x;', 1111n],
-  ['explicit-equals', 'let mut x = 10; let y = set x = 14; return y * 100 + x;', 1414n],
   ['discarded', 'let mut x = 0; set x++; set x += 1; set x <- x + 1; return x;', 3n],
   ['loop', 'let mut x = 0; for (let i = 0; i < 3; set i++) { set x += 14; } return x;', 42n],
   ['shadow', 'let mut x = 10; let x = set x++; return x;', 10n],

@@ -1952,6 +1952,13 @@ impl Parser {
             }
             Expr::Binary("+".into(), Box::new(target.clone()), Box::new(Expr::Int(1)))
         } else {
+            if self.peek() == "="
+                && let Expr::Name(name) = &target
+            {
+                return Err(error(format!(
+                    "E_ASSIGN_NEEDS_ARROW: write `set {name} <- value` to give a variable a new value"
+                )));
+            }
             if !(arrow && self.eat("<-")) {
                 self.need("=")?;
             }

@@ -144,7 +144,7 @@ pub fnc quotient_nonnegative(int dividend, int divisor): int {
       set chunk <- chunk * 2;
       set multiple <- multiple * 2;
     done
-    remaining = remaining - chunk;
+    set remaining <- remaining - chunk;
     set quotient <- quotient + multiple;
   done
   return quotient;

@@ -33,7 +33,7 @@ fn grouped_identifier_and_signed_calls_preserve_tuple_disambiguation() {
 #[test]
 fn next_statement_is_not_an_identifier_argument() {
     let guest = |sep: &str| compile(&format!(
-        "pub fnc main():int{{let a=41;let x=a{sep}\na=42;return x;}}"
+        "pub fnc main():int{{let a=41;let x=a{sep}\nset a <- 42;return x;}}"
     )).unwrap();
     assert_eq!(guest(""), guest(";"));
 }

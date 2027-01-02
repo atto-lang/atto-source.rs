@@ -762,7 +762,7 @@ test('persistent integer sequences keep prior snapshots and distinguish List fro
     'const Vector<int> a = [true]; return 1;',
     'val n = 42; const Vector<int> a = [n]; return a[0];',
     'val List<int> a = [1]; val Vector<int> b = a; return b[0];',
-    'let Vector<int> a = [1]; val List<int> b = [2]; a = b; return a[0];',
+    'let Vector<int> a = [1]; val List<int> b = [2]; set a <- b; return a[0];',
     'val Vector<int> a = [1]; val Vector<int> b = a.prepended(2); return b[0];',
     'val List<int> a = [1]; return a;',
     'val Vector<int> a = [' + Array(17).fill(0).join(',') + ']; return a[0];',

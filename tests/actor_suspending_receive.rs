@@ -199,7 +199,7 @@ pub susp fnc main(): int { val a = spawn Many(); a.send(5); a.send(6); return 0;
 
 #[test]
 fn a_message_that_needs_too_much_memory_fails_the_actor() {
-    let source = MANY.replace("await sleeper(1); }", "await sleeper(1); big = big + big; }")
+    let source = MANY.replace("await sleeper(1); }", "await sleeper(1); set big <- big + big; }")
         .replace("    val int a =", "    let String big = word;\n    for (let int i = 0; i < 13; set i <- i + 1) { set big <- big + big; }\n    val int a =");
     assert!(run(&source, 1).ends_with("panic 3"));
 }
