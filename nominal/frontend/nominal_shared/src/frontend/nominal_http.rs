@@ -96,6 +96,10 @@ impl Ty {
     }
 }
 
+/// What `http` means without an import, and also when `std.http` is imported under that name.
+pub(super) const SERVER_OPERATIONS: [&str; 5] =
+    ["handler", "listen", "listen_proxy", "claim", "response"];
+
 impl Checker<'_> {
     pub(super) fn http_value(&mut self, ty: Ty, op: HttpOp, operands: Vec<Value>) -> TypedValue {
         self.uses_http = true;

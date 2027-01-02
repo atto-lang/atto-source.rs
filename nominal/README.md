@@ -27,7 +27,7 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `e51b871d365a9b2da2b0aa5dc8b695fca7f194e5`. Fix the checker there, not here.
+come from atto-source.llvm at `1d39d06f8b31e989c764170906b8ba5d18dea35b`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
@@ -36,13 +36,8 @@ cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/p
 ```
 
 `diff` must report these only: `build.rs` reads the vendored standard library from `../../..`, because this copy is one
-folder deeper, and a few parts say how the AttoAssembly generator takes values apart: `widths_with_errors` in `nominal.rs`, with
-`ErrorLayout` in `nominal_error.rs` and `Layout` in `nominal_interface.rs`, and `starts_again` in `nominal.rs`. In
-`nominal_mail.rs` a lowered `match` ends with its last arm, so that helpers with one can stand in `a ? b : c`; `nominal_purity.rs`
-has the test (atto-source.cranelift #1515). Layouts say what a function value, a kept call or an object behind an interface can
-be: node kind 12 in `nominal_actor.rs`, with `Record` in `nominal.rs`, `nominal_held.rs` and `nominal_function.rs` (#1518 there). A new copy has to keep all this, unless LLVM has it by then.
-
-`src/event_sourced_reader/` is only here, and `Cargo.toml` and `Cargo.lock` lack one dependency (`src/lib.rs` names the folder). In LLVM the checker uses the
+folder deeper, `src/event_sourced_reader/` is only here (`src/lib.rs` names it), and `Cargo.toml` and `Cargo.lock` lack one dependency. Also `converses` is a field of
+`ActorSignature` in `nominal.rs`, so that actors without a waiting `receive` have it too; a new copy keeps this until LLVM has it. In LLVM the checker uses the
 `event_sourced` module of `frontend/`, which is a whole compiler. This folder has that module and the two it needs. `SOURCE` names
 their commit, and this must print nothing:
 
@@ -82,7 +77,7 @@ union, a string, an array, a number or a reference to another actor.
 - A receive can wait for files of `std.fs`, in any function that it calls, also in function values, kept calls and methods behind an
   interface. What the code needs again is kept with the state. A function value that can keep one of its own type cannot be.
 
-Refused by name: `await` of anything else, `tear_down`, printing, clocks, the environment, channels, `durable` actors, `self.send`, and streaming or HTTP actors. The sequence
+Refused by name: `await` of anything else, `tear_down`, printing, clocks, the environment, channels, `durable` actors, `self.send`, and streaming, HTTP and protocol actors, and requests to general actors. `http.get` is refused too. The sequence
 number that `send` returns is always 0.
 
 Compiling a program this way does not make it safe to run code from strangers. That also needs the VM, and no

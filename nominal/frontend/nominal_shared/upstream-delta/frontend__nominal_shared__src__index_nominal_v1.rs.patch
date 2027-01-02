@@ -21,12 +21,12 @@
 +        && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
 +}
  
-@@ -52,2 +59,3 @@
+@@ -70,2 +77,3 @@
  
 +#[allow(dead_code)] // a command of Cranelift
  pub(crate) fn emit(source: &str, unit: &str) -> Result<String, String> {
-@@ -208,3 +216,3 @@
+@@ -226,3 +234,3 @@
      format!(
--        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.cranelift","compiler_version":"cranelift-nominal-sites-v7","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
-+        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.llvm","compiler_version":"llvm-nominal-sites-v7","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
+-        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.cranelift","compiler_version":"cranelift-nominal-sites-v8","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
++        r#"{{"kind":"unit","schema":"atto-index-facts-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.llvm","compiler_version":"llvm-nominal-sites-v8","compiler_git_sha":{},"outcome":"{outcome}","diagnostic":{diagnostic},"precision":"start-pos","lines":{}{dependencies}}}"#,
          quoted(header.unit),

@@ -84,6 +84,7 @@ impl Lower<'_, '_> {
                 }
                 Ok(())
             }
+            Value::Cli(CliOp::Nio(NioOp::HttpGet), _) => unsupported("http.get outside a TenantVM, whose host has a web client"),
             Value::Cli(CliOp::Nio(NioOp::ThreadJoin(_)), _) => unsupported("a thread"),
             Value::Cli(CliOp::TaskAwait, _) => unsupported("a task or channel"),
             Value::Http(..) => unsupported("HTTP"),

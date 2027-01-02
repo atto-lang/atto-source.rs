@@ -274,6 +274,26 @@ fn what_a_tenant_vm_cannot_do_is_refused_by_name() {
         ("output", actor("self.send(mail.value);", ""), "self.send of actor A"),
         ("none", "pub fnc main(): int { return 0; }\n".into(), "declares no actor"),
     ];
+    let waits = "define class Add implements UnaryRequest<int> as pub val int n; end
+define serial actor Slow receives Add sends int as
+  susp receive(ActorMail<Add> mail): void { mail.respond_with(mail.value.n).unwrap(); }
+end
+pub fnc main(): int { return 0; }\n";
+    let protocol = "define protocol Counting as
+  initial Idle
+  state Idle as on Start -> Done replies bool end
+  terminal state Done
+end
+define class Start implements UnaryRequest<bool> as pub val int base; end
+define actor Counter implements Counting as
+  state { let int sum = 0; }
+  receive(ActorMail<Start> mail): void { mail.respond_with(true).unwrap(); }
+end
+pub fnc main(): int { return 0; }\n";
+    let cases = cases.into_iter().chain([
+        ("waiting_request", waits.into(), "requests to the general actor Slow"),
+        ("protocol", protocol.into(), "the protocol actor Counter"),
+    ]);
     for (name, source, expected) in cases {
         let error = refusal(&format!("{name}.atto"), &source);
         assert!(error.contains(expected), "{name}: {error}");

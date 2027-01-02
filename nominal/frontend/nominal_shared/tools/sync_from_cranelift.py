@@ -114,7 +114,7 @@ def main():
     if "mod coverage;" in nominal:
         coverage = read("src/frontend/nominal_coverage.rs")
         write("src/frontend/nominal_coverage.rs", coverage.replace("pub(crate)", "pub"))
-    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface", "liveness", "constant", "pair", "protocol", "messages", "extension", "names", "attempts", "started", "members", "waiting"):
+    for module in ("inverted", "columns", "function", "held", "alias", "arrow", "double", "thread", "inference", "namespace", "export", "interface", "liveness", "constant", "pair", "protocol", "messages", "extension", "names", "attempts", "started", "members", "waiting", "waits", "sort"):
         if f"mod {module};" in nominal:
             # `const` and `try` are words of Rust, so those modules have other names.
             file = {"constant": "const", "attempts": "try"}.get(module, module)

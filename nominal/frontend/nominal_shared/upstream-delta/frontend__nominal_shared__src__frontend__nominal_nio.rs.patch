@@ -1,6 +1,6 @@
 --- a/frontend/nominal_shared/src/frontend/nominal_nio.rs
 +++ b/frontend/nominal_shared/src/frontend/nominal_nio.rs
-@@ -15,5 +15,5 @@
+@@ -16,5 +16,5 @@
  
 -pub(crate) const NIO_PAIR_SCHEMA: i64 = (1 << 25) + 8;
 +pub const NIO_PAIR_SCHEMA: i64 = (1 << 25) + 8;
@@ -8,7 +8,7 @@
 -pub(crate) enum BytesOp {
 +pub enum BytesOp {
      Empty,
-@@ -33,3 +33,3 @@
+@@ -34,3 +34,3 @@
  #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 -pub(crate) enum NioOp {
 +pub enum NioOp {

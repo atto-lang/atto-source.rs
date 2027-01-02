@@ -51,7 +51,7 @@ pub(super) fn not_awaited() -> String {
 }
 
 /// The code inside `value`, which runs first, and its direct operands.
-fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) {
+pub(super) fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) {
     let operands: Vec<&mut Value> = match value {
         Value::Int(_) | Value::Text(_) | Value::Local(_) | Value::Viewed(_) | Value::Process(_) => {
             vec![]
@@ -130,7 +130,7 @@ fn parts(value: &mut Value) -> (Option<&mut Vec<Instruction>>, Vec<&mut Value>) 
     (None, operands)
 }
 #[derive(Clone, Copy)]
-enum Place {
+pub(super) enum Place {
     Local(usize),
     /// The elements of the value go to the local, one after another.
     Elements(usize),
@@ -139,9 +139,9 @@ enum Place {
     Field,
     Elsewhere,
 }
-type Visit<'a> = dyn FnMut(Place, &mut Value) -> Result<(), String> + 'a;
+pub(super) type Visit<'a> = dyn FnMut(Place, &mut Value) -> Result<(), String> + 'a;
 /// Visits every value after its operands, with the place it goes to.
-fn walk(code: &mut [Instruction], visit: &mut Visit) -> Result<(), String> {
+pub(super) fn walk(code: &mut [Instruction], visit: &mut Visit) -> Result<(), String> {
     for instruction in code {
         match instruction {
             Instruction::Let(local, value) | Instruction::Set(local, value) => {
@@ -209,7 +209,9 @@ pub(super) fn record_field(record: usize, field: usize, ty: Ty) -> Value {
     }
 }
 /// The values that are directly in `instruction`, and the code inside it.
-fn contents(instruction: &mut Instruction) -> (Vec<&mut Value>, Vec<&mut Vec<Instruction>>) {
+pub(super) fn contents(
+    instruction: &mut Instruction,
+) -> (Vec<&mut Value>, Vec<&mut Vec<Instruction>>) {
     match instruction {
         Instruction::Let(_, value)
         | Instruction::Set(_, value)

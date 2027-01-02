@@ -24,8 +24,8 @@
 -    pub(crate) ty: Option<String>,
 +    pub ty: Option<String>,
      /// What the checker says about the type.
-@@ -26,5 +26,5 @@
-     module: Option<String>,
+@@ -28,5 +28,5 @@
+     token: usize,
 -    pub(crate) mutable: bool,
 -    pub(crate) line: usize,
 -    pub(crate) column: usize,
@@ -33,12 +33,12 @@
 +    pub line: usize,
 +    pub column: usize,
  }
-@@ -33,3 +33,3 @@
+@@ -35,3 +35,3 @@
  #[derive(Clone, PartialEq)]
 -pub(crate) struct Found {
 +pub struct Found {
      ty: String,
-@@ -46,9 +46,9 @@
+@@ -48,9 +48,9 @@
  #[derive(Clone, PartialEq)]
 -pub(crate) struct Builtin {
 -    pub(crate) name: String,
@@ -52,7 +52,7 @@
 -    pub(crate) fields: Option<Vec<Option<String>>>,
 +    pub fields: Option<Vec<Option<String>>>,
  }
-@@ -74,9 +74,9 @@
+@@ -76,9 +76,9 @@
  /// A function that is not called where it is named, but used as a value.
 -pub(crate) struct FunctionValue {
 -    pub(crate) function: String,
@@ -68,12 +68,12 @@
 +    pub column: usize,
 +    pub guard: Option<usize>,
  }
-@@ -115,3 +115,3 @@
+@@ -117,3 +117,3 @@
  #[derive(Clone, PartialEq)]
 -pub(crate) enum Place {
 +pub enum Place {
      /// An index of the locals.
-@@ -126,6 +126,6 @@
+@@ -128,6 +128,6 @@
  
 -pub(crate) struct Use {
 -    pub(crate) function: String,
@@ -84,7 +84,7 @@
 +    pub place: Place,
 +    pub write: bool,
      token: usize,
-@@ -133,5 +133,5 @@
+@@ -135,5 +135,5 @@
      site: Option<usize>,
 -    pub(crate) line: usize,
 -    pub(crate) column: usize,
@@ -93,7 +93,7 @@
 +    pub column: usize,
 +    pub guard: Option<usize>,
  }
-@@ -139,14 +139,14 @@
+@@ -141,14 +141,14 @@
  /// `to` gets the value of some tokens.
 -pub(crate) struct Flow {
 -    pub(crate) function: String,
@@ -117,7 +117,7 @@
 -pub(crate) enum How {
 +pub enum How {
      Move,
-@@ -166,8 +166,8 @@
+@@ -168,8 +168,8 @@
  #[derive(Default)]
 -pub(crate) struct Names {
 -    pub(crate) locals: Vec<Local>,
@@ -131,7 +131,7 @@
 -    pub(crate) missing: Vec<(String, &'static str)>,
 +    pub missing: Vec<(String, &'static str)>,
      /// What is read from an object without a name: the function, the statement
-@@ -178,5 +178,5 @@
+@@ -180,5 +180,5 @@
      constants: HashSet<String>,
 -    pub(crate) values: Vec<FunctionValue>,
 +    pub values: Vec<FunctionValue>,
@@ -139,47 +139,47 @@
 -    pub(crate) fields: HashSet<String>,
 +    pub fields: HashSet<String>,
      scope: Vec<(String, Bound)>,
-@@ -234,3 +234,3 @@
+@@ -241,3 +241,3 @@
      /// The locals that the tokens read, each once and in order.
 -    pub(crate) fn reads(&self, tokens: Range) -> Vec<usize> {
 +    pub fn reads(&self, tokens: Range) -> Vec<usize> {
          let mut found = Vec::new();
-@@ -246,3 +246,3 @@
+@@ -253,3 +253,3 @@
      /// The fields that the tokens read through `self`.
 -    pub(crate) fn own_fields(&self, tokens: Range) -> Vec<&str> {
 +    pub fn own_fields(&self, tokens: Range) -> Vec<&str> {
          let mut found = Vec::new();
-@@ -273,3 +273,3 @@
-     /// task in it does not: only what it returns does.
+@@ -286,3 +286,3 @@
+     /// task does not, unless it is returned there, and one in a lambda never does.
 -    pub(crate) fn counts(&self, (from, to): Range, part: Range) -> bool {
 +    pub fn counts(&self, (from, to): Range, part: Range) -> bool {
-         let mut inside = self.inside.iter();
-@@ -281,3 +281,3 @@
+         let mut inside = self.inside.iter().chain(&self.lambdas);
+@@ -294,3 +294,3 @@
      /// The local that these tokens name and do nothing else with.
 -    pub(crate) fn only(&self, (from, to): Range) -> Option<usize> {
 +    pub fn only(&self, (from, to): Range) -> Option<usize> {
          match self.read_in((from, to)).next()? {
-@@ -288,3 +288,3 @@
+@@ -301,3 +301,3 @@
      /// The local or field that these tokens name and do nothing else with.
 -    pub(crate) fn object(&self, tokens: Range) -> Option<&Place> {
 +    pub fn object(&self, tokens: Range) -> Option<&Place> {
          let last = self.read_in(tokens).last()?;
-@@ -299,3 +299,3 @@
+@@ -312,3 +312,3 @@
      /// How the value of a flow that is not a call comes from a local.
 -    pub(crate) fn relation(&self, from: Range, how: How) -> &'static str {
 +    pub fn relation(&self, from: Range, how: How) -> &'static str {
          let named = self.only(from);
-@@ -310,3 +310,3 @@
+@@ -323,3 +323,3 @@
      /// The key of a field, if the source declares it.
 -    pub(crate) fn field(&self, place: &Place) -> Option<String> {
 +    pub fn field(&self, place: &Place) -> Option<String> {
          match place {
-@@ -324,3 +324,3 @@
+@@ -337,3 +337,3 @@
      /// them all.
 -    pub(crate) fn filled(
 +    pub fn filled(
          &self,
-@@ -419,4 +419,4 @@
+@@ -432,4 +432,4 @@
  const FIELDS: &str = "fields-of-other-objects-not-exported";
 -pub(crate) const WRITES: &str = "writes-into-objects-not-exported";
 -pub(crate) const CONSTANTS: &str = "constants-and-function-names-not-exported";
