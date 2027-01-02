@@ -122,7 +122,10 @@ impl Table {
             let scope = Scope::of(&class.name);
             for init in class.fields.iter_mut().filter_map(|f| f.init.as_mut()) { self.replace(init, &scope); }
         }
-        for init in p.actors.iter_mut().flat_map(|a| &mut a.fields).filter_map(|f| f.init.as_mut()) { self.replace(init, &Scope::File); }
+        for actor in &mut p.actors {
+            let scope = Scope::of(&actor.name);
+            for init in actor.fields.iter_mut().filter_map(|f| f.init.as_mut()) { self.replace(init, &scope); }
+        }
         p
     }
 
