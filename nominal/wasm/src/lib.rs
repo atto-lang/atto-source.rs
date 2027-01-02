@@ -127,7 +127,10 @@ impl Output<'_> {
     }
 }
 
-const IMPORTS: [(&str, &[Kind], Option<Kind>); 4] = [
+const IMPORTS: [(&str, &[Kind], Option<Kind>); 7] = [
+    ("sleep_ms", &[Kind::I64], Some(Kind::I64)),
+    ("task_spawn", &[Kind::I64; 17], Some(Kind::I64)),
+    ("task_await", &[Kind::I64], Some(Kind::I64)),
     ("print_str", &[Kind::I32, Kind::I32], None),
     ("print_newline", &[], None),
     ("monotonic_ns", &[], Some(Kind::I64)),
@@ -220,6 +223,15 @@ fn write_module(program: &Program, needs: Needs) -> Result<(Module, Needs), Stri
         locals: vec![],
         body,
     });
+    let mut exports = vec![("main".into(), "main".into())];
+    for &index in output.wanted.range(program.functions.len()..) {
+        // The exception globals are shared by this instance. Keep throwing
+        // tasks out until each continuation has separate exception state.
+        if throwing.contains(&index) {
+            return unsupported("a task that can throw");
+        }
+        exports.push((function_name(index), format!("task_{index}")));
+    }
     let pages = (output.next >> 16) + 1;
     let module = Module {
         imports: (IMPORTS.iter().filter(|(name, ..)| output.imports.contains(name)))
@@ -237,7 +249,7 @@ fn write_module(program: &Program, needs: Needs) -> Result<(Module, Needs), Stri
         data: output.data,
         pages,
         max_pages: Some(MAX_PAGES),
-        exports: vec![("main".into(), "main".into())],
+        exports,
         notes: vec![],
     };
     Ok((module, output.found))
@@ -323,7 +335,7 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     if output.tenant.is_none() && function.actor.is_some() {
         return unsupported("an actor outside a tenant VM");
     }
-    if hook.is_none() && function.suspends {
+    if hook.is_none() && function.suspends && output.tenant.is_some() {
         return unsupported("a suspending function");
     }
     let kind = (function.actor).and_then(|actor| program.actor_interfaces.iter().position(|kind| kind.actor == actor));
@@ -730,6 +742,33 @@ impl Lower<'_, '_> {
             Value::Http(..) | Value::HttpServe(..) => return unsupported("HTTP"),
             Value::Cli(op, arguments) => self.actor_operation(op, arguments)?,
             Value::CliStaticSelect(..) | Value::CliMixedSelect(..) => return unsupported("select"),
+            Value::TaskSpawn(task, _, 0, _, captures) | Value::TaskSpawnV2(task, _, 0, _, 0, captures)
+                if self.output.tenant.is_none() && captures.len() <= 16 => {
+                let target = self.output.program.functions.len() + task;
+                self.output.wanted.insert(target);
+                put!(self, "i64.const {target}");
+                self.all(captures)?;
+                for _ in captures.len()..16 {
+                    put!(self, "i64.const 0");
+                }
+                self.import("task_spawn")?;
+            }
+            Value::Await(_, pending) if self.output.tenant.is_none() => match &**pending {
+                Value::SuspCall(function, arguments) => {
+                    self.all(arguments)?;
+                    self.call(*function);
+                }
+                Value::Cli(CliOp::Nio(NioOp::Sleep), args) if args.len() == 1 => {
+                    self.all(args)?;
+                    self.import("sleep_ms")?;
+                }
+                Value::Cli(CliOp::TaskAwait, args) if args.len() == 1 => {
+                    self.all(args)?;
+                    self.import("task_await")?;
+                }
+                Value::Cli(CliOp::Nio(NioOp::ThreadJoin(_)), _) => return Err(tenant::NO_THREADS.into()),
+                _ => return unsupported("await"),
+            },
             Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) | Value::ChannelNew(..) => {
                 return unsupported("a task or channel");
             }

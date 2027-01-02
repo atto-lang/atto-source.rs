@@ -642,7 +642,18 @@ impl Checker<'_> {
         let environment = ENVIRONMENT + inner.lambda_base;
         let mut locals = Vec::new();
         for (name, ty, _) in &captures {
-            locals.push(inner.bind(&mut inside, name.clone(), *ty, Access::Copy, read, None)?);
+            locals.push(inner.bind(
+                &mut inside,
+                name.clone(),
+                *ty,
+                if ty.owner() {
+                    Access::Read
+                } else {
+                    Access::Copy
+                },
+                read,
+                None,
+            )?);
         }
         let (code, result) = inner.lambda_body(&mut inside, syntax, result)?;
         if inner.uses_http || !inner.serve_callbacks.is_empty() || !inner.tasks.is_empty() {
@@ -745,6 +756,15 @@ impl Checker<'_> {
             let Some(binding) = scope.get(&name) else {
                 continue;
             };
+            if matches!(binding.ty, Ty::Class(_)) {
+                if binding.access != Access::Own {
+                    return Err(error("E_OWNERSHIP: a kept closure cannot capture a loan"));
+                }
+                let ty = binding.ty;
+                let value = self.consume(scope, &name)?.expect(ty, true)?;
+                captures.push((name, ty, value));
+                continue;
+            }
             if !matches!(binding.ty, Ty::Int | Ty::Double | Ty::Bool) || binding.flavor.rebinds() {
                 return Err(error(format!(
                     "E_CAPTURE: a function value can keep only int, double and bool values that never change, and {name} is not one; for a let binding, copy it to a val first"

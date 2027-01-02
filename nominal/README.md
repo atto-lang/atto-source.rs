@@ -24,8 +24,7 @@ ownership, without compiling. atto-borrow-checker.rs compares it with the expect
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
 come from atto-source.llvm at `daa364c893997e7d77a26b0a58df242d4b1bffba`. Fix the checker there, not here.
-This checkout also applies the ownership and loop change from LLVM PR #2985 to
-`nominal_shared/src/frontend/nominal.rs`. The following commands reproduce the
+This checkout also applies the ownership and loop change from LLVM PR #2985 and the subsequent task and closure changes to the four affected frontend files. The following commands reproduce the
 import in a temporary checkout of atto-source.llvm and verify the copies. Run
 them from the root of the Rust repository with both LLVM commits available.
 
@@ -34,9 +33,10 @@ llvm=../atto-source.llvm
 tmp=$(mktemp -d)
 git -C "$llvm" worktree add --detach "$tmp" daa364c893997e7d77a26b0a58df242d4b1bffba
 git -C "$llvm" diff a1d5eca267b0afbccda186815b5e03d2f16c7f65 1c69486402be14c45f8bfadf496c4b582dae8e13 -- frontend/nominal_shared/src/frontend/nominal.rs | git -C "$tmp" apply
+git -C "$llvm" diff 1c69486402be14c45f8bfadf496c4b582dae8e13 3acd215a95a545b6da7c1f52d6480a47241738c6 -- frontend/nominal_shared/src/frontend | git -C "$tmp" apply -C1
 diff -r -x target nominal/frontend/nominal_shared "$tmp/frontend/nominal_shared"
 cmp nominal/frontend/src/primitive_spelling.rs "$tmp/frontend/src/primitive_spelling.rs"
-git -C "$tmp" restore frontend/nominal_shared/src/frontend/nominal.rs
+git -C "$tmp" restore frontend/nominal_shared/src/frontend
 git -C "$llvm" worktree remove "$tmp"
 ```
 
@@ -124,3 +124,14 @@ and every frame with one changed byte.
 `cargo test --manifest-path nominal/attoassembly/Cargo.toml` compares random actors with an evaluator of the language. With
 `-- --ignored`, a checkout of atto-source.llvm in `ATTO_LLVM_SOURCE` and a C++17 compiler, it also runs `tests/cases.tsv` in the real
 tenant VM, with both AttoAssembly backends.
+
+
+## Suspended nominal guests
+
+The standalone Node host uses WebAssembly JSPI for timers and task waits. It
+queues a compiled task with its captured values and returns a single-use
+future handle. Node 24.21.0 was used for local replay. A synchronous module
+needs no JSPI imports. Task records cross the boundary as scalar or text
+fields. Actor, channel and socket capture, throwing task bodies and arbitrary
+awaitable operations remain outside this profile. The browser compiler has
+its own frontend and host. These results only describe nominal Wasm.
