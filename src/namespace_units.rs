@@ -609,7 +609,22 @@ pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &Pack
     }
     // Last, like the linker does it: an alias must stand before its use.
     members.entry(entry).or_default().push(entry);
-    let unit = members.iter().flat_map(|(unit, paths)| paths.iter().map(move |path| (*path, *unit))).collect();
+    let unit: BTreeMap<&str, &str> = members.iter().flat_map(|(unit, paths)| paths.iter().map(move |path| (*path, *unit))).collect();
+    // What others use of the entry's unit loses its qualifier, so a name could
+    // then mean something else. Between packages that is never allowed.
+    for (path, file) in files.iter().filter(|(path, _)| package_graph::split(path).0.is_some()) {
+        let header = &file.header;
+        let imported = header.imports.iter().map(|i| (&i.path, i.pos)).chain(header.extensions.iter().map(|i| (&i.path, i.pos)))
+            .chain(header.selected.iter().map(|(target, _, _, pos)| (target, *pos))).chain(header.braced.iter().map(|(target, _, pos)| (target, *pos)));
+        for (target, pos) in imported {
+            if unit.get(target.as_str()) == Some(&entry) {
+                let (owner, file) = graph.owner(target);
+                return Err(err(pos, "E_UNSUPPORTED", format!(
+                    "'{}/{file}' shares its namespace with the program's own file '{entry}', so another package cannot import it yet. Give '{entry}' a namespace of its own",
+                    owner.manifest.name)).in_file(path));
+            }
+        }
+    }
     let mut hidden = "AttoUnit".to_owned();
     while sources.values().any(|source| source.contains(&hidden)) { hidden.push('X'); }
     let mut joiner = Joiner { files, entry, unit, members, hidden, entry_names: BTreeMap::new(), renamed: Vec::new() };
@@ -689,14 +704,12 @@ impl<'a> Joiner<'a> {
                     // `define const AttoConstImport limit = Edge.limit;` stands
                     // outside every function, where no local can hide a name.
                     let constant = start >= 3 && text(t, start - 3) == Some(linker::CONSTANT_IMPORT);
-                    // The unit is one file afterwards, so a name of any of its files counts.
-                    let own = target != Some(unit) && !constant && self.members[unit].iter().any(|other| self.files[other].declares(first));
+                    let own = target != Some(unit) && file.declares(first) && !constant;
                     if let Some(clash) = (0..t.len()).find(|&i| bare(t, i) && text(t, i) == Some(first) && binds(t, i))
                         .filter(|_| !constant && (import.namespace || first != import.local)) {
                         return Err(taken(t[clash].pos, first, &import.path));
                     }
                     if own { return Err(taken(t[start].pos, first, &import.path)); }
-                    if target != Some(unit) && import.namespace { self.entry_name_is_clear(unit, path, &import, name, t[start].pos)?; }
                     if target != Some(unit) { self.entry_names.entry(unit.to_owned()).or_default().insert(first.to_owned()); }
                     let (end, text) = if import.namespace { (at[name_at], String::new()) } else { (at[start + count], name.to_owned()) };
                     edits.push((at[start], end, text));
@@ -741,35 +754,6 @@ impl<'a> Joiner<'a> {
             out.push((format!("import extension {} as {} from \"{place}\";", import.export, import.local), import.pos));
         }
         Ok(out)
-    }
-
-    /// A name of the entry's unit loses its qualifier in another unit. That may
-    /// give neither an overload that the import cannot see, nor the name to a
-    /// file of another package that does not import it.
-    fn entry_name_is_clear(&self, unit: &str, path: &str, import: &Import, name: &str, pos: Pos) -> R<()> {
-        let (scope, from) = (&self.files[path].scope, &self.files[import.path.as_str()].scope);
-        if scope == from { return Ok(()); }
-        let package = |scope: &Scope| scope.as_ref().map(|(package, _)| package.clone());
-        let foreign = package(scope) != package(from);
-        let overloads: Vec<&Decl> = self.members[self.entry].iter().flat_map(|member| &self.files[member].decls)
-            .filter(|d| d.name == name && !d.imported && d.access != Access::Internal).collect();
-        // `pub[pkg]` reads as `pub` here, so no overload is safe for another package.
-        if overloads.len() > 1 && (foreign || overloads.iter().any(|d| d.access != Access::Public)) {
-            return Err(err(pos, "E_UNSUPPORTED", format!(
-                "the namespace of '{}' has more than one '{name}', and this compiler cannot tell yet which of them this file may use. Give this one its own name",
-                import.path)));
-        }
-        if !foreign { return Ok(()); }
-        for member in &self.members[unit] {
-            let file = &self.files[member];
-            if file.header.selected.iter().any(|(_, selected, _, _)| selected == name) { continue; }
-            let t = &file.tokens;
-            let uses = || (0..t.len()).filter(|&i| bare(t, i) && text(t, i) == Some(name));
-            if let Some(at) = uses().next().filter(|_| !uses().any(|i| binds(t, i))) {
-                return Err(err(t[at].pos, "E_UNBOUND", format!("unknown name '{name}'")).in_file(member));
-            }
-        }
-        Ok(())
     }
 
     /// Names that belong to one file must not reach the others of its unit.
