@@ -223,12 +223,12 @@ Unsupported syntax fails closed; this is not the general production Array type.
 A source outside that grammar can use the same arrays as locals of any function:
 
 ```atto
-let ps: Array<Particle, layout=soa> = [Particle{x: 10, velocity: 2}, Particle{x: 22, velocity: 4}];
+val ps: Array<Particle, layout=soa> = [Particle{x: 10, velocity: 2}, Particle{x: 22, velocity: 4}];
 for (let i = 0; i < ps.length; i++) { ps[i].x += ps[i].velocity; }
 stdio.println(ps.columns.x[1]);
 ```
 
-- `a[i].f`, `a.columns.f[i]` and `a.length` work with any `int` index. `=`, `+=`, `++` and `set a[i].f <- v` change an element of a `let` array.
+- `a[i].f`, `a.columns.f[i]` and `a.length` work with any `int` index. `=`, `+=`, `++` and `set a[i].f <- v` change an element of a `val` or `let mut` array. A plain `let` array is read-only (`E_IMMUTABLE`).
 - The elements are stored in the requested order, and the generated code computes the address. The layout never changes a result.
 - A literal index outside the array is `E_LAYOUT_BOUNDS`. Any other bad index is a contained trap with panic code 10, as for plain arrays: `finally` runs and `catch` does not.
 - Limits: `int` fields, up to 8 per struct, and 1024 cells per array, counting empty lanes in the last `aosoa` block.

@@ -40,7 +40,7 @@ try {
     'fnc main(): int { let k = 1; let m = Map.of(Entry.of(k,2)); return m.len(); }',
     'fnc main(): int { let m = Map.of(Entry.of(1,true)); return m.len(); }',
     'fnc main(): int { let m = Map.of(Entry.of(1,2)); let a = m; return a.len(); }',
-    'fnc main(): int { let m = Map.of(Entry.of(1,2)); m.insert(3,4); return m.len(); }',
+    'fnc main(): int { val m = Map.of(Entry.of(1,2)); m.insert(3,4); return m.len(); }',
   ].entries()) {
     const input = join(dir, 'bad-' + i + '.atto');
     writeFileSync(input, src);

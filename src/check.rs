@@ -23,10 +23,8 @@ mod actor_loan_escape;
 mod borrow_projections;
 mod binding_permissions;
 use binding_permissions::BindingPermissions;
+pub(crate) use binding_permissions::read_only_object;
 
-pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
-    BindingPermissions::local(kind, true).can_write_referent()
-}
 mod loan_liveness;
 mod loop_loans;
 mod paths;
@@ -7008,8 +7006,8 @@ impl<'a> FnCx<'a> {
                 // Parameter modes have separate ownership diagnostics. A parameter
                 // that is both retained and written must still fail the check below.
                 if slot >= self.nparams && cfg!(feature = "local-owner-permissions") && !writable_referent {
-                    return Err(Diagnostic::new(pos, "E_IMMUTABLE",
-                        "direct class field writes require a 'val', 'const mut' or 'let mut' binding"));
+                    return Err(Diagnostic::new(pos, "E_IMMUTABLE", self.read_only_local(slot,
+                        "direct class field writes require a 'val', 'const mut' or 'let mut' binding")));
                 }
                 if !writable_referent || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
@@ -7495,7 +7493,7 @@ impl<'a> FnCx<'a> {
             && matches!(owner_ty, Type::Class(_)) && !writable
         {
             return Err(Diagnostic::new(pos, "E_IMMUTABLE",
-                "a mutable class loan requires a writable owner"));
+                self.read_only_local(owner, "a mutable class loan requires a writable owner")));
         }
         // A field offset is a declaration-checked projection, not an index
         // or caller-supplied alias root. For now, only direct-new class roots
@@ -9708,6 +9706,13 @@ impl<'a> FnCx<'a> {
         Ok(TE { e: TExpr::Call(idx, targs), ty: ret })
     }
 
+    /// Why the object of a local cannot change: its declaration, or else `other`.
+    fn read_only_local(&self, slot: u32, other: &str) -> String {
+        self.scopes.iter().flatten().find(|local| local.slot == slot)
+            .and_then(|local| local.permissions.read_only_object(&local.name))
+            .unwrap_or_else(|| other.to_owned())
+    }
+
     fn instance_call(&mut self, recv: TE, c: u32, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         let class = &self.g.classes[c as usize];
         let m = match class.methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
@@ -9782,9 +9787,11 @@ impl<'a> FnCx<'a> {
                         local.slot == slot && local.permissions.can_write_referent())
             });
             if !exclusive && !lent_to_write {
-                return Err(Diagnostic::new(pos, "E_OWNERSHIP", if is_array {
+                let why = if is_array {
                     "cannot change this array through this name; declare the array with let mut or val"
-                } else { "mutable class method requires a fresh mutable owner without an active loan" }));
+                } else { "mutable class method requires a fresh mutable owner without an active loan" };
+                return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+                    live_receiver.map_or_else(|| why.to_owned(), |slot| self.read_only_local(slot, why))));
             }
         }
         Ok(TE {

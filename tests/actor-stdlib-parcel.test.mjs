@@ -68,7 +68,7 @@ for (const [label, input, code] of [
   ['second transfer',source.replace('return 0;', 'sink.send(move! parcel); return 0;'),'E_MOVED'],
   ['private field',source.replace('pub let int', 'private let int'),'E_UNSUPPORTED_TYPE'],
   ['reuse',source.replace('return 0;', 'return parcel.value;'),'E_MOVED'],
-  ['loan',source.replace('sink.send','val reader = borrow! mut parcel; sink.send').replace('return 0;', 'return reader.value;'),'E_BORROW'],
+  ['loan',source.replace('let parcel','val parcel').replace('sink.send','val reader = borrow! mut parcel; sink.send').replace('return 0;', 'return reader.value;'),'E_BORROW'],
   ['wrong class','define class Other as pub let int value = 3; end\n'+source.replace('new Parcel()', 'new Other()'),'E_TYPE'],
   ['integer injection',source.replace('move! parcel','42'),'E_TYPE'],
   ['unknown projection',source.replace('mail.value.value','mail.value.other'),'E_TYPE'],

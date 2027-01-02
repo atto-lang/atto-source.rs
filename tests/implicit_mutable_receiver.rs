@@ -217,7 +217,7 @@ fn array_compound_assignment_needs_referent_access() {
         } else {
             let error = result.unwrap_err();
             assert_eq!(error.code, "E_OWNERSHIP", "{binding}");
-            assert!(error.message.contains("let mut or val"), "{}", error.message);
+            assert!(error.message.contains("'val a'"), "{}", error.message);
         }
     }
 }
