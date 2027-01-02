@@ -12,6 +12,7 @@ macro_rules! put {
 mod asm;
 mod codec;
 mod local_requests;
+mod mail_timers;
 mod runtime;
 mod sha256;
 mod tenant;
@@ -66,6 +67,7 @@ const CONTINUED: i64 = 3;
 /// What the program needs. A failure that nothing can observe just traps.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Needs {
+    timers: bool,
     /// An error can be caught, or a cleanup runs before it goes on.
     errors: bool,
     /// A panic runs cleanups too.
@@ -128,10 +130,11 @@ impl Output<'_> {
     }
 }
 
-const IMPORTS: [(&str, &[Kind], Option<Kind>); 4] = [
+const IMPORTS: [(&str, &[Kind], Option<Kind>); 5] = [
     ("print_str", &[Kind::I32, Kind::I32], None),
     ("print_newline", &[], None),
     ("monotonic_ns", &[], Some(Kind::I64)),
+    ("park_ns", &[Kind::I64], None),
     ("unix_ms", &[], Some(Kind::I64)),
 ];
 
@@ -207,6 +210,10 @@ fn write_module(program: &Program, needs: Needs) -> Result<(Module, Needs), Stri
     let mut output = output(program, needs);
     output.wanted.insert(program.entry);
     let (mut functions, throwing) = written(&mut output)?;
+    if needs.timers {
+        output.imports.extend(["monotonic_ns", "park_ns"]);
+        functions.extend(mail_timers::functions());
+    }
     let mut body = format!("call {} ", function_name(program.entry));
     if throwing.contains(&program.entry) {
         body += "global.get failed if uncaught unreachable end";
@@ -234,7 +241,7 @@ fn write_module(program: &Program, needs: Needs) -> Result<(Module, Needs), Stri
             })
             .collect(),
         functions,
-        globals: vec![("heap", output.next as i32), ("failed", 0), ("error", 0)],
+        globals: vec![("heap", output.next as i32), ("failed", 0), ("error", 0), ("timer_owner", 0)],
         data: output.data,
         pages,
         max_pages: Some(MAX_PAGES),
@@ -959,6 +966,7 @@ impl Lower<'_, '_> {
         self.output.found = Needs {
             errors: true,
             cleanups: true,
+            ..self.output.found
         };
         let (start, escaped, done) = (self.label("cleanup"), self.label("escaped"), self.label("cleaned"));
         self.protects.push(Protected {

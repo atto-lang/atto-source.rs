@@ -95,7 +95,7 @@ fn recursion_deeper_than_the_native_limit_runs() {
 #[test]
 fn local_request_turns_return_their_own_receipts() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/actor-api-v1");
-    for name in ["typed-ask", "correlated", "stopped", "deadline", "mailbox"] {
+    for name in ["typed-ask", "correlated", "stopped", "deadline", "mailbox", "timers", "timer-after", "timer-periodic", "timer-idle"] {
         assert_eq!(run(&fixtures.join(format!("{name}.atto"))).unwrap(), "42\n", "{name}");
     }
     for name in [
@@ -108,6 +108,8 @@ fn local_request_turns_return_their_own_receipts() {
         "reject-mailbox-drop",
         "reject-mailbox-duplicate",
         "reject-mailbox-type",
+        "reject-timer-type",
+        "reject-timer-name",
     ] {
         assert!(
             compile(&fixtures.join(format!("{name}.atto")))
