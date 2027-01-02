@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type R<T> = Result<T, Diagnostic>;
 
-const KEY_DOMAIN: &[u8] = b"atto-incremental-build-key-v2\0";
+const KEY_DOMAIN: &[u8] = b"atto-incremental-build-key-v3\0";
 const MAX_UNITS: usize = 64;
 pub const DEFAULT_CAPACITY: usize = 64;
 pub const MAX_CAPACITY: usize = 4096;
@@ -190,6 +190,8 @@ impl RefreshPlanner {
             let mut identity = Vec::new();
             push_field(&mut identity, unit.package.as_bytes());
             push_field(&mut identity, &sha256::sha256(unit.source.as_bytes()));
+            // `#[cfg(...)]` can leave out an import.
+            push_field(&mut identity, crate::build_config::current().key().as_bytes());
             let digest = sha256::sha256(&identity);
             let path = unit.path.to_string();
             // Duplicate admission remains mandatory even for a warm inventory.
@@ -267,6 +269,7 @@ fn encode_build_key(entry: &str, units: &[LinkUnit<'_>]) -> BuildKey {
         crate::library::TargetOs::Posix => b"posix",
         crate::library::TargetOs::Windows => b"windows",
     });
+    push_field(&mut buf, crate::build_config::current().key().as_bytes());
     push_field(&mut buf, entry.as_bytes());
     push_field(&mut buf, &(by_path.len() as u64).to_le_bytes());
     for (path, unit) in &by_path {
@@ -367,7 +370,8 @@ impl IncrementalCompiler {
         // to the host's default. Never publish an artifact under a different
         // OS key than the compiler actually used.
         let target = crate::library::target_os();
-        crate::library::with_target_os(target, || self.compile_scoped(entry, units))
+        let config = crate::build_config::current();
+        crate::library::with_target_os(target, || crate::build_config::with(config, || self.compile_scoped(entry, units)))
     }
 
     fn compile_scoped(&mut self, entry: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
@@ -435,6 +439,7 @@ impl IncrementalCompiler {
                 let mut identity = Vec::new();
                 push_field(&mut identity, u.package.as_bytes());
                 push_field(&mut identity, u.source.as_bytes());
+                push_field(&mut identity, crate::build_config::current().key().as_bytes());
                 (u.path.to_string(), sha256::sha256(&identity))
             })
             .collect();

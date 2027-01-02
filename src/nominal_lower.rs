@@ -152,6 +152,7 @@ fn members(t: &[Token], kind: Kind, owner: &str, has_parent: bool) -> R<(BTreeMa
             fields = true;
             while i < t.len() && t[i].tok != Tok::Semi {
                 if t[i].tok == Tok::LBrace || t[i].tok == Tok::Eof {
+                    if t[start].tok == Tok::At { return Err(crate::attributes::refuse(&t[start..])); }
                     return Err(diag(t[i].pos, "E_UNSUPPORTED", "non-scalar inherited fields are unsupported"));
                 }
                 i += 1;
@@ -729,15 +730,17 @@ pub struct Lowered {
     pub receiver_rules: Vec<ReceiverRule>,
     /// See `Program::inherited`.
     pub inherited: Vec<(Pos, String)>,
+    /// What each lowered class extends and implements. The lowered source no longer says it.
+    pub parents: BTreeMap<String, Vec<String>>,
 }
 /// `lower`, plus what the checker has to know about the methods.
 pub fn lower_with_receiver_rules(t: Vec<Token>) -> R<Lowered> {
-    let (mut rules, mut inherited) = (Vec::new(), Vec::new());
+    let (mut rules, mut inherited, mut parents) = (Vec::new(), Vec::new(), BTreeMap::new());
     if !t.iter().any(|x| matches!(&x.tok, Tok::Ident(s) if s == "trait" || s == "interface" || s == "extends" || s == "implements" || s == "use")) {
-        return Ok(Lowered { tokens: t, receiver_rules: rules, inherited });
+        return Ok(Lowered { tokens: t, receiver_rules: rules, inherited, parents });
     }
     let all = decls(&t)?;
-    if !all.values().any(|d| d.requires_lowering) { return Ok(Lowered { tokens: t, receiver_rules: rules, inherited }); }
+    if !all.values().any(|d| d.requires_lowering) { return Ok(Lowered { tokens: t, receiver_rules: rules, inherited, parents }); }
     let mut cache = BTreeMap::new();
     let mut visiting = BTreeSet::new();
     let mut replace = BTreeMap::<usize, (usize, Vec<Token>)>::new();
@@ -747,6 +750,7 @@ pub fn lower_with_receiver_rules(t: Vec<Token>) -> R<Lowered> {
             continue;
         }
         if !d.requires_lowering { continue; }
+        parents.insert(d.name.clone(), d.parents.iter().chain(&d.contracts).cloned().collect());
         let aliases = alias_declarations(d)?;
         let physical_fields = checked_scalar_aliases(d, &all, &aliases)?;
         let resolved = resolve(&d.name, &all, &mut cache, &mut visiting)?;
@@ -812,7 +816,7 @@ pub fn lower_with_receiver_rules(t: Vec<Token>) -> R<Lowered> {
         return Err(diag(t.first().map(|x| x.pos).unwrap_or_default(), "E_SOURCE_LIMIT",
             "expanded nominal methods exceed compiler token budget"));
     }
-    Ok(Lowered { tokens: out, receiver_rules: rules, inherited })
+    Ok(Lowered { tokens: out, receiver_rules: rules, inherited, parents })
 }
 
 #[cfg(test)]

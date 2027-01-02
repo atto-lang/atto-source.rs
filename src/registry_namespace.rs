@@ -423,7 +423,7 @@ pub fn compile_contextual_guest(source: &str, current: &FrozenRegistry,
 #[derive(Default)]
 pub struct RegistryCheckSession {
     prior: BTreeSet<[u8;32]>,
-    target: Option<crate::library::TargetOs>,
+    target: Option<(crate::library::TargetOs, crate::build_config::BuildConfig)>,
 }
 #[derive(Debug)]
 pub struct RegistryCheckBuild {
@@ -443,8 +443,9 @@ impl RegistryCheckSession {
     }
     pub fn build_for_target(&mut self, source: &str, packages: &[&FrozenRegistry], cold: bool, target: crate::library::TargetOs) -> R<RegistryCheckBuild> {
         let evidence=crate::borrow_export::enabled();
+        let target_and_config=Some((target,crate::build_config::current()));
         let mut pass=RegistryCheckPass {
-            prior: if !cold && !evidence && self.target==Some(target) {Some(&self.prior)} else {None},
+            prior: if !cold && !evidence && self.target==target_and_config {Some(&self.prior)} else {None},
             next:BTreeSet::new(),checked:0,reused:0,
         };
         let bytes=crate::library::with_target_os(target,||
@@ -454,7 +455,7 @@ impl RegistryCheckSession {
         // previous ordinary successful generation.
         if !evidence {
             self.prior=pass.next;
-            self.target=Some(target);
+            self.target=target_and_config;
         }
         Ok(result)
     }

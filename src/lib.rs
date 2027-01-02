@@ -12,6 +12,9 @@ pub mod left_right_metadata;
 pub mod browser_fs_abi_v1;
 mod actor_init;
 pub mod ast;
+mod attributes;
+pub mod atto_test;
+pub mod build_config;
 mod scalar_array;
 mod pair_value;
 /// Bounded cooperative receive profile with its own single-frame Wasm API.
@@ -453,6 +456,7 @@ pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnost
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let _session = crate::attributes::session();
     // Library expansion reports any unknown package generically. Give the
     // pinned std.buffer candidate its own precise diagnostic first.
     if source.len() <= SOURCE_CAP && source.contains("std.buffer") {
@@ -790,6 +794,7 @@ pub fn check_hosted_ir(source: &str) -> Result<check::TProgram, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "source exceeds 64 KiB"));
     }
+    let _session = crate::attributes::session();
     let expanded = library::expand(source)?;
     let mut program = None;
     compile_inner_mode_with_direct_declarations(&expanded, None, false, WasmOutput::CheckedIr,
@@ -799,15 +804,18 @@ pub fn check_hosted_ir(source: &str) -> Result<check::TProgram, Diagnostic> {
 
 /// Compile the checked scalar ESM profile; unsupported IR fails closed.
 pub fn compile_js(source: &str) -> Result<String, Diagnostic> {
-    let source = library::expand(source)?;
-    let bytes = compile_inner_target(&source, None, true)?;
-    String::from_utf8(bytes).map_err(|_| js_scalar::unsupported())
+    build_config::with_javascript(|| {
+        let source = library::expand(source)?;
+        let bytes = compile_inner_target(&source, None, true)?;
+        String::from_utf8(bytes).map_err(|_| js_scalar::unsupported())
+    })
 }
 
 /// Explicit single-file namespace-v2 entrypoint. File/default/omitted
 /// are identical; named/folder membership remains a package-linker concern.
 /// Uses the existing checked compiler, never a second guest emitter.
 pub fn compile_namespace_file_v2(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let _session = crate::attributes::session();
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
     reject_unlowered_ensemble_publication(&tokens)?;
@@ -820,6 +828,11 @@ pub fn compile_namespace_file_v2(source: &str) -> Result<Vec<u8>, Diagnostic> {
 
 /// Same single-file profile for the existing checked JavaScript emitter.
 pub fn compile_js_namespace_file_v2(source: &str) -> Result<String, Diagnostic> {
+    build_config::with_javascript(|| compile_js_namespace_file(source))
+}
+
+fn compile_js_namespace_file(source: &str) -> Result<String, Diagnostic> {
+    let _session = crate::attributes::session();
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
     reject_unlowered_ensemble_publication(&tokens)?;
@@ -901,6 +914,8 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT",
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
+    let _session = attributes::session();
+    attributes::begin();
     let lexical = lexer::lex(source)?;
     // Reject unlinked std.buffer before the relative-file loader can reject
     // its package syntax ambiguously; this must never ask for a host fallback.
@@ -909,6 +924,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     parser::Parser::check_named_stage_profile(&lexical)?;
     reject_unlowered_protocol(&lexical)?;
     if !borrow_export::enabled() && typed_overflow_wasm_v1::division_handler(&lexical) {
+        attributes::require_settled()?;
         return typed_overflow_wasm_v1::compile_browser(source);
     }
     *origin = None;
@@ -1168,6 +1184,18 @@ pub fn compile_with_diagnostics(source: &str, version: parser::LanguageVersion)
 
 #[allow(clippy::too_many_arguments)]
 fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
+    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>,
+    warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
+    -> Result<Vec<u8>, Diagnostic> {
+    let _session = attributes::session();
+    attributes::begin();
+    let bytes = compile_source(source, logical_path, javascript, output, capture, direct, policy, warnings, version)?;
+    attributes::require_settled()?;
+    Ok(bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_source(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>,
     warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
     -> Result<Vec<u8>, Diagnostic> {
@@ -1452,6 +1480,18 @@ enum CompilerInput<'a> {
 }
 #[allow(clippy::too_many_arguments)]
 fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
+    capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>,
+    warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
+    -> Result<Vec<u8>,Diagnostic>{
+    let _session = attributes::session();
+    let bytes = compile_tokens(input, logical_path, javascript, output, capture, return_origin, direct, warnings, version)?;
+    attributes::require_settled()?;
+    Ok(bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_tokens(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>,
     mut warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
@@ -2001,6 +2041,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         parse_selected(toks)?
     };
     extension_methods::require_file_scope(&program, &extensions)?;
+    // Before any rewrite, while each declaration still has its source position.
+    let attached = attributes::attach(&mut program, &nominal.parents)?;
     program.extension_imports = activations;
     program.receiver_rules = nominal.receiver_rules;
     program.inherited = nominal.inherited;
@@ -2027,6 +2069,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     } else if let Some((bodies, origin)) = return_origin {
         check::check_with_return_origin(&program, bodies, origin)?
     } else { check::check(&program)? };
+    if let Some(attached) = attached { publish(&attached.lints()?); }
     actor_stack_bound::verify(&typed)?;
     if javascript {
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }

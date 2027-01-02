@@ -152,7 +152,7 @@ pub fn compile_closed_scalar_with_census(source: &str) -> Result<(Vec<u8>, crate
 /// resolution, ordinary signature and typed call-order checks with Wasm.
 /// This does not change default compile_js admission or promise zero JS GC.
 pub fn compile_closed_scalar_js(source: &str) -> Result<String, Diagnostic> {
-    let typed = check_closed_scalar(source)?;
+    let typed = crate::build_config::with_javascript(|| check_closed_scalar(source))?;
     crate::js_scalar::emit(&typed)
 }
 

@@ -373,6 +373,7 @@ pub(crate) fn functions(tokens: &[Token]) -> R<(BTreeMap<String, bool>, BTreeSet
         let public = word(tokens.get(i), "pub");
         if public { i += 1; }
         if !word(tokens.get(i), "fnc") {
+            if tokens[i].tok == Tok::At { return Err(crate::attributes::refuse(&tokens[i..])); }
             return Err(diagnostic(pos, "E_UNSUPPORTED", "imported files support only direct braced fnc declarations"));
         }
         i += 1;

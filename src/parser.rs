@@ -3208,7 +3208,7 @@ impl Parser {
                 ));
             }
             if *self.peek() == Tok::At {
-                return Err(unsupported(self.pos(), "annotations"));
+                return Err(crate::attributes::refuse(&self.toks[self.i..]));
             }
             let mpos = self.pos();
             let explicit_visibility = self.is_word("pub") || self.is_word("private");
@@ -4052,7 +4052,7 @@ impl Parser {
 
     fn parse_func(&mut self) -> R<Func> {
         if *self.peek() == Tok::At {
-            return Err(unsupported(self.pos(), "annotations"));
+            return Err(crate::attributes::refuse(&self.toks[self.i..]));
         }
         let start = self.pos();
         let public_prefix = self.eat_word("pub");
@@ -4104,6 +4104,9 @@ impl Parser {
         // return-first declaration, never a name-first or receiver form.
         if !has_keyword && !self.is_return_first_header() {
             if let Some(w) = self.word_at(0) {
+                if w == "override" {
+                    return Err(Diagnostic::new(self.pos(), "E_OVERRIDE", "only a method of a class can override another method"));
+                }
                 if matches!(w, "val" | "let" | "var") {
                     return Err(Diagnostic::new(self.pos(), "E_GLOBAL_MUTABLE", format!(
                         "a file or namespace holds no variables, so '{w}' cannot stand here; write 'define const' for a value that never changes")));

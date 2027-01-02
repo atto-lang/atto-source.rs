@@ -173,6 +173,8 @@ fn usage() -> ExitCode {
     eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
     eprintln!("       attoc --single-source <input.atto> [-o out.wasm]");
     eprintln!("       attoc [--actor-state-manifest=PATH] [--upgrade-from=PATH] [--check] <input.atto> [-o out.wasm]");
+    eprintln!("       attoc --test <input.atto> -o DIRECTORY");
+    eprintln!("       options for #[cfg(...)]: [--release] [--feature=NAME[=on|off]] [--target-os=linux|macos|freebsd|windows]");
     ExitCode::from(2)
 }
 
@@ -396,8 +398,73 @@ fn index_scopes(manifest: &str, output: &str) -> Result<(), String> {
         .map_err(|e| format!("{output}: {e}"))
 }
 
+/// Takes the options that set the build configuration for `#[cfg(...)]` out of the arguments.
+fn build_configuration(raw: Vec<String>) -> Result<(Vec<String>, atto_compiler::build_config::BuildConfig), String> {
+    let mut config = atto_compiler::build_config::BuildConfig::default();
+    let mut rest = Vec::new();
+    for a in raw {
+        if a == "--release" {
+            if config.release { return Err("--release is given twice".into()); }
+            config.release = true;
+        } else if let Some(feature) = a.strip_prefix("--feature=") {
+            let (name, on) = match feature.split_once('=') {
+                None | Some((_, "on")) => (feature.split('=').next().unwrap_or_default(), true),
+                Some((name, "off")) => (name, false),
+                Some(_) => return Err(format!("--feature={feature}: expected NAME, NAME=on or NAME=off")),
+            };
+            if name.is_empty() { return Err("--feature needs a name".into()); }
+            if config.features.insert(name.to_owned(), on).is_some() { return Err(format!("the feature '{name}' is given twice")); }
+        } else {
+            if let Some(os) = a.strip_prefix("--target-os=") { config.os = atto_compiler::build_config::operating_system(os); }
+            rest.push(a);
+        }
+    }
+    Ok((rest, config))
+}
+
+/// `attoc --test INPUT -o DIR`: writes one program for each test, and `tests.json`, which lists them.
+fn compile_tests(input: &str, directory: &str, config: &atto_compiler::build_config::BuildConfig) -> ExitCode {
+    let Ok(Ok(source)) = std::fs::read(input).map(String::from_utf8) else {
+        eprintln!("{input}: cannot read UTF-8 source");
+        return ExitCode::from(2);
+    };
+    let compile = |source: &str| -> Result<Vec<u8>, atto_compiler::Diagnostic> {
+        let SourceRoot { root, logical, .. } = source_root(Path::new(input))?;
+        let imports = atto_compiler::lexer::scan(source)?.iter()
+            .any(|t| matches!(&t.tok, atto_compiler::lexer::Tok::Ident(s) if s == "import"));
+        if imports { atto_compiler::compile_with_imports(source, &logical, |path| read_import(&root, path)) }
+        else { atto_compiler::compile_with_path(source, &logical) }
+    };
+    let programs = atto_compiler::atto_test::find(&source, config).and_then(|tests| tests.cases().iter()
+        .map(|case| Ok((case.clone(), tests.compile(case, config, compile)?))).collect::<Result<Vec<_>, _>>());
+    let programs = match programs {
+        Ok(programs) => programs,
+        Err(d) => { eprintln!("{input}: {d}"); return ExitCode::from(1); }
+    };
+    if programs.is_empty() { eprintln!("{input}: this file has no #[test]"); return ExitCode::from(1); }
+    let list = programs.iter().enumerate().map(|(i, (case, _))|
+        format!("  {{\"name\": \"{}\", \"line\": {}, \"program\": \"{i}.wasm\"}}", case.name, case.pos.line)).collect::<Vec<_>>();
+    let directory = Path::new(directory);
+    let written = std::fs::create_dir_all(directory).and_then(|()| programs.iter().enumerate()
+        .try_for_each(|(i, (_, wasm))| std::fs::write(directory.join(format!("{i}.wasm")), wasm)))
+        .and_then(|()| std::fs::write(directory.join("tests.json"), format!("[\n{}\n]\n", list.join(",\n"))));
+    if let Err(e) = written { eprintln!("{}: {e}", directory.display()); return ExitCode::from(2); }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let (raw, config) = match build_configuration(std::env::args().skip(1).collect()) {
+        Ok(found) => found,
+        Err(message) => { eprintln!("{message}"); return ExitCode::from(2); }
+    };
+    atto_compiler::build_config::set(config.clone());
+    if let [flag, input, rest @ ..] = raw.as_slice() {
+        if flag == "--test" {
+            let rest: Vec<&String> = rest.iter().filter(|a| !a.starts_with("--target-os=")).collect();
+            let [o, directory] = rest.as_slice() else { return usage() };
+            return if *o == "-o" { compile_tests(input, directory, &config) } else { usage() };
+        }
+    }
     if matches!(raw.as_slice(), [f] if f == "--instrument-capabilities") {
         print!("{}", instrument_capabilities());
         return ExitCode::SUCCESS;
@@ -1056,7 +1123,7 @@ fn main() -> ExitCode {
             // same way wherever it lives, still passing its root-relative path
             // for `use default namespace`. Anything that imports takes the
             // checked file linker, with every one of its gates unchanged.
-            let closed = atto_compiler::lexer::lex(&source).is_ok_and(|tokens| !tokens.iter()
+            let closed = atto_compiler::lexer::scan(&source).is_ok_and(|tokens| !tokens.iter()
                 .any(|t| matches!(&t.tok, atto_compiler::lexer::Tok::Ident(s) if s == "import")));
             let result = match source_root(Path::new(&path)) {
                 Err(diagnostic) => Err(diagnostic),

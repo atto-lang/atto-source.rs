@@ -180,6 +180,7 @@ pub struct Links {
 /// Check `source` together with the files it imports.
 pub fn compile<F>(source: &str, logical: &Path, load: F) -> (R<Vec<u8>>, Links)
 where F: FnMut(&Path) -> io::Result<String> {
+    let _session = crate::attributes::session();
     let mut loader = Loader { load, entry: logical.to_owned(), seen: BTreeMap::new() };
     let mut links = Links { entry: logical.to_owned(), ..Links::default() };
     let result = link(source, logical, &mut loader, &mut links);

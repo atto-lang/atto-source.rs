@@ -11,6 +11,16 @@ pub mod actor_persistence;
 #[cfg(not(test))]
 #[path = "../../src/ast.rs"]
 pub mod ast;
+/// Stands in for `src/attributes.rs`, which needs the whole compiler. No source
+/// with attributes is read here.
+#[cfg(not(test))]
+mod attributes {
+    use crate::{diag::Diagnostic, lexer::Token};
+    pub(crate) fn resolve(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
+        Ok(tokens)
+    }
+    pub(crate) fn session() {}
+}
 #[cfg(not(test))]
 #[path = "../../src/collection_layout.rs"]
 pub mod collection_layout;

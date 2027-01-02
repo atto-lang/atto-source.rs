@@ -163,7 +163,7 @@ pub(crate) fn internal_marks(t: &[Token]) -> BTreeMap<usize, String> {
 }
 
 /// Past the body of a type or module: `as … end`, `{ … }`, or up to a semicolon.
-fn skip_body(t: &[Token], mut i: usize, kind: &str) -> usize {
+pub(crate) fn skip_body(t: &[Token], mut i: usize, kind: &str) -> usize {
     let alias = kind == "type";
     // `actor Echo receive(…) … end` has neither `as` nor braces.
     if kind == "actor" { i = crate::module_names::actor_contract_end(t, i); }

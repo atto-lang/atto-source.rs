@@ -1,0 +1,139 @@
+# Atto built-in annotations and attributes, version 1.
+# Every compiler embeds this file unchanged. It says what a name means and where it may be written.
+# It does not say which compiler implements it: each compiler keeps its own list, and rejects the rest.
+# name|aliases|targets|arguments|repeatable|phase|status|group|origin|summary
+# arguments: "-" for none, else name:kind, with ? optional and * variadic. Kinds: str int bool duration bytes name expr meta, or #a/#b for a closed set of symbols.
+# phase: source (erased), check (compile-time rule), lint (warning level), config (conditional), derive (generates code), lower (changes the program), hint (may be ignored)
+# status: decided (an accepted document already defines it), v1 (defined by the catalogue), proposed (name reserved, rules open)
+override|Override|mtd|-|no|check|v1|contract|Java @Override, Scala override|The method replaces an inherited or default method
+final||class,mtd|-|no|check|v1|contract|Java final, Scala final|No class may extend this class, or override this method
+abstract||class,mtd|-|no|check|proposed|contract|Java abstract|The method has no body here, or the class cannot be created
+sealed||class,trait,interface|permits:name*|no|check|proposed|contract|Java sealed, Scala sealed|Only the listed types may extend or implement this type
+non_exhaustive||enum,struct|-|no|check|proposed|contract|Rust #[non_exhaustive]|Other packages must keep an else arm, because variants or fields may be added
+functional||interface|-|no|check|proposed|contract|Java @FunctionalInterface|The interface has exactly one required method
+tail_recursive||fnc,mtd|-|no|check|proposed|contract|Scala @tailrec|Every recursive call is a tail call, or compilation fails
+exhaustive||fnc,mtd|-|no|check|proposed|contract|Gleam exhaustive case|No match in the body may use a catch-all arm
+inherited||annotation|-|no|check|proposed|meta|Java @Inherited|A subclass receives the annotation from its parent
+target||annotation|targets:name*|no|check|decided|meta|Java @Target|Where an annotation may be written
+retention||annotation|phase:#source/#compile/#binary/#runtime|no|check|decided|meta|Java @Retention|How long an annotation's data is kept
+repeatable||annotation|-|no|check|proposed|meta|Java @Repeatable|The annotation may be written more than once on one declaration
+doc||file,module,class,struct,enum,variant,trait,interface,actor,supervisor,fnc,mtd,ctor,field,const,annotation|text:str|no|source|v1|documentation|Elixir @doc, Rust #[doc]|Documentation text
+doc_hidden||module,class,struct,enum,trait,interface,actor,supervisor,fnc,mtd,field,const|-|no|source|proposed|documentation|Elixir @doc false, Rust #[doc(hidden)]|Leaves a public declaration out of generated documentation
+since||class,struct,enum,variant,trait,interface,actor,supervisor,fnc,mtd,field,const|version:str|no|source|v1|documentation|Elixir @since, Scala @since|The package version that added the declaration
+author||file,module|name:str|yes|source|proposed|documentation|Erlang -author|Who wrote the file
+deprecated||class,struct,enum,variant,trait,interface,actor,supervisor,fnc,mtd,field,const|reason:str?,use_instead:str?,since:str?,remove_in:str?|no|lint|v1|lifecycle|Java @Deprecated, Gleam @deprecated, Elixir @deprecated|Every use gives a warning that says what to use instead
+experimental||module,class,struct,enum,trait,interface,actor,supervisor,fnc,mtd|feature:str|no|check|proposed|lifecycle|Scala @experimental, Rust #[unstable]|Callers must allow the named feature
+internal||module,class,struct,enum,trait,interface,actor,supervisor,fnc,mtd|-|no|check|proposed|lifecycle|Gleam @internal|Public for the compiler, but other packages may not use it
+must_use||class,struct,enum,fnc,mtd|reason:str?|no|lint|v1|lint|Rust #[must_use], Swift|Ignoring the result gives a warning
+allow||file,module,class,struct,enum,trait,interface,actor,supervisor,fnc,mtd|lints:name*,reason:str?|yes|lint|v1|lint|Rust #[allow], Java @SuppressWarnings|Turns the named lints off inside the declaration
+warn||file,module,class,struct,enum,trait,interface,actor,supervisor,fnc,mtd|lints:name*,reason:str?|yes|lint|v1|lint|Rust #[warn]|Makes the named lints warnings inside the declaration
+deny||file,module,class,struct,enum,trait,interface,actor,supervisor,fnc,mtd|lints:name*,reason:str?|yes|lint|v1|lint|Rust #[deny]|Makes the named lints errors inside the declaration
+forbid||file,module|lints:name*,reason:str?|yes|lint|v1|lint|Rust #[forbid]|As deny, and no inner declaration can weaken it
+expect||class,struct,enum,trait,interface,actor,supervisor,fnc,mtd,import|lints:name*,reason:str?|yes|lint|v1|lint|Rust #[expect]|As allow, and warns when the lint did not fire
+cfg||file,module,class,struct,enum,variant,trait,interface,actor,supervisor,fnc,mtd,field,const,import|condition:expr|yes|config|decided|configuration|Rust #[cfg]|The declaration exists only when the condition holds
+cfg_attr||module,class,struct,enum,trait,interface,actor,supervisor,fnc,mtd,field|condition:expr,attributes:meta*|yes|config|decided|configuration|Rust #[cfg_attr]|Applies attributes only when the condition holds
+target_only||module,fnc,mtd|backends:name*|no|config|proposed|configuration|Gleam @target|The declaration exists only on the named backends
+external||fnc|backend:name,module:str,function:str|yes|lower|proposed|interop|Gleam @external|The body comes from the host on the named backend
+test||fnc|-|no|config|decided|testing|Rust #[test], JUnit @Test|A test, present only in test builds
+test_case||fnc|arguments:expr*|yes|config|proposed|testing|JUnit @ParameterizedTest|Runs the test once with these arguments
+should_fail||fnc|error:name?|no|config|proposed|testing|Rust #[should_panic]|The test passes only when it fails with this error
+ignore_test||fnc|reason:str|no|config|proposed|testing|Rust #[ignore], JUnit @Disabled|Skips the test, and reports that it was skipped
+timeout||fnc|limit:duration|no|config|proposed|testing|JUnit @Timeout|The test fails when it takes longer
+before_each||fnc|-|no|config|proposed|testing|JUnit @BeforeEach|Runs before every test in the module
+after_each||fnc|-|no|config|proposed|testing|JUnit @AfterEach|Runs after every test in the module
+property||fnc|runs:int?|no|config|proposed|testing|ScalaCheck, PropEr|Runs the test with generated arguments
+bench||fnc|-|no|config|proposed|testing|Rust #[bench]|A benchmark, present only in benchmark builds
+inline||fnc,mtd|mode:#always/#never?|no|hint|v1|optimization|Rust #[inline], Scala @inline|Asks the compiler to copy the body into callers, or not to
+cold||fnc,mtd|-|no|hint|v1|optimization|Rust #[cold]|The callable rarely runs
+hot||fnc,mtd|-|no|hint|v1|optimization|GCC hot|The callable runs often
+specialize||fnc,mtd,class|types:name*|yes|hint|proposed|optimization|Scala @specialized|Compile a separate copy for these types
+noalloc|no_alloc|fnc,mtd|-|no|check|decided|effects|Rust no_std practice|The callable does not allocate
+nocopy||fnc,mtd|-|no|check|decided|effects|Atto|The callable copies no object
+Effects||fnc,mtd|effects:name*|no|check|decided|effects|Atto|The effects of the callable, in one list
+no_suspend||fnc,mtd|-|no|check|decided|effects|Kotlin, Swift|The callable never suspends
+no_block||fnc,mtd|-|no|check|proposed|effects|Java @NonBlocking|The callable never blocks its carrier thread
+pure||fnc,mtd|-|no|check|decided|effects|GCC pure, D pure|The callable has no effects
+deterministic||fnc,mtd|-|no|check|proposed|effects|Temporal workflows|No clock, random number or unordered iteration
+constant_time||fnc,mtd|-|no|check|proposed|effects|Cryptographic libraries|Run time does not depend on secret values
+Throws|throws|fnc,mtd|errors:name*|no|check|decided|effects|Java throws, Scala @throws|The errors that the callable may throw
+Raises|raises|fnc,mtd|errors:name*|no|check|decided|effects|Atto|The errors that the callable may raise
+Panics|panics|fnc,mtd|errors:name*|no|check|decided|effects|Atto|The panics that the callable may cause
+requires||fnc,mtd|condition:expr|yes|check|decided|proof|Eiffel, Dafny|A condition on entry
+ensures||fnc,mtd|condition:expr|yes|check|decided|proof|Eiffel, Dafny|A condition on return
+invariant||class,struct,actor|condition:expr|yes|check|proposed|proof|Eiffel, Dafny|A condition that holds between calls, or between turns
+decreases||fnc,mtd|measure:expr|no|check|proposed|proof|Dafny|A value that falls on each recursive call, so the callable ends
+once||param|-|no|check|decided|callback|Atto|The callback runs exactly once
+optional||param|-|no|check|decided|callback|Atto|The callback runs at most once
+never||param|-|no|check|decided|callback|Atto|The callback never runs
+some||param|-|no|check|decided|callback|Atto|The callback runs at least once
+many||param|-|no|check|decided|callback|Atto|The callback runs any number of times
+exactly||param|count:int|no|check|decided|callback|Atto|The callback runs this many times
+at_least||param|count:int|no|check|decided|callback|Atto|The callback runs this many times or more
+at_most||param|count:int|no|check|decided|callback|Atto|The callback runs this many times or fewer
+between||param|low:int,high:int|no|check|decided|callback|Atto|The callback runs between these numbers of times
+after||param|callback:name|yes|check|decided|callback|Atto|The callback runs only after the named one
+before||param|callback:name|yes|check|decided|callback|Atto|The callback runs only before the named one
+after_init||param|binding:name|no|check|decided|callback|Atto|The callback runs only after the named val is set
+exactly_one_of||fnc,mtd|callbacks:name*|no|check|decided|callback|Atto|Exactly one of the named callbacks runs
+noescape||param|-|no|check|decided|callback|Swift @noescape|The callback is not kept after the call
+serial||param|-|no|check|decided|callback|Atto|Calls of the callback do not overlap
+nonreentrant||param|-|no|check|decided|callback|Atto|The callback does not call itself through the callable
+derive||class,struct,enum|traits:name*|yes|derive|decided|derive|Rust #[derive], Haskell deriving|Generates the named implementations
+NoCopy|NonCopyable|class,struct,enum,field|-|no|check|decided|ownership|Swift ~Copyable, Rust move types|Values cannot be copied
+WarnOnCopy||class,struct,enum,field|-|no|lint|decided|ownership|Atto|A copy gives a warning
+serialize_as||field,variant|name:str|no|derive|proposed|serialization|Jackson @JsonProperty, serde rename|The name used in the encoded form
+skip||field|-|no|derive|proposed|serialization|Java transient, serde skip|The field is not encoded
+serialize_default||field|value:expr?|no|derive|proposed|serialization|serde default|The value used when the field is missing
+field_id||field,variant|id:int|no|derive|proposed|serialization|Orleans @Id, Protobuf|A number that stays the same when the field is renamed
+type_id||class,struct,enum|name:str|no|derive|proposed|serialization|Orleans @Alias|A type name that stays the same when the type is moved
+deny_unknown_fields||class,struct|-|no|derive|proposed|serialization|serde|Decoding fails on a field that is not declared
+repr||struct,enum|layout:name|no|lower|decided|layout|Rust #[repr]|The memory layout
+align||struct,field|bytes:int|no|lower|decided|layout|Rust #[repr(align)]|The smallest alignment
+cache_padded||field|-|no|lower|proposed|layout|Java @Contended|The field has a cache line of its own
+bind||fnc|parameters:expr*|no|lower|decided|contract|Atto|Values fixed before the call, written f::(k = 1)(x)
+export_name||fnc|name:str|no|lower|proposed|interop|Rust #[export_name]|The exact linker name
+link||module|library:str|yes|lower|proposed|interop|Rust #[link]|The native library that holds the external functions
+tool||fnc|name:str?,description:str?|no|derive|decided|tools|AI tool calling|Listed in the tool manifest. It grants no permission
+requires_permission||fnc,mtd|permission:symbol|yes|check|proposed|security|Java @RolesAllowed|The caller must already hold the permission. It never grants one
+sensitive||class,struct,field,param|-|no|check|v1|security|Erlang process_flag(sensitive), Kotlin|The value is left out of logs, traces and failure reports
+actor_local||class,struct,field|-|no|check|proposed|actor|Pony ref, Swift @MainActor|The value never leaves the actor that owns it
+sendable||class,struct,enum|-|no|check|proposed|actor|Swift Sendable, Pony iso and val|Compilation fails if the type cannot be sent in a message
+mailbox_capacity||actor|messages:int|no|lower|decided|actor|Akka bounded mailbox|The most messages that may wait
+urgent_mail||actor|variant:name,capacity:int|yes|lower|decided|actor|Erlang priority messages|Messages of this variant are handled before normal mail
+turn_cycles||actor|cycles:int|no|lower|decided|actor|Atto hardware actors|The exact number of clock cycles in a turn
+turn_deadline||actor,mtd|limit:duration|no|lower|v1|actor|Orleans response timeout|A turn that runs longer fails the actor
+stack_limit||actor|size:bytes|no|lower|v1|actor|Erlang max_heap_size|The largest stack of one turn
+heap_limit||actor|size:bytes|no|lower|v1|actor|Erlang max_heap_size|The largest heap of one actor
+schedule|actor_schedule|actor|max_parallelism:int?,affinity:name?,pool:name?|no|lower|decided|actor|Akka dispatchers|How the actor's turns are placed on carrier threads
+priority||actor|level:#low/#normal/#high|no|lower|proposed|actor|Erlang process priority|How soon a ready actor runs. CONTROL mail always comes first
+idle_timeout||actor|after:duration|no|lower|proposed|actor|Orleans CollectionAgeLimit, Akka receive timeout|An actor with no mail for this long is stopped or unloaded
+keep_alive||actor|-|no|lower|proposed|actor|Orleans KeepAlive|The actor is never unloaded for being idle
+stateless_worker||actor|max:int|no|lower|proposed|actor|Orleans @StatelessWorker|Several copies may run, because the actor has no state
+placement||actor|policy:#local/#random/#least_loaded/#by_key|no|lower|proposed|actor|Orleans placement attributes|Which node a new actor starts on
+reentrant||actor|-|no|lower|proposed|actor|Orleans @Reentrant|Other messages may be handled while a turn waits
+read_only||mtd|-|no|check|proposed|actor|Orleans @ReadOnly|The handler does not change state, so it may overlap other read-only ones
+one_way||variant|-|no|check|proposed|actor|Orleans @OneWay, Erlang cast|The message has no reply
+must_reply||variant|-|no|check|v1|actor|Erlang call, Akka typed ask|Every path of the handler replies exactly once
+reply_timeout||variant|limit:duration|no|lower|proposed|actor|Orleans @ResponseTimeout|How long a sender waits for the reply
+idempotent||variant,fnc,mtd|-|no|check|proposed|actor|HTTP, Temporal|Handling it twice has the same result, so a retry is safe
+max_in_flight||actor|messages:int|no|lower|proposed|actor|Broadway, GenStage demand|The most unanswered requests the actor may have sent
+rate_limit||actor,variant|count:int,per:duration|no|lower|proposed|actor|Akka throttle|The most messages accepted in a period
+transition||mtd|from:name,to:name|yes|check|proposed|actor|Erlang gen_statem|The state change that the handler makes
+supervise||supervisor|strategy:#one_for_one/#one_for_all/#rest_for_one|no|lower|v1|supervision|Erlang supervisor flags|Which children restart when one fails
+restart_limit||supervisor,actor|count:int,within:duration|no|lower|v1|supervision|Erlang intensity and period|More failures than this in the period end the child, or escalate
+restart_backoff||supervisor,actor|first:duration,max:duration?|no|lower|v1|supervision|Akka BackoffSupervisor|The wait before a restart. It doubles each time, up to max
+restart||actor,supervisor|policy:#permanent/#transient/#temporary|no|lower|v1|supervision|Erlang child spec restart|When this child is started again
+shutdown_deadline||actor,supervisor|limit:duration|no|lower|v1|supervision|Erlang child spec shutdown|How long cleanup may take before the child counts as failed
+on_failure||supervisor|error:name,action:#restart/#stop/#escalate|yes|lower|v1|supervision|Akka decider|What to do for this kind of failure. The first match wins
+supervised_by||actor,supervisor|supervisor:name*|no|check|v1|supervision|Atto|Only these supervisors may start this child
+supervises||supervisor|children:name*|no|check|v1|supervision|Gleam typed supervisors|The only kinds of child this supervisor may start
+max_children||supervisor|count:int|no|lower|v1|supervision|Elixir DynamicSupervisor max_children|The most direct children. A further start is refused
+memory_limit||supervisor|size:bytes|no|lower|decided|supervision|Atto chapter 18|The most memory for the whole subtree
+significant||actor,supervisor|-|no|lower|proposed|supervision|Erlang significant child|The supervisor may stop when this child ends normally
+auto_shutdown||supervisor|when:#any_significant/#all_significant|no|lower|proposed|supervision|Erlang auto_shutdown|The supervisor stops when significant children have ended
+failure_report||actor|include:#kind/#message/#trace|no|check|v1|supervision|Erlang crash reports|The most detail that a failure notice may carry to the supervisor
+isolated_failure||actor|-|no|check|proposed|supervision|Erlang links|No other actor's life may depend on this one
+state_version||actor,class,struct|version:int|no|check|proposed|upgrade|Erlang @vsn|The version of the stored state
+upgrade_from||mtd|version:int|yes|lower|proposed|upgrade|Erlang code_change|Converts state from this version
+traced||actor,fnc,mtd|name:str?|no|lower|proposed|observability|OpenTelemetry @WithSpan|Records a span for each call or turn
+not_traced||actor,fnc,mtd,variant|-|no|lower|proposed|observability|OpenTelemetry|Records no span

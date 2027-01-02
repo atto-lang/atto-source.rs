@@ -176,7 +176,7 @@ impl LibImport {
     }
 }
 
-fn byte_offset(source: &str, pos: Pos) -> usize {
+pub(crate) fn byte_offset(source: &str, pos: Pos) -> usize {
     let (mut line, mut col) = (1u32, 1u32);
     for (offset, c) in source.char_indices() {
         if line == pos.line && col == pos.col {
@@ -858,6 +858,7 @@ fn rewrite_v2(
 pub fn expand(source: &str) -> R<String> { expand_inner(source, false) }
 pub(crate) fn expand_for_file_linker(source: &str) -> R<String> { expand_inner(source, true) }
 fn expand_inner(source: &str, allow_local: bool) -> R<String> {
+    let _session = crate::attributes::session();
     let alias_pos = alias_header_preflight(source)?;
     if !source.contains("import") {
         if let Some(pos) = alias_pos {
