@@ -3,9 +3,27 @@
 use crate::diag::Pos;
 use crate::collection_layout_plan::Storage;
 
+/// Source widths whose full unsigned or signed range fits an i64 carrier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Narrow { I8, I16, I32, U8, U16, U32 }
+
+impl Narrow {
+    pub fn bounds(self) -> (i64, i64) {
+        match self {
+            Self::I8 => (i8::MIN.into(), i8::MAX.into()),
+            Self::I16 => (i16::MIN.into(), i16::MAX.into()),
+            Self::I32 => (i32::MIN.into(), i32::MAX.into()),
+            Self::U8 => (0, u8::MAX.into()),
+            Self::U16 => (0, u16::MAX.into()),
+            Self::U32 => (0, u32::MAX.into()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     Int,
+    Narrow(Narrow),
     Bool,
     Void,
     /// `float` / `f64`: IEEE-754 binary64 (Java `double`).
@@ -96,6 +114,12 @@ impl Type {
     pub fn name(self) -> &'static str {
         match self {
             Type::Int => "int",
+            Type::Narrow(Narrow::I8) => "i8",
+            Type::Narrow(Narrow::I16) => "i16",
+            Type::Narrow(Narrow::I32) => "i32",
+            Type::Narrow(Narrow::U8) => "u8",
+            Type::Narrow(Narrow::U16) => "u16",
+            Type::Narrow(Narrow::U32) => "u32",
             Type::Bool => "bool",
             Type::Void => "void",
             Type::Float => "float",

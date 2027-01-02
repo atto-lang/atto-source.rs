@@ -1191,6 +1191,12 @@ impl Parser {
                 Type::Named(self.type_name(owner, pos))
             }
             "int" => Type::Int,
+            "i8" => Type::Narrow(Narrow::I8),
+            "i16" => Type::Narrow(Narrow::I16),
+            "i32" => Type::Narrow(Narrow::I32),
+            "u8" => Type::Narrow(Narrow::U8),
+            "u16" => Type::Narrow(Narrow::U16),
+            "u32" => Type::Narrow(Narrow::U32),
             "Channel" if *self.peek() == Tok::Lt => {
                 let (_width, next) = crate::channel_width::parse(&self.toks, self.i - 1)?;
                 self.i = next;

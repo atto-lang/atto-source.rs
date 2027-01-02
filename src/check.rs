@@ -5177,7 +5177,7 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                 "explicit set requires a rebindable local"));
         }
-        if local.ty != Type::Int {
+        if !matches!(local.ty, Type::Int | Type::Narrow(_)) {
             return Err(type_err(pos, "explicit scalar set requires an int destination"));
         }
         if self.moved.contains_key(&local.slot) {
@@ -7143,7 +7143,36 @@ impl<'a> FnCx<'a> {
 
     /// Construct an ADT only where the full expected type is unambiguous.
     /// Neither Null nor a bare payload implicitly converts to an ADT.
+    fn width_operand(value: TE, width: Narrow, pos: Pos) -> R<TE> {
+        let ty = Type::Narrow(width);
+        if value.ty == ty { return Ok(value); }
+        if let (Type::Int, TExpr::I64(n)) = (value.ty, &value.e) {
+            let (min, max) = width.bounds();
+            if !(min..=max).contains(n) {
+                return Err(Diagnostic::new(pos, "E_INTEGER_RANGE",
+                    format!("integer literal does not fit {}", ty.name())));
+            }
+            return Ok(TE { ty, e: value.e });
+        }
+        Err(type_err(pos, format!("expected {} or a fitting integer literal", ty.name())))
+    }
+
+    fn checked_width(&mut self, width: Narrow, expr: TExpr, pos: Pos) -> TE {
+        if let Some(ix) = self.ix.as_mut() {
+            ix.overflow_sites.insert((pos.line, pos.col));
+        }
+        let (min, max) = width.bounds();
+        let carrier = TE { ty: Type::Int, e: expr };
+        TE {
+            ty: Type::Narrow(width),
+            e: TExpr::RefinementCheck(Box::new(carrier), min, max, crate::wasm::PANIC_OVERFLOW),
+        }
+    }
+
     fn consume_expected(&mut self, e: &Expr, want: Type) -> R<TE> {
+        if let Type::Narrow(width) = want {
+            return Self::width_operand(self.consume(e)?, width, e.pos);
+        }
         if let ExprKind::Array(items) = &e.kind { return self.array_literal(items, Some(want), e.pos); }
         let (variant, argument): (&str, Option<&Expr>) = match &e.kind {
             ExprKind::Call(name, args) if crate::prelude::core_constructor(name) && name != "None" => {
@@ -8124,6 +8153,11 @@ impl<'a> FnCx<'a> {
         Ok({
             let v = self.value(inner)?;
             match op {
+                UnOp::Neg | UnOp::Plus if matches!(v.ty, Type::Narrow(_)) => {
+                    let Type::Narrow(width) = v.ty else { unreachable!() };
+                    if *op == UnOp::Plus { v }
+                    else { self.checked_width(width, TExpr::Neg(Box::new(v)), pos) }
+                }
                 UnOp::Neg | UnOp::Plus if v.ty == Type::Float => {
                     if *op == UnOp::Plus {
                         v
@@ -8228,6 +8262,17 @@ impl<'a> FnCx<'a> {
     }
 
     fn binary_values(&mut self, op: BinOp, a: TE, b: TE, pos: Pos) -> R<TE> {
+        if let (Type::Narrow(width), _) | (_, Type::Narrow(width)) = (a.ty, b.ty) {
+            let left = Self::width_operand(a, width, pos)?;
+            let right = Self::width_operand(b, width, pos)?;
+            let expression = TExpr::Bin(op, Box::new(left), Box::new(right));
+            return match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => Ok(self.checked_width(width, expression, pos)),
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge =>
+                    Ok(TE { ty: Type::Bool, e: expression }),
+                _ => Err(type_err(pos, "unsupported sized integer operation")),
+            };
+        }
         let op = &op;
         Ok({
             // `xor` and `^^` on two bools are the eager Xor(bool,bool) builtin.
@@ -10383,7 +10428,7 @@ pub(crate) fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
 /// Identity-free admitted scalars: value copies, never ownership roots.
 /// Strings and scalars are values: naming one never lends or moves it.
 fn is_value(t: Type) -> bool {
-    matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_))
+    matches!(t, Type::Int | Type::Narrow(_) | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_))
 }
 
 fn arrow_field_loan(pos: Pos) -> Diagnostic {
@@ -10401,7 +10446,7 @@ enum ArrowSource<'e> {
 }
 
 fn is_copy_scalar(t: Type) -> bool {
-    matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_)
+    matches!(t, Type::Int | Type::Narrow(_) | Type::Bool | Type::Float | Type::Str | Type::Enum(_) | Type::Data(_)
         | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr)
 }
 
