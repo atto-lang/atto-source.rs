@@ -24,9 +24,16 @@ fn freestanding_guests() {
 
 #[test]
 fn reserved_units_never_fall_back_to_files() {
+    // The compiler ships this file, so the import needs no other.
     for header in [
         "import module size_math from core.size_math;",
         "import namespace size_math as sizes from core.size_math; import module size_math from core.size_math;",
+    ] {
+        let source = format!("{header} pub fnc main(): int {{ return 1; }}");
+        compile_with_imports(&source, Path::new("main.atto"), |_| panic!("unexpected file lookup"))
+            .unwrap_or_else(|err| panic!("{source}: {err}"));
+    }
+    for header in [
         "import namespace size_math from pkg 'core.size_math';",
         "import namespace byte_region from alloc.byte_region;",
         "import namespace byte_ops from std.byte_ops;",
