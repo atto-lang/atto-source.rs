@@ -1,0 +1,2 @@
+use namespace support.borrows_entry;
+pub fnc guess(): int { val c = Shade.Dark; return 1; }

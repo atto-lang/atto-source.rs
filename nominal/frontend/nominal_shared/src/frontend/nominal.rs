@@ -12361,6 +12361,52 @@ mod library_checks {
     }
 
     #[test]
+    fn every_case_of_a_match_may_reply_once() {
+        let actor = |body: &str| {
+            format!(
+                "define class N implements UnaryRequest<R> as pub val int n; end define class R as pub val int r; end
+                 define enum Way {{ Up, Down }}
+                 fnc half(int n): Option<int> {{ if n > 3 {{ return Some(n); }} return None; }}
+                 fnc way(int n): Way {{ if n > 3 {{ return Way.Up; }} return Way.Down; }}
+                 define serial actor A receives N sends R as
+                   state {{ let int n = 0; }}
+                   receive(ActorMail<N> mail): void using state.read, state.write {{ {body} }}
+                 end
+                 pub fnc main(): int {{ return 0; }}"
+            )
+        };
+        for (head, first, second) in [
+            ("do match half(mail.value.n) over", "on Some(v)", "on None"),
+            ("do match way(mail.value.n) over", "on Up", "on Down"),
+        ] {
+            let both = |one: &str, other: &str, after: &str| {
+                actor(&format!(
+                    "{head} {first} -> {{ {one} }} {second} -> {{ {other} }} end {after}"
+                ))
+            };
+            let reply = "mail.respond_with(new R(1));";
+            let leaving = "mail.respond_with(new R(1)); return;";
+            for accepted in [
+                both(reply, reply, ""),
+                both(leaving, "", reply),
+                both("", leaving, reply),
+                both(leaving, leaving, ""),
+            ] {
+                parse(&accepted, &[]).unwrap_or_else(|failure| panic!("{accepted}: {failure}"));
+            }
+            for refused in [
+                both(reply, "", reply),
+                both("", reply, reply),
+                both(reply, reply, reply),
+                both(leaving, reply, reply),
+            ] {
+                let failure = parse(&refused, &[]).err().unwrap();
+                assert!(failure.contains("explicit reply"), "{refused}: {failure}");
+            }
+        }
+    }
+
+    #[test]
     fn owner_moves_follow_break_continue_and_exception_edges() {
         let decl = "define class Parcel as pub val int value; end";
         let main = |body: &str| format!("{decl} pub fnc main(): int {{ {body} }}");

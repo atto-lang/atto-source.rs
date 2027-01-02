@@ -97,6 +97,7 @@ pub mod coverage_export;
 pub mod actor_state_manifest_v1;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
+mod enum_scope;
 mod extension_methods;
 pub use index_scalar_cfg::compare_rewrite_v1 as compare_scalar_rewrite_v1;
 /// Bounded single-root partial AttoIndex interchange.
@@ -109,6 +110,7 @@ pub mod error_census_wire_v1;
 pub mod loan_binding_census;
 /// Checks that loan evidence and Wasm belong to one chosen source.
 pub mod loan_output_check;
+mod file_constants;
 mod implicit_local_loan_profile;
 /// Bounded compiler-host lifetime region solver; not guest admission.
 pub mod lifetime_regions_v1;
@@ -1773,8 +1775,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let mut visibility = visibility_lower::lower(source_tokens)?;
     collection_layout::reject_unlowered(&visibility.tokens)?;
     let lowered_modules = module_lower::lower_with_manifest(visibility.tokens)?;
-    let (toks, receiver_rules) = nominal_lower::lower_with_receiver_rules(dyn_lower::lower(lowered_modules.tokens)?)?;
-    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(toks)?)?)?;
+    let nominal = nominal_lower::lower_with_receiver_rules(dyn_lower::lower(lowered_modules.tokens)?)?;
+    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(nominal.tokens)?)?)?;
     // Only the checked, bounded Copy-scalar Tuple profile can reach guest
     // lowering. Non-scalar tuple graphs/borrows fail closed before parser.
     let toks = pointer_local::lower(tuple_binding_lower::lower(toks)?)?;
@@ -1960,7 +1962,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     };
     extension_methods::require_file_scope(&program, &extensions)?;
     program.extension_imports = activations;
-    program.receiver_rules = receiver_rules;
+    program.receiver_rules = nominal.receiver_rules;
+    program.inherited = nominal.inherited;
     let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.

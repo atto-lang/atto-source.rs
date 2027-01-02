@@ -1,0 +1,5 @@
+// expect: 27
+
+import * as limits from "./support/limits.atto";
+define const int base = 7;
+pub fnc main(): int { return base + limits.hidden(20); }

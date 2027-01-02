@@ -1,0 +1,7 @@
+// expect: 29
+define const int factor = 5;
+pub fnc main(): int {
+  val inner = |int factor| -> factor + 1;
+  val outer = |int n| -> { val factor = 10; return n * factor; };
+  return inner(8) + outer(2);
+}
