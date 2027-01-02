@@ -35,3 +35,4 @@ path = "src/bin/ci_verify.rs"
 [features]
 struct-values = ["dep:atto-compiler-browser"]
 native-session-v1 = []
+native-buffer-v1 = []
