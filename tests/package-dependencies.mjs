@@ -409,6 +409,19 @@ for (const [id, src] of [['in a folder', 'src/'], ['in the package folder', '']]
     ...one(`baz/${src}two.atto`, "use default namespace;\nimport fnc seven from pkg '@acme.net.ghost';\nfnc more(): int { return seven() + 35; }\n") });
 }
 
+// A wrong file that nobody uses does not matter, and each of these ends.
+const beside = { 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }), 'app/src/two.atto': 'fnc more(): int { return 42; }\n' };
+const useMore = 'pub fnc main(): int { return more(); }\n';
+for (const [id, text] of [
+  ['two headers', 'use namespace a;\nuse namespace b;\n'],
+  ['a header for the file and one for a namespace', 'use file namespace;\nuse namespace old;\n'],
+  ['a header below an import', 'import * as two from "./two.atto";\nuse namespace old;\n'],
+  ['an unfinished header', 'use namespace old;\nuse'],
+]) add(`an unused file with ${id}`, 42, { ...beside, 'app/src/main.atto': useMore, 'app/src/old.atto': text });
+for (const [id, src] of [['in a folder', 'src/'], ['in the package folder', '']]) for (const [first, second] of [['default', 'namespace other'], ['default', 'file namespace'], ['default', 'default namespace'], ['folder', 'default namespace']]) {
+  add(`a program with two headers, ${first} and ${second}, ${id}`, 'E_', { ...beside, [`app/${src}main.atto`]: `use ${first} namespace;\nuse ${second};\npub fnc main(): int { return 42; }\n` }, { entry: `app/${src}main.atto` });
+}
+add('a program with a header below an import too', 'E_', { ...beside, 'app/main.atto': 'use default namespace;\nimport fnc more from "./src/two.atto";\nuse namespace other;\npub fnc main(): int { return more(); }\n' }, { entry: 'app/main.atto' });
 // A package never gets what the program declares for itself, also when both use one name.
 const mine = (declared, lib, own) => app(`import fnc answer from pkg '@acme.bar.baz';\n${declared}pub fnc main(): int { return answer(); }\n`,
   { 'baz/src/lib.atto': `use default namespace;\n${lib}`, ...(own && { 'baz/src/own.atto': `use default namespace;\n${own}` }) });
@@ -516,7 +529,7 @@ const run = (c, index) => new Promise((done) => {
     if (text === undefined) continue;
     mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
   if (c.link) symlinkSync(join(root, c.link[0]), join(root, c.link[1]));
-  execFile(attoc, ['--package', 'app/src/main.atto', '-o', wasm], { cwd: root, env: { ...process.env, ATTO_HOME: c.home ?? join(root, 'home') } }, (error, out, text) => {
+  execFile(attoc, ['--package', c.entry ?? 'app/src/main.atto', '-o', wasm], { cwd: root, timeout: 60_000, env: { ...process.env, ATTO_HOME: c.home ?? join(root, 'home') } }, (error, out, text) => {
     const warned = text.split('\n').filter((line) => line.includes('W_PACKAGE_CYCLE'));
     const expected = (c.cycles ?? []).map((way) => `warning: W_PACKAGE_CYCLE: ${way.join(' -> ')}; packages that depend on each other cannot be published`);
     if (JSON.stringify(warned) !== JSON.stringify(expected)) return done(`${c.id}: wanted the warnings ${JSON.stringify(expected)}, got ${text.trim()}`);
