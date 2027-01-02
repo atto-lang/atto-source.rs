@@ -393,6 +393,7 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     locals.push(("p".into(), Kind::I32));
     if resumable.is_some() {
         locals.push(("place".into(), Kind::I32));
+        locals.push(("which".into(), Kind::I64));
     }
     Ok(Function {
         name: function_name(index),
@@ -786,6 +787,10 @@ impl Lower<'_, '_> {
                     self.all(arguments)?;
                     self.call(*function)?;
                 }
+                Value::HeldAwait(record, held, calls) if self.places_in(value) > self.places_in(pending) => {
+                    self.wait_for_record(record, *held, calls)?;
+                }
+                Value::HeldAwait(record, held, calls) => self.call_record(record, *held, calls)?,
                 _ if wait::asks_host(value).is_some() => self.wait_for_host(value)?,
                 _ => return unsupported("this await"),
             },

@@ -65,6 +65,8 @@ struct Capture {
 /// The compiled body of one function value. Its first parameter is the record.
 pub(super) struct Lambda {
     ty: usize,
+    /// The types of the captured values, in the order of the record.
+    captures: Vec<Ty>,
     function: Function,
 }
 
@@ -470,6 +472,11 @@ impl Declarations {
                 .0
                 .borrow_mut()
                 .push((ENVIRONMENT + index, functions.len()));
+            self.records.borrow_mut().push(Record {
+                of: Ty::Function(lambda.ty),
+                class: ENVIRONMENT + index,
+                fields: lambda.captures,
+            });
             functions.push(lambda.function);
         }
         let mut choose = false;
@@ -874,7 +881,11 @@ impl Checker<'_> {
         };
         self.tasks.extend(inner.tasks);
         self.lambdas.extend(inner.lambdas);
-        self.lambdas.push(Lambda { ty, function });
+        self.lambdas.push(Lambda {
+            ty,
+            captures: captures.iter().map(|capture| capture.ty).collect(),
+            function,
+        });
         if self.lambda_base + self.lambdas.len() > MAX_LAMBDAS {
             return Err(error("function value limit"));
         }

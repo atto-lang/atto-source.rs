@@ -47,6 +47,7 @@ fn waits(value: &Value, waiting: &BTreeSet<usize>) -> bool {
     match value {
         Value::Await(_, pending) => match &**pending {
             Value::SuspCall(function, _) => waiting.contains(function),
+            Value::HeldAwait(_, _, calls) => calls.iter().any(|(_, function, _)| waiting.contains(function)),
             _ => asks_host(value).is_some(),
         },
         _ => false,
@@ -59,6 +60,8 @@ fn parts(value: &Value) -> Vec<&Value> {
     match value {
         Await(_, pending) => match &**pending {
             SuspCall(_, all) | Cli(_, all) => all.iter().collect(),
+            // The arguments are locals or fields of the record, see `arguments_of`.
+            HeldAwait(record, _, _) => vec![&**record],
             _ => vec![],
         },
         Unary(_, a)
@@ -94,6 +97,15 @@ fn parts(value: &Value) -> Vec<&Value> {
         Sum(_, _, payload) => payload.iter().map(|payload| &**payload).collect(),
         InterfaceCall(_, receiver, all) => [&**receiver].into_iter().chain(all).collect(),
         _ => vec![],
+    }
+}
+
+/// The arguments of every function that the record can name, and the local that has the record by then.
+fn arguments_of(value: &Value) -> Option<(usize, impl Iterator<Item = &Value>)> {
+    let Value::Await(_, pending) = value else { return None };
+    match &**pending {
+        Value::HeldAwait(_, held, calls) => Some((*held, calls.iter().flat_map(|(_, _, arguments)| arguments))),
+        _ => None,
     }
 }
 
@@ -183,9 +195,22 @@ impl Plan<'_> {
                 };
                 *live = self.code(code, 0, &live.clone(), &exits)?;
             }
-            _ => parts(value).iter().try_for_each(|part| self.reads(part, live))?,
+            _ => {
+                live.extend(self.arguments(value)?);
+                parts(value).iter().try_for_each(|part| self.reads(part, live))?;
+            }
         }
         Ok(())
+    }
+
+    /// What the functions that a record can name read, apart from the record.
+    fn arguments(&mut self, value: &Value) -> Result<Locals, String> {
+        let mut read = Locals::new();
+        if let Some((held, mut arguments)) = arguments_of(value) {
+            arguments.try_for_each(|argument| self.reads(argument, &mut read))?;
+            read.remove(&held);
+        }
+        Ok(read)
     }
 
     /// The places in a value. When the function goes on, the value is computed again from its start, so only constants
@@ -201,6 +226,7 @@ impl Plan<'_> {
                 return unsupported("an await after another part of the same expression");
             }
             let mut after = after.clone();
+            after.extend(self.arguments(value)?);
             for (other, part) in parts.iter().enumerate() {
                 if other != at {
                     self.reads(part, &mut after)?;

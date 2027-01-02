@@ -27,6 +27,7 @@ fn actors_answer_typed_messages() {
         "slots",
         "lists",
         "lists_blocks",
+        "values",
     ] {
         let source = sources.join("tenant").join(name).with_extension("atto");
         let module = compile(&source).expect("compiles");
@@ -85,7 +86,7 @@ fn actors_answer_typed_messages() {
         .expect("node");
     let printed = String::from_utf8_lossy(&done.stdout);
     assert!(done.status.success(), "{printed}{}", String::from_utf8_lossy(&done.stderr));
-    assert!(printed.ends_with("35 of 35 passed\n"), "{printed}");
+    assert!(printed.ends_with("36 of 36 passed\n"), "{printed}");
 }
 
 fn shop() -> String {
