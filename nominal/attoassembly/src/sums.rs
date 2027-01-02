@@ -1,18 +1,23 @@
-//! Takes every `Option`, `Result` and enum with fields of a function apart, before the function is written.
+//! Takes every `Option`, `Result`, enum with fields and object of a function apart, before the function is written.
 //!
-//! Such a value becomes several words, each an i64. The first is the number of its case, which is 1 for `Some` and `Ok`.
-//! Then comes the content, which can be such a value itself, or the cells that the cases of an enum share. What a case
-//! does not use is 0, and so is an error. A local of such a type becomes one local for each word, and a parameter one
-//! parameter. A function returns the last word and leaves the others in memory, behind the state, where its caller reads
-//! them at once. What is left is a function with ints and bools only, apart from the forms that `Part` recognises.
-use crate::{Module, unsupported};
+//! Such a value becomes several words, each an i64. An `Option`, a `Result` and an enum start with the number of the case,
+//! which is 1 for `Some` and `Ok`. Then comes the content, which can be such a value itself, or the cells that the cases of
+//! an enum share. What a case does not use is 0, and so is an error. An object has the words of its fields. No field of it
+//! ever changes, so a copy is as good as the object. A reference to an actor is the number of its slot, and slot 0 is empty.
+//!
+//! A local of such a type becomes one local for each word, a parameter one parameter and a result one result. What is left
+//! is a function with ints, bools and references only, apart from the forms that `Part` recognises.
+use crate::function::{Callee, Uses, type_name, uses};
+use crate::{Mail, Module, unsupported};
 use atto_nominal_source::{Binary, CliOp, Function, Instruction, Ty, Value as Source, Widths};
+use std::collections::BTreeMap;
 
 // Schemas that the checker never uses. They mark the forms that only this pass makes, as a `SumUnwrap` of them.
 const CONTENT: i64 = -1;
 const CONTENT_OF: i64 = -2;
 const RETURNED: i64 = -3;
 const RETURN: i64 = -4;
+const MESSAGE: i64 = -5;
 
 /// A form that only this pass makes.
 pub enum Part<'a> {
@@ -24,6 +29,8 @@ pub enum Part<'a> {
     Returned(usize),
     /// Leaves this word of what this function returns.
     Return(usize, &'a Source),
+    /// This word of the message, as an i64.
+    Message(usize),
 }
 
 impl<'a> Part<'a> {
@@ -33,6 +40,7 @@ impl<'a> Part<'a> {
             Source::SumUnwrap(CONTENT_OF, _, value) => Some(Part::ContentOf(value)),
             Source::SumUnwrap(RETURN, word, value) => Some(Part::Return(*word as usize, value)),
             Source::SumUnwrap(RETURNED, word, _) => Some(Part::Returned(*word as usize)),
+            Source::SumUnwrap(MESSAGE, word, _) => Some(Part::Message(*word as usize)),
             _ => None,
         }
     }
@@ -41,7 +49,7 @@ impl<'a> Part<'a> {
     pub fn inside(&self) -> Option<&'a Source> {
         match self {
             Part::Content(value) | Part::ContentOf(value) | Part::Return(_, value) => Some(value),
-            Part::Returned(_) => None,
+            Part::Returned(_) | Part::Message(_) => None,
         }
     }
 }
@@ -50,8 +58,21 @@ fn part(mark: i64, word: usize, value: Source) -> Source {
     Source::SumUnwrap(mark, word as i64, Box::new(value))
 }
 
+fn word_of_message(word: usize) -> Source {
+    part(MESSAGE, word, Source::Int(0))
+}
+
 fn is_error(ty: Ty) -> bool {
     matches!(ty, Ty::Error | Ty::ErrorClass(_))
+}
+
+/// Whether the words refer to an actor. `Void` is a word that does so in one case of a `Result`.
+fn refers(words: &[Ty]) -> bool {
+    words.iter().any(|word| matches!(word, Ty::ActorRef(_) | Ty::Void))
+}
+
+fn class_schema(class: usize) -> i64 {
+    class as i64 + 1
 }
 
 /// The locals that hold one value of such a type, next to each other.
@@ -68,9 +89,13 @@ impl Words {
 
     /// Those behind the case.
     fn content(self) -> Words {
+        self.part((1, self.count - 1))
+    }
+
+    fn part(self, (first, count): (usize, usize)) -> Words {
         Words {
-            first: self.first + 1,
-            count: self.count - 1,
+            first: self.first + first,
+            count,
         }
     }
 }
@@ -85,35 +110,56 @@ fn store(first: bool, to: usize, value: Source) -> Instruction {
 }
 
 struct Apart<'a> {
-    functions: &'a [Function],
+    module: &'a Module<'a>,
     widths: &'a Widths,
+    function: &'a Function,
     types: &'a [Ty],
     /// The new number of each local, or the first of several.
     places: Vec<usize>,
     locals: Vec<Ty>,
-    own: Option<usize>,
+    callee: Callee,
     /// The case of a value that a condition around this place has tested already.
     known: Vec<(usize, i64)>,
 }
 
-/// The same function without `Option`, `Result` and enums with fields.
-pub fn apart(module: &Module<'_>, function: &Function, own: Option<usize>) -> Result<Function, String> {
+/// The same function without `Option`, `Result`, enums with fields and objects.
+pub fn apart(module: &Module<'_>, function: &Function, callee: Callee) -> Result<Function, String> {
     let widths = &module.program.widths;
     let (mut places, mut locals) = (Vec::new(), Vec::new());
-    for ty in &function.local_types {
+    let mut all = BTreeMap::new();
+    uses(&function.body, &mut all);
+    for (index, ty) in function.local_types.iter().enumerate() {
         places.push(locals.len());
-        match widths.of(*ty) {
-            1 => locals.push(*ty),
-            words => locals.extend(vec![Ty::Int; words]),
+        let words = widths.words(*ty);
+        // A place that starts an actor uses its slot again the next time. So nothing may keep a reference for longer.
+        let Uses { lets, sets, .. } = all.get(&index).copied().unwrap_or_default();
+        if *ty != Ty::Void && refers(&words) && (lets > 1 || sets > 0) {
+            return unsupported("a variable reference to an actor");
         }
+        if words.len() == 1 {
+            locals.push(*ty);
+            continue;
+        }
+        let strange = |word: &&Ty| {
+            use Ty::*;
+            !matches!(word, Int | Bool | Void | Enum(_) | ActorRef(_) | SendAck | SendError | ReplyError) && !is_error(**word)
+        };
+        if let Some(word) = words.iter().find(strange) {
+            return unsupported(&format!("a value of type {}", type_name(*word)));
+        }
+        locals.extend(vec![Ty::Int; words.len()]);
+    }
+    if function.result != Ty::Void && refers(&widths.words(function.result)) {
+        return unsupported("a function that returns a reference to an actor");
     }
     let mut parts = Apart {
-        functions: &module.program.functions,
+        module,
+        function,
         widths,
         types: &function.local_types,
         places,
         locals,
-        own,
+        callee,
         known: Vec::new(),
     };
     let apart = widths.of(function.result) > 1;
@@ -150,9 +196,48 @@ impl Apart<'_> {
         }
     }
 
-    /// How many words the value has.
+    /// What an actor that replies got.
+    fn is_payload(&self, value: &Source) -> bool {
+        matches!((self.callee, value), (Callee::Receive(_), Source::Field(_, 1, mail)) if matches!(mail.as_ref(), Source::Local(0)))
+    }
+
+    /// The first word of it in the message, if the value is the message or a part of it. Only for one of several words.
+    fn in_message(&self, value: &Source) -> Option<usize> {
+        if self.module.message.words.len() == 1 {
+            return None;
+        }
+        match value {
+            value if self.is_payload(value) => Some(0),
+            Source::Field(class, at, object) => {
+                let object = self.in_message(object)?;
+                Some(object + self.widths.part(class_schema(*class), *at).0)
+            }
+            _ => None,
+        }
+    }
+
+    /// The words of an object that this is a field of.
+    fn object_words(&self, class: usize, object: &Source) -> usize {
+        match object {
+            // Its class does not say that it is an error.
+            Source::Local(index) if is_error(self.types[*index]) => 1,
+            _ => self.widths.of_schema(class_schema(class)),
+        }
+    }
+
+    /// How many words the value has, or more if an error beside it in a `Result` has more.
     fn width(&self, value: &Source) -> usize {
         match value {
+            value if self.is_payload(value) => self.module.message.words.len(),
+            Source::New(class, ..) => self.widths.of_schema(class_schema(*class)),
+            Source::Field(class, at, object) if self.object_words(*class, object) > 1 => self.widths.part(class_schema(*class), *at).1,
+            Source::ProductIndex(schema, _, _, at) if self.widths.of_schema(*schema) > 1 => match at.as_ref() {
+                Source::Int(at) => self.widths.part(*schema, *at as usize).1,
+                _ => 1,
+            },
+            Source::Cli(CliOp::MailSend(_, _, schema, _) | CliOp::ActorStageReply(schema) | CliOp::ActorStageReplyV2(schema), _) => {
+                self.widths.of_schema(*schema)
+            }
             Source::Sum(schema, ..) | Source::Product(schema, _) => self.widths.of_schema(*schema),
             Source::SumUnwrap(schema, ..) | Source::SumUnwrapOr(schema, ..) => self.widths.of_schema(*schema).max(2) - 1,
             Source::TrapCall(_, true, operand) => self.width(operand),
@@ -162,7 +247,9 @@ impl Apart<'_> {
                 trapped => self.width(trapped),
             },
             Source::Local(index) => self.widths.of(self.types[*index]),
-            Source::Call(function, _) | Source::CallOrdered(function, _, _) => self.widths.of(self.functions[*function].result),
+            Source::Call(function, _) | Source::CallOrdered(function, _, _) => {
+                self.widths.of(self.module.program.functions[*function].result)
+            }
             Source::Choose(_, yes, no) => self.width(yes).max(self.width(no)),
             Source::Block(_, result) | Source::StateGuard(_, result) | Source::ActorInline(_, result) => self.width(result),
             _ => 1,
@@ -170,7 +257,7 @@ impl Apart<'_> {
     }
 
     fn calls_itself(&self, value: &Source) -> bool {
-        matches!(value, Source::Call(function, _) | Source::CallOrdered(function, _, _) if Some(*function) == self.own)
+        matches!(value, Source::Call(function, _) | Source::CallOrdered(function, _, _) if Some(*function) == self.callee.plain())
     }
 
     // Statements. `apart` says that the function returns several words.
@@ -198,14 +285,14 @@ impl Apart<'_> {
                     store(first, to.first, value)
                 }
             }
-            Instruction::Eval(value) if self.width(value) > 1 => {
+            Instruction::Eval(value) if self.width(value) > 1 && !matches!(value, Source::Cli(..)) => {
                 let to = self.words(self.width(value));
                 return self.assign(to, value, true, out);
             }
             Instruction::Eval(value) => Instruction::Eval(self.value(value)?),
             // A call of the function itself goes round again and returns nothing yet.
             Instruction::Return(Some(value)) if apart && !self.calls_itself(value) => {
-                let to = self.words(self.width(value));
+                let to = self.words(self.widths.of(self.function.result));
                 self.assign(to, value, true, out)?;
                 let last = to.first + to.count - 1;
                 out.extend((to.first..last).map(|word| Instruction::Eval(part(RETURN, word - to.first, Source::Local(word)))));
@@ -252,7 +339,7 @@ impl Apart<'_> {
                 }
                 out.push(store(first, to.first, Source::Int(*case)));
             }
-            Source::Product(_, cells) => {
+            Source::Product(schema, cells) => {
                 // The checker has found every part already, or it is a cell of the state. So nothing can fail while only some
                 // words are stored.
                 let found = |cell: &Source| match cell {
@@ -263,9 +350,46 @@ impl Apart<'_> {
                 if !cells.iter().all(found) {
                     return unsupported("an enum made of this");
                 }
-                for (word, cell) in to.all().zip(cells) {
-                    self.assign_content(Words { first: word, count: 1 }, cell, first, out)?;
+                for (at, cell) in cells.iter().enumerate() {
+                    self.assign_content(to.part(self.widths.part(*schema, at)), cell, first, out)?;
                 }
+            }
+            Source::New(class, _, fields) => {
+                // A field may fail or read what this changes. Then all of them are found first.
+                let direct = first || fields.iter().all(at_hand);
+                let found = if direct { to } else { self.words(to.count) };
+                for (at, field) in fields.iter().enumerate() {
+                    self.assign_content(found.part(self.widths.part(class_schema(*class), at)), field, first || !direct, out)?;
+                }
+                if !direct {
+                    out.extend(to.all().zip(found.all()).map(|(to, from)| store(first, to, Source::Local(from))));
+                }
+            }
+            value if self.in_message(value).is_some() => {
+                let from = self.in_message(value).expect("a part of the message");
+                out.extend(to.all().zip(from..).map(|(to, word)| store(first, to, word_of_message(word))));
+            }
+            Source::Field(class, at, object) if self.object_words(*class, object) > 1 => {
+                let held = self.held(object, out)?.part(self.widths.part(class_schema(*class), *at));
+                out.extend(to.all().zip(held.all()).map(|(to, from)| store(first, to, Source::Local(from))));
+            }
+            Source::ProductIndex(schema, _, record, at) => {
+                let Source::Int(at) = at.as_ref() else {
+                    return unsupported("this field of an enum");
+                };
+                let held = self.held(record, out)?.part(self.widths.part(*schema, *at as usize));
+                out.extend(to.all().zip(held.all()).map(|(to, from)| store(first, to, Source::Local(from))));
+            }
+            // `Ok` if the host took it. A reply always arrives: the checker allows only one.
+            Source::Cli(op, _) => {
+                let done = self.value(value)?;
+                if matches!(op, CliOp::MailSend(..)) {
+                    out.push(store(first, to.first, part(CONTENT, 0, done)));
+                } else {
+                    out.push(Instruction::Eval(done));
+                    out.push(store(first, to.first, Source::Int(1)));
+                }
+                out.extend(to.content().all().map(|word| store(first, word, Source::Int(0))));
             }
             Source::Local(index) => {
                 let from = self.of_local(*index);
@@ -310,7 +434,7 @@ impl Apart<'_> {
 
     /// Stores what `Some`, `Ok`, `Err` or one cell of an enum holds. It can have fewer words than there is room for.
     fn assign_content(&mut self, to: Words, value: &Source, first: bool, out: &mut Vec<Instruction>) -> Result<(), String> {
-        let count = self.width(value);
+        let count = self.width(value).min(to.count);
         let known = Words { count, ..to };
         if count > 1 {
             self.assign(known, value, first, out)?;
@@ -424,8 +548,13 @@ impl Apart<'_> {
 
     /// An int, a bool, or nothing at all.
     fn value(&mut self, value: &Source) -> Result<Source, String> {
+        if let Some(word) = self.in_message(value) {
+            return Ok(part(CONTENT_OF, 0, word_of_message(word)));
+        }
         Ok(match value {
-            Source::Local(index) if self.widths.of(self.types[*index]) > 1 => return unsupported("an enum, Option or Result here"),
+            Source::Local(index) if self.widths.of(self.types[*index]) > 1 => {
+                return unsupported("an object, enum, Option or Result here");
+            }
             Source::Local(index) => Source::Local(self.places[*index]),
             Source::Unary(op, operand) => Source::Unary(*op, self.boxed(operand)?),
             Source::Binary(op, left, right) => Source::Binary(*op, self.boxed(left)?, self.boxed(right)?),
@@ -436,17 +565,45 @@ impl Apart<'_> {
                 Source::Choose(found, yes, no)
             }
             Source::New(class, mask, fields) => Source::New(*class, *mask, self.values(fields)?),
+            Source::Field(class, field, object) if self.object_words(*class, object) > 1 => {
+                let mut code = Vec::new();
+                let held = self.held(object, &mut code)?.part(self.widths.part(class_schema(*class), *field));
+                after(code, part(CONTENT_OF, 0, Source::Local(held.first)))
+            }
             Source::Field(class, field, object) => Source::Field(*class, *field, self.boxed(object)?),
+            Source::Cli(op @ CliOp::MailSend(actor, ..), operands) => {
+                let [target, message] = operands.as_slice() else {
+                    return Err("E_NOMINAL_ATTOASSEMBLY_SEND".into());
+                };
+                let mut all = vec![self.value(target)?];
+                all.extend(self.sent(std::slice::from_ref(message), &self.module.mail_message(*actor)?)?);
+                Source::Cli(*op, all)
+            }
+            Source::Cli(op @ CliOp::MailSpawn(actor, ..), operands) => {
+                let start = self.module.mail_start(*actor)?.unwrap_or_default();
+                Source::Cli(*op, self.sent(operands, &start)?)
+            }
+            Source::Cli(op @ (CliOp::ActorStageReply(_) | CliOp::ActorStageReplyV2(_)), operands) => {
+                let [mail, given] = operands.as_slice() else {
+                    return Err("E_NOMINAL_ATTOASSEMBLY_REPLY".into());
+                };
+                let mut all = vec![mail.clone()];
+                all.extend(self.sent(std::slice::from_ref(given), &self.module.reply)?);
+                Source::Cli(*op, all)
+            }
             Source::Cli(op, operands) => Source::Cli(*op, self.values(operands)?),
-            Source::Call(function, arguments) => Source::Call(*function, self.arguments(arguments)?),
+            Source::Call(function, arguments) => {
+                let slots: Vec<usize> = (0..arguments.len()).collect();
+                Source::Call(*function, self.arguments(*function, arguments, &slots)?)
+            }
             Source::CallOrdered(function, arguments, slots) => {
-                let callee = &self.functions[*function];
+                let callee = &self.module.program.functions[*function];
                 let mut placed = Vec::new();
                 for slot in slots {
                     let first: usize = callee.local_types[..*slot].iter().map(|ty| self.widths.of(*ty)).sum();
                     placed.extend(first..first + self.widths.of(callee.local_types[*slot]));
                 }
-                Source::CallOrdered(*function, self.arguments(arguments)?, placed)
+                Source::CallOrdered(*function, self.arguments(*function, arguments, slots)?, placed)
             }
             Source::Block(code, result) => Source::Block(self.code(code, false)?, self.boxed(result)?),
             Source::StateGuard(code, result) => Source::StateGuard(self.code(code, false)?, self.boxed(result)?),
@@ -471,31 +628,78 @@ impl Apart<'_> {
                     return unsupported("this field of an enum");
                 };
                 let mut code = Vec::new();
-                let held = self.held(record, &mut code)?;
-                let cell = part(CONTENT_OF, 0, Source::Local(held.first + *at as usize));
-                if code.is_empty() {
-                    cell
-                } else {
-                    Source::Block(code, Box::new(cell))
-                }
+                let held = self.held(record, &mut code)?.part(self.widths.part(*schema, *at as usize));
+                after(code, part(CONTENT_OF, 0, Source::Local(held.first)))
             }
             other => other.clone(),
         })
     }
 
-    /// An argument for each word, the first of which brings the statements.
-    fn arguments(&mut self, arguments: &[Source]) -> Result<Vec<Source>, String> {
+    /// An argument for each word, the first of which brings the statements. `slots` are the parameters they are for.
+    fn arguments(&mut self, function: usize, arguments: &[Source], slots: &[usize]) -> Result<Vec<Source>, String> {
+        let types = &self.module.program.functions[function].local_types;
         let mut out = Vec::new();
-        for argument in arguments {
-            if self.width(argument) == 1 {
+        for (argument, slot) in arguments.iter().zip(slots) {
+            let words = self.widths.words(types[*slot]);
+            // A function that goes round again would lose the actor if it starts another one at the same place.
+            if Some(function) == self.callee.plain() && refers(&words) && !matches!(argument, Source::Local(index) if index == slot) {
+                return unsupported("a variable reference to an actor");
+            }
+            if words.len() == 1 {
                 out.push(self.value(argument)?);
                 continue;
             }
             let mut code = Vec::new();
             let held = self.held(argument, &mut code)?;
             out.push(Source::Block(code, Box::new(Source::Local(held.first))));
-            out.extend(held.content().all().map(Source::Local));
+            out.extend(held.all().take(words.len()).skip(1).map(Source::Local));
         }
+        Ok(out)
+    }
+
+    /// The words of values that leave the actor: an i64 for each, or the slot of a reference.
+    fn sent(&mut self, values: &[Source], mail: &Mail) -> Result<Vec<Source>, String> {
+        let (mut out, mut last) = (Vec::new(), Vec::new());
+        for (value, count) in values.iter().zip(&mail.values) {
+            let first = out.len();
+            let words = &mail.words[first..first + count];
+            let reference = |word: &Ty| matches!(word, Ty::ActorRef(_));
+            if let [word] = words {
+                out.push(if reference(word) {
+                    self.value(value)?
+                } else {
+                    self.content(value)?
+                });
+                continue;
+            }
+            let mut code = Vec::new();
+            let held = self.held(value, &mut code)?;
+            let local = |word: usize| Source::Local(held.first + word - first);
+            for (word, when) in mail.mixed.iter().filter(|(word, _)| (first..first + count).contains(word)) {
+                let test = |(word, case): &(usize, i64)| equal(local(*word), *case);
+                let all = when
+                    .iter()
+                    .filter_map(|when| when.iter().map(test).reduce(|one, other| both(Binary::And, one, other)));
+                let holds = all
+                    .reduce(|one, other| both(Binary::Or, one, other))
+                    .expect("when it is a reference");
+                // The number, and the slot. One of them is 0.
+                for (yes, no) in [(Source::Int(0), local(*word)), (local(*word), Source::Int(0))] {
+                    let kept = self.fresh(Ty::Int);
+                    let choice = Source::Choose(Box::new(holds.clone()), Box::new(yes), Box::new(no));
+                    code.push(Instruction::Let(kept, choice));
+                    last.push((*word, kept));
+                }
+            }
+            for (at, word) in words.iter().enumerate() {
+                let number = last.iter().find(|(mixed, _)| *mixed == first + at);
+                let found = number.map_or_else(|| local(first + at), |(_, kept)| Source::Local(*kept));
+                let found = if reference(word) { part(CONTENT_OF, 0, found) } else { found };
+                out.push(after(std::mem::take(&mut code), found));
+            }
+        }
+        let slots = last.chunks(2).map(|kept| part(CONTENT_OF, 0, Source::Local(kept[1].1)));
+        out.extend(slots);
         Ok(out)
     }
 }
@@ -510,6 +714,23 @@ fn at_hand(value: &Source) -> bool {
     }
 }
 
+/// The value, behind the statements that it needs.
+fn after(code: Vec<Instruction>, value: Source) -> Source {
+    if code.is_empty() {
+        value
+    } else {
+        Source::Block(code, Box::new(value))
+    }
+}
+
 fn is_case(held: Words, case: i64, op: Binary) -> Source {
-    Source::Binary(op, Box::new(Source::Local(held.first)), Box::new(Source::Int(case)))
+    both(op, Source::Local(held.first), Source::Int(case))
+}
+
+fn equal(value: Source, number: i64) -> Source {
+    both(Binary::Eq, value, Source::Int(number))
+}
+
+fn both(op: Binary, one: Source, other: Source) -> Source {
+    Source::Binary(op, Box::new(one), Box::new(other))
 }

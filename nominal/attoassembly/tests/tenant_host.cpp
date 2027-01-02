@@ -4,18 +4,26 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <vector>
 using namespace oreslang::runtime::vm;
 extern "C" const OresVmGuestModule ores_vm_guest_module;
 
-static std::vector<std::uint8_t> message(const std::string& text) {
+/// A message of words with commas between them, `t` and `f` for 1 and 0, or `-` for no words. `start:` marks what an actor
+/// is started with.
+static std::vector<std::uint8_t> message(std::string text) {
     if (text == "empty") return {};
     if (text.rfind("bytes:", 0) == 0) return std::vector<std::uint8_t>(std::stoul(text.substr(6)));
-    const bool truth = text == "t" || text == "f";
-    const long long value = truth ? text == "t" : std::strtoll(text.c_str(), nullptr, 10); // little endian
-    std::vector<std::uint8_t> bytes(truth ? 4 : 8);
-    std::memcpy(bytes.data(), &value, bytes.size());
+    const bool start = text.rfind("start:", 0) == 0;
+    if (start) text = text.substr(6);
+    std::vector<std::int64_t> words{0}; // the first says what the message is
+    std::stringstream parts(text == "-" ? "" : text);
+    for (std::string part; std::getline(parts, part, ',');)
+        words.push_back(part == "t" ? 1 : part == "f" ? 0 : std::strtoll(part.c_str(), nullptr, 10));
+    words[0] = static_cast<std::int64_t>(words.size() - 1) | std::int64_t{start} << 16;
+    std::vector<std::uint8_t> bytes(8 * words.size()); // little endian
+    std::memcpy(bytes.data(), words.data(), bytes.size());
     return bytes;
 }
 static std::string answer(const TurnResult& r) {
@@ -26,12 +34,12 @@ static std::string answer(const TurnResult& r) {
         case Status::Ok: break;
         default: return "status " + std::to_string(static_cast<int>(r.status));
     }
-    std::int32_t narrow = 0;
-    long long wide = 0;
-    if (r.payload.size() == 8) std::memcpy(&wide, r.payload.data(), 8);
-    else if (r.payload.size() == 4) { std::memcpy(&narrow, r.payload.data(), 4); wide = narrow; }
-    else return "a reply of " + std::to_string(r.payload.size()) + " bytes";
-    return std::to_string(wide);
+    if (r.payload.size() % 8 != 0) return "a reply of " + std::to_string(r.payload.size()) + " bytes";
+    std::vector<std::int64_t> words(r.payload.size() / 8);
+    if (!words.empty()) std::memcpy(words.data(), r.payload.data(), r.payload.size());
+    std::string all;
+    for (std::int64_t word : words) all += (all.empty() ? "" : ",") + std::to_string(word);
+    return words.empty() ? "-" : all;
 }
 
 int main(int argc, char** argv) {

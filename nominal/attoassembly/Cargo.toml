@@ -13,6 +13,6 @@ atto-nominal-source = { path = "../frontend/nominal_shared" }
 overflow-checks = true
 
 [dev-dependencies]
-atto-assembly-validator = { git = "https://github.com/atto-lang/atto-assembly-validator.rs", rev = "c52bcd5a6e31cf408ee082a87d5385dddbed311d" }
-atto-assembly-cranelift = { git = "https://github.com/atto-lang/atto-assembly-aot.cranelift", rev = "a2725a57aaa8fbcb0ae6540b624d039cc8dc3eb4" }
-atto-assembly-llvm = { git = "https://github.com/atto-lang/atto-assembly-aot.llvm", rev = "80e4a400ce8f9ba9372018b21d34ccf0008c1489" }
+atto-assembly-validator = { git = "https://github.com/atto-lang/atto-assembly-validator.rs", rev = "6d1f20dd7d6ef948b8faaff30284180870c2c78c" }
+atto-assembly-cranelift = { git = "https://github.com/atto-lang/atto-assembly-aot.cranelift", rev = "84da62e754d385260e969ef89949bfa96b23ee7e" }
+atto-assembly-llvm = { git = "https://github.com/atto-lang/atto-assembly-aot.llvm", rev = "69a97a514b14dad0ffbceab573b7019925857096" }
