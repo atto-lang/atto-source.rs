@@ -570,7 +570,7 @@ fn unsupported_loop_paths_and_recursion_fail_closed() {
         "let i = 0; i < x+1; i++",
         "let i = 0; i < 65; i++",
         "let i = 0; i < 3; i--",
-        "let i = 0; i < 3; i = i + 2",
+        "let i = 0; i < 3; set i <- i + 2",
         "let i = 0; x < 2; i++",
         "let i = 0; i < 3; x++",
     ] {
@@ -583,7 +583,7 @@ fn unsupported_loop_paths_and_recursion_fail_closed() {
         );
     }
     for stmt in [
-        "i = 0;",
+        "set i <- 0;",
         "break;",
         "continue;",
         "for (let j = 0; j < 2; j++) {continue;}",

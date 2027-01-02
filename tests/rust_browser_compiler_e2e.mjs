@@ -169,7 +169,7 @@ test('native Rust attoc and the wasm32 Rust compiler agree on executed guest res
    const bodies=[
      'return Scale::(5,7).apply(7);',
      'return Scale::(offset=7,factor=5).apply(7);',
-     'let n = 5; const x = Scale::(offset=7,factor=n); const y = x; set n = 9; return y.apply(7);'
+     'let n = 5; const x = Scale::(offset=7,factor=n); const y = x; set n <- 9; return y.apply(7);'
    ];
    const scratch=await mkdtemp(join(tmpdir(),'atto-context-zero-heap-'));
    try {

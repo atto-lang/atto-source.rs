@@ -63,7 +63,7 @@ fn whole_underscore_binding_and_assignment_reject_but_pattern_remains() {
         ("let _ = 1;", "E_WILDCARD_BINDING"),
         ("val _ = fallible();", "E_WILDCARD_BINDING"),
         ("const int _ = 7;", "E_WILDCARD_BINDING"),
-        ("_ = fallible();", "E_WILDCARD_ASSIGNMENT"),
+        ("set _ <- fallible();", "E_WILDCARD_ASSIGNMENT"),
     ] {
         let source = format!("{STR} pub fnc main(): int {{ {statement} return 42; }}");
         let error = compile(&source).expect_err("bare underscore must reject");

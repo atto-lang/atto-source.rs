@@ -752,7 +752,7 @@ impl Text<'_> {
                 let _ = writeln!(self.out, "{pad}let {} v{index} = {};", self.ty(*index), self.value(value));
             }
             Statement::Assign(index, value) => {
-                let _ = writeln!(self.out, "{pad}v{index} = {};", self.value(value));
+                let _ = writeln!(self.out, "{pad}set v{index} <- {};", self.value(value));
             }
             Statement::DeclareMaybe(index, maybe) => {
                 let _ = writeln!(self.out, "{pad}let {} m{index} = {};", self.sums[*index].name(), self.maybe(maybe));
@@ -787,7 +787,7 @@ impl Text<'_> {
             Statement::While(index, rounds, body) => {
                 let _ = writeln!(
                     self.out,
-                    "{pad}let int v{index} = 0;\n{pad}while v{index} < {rounds} do\n{pad}  v{index} = v{index} + 1;"
+                    "{pad}let int v{index} = 0;\n{pad}while v{index} < {rounds} do\n{pad}  set v{index} <- v{index} + 1;"
                 );
                 self.block(body, depth + 1);
                 let _ = writeln!(self.out, "{pad}done");

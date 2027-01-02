@@ -88,7 +88,7 @@ fn val_does_not_replace_ownership_checks() {
     for (main, expected) in [
         ("val c = new Counter(); val l = borrow! c; val x = c.add(1); return x + l.count;", "E_BORROW"),
         ("val c = new Counter(); val d = take! c; return c.add(1);", "E_MOVED"),
-        ("val c = new Counter(); c = new Counter(); return c.add(1);", "E_IMMUTABLE"),
+        ("val c = new Counter(); set c <- new Counter(); return c.add(1);", "E_IMMUTABLE"),
     ] {
         let source = program("mut self: Counter", ADD, main).replace("let int count", "pub let int count");
         assert_eq!(code(&source), expected, "{main}");

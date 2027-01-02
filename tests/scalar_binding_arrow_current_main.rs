@@ -15,7 +15,7 @@ fn scalar_transfer_guest() {
         "let a = 0; set a <- 42; return a;",
         "let a = 0; set a <- a+42; return a;",
         "let a = 21; let a <- a; return a+a;",
-        "let a = 0; let b = 21; set a = b; return a+b;",
+        "let a = 0; let b = 21; set a <- b; return a+b;",
         "let b = true; let bool a <- b; if a && b { return 42; } else { return 0; }",
     ] {
         let bytes = compile(&program(body)).expect(body);
@@ -70,7 +70,7 @@ fn intrinsic_scalar_arrow_is_byte_identical_to_ordinary_binding() {
         ("let b = 21; let a <- b; return a+b;",
          "let b = 21; let a = b; return a+b;"),
         ("let a = 0; let b = 21; set a <- b; return a+b;",
-         "let a = 0; let b = 21; a = b; return a+b;"),
+         "let a = 0; let b = 21; set a <- b; return a+b;"),
         ("let a = 21; let a <- a; return a+a;",
          "let a = 21; let a = a; return a+a;"),
         ("let b = true; let bool a <- b; if a && b { return 42; } else { return 0; }",

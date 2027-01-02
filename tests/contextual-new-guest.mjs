@@ -84,7 +84,7 @@ try {
  // this no-data program. The next request must trap without overwriting
  // the first object or growing memory.
  const exhausted=contextual.replace('let p: Point = new {x:40,y:2};\n return p.sum();',
-   'let total=0; for(let i=0;i<65537;i++){ let p: Point = new {x:40,y:2}; total=total+p.sum(); } return total;');
+   'let total=0; for(let i=0;i<65537;i++){ let p: Point = new {x:40,y:2}; set total <- total+p.sum(); } return total;');
  assert.notEqual(exhausted,contextual);
  const full=exhausted.replace('i<65537','i<65536');
  assert.notEqual(full,exhausted);
