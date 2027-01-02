@@ -1,10 +1,19 @@
 name: Atto HTTP routing scalar guest - compiled Wasm proof
 
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   push:
     branches:
-      - 'feat/http-routing-scalar-guest-baseline-*'
+      - feat/http-routing-scalar-guest-baseline-*
+    paths:
+      - .github/workflows/routing-guest-baseline.yml
+      - tests/conformance.mjs
   pull_request:
+    paths:
+      - .github/workflows/routing-guest-baseline.yml
+      - tests/conformance.mjs
+  schedule:
+    - cron: 13 8 * * *
   workflow_dispatch:
 
 permissions:

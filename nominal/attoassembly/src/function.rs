@@ -270,7 +270,7 @@ fn simple(value: &Source) -> bool {
         Source::Unary(op, _) => *op == Unary::Not,
         Source::Binary(op, _, _) => {
             use Binary::*;
-            matches!(op, Eq | Ne | Lt | Le | Gt | Ge | And | Or | BitAnd | BitXor)
+            matches!(op, Eq | Ne | Lt | Le | Gt | Ge | And | Or | BitAnd | BitOr | BitXor)
         }
         Source::Cli(op, _) => matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
         _ => Part::of(value).is_some_and(|part| !matches!(part, Part::ReturnCase(_))),
@@ -1053,7 +1053,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             Source::Choose(..) => true,
             Source::Binary(And | Or, _, right) => !simple(right),
             // Where an error is caught, a fault has to be found before it happens.
-            Source::Binary(op, _, _) => self.catches() && !matches!(op, Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitXor),
+            Source::Binary(op, _, _) => self.catches() && !matches!(op, Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitOr | BitXor),
             Source::Unary(Unary::Negate, _) | Source::Call(..) | Source::CallOrdered(..) => self.catches(),
             Source::Block(code, _) | Source::StateGuard(code, _) | Source::ActorInline(code, _) => !code.is_empty(),
             Source::Cli(op, _) => !matches!(op, CliOp::ActorStateGet(..) | CliOp::MailStateGet(_)),
@@ -1259,6 +1259,7 @@ impl<'a, 'p> Writer<'a, 'p> {
             (Binary::Div, _) => (DIV64, Type::I64),
             (Binary::Rem, _) => (REM64, Type::I64),
             (Binary::BitAnd, _) => (AND64, Type::I64),
+            (Binary::BitOr, _) => (OR64, Type::I64),
             (Binary::BitXor, _) => (XOR64, Type::I64),
             (Binary::ShiftLeft, _) => (SHL64, Type::I64),
             (Binary::ArithmeticShiftRight, _) => (SHR64, Type::I64),

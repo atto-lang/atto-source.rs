@@ -20,7 +20,11 @@ pub struct ReceiverHeader {
     pub arity: usize,
     pub params: Vec<ReceiverParam>,
     pub return_type: String,
+    /// Written `mut`: the method may change its object.
     pub mutable: bool,
+    /// Written `self` without `mut`: a checked promise not to change it.
+    /// Neither is set for `(Foo)` and `(Foo _)`, where the body decides.
+    pub readonly: bool,
     pub public: bool,
     pub pos: Pos,
 }
@@ -381,28 +385,30 @@ impl Cursor<'_> {
     fn receiver(&mut self, pos: Pos, public: bool) -> R<(ReceiverHeader, usize, usize, usize)> {
         self.expect(&Tok::LParen, "expected '(' before receiver")?;
         // Both the explicit typed spelling and the nominal receiver spelling
-        // are accepted: (mut self: Foo), (self: Foo), (Foo self),
-        // (Foo) and (Foo _). All variants have one nominal owner.
-        let (owner, mutable) = if self.take_word("mut") {
-            self.expect_word("self")?;
+        // are accepted: (mut self: Foo), (mut Foo self), (self: Foo),
+        // (Foo self), (Foo) and (Foo _). All variants have one nominal owner.
+        let mutable = self.take_word("mut");
+        let (owner, named) = if self.take_word("self") {
             self.expect(&Tok::Colon, "expected ':' after self")?;
             (self.ident()?, true)
-        } else if self.take_word("self") {
-            self.expect(&Tok::Colon, "expected ':' after self")?;
-            (self.ident()?, false)
+        } else if mutable {
+            let owner = self.ident()?;
+            self.expect_word("self")?;
+            (owner, true)
         } else {
             let owner = self.ident()?;
             // Explicit name or compiler-owned implicit receiver.
-            if !self.take_word("self") {
+            let named = self.take_word("self");
+            if !named {
                 self.take_word("_");
             }
-            (owner, false)
+            (owner, named)
         };
         self.expect(&Tok::RParen, "expected ')' after receiver")?;
-        self.receiver_tail(pos, public, owner, mutable)
+        self.receiver_tail(pos, public, owner, mutable, named && !mutable)
     }
 
-    fn receiver_tail(&mut self, pos: Pos, public: bool, owner: String, mutable: bool)
+    fn receiver_tail(&mut self, pos: Pos, public: bool, owner: String, mutable: bool, readonly: bool)
         -> R<(ReceiverHeader, usize, usize, usize)> {
         let method_start = self.i;
         let angle_type = self.take(&Tok::Lt);
@@ -439,7 +445,7 @@ impl Cursor<'_> {
         let start = self.i;
         self.body(arrow_type, colon_type, return_first || angle_type)?;
         let end = self.i;
-        Ok((ReceiverHeader { owner, name, arity, params, return_type, mutable, public, pos }, start, end, method_start))
+        Ok((ReceiverHeader { owner, name, arity, params, return_type, mutable, readonly, public, pos }, start, end, method_start))
     }
 
     /// Use production parsing for one declaration; unlike a token-only scan,
@@ -976,7 +982,7 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool, version: Langu
                         if owner_bytes > 1_048_576 {
                             return Err(c.err("E_SOURCE_LIMIT", "expanded impl owner names exceed 1 MiB"));
                         }
-                        c.receiver_tail(pos, public, name.clone(), false)?
+                        c.receiver_tail(pos, public, name.clone(), false, false)?
                     } else {
                         c.receiver(pos, public)?
                     };
@@ -1164,6 +1170,7 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool, version: Langu
 
 
 pub(crate) const MUTABLE_CLASS_RECEIVER: &str = "$atto_mutable_class_receiver";
+pub(crate) const READONLY_CLASS_RECEIVER: &str = "$atto_readonly_class_receiver";
 
 /// Transform a class-only out-of-line receiver unit into normal class member
 /// tokens. This is a *syntax lowering*: the production parser, ownership
@@ -1261,10 +1268,6 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
             return Err(Diagnostic::new(receiver.pos, "E_SYNTAX",
                 "invalid out-of-line receiver source span"));
         }
-        if receiver.mutable && headers.class_definitions[owner].fields.is_empty() {
-            return Err(Diagnostic::new(receiver.pos, "E_UNSUPPORTED",
-                "a mutable receiver requires concrete instance fields"));
-        }
         // Only scalar field accesses and checked readonly receiver calls
         // are allowed. The emitted method carries its receiver effect into
         // the type checker, which checks call-site exclusivity.
@@ -1286,7 +1289,7 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
                     "invalid class member access")),
             };
             match toks.get(i + 3).map(|t| &t.tok) {
-                Some(Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) if !receiver.mutable =>
+                Some(Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) if receiver.readonly =>
                     return Err(diagnostic(toks, i, "E_OWNERSHIP",
                         "immutable class mtd cannot mutate instance fields")),
                 Some(Tok::LParen)
@@ -1307,13 +1310,11 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
             }
             insertions[owner].push(toks[site.declaration_start].clone());
         }
-        if receiver.mutable {
+        if receiver.mutable || receiver.readonly {
             // The lexer cannot produce this token from source. The class
-            // parser records the receiver effect in the ordinary method AST.
-            insertions[owner].push(Token {
-                tok: Tok::Ident(MUTABLE_CLASS_RECEIVER.into()),
-                pos: receiver.pos,
-            });
+            // parser records the written receiver in the ordinary method AST.
+            let marker = if receiver.mutable { MUTABLE_CLASS_RECEIVER } else { READONLY_CLASS_RECEIVER };
+            insertions[owner].push(Token { tok: Tok::Ident(marker.into()), pos: receiver.pos });
         }
         insertions[owner].extend_from_slice(&toks[site.method_start..site.end]);
 

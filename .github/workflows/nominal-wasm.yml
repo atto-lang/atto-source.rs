@@ -1,7 +1,7 @@
 name: Nominal WebAssembly compiler
 on:
   pull_request:
-    paths: ['nominal/**', '.github/workflows/nominal-wasm.yml']
+    paths: ['nominal/**', 'vendor/atto-stdlib/**', '.github/workflows/nominal-wasm.yml']
 permissions:
   contents: read
 # A newer push to a pull request replaces the older run.
@@ -28,3 +28,12 @@ jobs:
         working-directory: nominal/wasm
       - run: cargo +1.99.1 test --locked
         working-directory: nominal/wasm
+
+  # Gives the copied checker the shared ownership programs, whose answers are known.
+  # To move to a newer set, change both commits together.
+  ownership:
+    uses: atto-lang/atto-borrow-checker.rs/.github/workflows/shared-ownership-programs.yml@77d4dc1af0542d84dd53ef80308668fc16b90dd5
+    with:
+      compilers: '["rs-nominal"]'
+      ref: ${{ github.event.pull_request.head.sha }}
+      checker-ref: 77d4dc1af0542d84dd53ef80308668fc16b90dd5

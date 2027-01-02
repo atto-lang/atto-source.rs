@@ -75,22 +75,22 @@
 -        module: &mut ObjectModule,
 +        module: &mut IrModule,
          imports: &Imports<FuncId>,
-@@ -821,3 +815,3 @@
+@@ -822,3 +816,3 @@
  fn callback(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -1067,3 +1061,3 @@
+@@ -1069,3 +1063,3 @@
  fn layout_table(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      graph: &FunctionGraph<'_>,
-@@ -1094,3 +1088,3 @@
+@@ -1096,3 +1090,3 @@
  pub(super) fn emit_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,
      imports: &Imports<FuncId>,
-@@ -1282,3 +1276,3 @@
+@@ -1284,3 +1278,3 @@
  pub(super) fn emit_pipe_descriptors(
 -    module: &mut ObjectModule,
 +    module: &mut IrModule,

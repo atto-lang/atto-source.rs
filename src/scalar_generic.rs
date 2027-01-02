@@ -1555,7 +1555,7 @@ mod tests {
             (first,"carry<i8>(Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (first,"carry(Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (first,"carry<int>(Channel.new<i8>(1))","E_CHANNEL_WIDTH"),
-            (first,"carry<i64>(Channel.new<int>(1))","E_CHANNEL_WIDTH"),
+            (first,"carry<i64>(Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (choose,"choose<i8,int>(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (choose,"choose(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
             (choose,"choose<i8,i8>(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_WIDTH"),

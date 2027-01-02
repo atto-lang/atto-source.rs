@@ -10,6 +10,9 @@ node nominal/run.mjs program.wasm
 
 `run.mjs` prints the value `main` returns. Add `--text` instead of `-o` to read the generated code.
 
+`--emit-borrow-report program.atto --out report.jsonl --compiler-git-sha SHA` writes what the checker decided about
+ownership, without compiling. atto-borrow-checker.rs compares it with the expected answers (`run.sh rs-nominal`).
+
 | Folder | Contents |
 | --- | --- |
 | `wasm/` | The code generator, its runtime for memory, arrays and strings, and the tests |
@@ -20,13 +23,17 @@ node nominal/run.mjs program.wasm
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `87288a8c206f0eb67b7db3bf67ed76d3ec749c14`. Fix the checker there, not here.
+come from atto-source.llvm at `daa364c893997e7d77a26b0a58df242d4b1bffba`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
 diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shared
 cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
 ```
+
+`diff` must report one line: `build.rs` reads the vendored standard library from `../../..`, because this
+copy is one folder deeper. That library is smaller here than in atto-source.llvm, so importing one of the
+files it lacks is refused here.
 
 ## Actors for a tenant VM
 

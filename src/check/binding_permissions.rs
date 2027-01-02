@@ -17,6 +17,9 @@ impl BindingPermissions {
         if cfg!(feature = "local-owner-permissions") && class {
             // The parser already normalizes `const mut` and `val mut` to `val`.
             Self::new(rebind, matches!(kind, BindKind::Val | BindKind::LetMutOwner))
+        } else if class {
+            // `val` is `const mut`. Plain `let` keeps its older permission here.
+            Self::new(rebind, rebind || matches!(kind, BindKind::Val))
         } else {
             Self::legacy(rebind)
         }

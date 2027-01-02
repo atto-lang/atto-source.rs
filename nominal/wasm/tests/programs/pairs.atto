@@ -1,0 +1,63 @@
+// `key := value` makes a `Pair<V>`. The left name is the key and is not read.
+define class Counter as pub let int n = 0; end
+define class Box as pub let int n; end
+fnc next(mut Counter c): int { c.n = c.n + 1; return c.n; }
+fnc total(Pair<int> p, int more): int { return p.value + more; }
+fnc named(rebind String key, int n): Pair<int> { return Pair.of(take! key, n); }
+fnc unpack(rebind Pair<Box> p): int { return p.value.n; }
+fnc keyed<T>(rebind T value): Pair<T> { return item := take! value; }
+fnc filled(int n): Pair<Array<int>> {
+  let Array<int> items = [n, n + 1];
+  return items := take! items;
+}
+fnc longest(Array<Pair<int>> items): int {
+  let best = 0;
+  for (let int i = 0; i < items.size; i = i + 1) {
+    if items[i].value > best do best = items[i].value; fi
+  }
+  return best;
+}
+fnc boxes(): int {
+  let sum = 0;
+  for (let int i = 0; i < 20; i = i + 1) {
+    val box := new Box(i);
+    sum = sum + unpack(take! box);
+  }
+  return sum;
+}
+fnc frees(): int {
+  let sum = 0;
+  for (let int i = 0; i < 100; i = i + 1) {
+    val p = filled(i);
+    let Array<int> more = [i];
+    val q := take! more;
+    sum = sum + p.value.size + q.value.size;
+  }
+  return sum;
+}
+pub fnc main(): int {
+  const x := 5;
+  stdio.println(x.key);
+  stdio.println(x.value);
+  val y = 7;
+  let z = y := 5;
+  stdio.println(z.key);
+  stdio.println(z.value + y);
+  z = w := 6;
+  stdio.println(z.key);
+  let mut c = new Counter();
+  const once := next(borrow! mut c);
+  stdio.println(total(once, once.value) * 10 + c.n);
+  val r = named("k", 30);
+  stdio.println(r.key);
+  stdio.println(total(a := 4, 3) + r.value);
+  val nested = outer := (inner := 6);
+  stdio.println(nested.value.key);
+  val word = keyed("abc");
+  stdio.println(word.value);
+  let Array<Pair<int>> items = [a := 3, b := 9, c := 4];
+  stdio.println(longest(items));
+  stdio.println(boxes());
+  stdio.println(frees());
+  return 0;
+}

@@ -1,17 +1,23 @@
 name: Scoped Error identity (exact-head compiled guests)
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/preview_defer_recover.rs'
-      - 'tests/defer_recover_guest.mjs'
-      - 'formal/error-lifetime-reference.mjs'
-      - 'formal/error-root-arena-v1.smt2'
-      - 'formal/error-scope-settlement-v1.smt2'
-      - 'formal/error-owned-message-v1.smt2'
-      - '.github/workflows/scoped-error-handle-abi.yml'
+      - tests/preview_defer_recover.rs
+      - tests/defer_recover_guest.mjs
+      - formal/error-lifetime-reference.mjs
+      - formal/error-root-arena-v1.smt2
+      - formal/error-scope-settlement-v1.smt2
+      - formal/error-owned-message-v1.smt2
+      - .github/workflows/scoped-error-handle-abi.yml
+      - tests/bounded-scalar-array-dynamic.mjs
+      - tests/bounded-scalar-array-recovery.mjs
+      - tests/bounded_scalar_array_dynamic.rs
+      - tests/bounded_scalar_array_recovery.rs
+  schedule:
+    - cron: 21 8 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -21,15 +27,15 @@ concurrency:
 
 jobs:
   guests:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Qualify private Error identity and existing unwind suite
         run: |

@@ -1,23 +1,22 @@
 name: Shared parameter order cases
 # `int a` and `a: int` must both work in fnc, routine and mtd. The twelve
 # programs are shared by every compiler, see atto-platform-conformance.
+# Runs nightly, and on a change to its own files. ci.yml tests every change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - scripts/run-guest-main.mjs
+      - .github/workflows/shared-parameter-order.yml
   pull_request:
     paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'scripts/run-guest-main.mjs'
-      - '.github/workflows/shared-parameter-order.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'scripts/run-guest-main.mjs'
-      - '.github/workflows/shared-parameter-order.yml'
+      - scripts/run-guest-main.mjs
+      - .github/workflows/shared-parameter-order.yml
+  schedule:
+    - cron: 49 8 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -37,12 +36,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: atto-lang/atto-platform-conformance
-          ref: b35cf247913520634e1bf8bf2be173e3f9ff0f34
+          ref: 58647cee180dfd81a6f5bce5a71119101325075d
           path: conformance
           persist-credentials: false
           sparse-checkout: |
             bin
             fixtures/parameter-order-v1
+            fixtures/field-receivers-v1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
@@ -50,3 +50,5 @@ jobs:
         run: cargo +stable build --locked --bin attoc
       - name: Run the twelve shared programs
         run: node conformance/bin/std-async-composition-v1.mjs --backend rust --suite parameter-order-v1 -- node scripts/run-guest-main.mjs target/debug/attoc
+      - name: Run the programs whose methods write a field from outside the class
+        run: node conformance/bin/std-async-composition-v1.mjs --backend rust --suite field-receivers-v1 -- node scripts/run-guest-main.mjs target/debug/attoc

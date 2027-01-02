@@ -1,0 +1,46 @@
+// A named loan ends at its last use, so its owner can move or change after that.
+define class Box as
+  pub let int value;
+  pub constructor(int value) { self.value = value; }
+  pub grow(): void { set self.value <- self.value + 1; }
+end
+fnc show(Box b): int { return b.value; }
+fnc grow(mut Box b): void { b.grow(); }
+fnc eat(rebind Box b): int { return b.value; }
+fnc moved(): int {
+  val a = new Box(4); val v = borrow! a; val int n = show(v);
+  return n * 10 + eat(take! a);
+}
+fnc changed(): int {
+  val a = new Box(4); val v = borrow! mut a; grow(borrow! mut v);
+  return show(a);
+}
+fnc nested(): int {
+  val a = new Box(4); val v = borrow! a; val w = borrow! v; val int n = show(w);
+  return n + eat(take! a);
+}
+fnc two_lenders(bool first): int {
+  val a = new Box(1); val b = new Box(2); let Box v <- b;
+  if first do set v <- a; fi
+  val int n = show(v);
+  return n * 100 + eat(take! a) * 10 + eat(take! b);
+}
+fnc rounds(bool once): int {
+  val a = new Box(1); val b = new Box(5); let Box v <- a; let int i = 0; let int n = 0;
+  while i < 3 do
+    set n <- n + show(v);
+    if once do if i eq 0 do set v <- b; fi else set v <- new Box(2); fi
+    set i <- i + 1;
+  done
+  return n * 10 + show(v);
+}
+pub fnc main(): int {
+  stdio.println(moved());
+  stdio.println(changed());
+  stdio.println(nested());
+  stdio.println(two_lenders(true));
+  stdio.println(two_lenders(false));
+  stdio.println(rounds(true));
+  stdio.println(rounds(false));
+  return 0;
+}
