@@ -70,7 +70,7 @@ fn longest(text: &[u8], places: &BTreeMap<&[u8], Vec<usize>>, at: usize) -> (usi
 
 fn step(out: &mut Vec<u8>, new: &[u8], copy: Option<(usize, usize)>) {
     let extra = copy.map_or(0, |(size, _)| size - MIN_COPY);
-    out.push((new.len().min(15) << 4 | extra.min(15)) as u8);
+    out.push(((new.len().min(15) << 4) | extra.min(15)) as u8);
     if new.len() >= 15 { number(out, new.len() - 15); }
     out.extend_from_slice(new);
     if let Some((_, distance)) = copy {
