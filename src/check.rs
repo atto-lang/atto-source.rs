@@ -731,6 +731,10 @@ struct Globals<'a> {
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
     extension_imports: &'a [crate::extension_methods::Activation],
+    /// The declared functions. Methods have the indexes after them.
+    funcs: &'a [Func],
+    /// Calls from an actor to a function: actor, function, place.
+    actor_calls: std::cell::RefCell<Vec<(u32, u32, Pos)>>,
 }
 
 /// Where the code being checked lives.
@@ -2424,6 +2428,8 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
         actors,
         type_names: tn,
         extension_imports: &p.extension_imports,
+        funcs: &p.funcs,
+        actor_calls: Default::default(),
         suspending: p.funcs.iter().filter(|f| f.is_suspending)
             .map(|f| (f.name.clone(), f.params.len())).collect(),
         starters,
@@ -2860,6 +2866,15 @@ fn check_installed(p: &Program, enums: &EnumTable, bodies: &crate::project_body_
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
+    for (actor, callee, pos) in g.actor_calls.take() {
+        let resumes = |at: usize| tasks.iter().any(|t| t.function as usize == at)
+            || p.funcs.get(at).is_some_and(|f| f.is_generator || f.is_suspending);
+        if let Some(why) = crate::actor_stack_bound::call_effect(&funcs, resumes, callee as usize) {
+            return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
+                "actor '{}' cannot call '{}': it {why}",
+                g.actors[actor as usize].name, p.funcs[callee as usize].name)));
+        }
+    }
     // Explicit DATA effects must survive actual typed body lowering. Task
     // and generator bodies have separate IR; do not silently audit stubs.
     if p.actors.iter().any(|a| a.sends.is_some()) {
@@ -4196,13 +4211,15 @@ fn body_check_with_return_origin(
     let mut cx = FnCx::new(g, owner, ret, imports, data);
     cx.declared_pure = g.pure_indices.calls.contains(&index);
     cx.nparams = named.len() as u32;
-    if matches!(owner, Owner::TopLevel) {
-        cx.extension_scope = crate::import_link::file_scope(label);
-        cx.const_scope = crate::file_constants::Scope::of(label);
-    }
-    if let Owner::Class { c, ctor: false, .. } = owner {
-        cx.const_scope = g.consts.method_scope(&g.classes[c as usize].name, pos);
-    }
+    let home = match owner {
+        Owner::TopLevel => label,
+        Owner::Class { c, ctor: false, .. } => g.consts.method_home(&g.classes[c as usize].name, pos),
+        Owner::Class { c, .. } => &g.classes[c as usize].name,
+        Owner::Actor { a } => &g.actors[a as usize].name,
+        Owner::FieldInit { .. } => "",
+    };
+    cx.extension_scope = crate::import_link::file_scope(home);
+    cx.const_scope = crate::file_constants::Scope::of(home);
     cx.suspending = match owner {
         Owner::TopLevel => g.suspending.contains(&(label.to_string(), named.len())),
         Owner::Actor { a } => mail.is_some() && g.actors[a as usize].receive_suspends,
@@ -4653,11 +4670,7 @@ impl<'a> FnCx<'a> {
             g,
             owner,
             extension_scope: Some(String::new()),
-            const_scope: match owner {
-                Owner::Class { c, .. } => crate::file_constants::Scope::of(&g.classes[c as usize].name),
-                Owner::Actor { a } => crate::file_constants::Scope::of(&g.actors[a as usize].name),
-                _ => crate::file_constants::Scope::File,
-            },
+            const_scope: crate::file_constants::Scope::File,
             ret,
             scopes: vec![Vec::new()],
             locals: Vec::new(),
@@ -4714,8 +4727,8 @@ impl<'a> FnCx<'a> {
 
     /// Allocate the function's unwind slots once (top-level `fnc` only).
     ///
-    /// Lifting this gate for actor methods (or E_ISOLATION for callables
-    /// reached from actors) must also implement atto-spec
+    /// Lifting this gate for actor methods (or the one for functions that
+    /// actors call, `actor_stack_bound::call_effect`) must also implement atto-spec
     /// defer-recover-unwind-v1 "Panic cleanup scope": a panic inside an actor
     /// runs no `defer`/`finally`. Pinned by
     /// tests/actor-panic-skips-cleanup-guest.test.mjs.
@@ -9633,9 +9646,7 @@ impl<'a> FnCx<'a> {
         if matches!(self.owner, Owner::FieldInit { .. }) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
         }
-        if let Some(me) = self.actor_name() {
-            return Err(isolation(pos, me, "file/module callable", name));
-        }
+        self.actor_call(idx, name, &params, ret, pos)?;
         self.arity(name, params.len() - 1, args.len(), pos)?;
         // A class receiver is lent until the last argument is evaluated.
         let g = self.g;
@@ -10062,11 +10073,6 @@ impl<'a> FnCx<'a> {
                 format!("'{name}' is a local value, not a function"),
             ));
         }
-        if let Some(me) = self.actor_name() {
-            if self.g.names.contains_key(name) {
-                return Err(isolation(pos, me, "file/module callable", name));
-            }
-        }
         // A nominal class name may denote direct construction only when no
         // ordinary callable family owns that spelling. Preserve legacy
         // overload/arity errors and the local-shadow rejection above.
@@ -10096,6 +10102,7 @@ impl<'a> FnCx<'a> {
                 }, format!("omittable overload selection for '{name}' failed: {err:?}"))
             })?;
             let (idx, formals, ret) = family[plan.candidate].clone();
+            self.actor_call(idx, name, &formals.iter().map(|f| f.ty).collect::<Vec<_>>(), ret, pos)?;
             let mut typed = Vec::new();
             let mut provenance = Vec::new();
             for (j, (formal, slot)) in formals.iter().zip(&plan.slots).enumerate() {
@@ -10139,6 +10146,7 @@ impl<'a> FnCx<'a> {
                 }, format!("typed overload selection for '{name}' failed: {err:?}"))
             })?;
             let (idx, params, ret) = family[plan.candidate].clone();
+            self.actor_call(idx, name, &params, ret, pos)?;
             // The ordinary ownership/type checker still verifies every operand
             // against the selected signature, in source order, exactly once.
             let targs = self.args_of(idx, None, name, args, &params)?;
@@ -10168,11 +10176,32 @@ impl<'a> FnCx<'a> {
                 })
             }
         };
+        self.actor_call(idx, name, &params, ret, pos)?;
         let targs = self.args_of(idx, None, name, args, &params)?;
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: ret,
         })
+    }
+
+    /// An actor may call the functions of its file and those it imports. What
+    /// a function does is known once every body is checked; see `call_effect`.
+    fn actor_call(&self, idx: u32, name: &str, params: &[Type], ret: Type, pos: Pos) -> R<()> {
+        let Owner::Actor { a } = self.owner else { return Ok(()) };
+        let me = self.g.actors[a as usize].name.as_str();
+        if self.g.funcs.get(idx as usize).is_none_or(|f| f.name == "main") {
+            return Err(Diagnostic::new(pos, "E_ISOLATION", format!("actor '{me}' cannot call '{name}', which starts the program")));
+        }
+        for &ty in params.iter().chain([&ret]) {
+            actor_type_ok(self.g, me, ty, pos)?;
+            if matches!(ty, Type::GeneratorInt | Type::FutureInt | Type::Callable(_) | Type::Error
+                | Type::ResultError(_) | Type::GenericResult(_)) {
+                return Err(Diagnostic::new(pos, "E_ISOLATION", format!(
+                    "actor '{me}' cannot call '{name}': an actor does not pass or receive a {} here", self.tn(ty))));
+            }
+        }
+        self.g.actor_calls.borrow_mut().push((a, idx, pos));
+        Ok(())
     }
 
     /// The Java reference's string members (TypeChecker string member

@@ -1,0 +1,5 @@
+use namespace lifter;
+import extension raised from "./tools.atto";
+define pub actor Lifter as
+  receive(ActorMail<int> mail): void { stdio.println(mail.value.raised()); return; }
+end
