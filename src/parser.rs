@@ -4373,13 +4373,23 @@ impl Parser {
         if writes && self.is_word("mut") || rebind && self.is_word("rebind") && self.word_at(1).is_some() {
             return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate parameter modifier"));
         }
-        let operator = matches!(self.word_at(0),
-            Some("take" | "move" | "borrow" | "share" | "copy")) && *self.peek_at(1) == Tok::Bang;
-        if operator {
-            return Err(Diagnostic::new(pos, "E_SIGNATURE",
-                "ownership operators belong to call sites; mark the parameter 'mut' or 'rebind'"));
-        }
+        self.reject_signature_operator()?;
         Ok((rebind || writes).then_some(Receives { rebind, writes }))
+    }
+
+    // Only inspect a parameter boundary. Calls and default expressions can use these operators.
+    fn reject_signature_operator(&self) -> R<()> {
+        if *self.peek_at(1) != Tok::Bang { return Ok(()); }
+        let replacement = match self.word_at(0) {
+            Some("take" | "move") => "use rebind T x for a parameter that keeps the value",
+            Some("borrow") if self.word_at(2) == Some("mut") => "write mut T x",
+            Some("borrow") => "write T x for a read or mut T x for a write",
+            Some("share") => "write Shared<T> x",
+            Some("copy") => "write T x and copy at the call",
+            _ => return Ok(()),
+        };
+        Err(Diagnostic::new(self.pos(), "E_SIGNATURE",
+            format!("ownership operators belong to call sites. {replacement}")))
     }
 
     /// The parameter, and whether a name-first `x: mut T` marks it.
@@ -4392,6 +4402,7 @@ impl Parser {
             let omittable = !self.default_pair() && !self.none_fallback() && self.eat(&Tok::Question);
             self.expect(Tok::Colon, "':' after parameter name")?;
             let writes = self.eat_word("mut");
+            self.reject_signature_operator()?;
             let ty = self.parse_type_in_context(false, true)?;
             let mutable = self.eat_word("mut");
             return self.finish_param(name, ty, mutable, omittable, allow_omittable && !writes, pos)
@@ -10095,6 +10106,7 @@ impl Parser {
                 if params.len() >= MAX_PARAMS {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
                 }
+                self.reject_signature_operator()?;
                 // Typed `T name` when two identifiers precede ',' or '|'.
                 let typed = matches!(self.peek_at(1), Tok::Ident(_));
                 let ty = if typed { Some(self.parse_type()?) } else { None };
@@ -10138,6 +10150,7 @@ impl Parser {
                         return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
                     }
                     let type_pos = self.pos();
+                    self.reject_signature_operator()?;
                     let ty = self.parse_lambda_type()?;
                     if !matches!(ty.as_str(), "int" | "bool") {
                         return Err(unsupported(type_pos, "explicit fnc expressions currently require int/bool parameters"));
@@ -10244,12 +10257,14 @@ impl Parser {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
                 }
                 self.reject_unlowered_callable_pattern()?;
+                self.reject_signature_operator()?;
                 // Name-first `name: T`, type-first `T name`, or inferred name.
                 // Use the existing bounded type parser, preserving source types
                 // for the callable checker rather than inferring over them.
                 let (name, pos, parameter_type) = if *self.peek_at(1) == Tok::Colon {
                     let (name, pos) = self.ident("a lambda parameter")?;
                     self.expect(Tok::Colon, "':' before lambda parameter type")?;
+                    self.reject_signature_operator()?;
                     (name, pos, Some(self.parse_lambda_type()?))
                 } else if matches!(self.peek_at(1), Tok::Ident(_)) {
                     let ty = self.parse_lambda_type()?;
