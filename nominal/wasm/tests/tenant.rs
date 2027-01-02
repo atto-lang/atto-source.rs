@@ -230,6 +230,12 @@ fn what_a_tenant_vm_cannot_do_is_refused_by_name() {
             ) + "fnc work(int n): int { return n; }\n",
             "E_THREAD: a tenant VM cannot start threads",
         ),
+        (
+            "durable",
+            "define durable actor A as\n  state { let int n = 0; }\n  receive(ActorMail<int> mail): void { }\nend\npub fnc main(): int { return 0; }\n".into(),
+            "the durable actor A",
+        ),
+        ("output", actor("self.send(mail.value);", ""), "self.send of actor A"),
         ("none", "pub fnc main(): int { return 0; }\n".into(), "declares no actor"),
     ];
     for (name, source, expected) in cases {

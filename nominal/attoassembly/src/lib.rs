@@ -180,6 +180,16 @@ pub(crate) struct Module<'a> {
 }
 
 fn actor(program: &Program, interface: &ActorInterface) -> Result<Actor, String> {
+    // The host has nowhere to keep such a state, and an actor that only looks saved would lose it without a word.
+    if let ActorKind::Mail(mail) = interface.kind {
+        let mail = &program.mail_actors[mail];
+        if mail.outputs {
+            return unsupported("self.send");
+        }
+        if mail.hosted {
+            return unsupported("a durable actor");
+        }
+    }
     let signature = &program.actors[interface.actor];
     if signature.retire.is_some() {
         return unsupported("tear_down");
