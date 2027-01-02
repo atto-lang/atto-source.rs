@@ -57,11 +57,38 @@ fn append_schema(module: &mut Vec<u8>, schema: &crate::actor_persistence::ActorS
     Ok(())
 }
 
+// The ordinary parser lowers both assignment spellings and discards the
+// receive effect clause. Keep those distinctions in the opt-in ABI only.
+fn check_counter_spelling(tokens: &[crate::lexer::Token]) -> Result<(), Diagnostic> {
+    use crate::lexer::Tok::*;
+    let word = |t: &crate::lexer::Tok, name: &str| matches!(t, Ident(s) if s == name);
+    let Some(field) = tokens.windows(4).find(|w| {
+        word(&w[0].tok, "let") && word(&w[1].tok, "int") && w[3].tok == Colon
+    }) else {
+        return Ok(()); // Original equals-initialized broker profile.
+    };
+    let Some(header) = tokens.windows(8).find(|w| w[0].tok == RParen) else {
+        return Err(denied(field[0].pos));
+    };
+    if header[1].tok != Colon || !word(&header[2].tok, "void")
+        || !word(&header[3].tok, "using") || !word(&header[4].tok, "state")
+        || header[5].tok != Dot || !word(&header[6].tok, "write") || header[7].tok != LBrace {
+        return Err(denied(header[0].pos));
+    }
+    if !tokens.windows(6).any(|w| w[0].tok == LBrace && word(&w[1].tok, "set")
+        && w[3].tok == Dot && w[4].tok == field[2].tok
+        && matches!(w[5].tok, PlusAssign | LeftArrow)) {
+        return Err(denied(field[2].pos));
+    }
+    Ok(())
+}
+
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     if source.len() > crate::SOURCE_CAP {
         return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "durable actor source exceeds cap"));
     }
     let tokens = crate::lexer::lex(source)?;
+    check_counter_spelling(&tokens)?;
     let mut program = crate::parser::Parser::new(tokens).parse_program()?;
     if program.actors.len() != 1 || !program.funcs.is_empty() ||
        !program.contracts.is_empty() || !program.newtypes.is_empty() ||
