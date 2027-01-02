@@ -70,6 +70,11 @@ try {
     'main.atto': 'define const int one = 1;\npub fnc main(): int { return ten * 2 + one; }\n', 'sizes.atto': 'define const int ten = one * 10;\n' });
   shared('import-in-the-same-namespace', 42, {
     'main.atto': 'import const top from "./sizes.atto";\npub fnc main(): int { return top; }\n', 'sizes.atto': 'define const int top = 42;\n' });
+  shared('import-in-the-same-namespace-hidden-by-local', 49, {
+    'main.atto': 'import const top from "./sizes.atto";\nfnc f(int top): int { return top; }\npub fnc main(): int { return top + f(7); }\n', 'sizes.atto': 'define const int top = 42;\n' });
+  shared('import-by-two-files-of-the-namespace', 84, {
+    'main.atto': 'import const top from "./sizes.atto";\npub fnc main(): int { return top + low(); }\n',
+    'low.atto': 'import const top from "./sizes.atto";\nfnc low(): int { return top; }\n', 'sizes.atto': 'define const int top = 42;\n' });
   shared('renamed-import-in-the-same-namespace', 42, {
     'main.atto': 'import const top as most from "./sizes.atto";\npub fnc main(): int { return most; }\n', 'sizes.atto': 'define const int top = 42;\n' });
   shared('one-name-for-two-imports', 42, {

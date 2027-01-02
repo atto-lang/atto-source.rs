@@ -672,8 +672,12 @@ impl<'a> Joiner<'a> {
                     let name_at = start + count + 1;
                     let name = if import.namespace { text(t, name_at).unwrap_or_default() } else { import.name.as_str() };
                     let first = name.split('.').next().unwrap_or(name);
-                    let own = target != Some(unit) && file.declares(first);
-                    if let Some(clash) = (0..t.len()).find(|&i| bare(t, i) && text(t, i) == Some(first) && binds(t, i)).filter(|_| import.namespace || first != import.local) {
+                    // `define const AttoConstImport limit = Edge.limit;` stands
+                    // outside every function, where no local can hide a name.
+                    let constant = start >= 3 && text(t, start - 3) == Some(linker::CONSTANT_IMPORT);
+                    let own = target != Some(unit) && file.declares(first) && !constant;
+                    if let Some(clash) = (0..t.len()).find(|&i| bare(t, i) && text(t, i) == Some(first) && binds(t, i))
+                        .filter(|_| !constant && (import.namespace || first != import.local)) {
                         return Err(taken(t[clash].pos, first, &import.path));
                     }
                     if own { return Err(taken(t[start].pos, first, &import.path)); }
