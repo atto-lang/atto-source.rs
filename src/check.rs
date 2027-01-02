@@ -10232,6 +10232,9 @@ impl<'a> FnCx<'a> {
         if self.g.funcs.get(idx as usize).is_none_or(|f| f.name == "main") {
             return Err(Diagnostic::new(pos, "E_ISOLATION", format!("actor '{me}' cannot call '{name}', which starts the program")));
         }
+        // These synthetic calls can only spawn a child from checked
+        // scalar operands. No user function or supplied reference qualifies.
+        if crate::actor_init::site_name(name) && matches!(ret,Type::ActorRef(_)) && params.iter().all(|p|*p==Type::Int){return Ok(());}
         for &ty in params.iter().chain([&ret]) {
             actor_type_ok(self.g, me, ty, pos)?;
             if matches!(ty, Type::GeneratorInt | Type::FutureInt | Type::Callable(_) | Type::Error

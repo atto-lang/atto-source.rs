@@ -1,4 +1,4 @@
-//! Elaborate one initialized scalar actor into typed functions. Caller
+//! Elaborate initialized scalar actors into typed functions. Caller
 //! expressions stay in token order and go through the normal type checker.
 //! Only the generated spawn helpers and startup dispatcher need a new ABI.
 use crate::{
@@ -7,17 +7,26 @@ use crate::{
 };
 use Tok::*;
 const PREFIX: &str = "attoInternalInit";
+pub(crate) const LIMIT: usize = 256;
+const INTERNAL: &str = "#attoInternalInit";
+pub fn internal(name: &str) -> bool {
+    name.starts_with(INTERNAL)
+}
+pub fn site_name(name: &str) -> bool {
+    name.starts_with("#attoInternalInitSite")
+}
 pub struct Plan {
     pub slots: usize,
-    pub order: Vec<Vec<usize>>,
+    pub schemas: Vec<(String, Vec<String>)>,
+    pub sites: Vec<(usize, Vec<usize>)>,
 }
 impl Plan {
-    pub fn start(&self) -> String {
-        format!("{PREFIX}Start")
+    pub fn start(&self, kind: usize) -> String {
+        format!("{INTERNAL}Start{kind}")
     }
-    pub fn site(&self, name: &str) -> Option<&[usize]> {
-        let i = name.strip_prefix(PREFIX)?.strip_prefix("Site")?.parse::<usize>().ok()?;
-        self.order.get(i).map(Vec::as_slice)
+    pub fn site(&self, name: &str) -> Option<&(usize, Vec<usize>)> {
+        let i = name.strip_prefix(INTERNAL)?.strip_prefix("Site")?.parse::<usize>().ok()?;
+        self.sites.get(i)
     }
 }
 type R<T> = Result<T, Diagnostic>;
@@ -91,9 +100,18 @@ fn id(w: &str) -> Tok {
 fn generated(text: &str) -> R<Vec<Token>> {
     let mut t = lex(text)?;
     t.pop();
+    // The lexer cannot produce a source identifier containing '#'.
+    for tok in &mut t {
+        if let Ident(w) = &mut tok.tok {
+            if w.starts_with(PREFIX) {
+                w.insert(0, '#');
+            }
+        }
+    }
     Ok(t)
 }
-pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
+pub fn lower(input: &mut Vec<Token>) -> R<Option<Plan>> {
+    let tokens = &*input;
     if tokens.len() < 6
         || tokens[0].tok != id("define")
         || tokens[1].tok != id("actor")
@@ -107,104 +125,140 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
     if tokens.iter().any(|t| matches!(&t.tok,Ident(w) if w.starts_with(PREFIX))) {
         return Err(c.err("E_INIT_RESERVED"));
     }
-    let actor = c.name()?;
-    let mut out = tokens[..4].to_vec();
-    c.i = 6;
-    let mut keys = Vec::new();
-    while !c.eat(RBrace) {
-        if !c.eat(id("int")) {
-            return Err(c.err("E_INIT_TYPE"));
-        }
-        let key = c.name()?;
-        if keys.contains(&key) {
-            return Err(c.err("E_INIT_DUPLICATE"));
-        }
-        // The values travel as parameters. The language allows up to 256 fields.
-        if keys.len() == crate::parser::MAX_PARAMS {
-            return Err(c.err("E_INIT_LIMIT"));
-        }
-        keys.push(key);
-        c.need(Semi)?;
-    }
-    if keys.is_empty() {
-        return Err(c.err("E_INIT_SCHEMA"));
-    }
+    let mut out = Vec::new();
+    let mut helpers = Vec::new();
     let mut plan = Plan {
-        slots: keys.len(),
-        order: vec![],
+        slots: 0,
+        schemas: vec![],
+        sites: vec![],
     };
-    let field_start = c.i;
-    c.word("state")?;
-    c.need(LBrace)?;
-    c.word("let")?;
-    c.word("int")?;
-    let field = c.name()?;
-    out.extend_from_slice(&tokens[field_start..c.i]);
-    out.extend(generated("= 0; }")?);
-    c.need(Semi)?;
-    c.need(RBrace)?;
-    for t in [id("on_start"), LParen, RParen, Colon, id("void"), LBrace] {
-        if !c.eat(t) {
-            return Err(c.err("E_INIT_TAKE"));
+    c.i = 0;
+    while c.at(&id("define")) && tokens.get(c.i + 1).is_some_and(|t| t.tok == id("actor")) {
+        let from = c.i;
+        c.i += 2;
+        let actor = c.name()?;
+        c.word("as")?;
+        out.extend_from_slice(&tokens[from..c.i]);
+        c.word("init")?;
+        c.need(LBrace)?;
+        let kind = plan.schemas.len();
+        if kind >= 256 || plan.schemas.iter().any(|(n, _)| n == &actor) {
+            return Err(c.err("E_INIT_SCHEMA"));
         }
-    }
-    if !c.eat(id("const")) && !c.eat(id("val")) {
-        return Err(c.err("E_INIT_TAKE"));
-    }
-    let data = c.name()?;
-    for t in [Assign, id("self"), Dot, id("take_init"), LParen, RParen, Semi] {
-        if !c.eat(t) {
-            return Err(c.err("E_INIT_TAKE"));
-        }
-    }
-    // State is only reachable through a critical write, as everywhere else.
-    c.word("self")?;
-    c.need(Dot)?;
-    if c.at(&id(&field)) {
-        return Err(c.err("E_SEALED"));
-    }
-    if c.at(&id("take_init")) {
-        return Err(c.err("E_INIT_TAKE"));
-    }
-    for t in [id("handle_state"), LParen, id("critical"), Minus, id("write"), Pipe] {
-        c.need(t)?;
-    }
-    let state = c.name()?;
-    if state == data {
-        return Err(c.err("E_INIT_SCHEMA"));
-    }
-    for t in [Pipe, Arrow, LBrace, id(&state), Dot, id(&field), Assign] {
-        c.need(t)?;
-    }
-    let params = (0..keys.len()).map(|i| format!("int slot{i}")).collect::<Vec<_>>().join(",");
-    let mut helpers = generated(&format!("fnc {}({params}): int {{ return", plan.start()))?;
-    // Keep arithmetic in the checked frontend. Only schema projections
-    // become parameter names, so the helper cannot capture parent locals.
-    while !c.eat(Semi) {
-        if c.eat(id(&data)) {
-            c.need(Dot)?;
+
+        let mut keys = Vec::new();
+        while !c.eat(RBrace) {
+            if !c.eat(id("int")) {
+                return Err(c.err("E_INIT_TYPE"));
+            }
             let key = c.name()?;
-            let slot = keys.iter().position(|k| k == &key).ok_or_else(|| c.err("E_INIT_UNKNOWN"))?;
-            helpers.extend(generated(&format!("slot{slot}"))?);
-        } else if matches!(tokens[c.i].tok, Int(_) | Plus | Minus | Star | LParen | RParen) {
-            helpers.push(tokens[c.i].clone());
-            c.i += 1;
-        } else {
-            return Err(c.err("E_INIT_TYPE"));
+            if keys.contains(&key) {
+                return Err(c.err("E_INIT_DUPLICATE"));
+            }
+            // The values travel as parameters. The language allows up to 256 fields.
+            if keys.len() == LIMIT {
+                return Err(c.err("E_INIT_LIMIT"));
+            }
+            keys.push(key);
+            c.need(Semi)?;
         }
+        if keys.is_empty() {
+            return Err(c.err("E_INIT_SCHEMA"));
+        }
+        plan.slots = plan.slots.max(keys.len());
+        let field_start = c.i;
+        c.word("state")?;
+        c.need(LBrace)?;
+        c.word("let")?;
+        c.word("int")?;
+        let field = c.name()?;
+        out.extend_from_slice(&tokens[field_start..c.i]);
+        out.extend(generated("= 0; }")?);
+        c.need(Semi)?;
+        c.need(RBrace)?;
+        for t in [id("on_start"), LParen, RParen, Colon, id("void"), LBrace] {
+            if !c.eat(t) {
+                return Err(c.err("E_INIT_TAKE"));
+            }
+        }
+        if !c.eat(id("const")) && !c.eat(id("val")) {
+            return Err(c.err("E_INIT_TAKE"));
+        }
+        let data = c.name()?;
+        for t in [Assign, id("self"), Dot, id("take_init"), LParen, RParen, Semi] {
+            if !c.eat(t) {
+                return Err(c.err("E_INIT_TAKE"));
+            }
+        }
+        // State is only reachable through a critical write, as everywhere else.
+        c.word("self")?;
+        c.need(Dot)?;
+        if c.at(&id(&field)) {
+            return Err(c.err("E_SEALED"));
+        }
+        if c.at(&id("take_init")) {
+            return Err(c.err("E_INIT_TAKE"));
+        }
+        for t in [id("handle_state"), LParen, id("critical"), Minus, id("write"), Pipe] {
+            c.need(t)?;
+        }
+        let state = c.name()?;
+        if state == data {
+            return Err(c.err("E_INIT_SCHEMA"));
+        }
+        for t in [Pipe, Arrow, LBrace, id(&state), Dot, id(&field), Assign] {
+            c.need(t)?;
+        }
+        let params = (0..keys.len()).map(|i| format!("int slot{i}")).collect::<Vec<_>>().join(",");
+        helpers.extend(generated(&format!("fnc {PREFIX}Start{kind}({params}): int {{ return"))?);
+        // Keep arithmetic in the checked frontend. Only schema projections
+        // become parameter names, so the helper cannot capture parent locals.
+        while !c.eat(Semi) {
+            if c.eat(id(&data)) {
+                c.need(Dot)?;
+                let key = c.name()?;
+                let slot = keys.iter().position(|k| k == &key).ok_or_else(|| c.err("E_INIT_UNKNOWN"))?;
+                helpers.extend(generated(&format!("slot{slot}"))?);
+            } else if matches!(tokens[c.i].tok, Int(_) | Plus | Minus | Star | LParen | RParen) {
+                helpers.push(tokens[c.i].clone());
+                c.i += 1;
+            } else {
+                return Err(c.err("E_INIT_TYPE"));
+            }
+        }
+        helpers.extend(generated("; }")?);
+        for t in [RBrace, RParen, Semi] {
+            c.need(t)?;
+        }
+        c.word("return")?;
+        c.need(Semi)?;
+        c.need(RBrace)?;
+        if !c.at(&id("receive")) || !tokens.get(c.i + 4).is_some_and(|t| t.tok == id("int")) {
+            return Err(c.err("E_INIT_SCHEMA"));
+        }
+        plan.schemas.push((actor, keys));
+        // Keep the complete receive body for the regular checker. Collect all
+        // declarations before resolving any nested or forward spawn sites.
+        let begin = c.i;
+        let mut depth = 0usize;
+        while !c.at(&id("end")) || depth > 0 {
+            match tokens.get(c.i).map(|t| &t.tok) {
+                Some(LBrace) => depth += 1,
+                Some(RBrace) if depth > 0 => depth -= 1,
+                None | Some(Eof) => return Err(c.err("E_INIT_SCHEMA")),
+                _ => {}
+            }
+            c.i += 1;
+        }
+        c.i += 1;
+        out.extend_from_slice(&tokens[begin..c.i]);
     }
-    helpers.extend(generated("; }")?);
-    for t in [RBrace, RParen, Semi] {
-        c.need(t)?;
-    }
-    c.word("return")?;
-    c.need(Semi)?;
-    c.need(RBrace)?;
-    if !c.at(&id("receive")) || !tokens.get(c.i + 4).is_some_and(|t| t.tok == id("int")) {
-        return Err(c.err("E_INIT_SCHEMA"));
-    }
-    // An actor cannot use a generated helper to escape the existing
-    // prohibition on nested spawning. Only admit sites in the entry body.
+    out.extend_from_slice(&tokens[c.i..]);
+    let body = out;
+    let tokens = &body;
+    let mut c = Cursor { t: tokens, i: 0 };
+    let mut out = Vec::new();
+    let mut receiving = false;
     let mut main_body = false;
     let mut braces = 0usize;
     while c.i < tokens.len() - 1 {
@@ -218,6 +272,9 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
         {
             main_body = true;
         }
+        if braces == 0 && c.at(&id("receive")) {
+            receiving = true;
+        }
         if c.at(&LBrace) {
             braces += 1;
         }
@@ -225,10 +282,11 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
             braces = braces.saturating_sub(1);
             if braces == 0 {
                 main_body = false;
+                receiving = false;
             }
         }
         // Infer the actor type for the short immutable spawn binding.
-        if main_body
+        if (main_body || receiving)
             && braces > 0
             && c.at(&id("const"))
             && tokens.get(c.i + 1).is_some_and(|t| t.tok == id("ActorRef"))
@@ -245,19 +303,34 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
             c.i += 1;
             continue;
         }
-        if !main_body || braces == 0 {
+        if !(main_body || receiving) || braces == 0 {
             return Err(c.err("E_INIT_PROFILE"));
         }
-        c.word(&actor)?;
+        let actor = c.name()?;
+        let kind = plan
+            .schemas
+            .iter()
+            .position(|(n, _)| n == &actor)
+            .ok_or_else(|| c.err("E_INIT_UNKNOWN"))?;
+        let keys = &plan.schemas[kind].1;
+        let params = (0..keys.len()).map(|i| format!("int slot{i}")).collect::<Vec<_>>().join(",");
         c.need(LParen)?;
         c.need(RParen)?;
         if !c.eat(id("with")) {
             return Err(c.err("E_INIT_MISSING"));
         }
         c.need(LBrace)?;
+        let under = if c.eat(id("supervisor")) {
+            c.need(Assign)?;
+            c.word("workers")?;
+            c.need(Semi)?;
+            " under workers"
+        } else {
+            ""
+        };
         c.word("init")?;
         c.need(LBrace)?;
-        let name = format!("{PREFIX}Site{}", plan.order.len());
+        let name = format!("{PREFIX}Site{}", plan.sites.len());
         out.extend(generated(&format!("{name}("))?);
         let mut order = vec![];
         while !c.eat(RBrace) {
@@ -297,14 +370,14 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
         c.need(RBrace)?;
         out.extend(generated(")")?);
         helpers.extend(generated(&format!(
-            "fnc {name}({params}): ActorRef<{actor}> {{return spawn {actor}();}}"
+            "fnc {name}({params}): ActorRef<{actor}> {{return spawn {actor}(){under};}}"
         ))?);
-        plan.order.push(order);
+        plan.sites.push((kind, order));
         if helpers.len() > 32768 {
             return Err(c.err("E_INIT_LIMIT"));
         }
     }
-    if plan.order.is_empty() {
+    if plan.sites.is_empty() {
         return Err(c.err("E_INIT_MISSING"));
     }
     out.extend(helpers);
@@ -312,6 +385,6 @@ pub fn lower(tokens: &mut Vec<Token>) -> R<Option<Plan>> {
     if out.len() > 32768 {
         return Err(c.err("E_INIT_LIMIT"));
     }
-    *tokens = out;
+    *input = out;
     Ok(Some(plan))
 }

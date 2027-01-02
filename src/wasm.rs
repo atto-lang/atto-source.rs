@@ -2304,7 +2304,7 @@ pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
 /// Opt-in emission profile; the default is the ordinary browser artifact.
 #[derive(Default)]
 struct EmitProfile {
-    startup: Option<(crate::actor_init::Plan,u32)>,
+    startup: Option<(crate::actor_init::Plan,Vec<u32>)>,
     quantity_division: bool,
     function_coverage: bool,
     sequence_runner: Option<u32>,
@@ -2336,7 +2336,7 @@ fn uses_builtin(p: &TProgram, kinds: &[Builtin]) -> bool {
         }))
 }
 
-pub(crate) fn emit_actor_startup(p:&TProgram,plan:crate::actor_init::Plan,start:u32)->Vec<u8>{
+pub(crate) fn emit_actor_startup(p:&TProgram,plan:crate::actor_init::Plan,start:Vec<u32>)->Vec<u8>{
     emit_inner(p,EmitProfile {startup:Some((plan,start)),..Default::default()})
 }
 
@@ -2542,11 +2542,13 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             landings: Vec::new(),
         };
         if function_coverage { coverage_hit(&mut e.code, coverage_base + i as u32); }
-        if let Some(order)=startup.as_ref().and_then(|(plan,_)|plan.site(&f.name)) {
-            e.i32c(0);
+        if let Some((kind,order))=startup.as_ref().and_then(|(plan,_)|plan.site(&f.name)) {
+            e.i32c(*kind as i32);
             for slot in 0..order.len() {
                 e.get(order.iter().position(|k|*k==slot).unwrap() as u32);
             }
+            // Each module has one spawn import. The dispatcher ignores padding.
+            for _ in order.len()+1..init_params.len() {e.i64c(0);}
             e.call(layout.import(Import::ActorSpawn));
             e.op(0x0f);
         } else if let Some(gen_id) = p.generators.iter().position(|g| g.function == i as u32) {
@@ -2635,8 +2637,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             e.open(0x04, 0x40, Frame::Other);
             for (g, init) in &a.inits {
                 if let Some((plan,start))=&startup {
-                    for i in 1..=plan.slots { e.get(i as u32); }
-                    e.call(layout.func(*start));
+                    for i in 1..=plan.schemas[ai].1.len() { e.get(i as u32); }
+                    e.call(layout.func(start[ai]));
                     e.global_set(layout.state_base+g);
                 } else {
                     e.stmt(&TStmt::GlobalSet(*g, init.clone()));
@@ -2927,7 +2929,10 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(p, checked_wakes).len() as u64 + 1 } else if scalar_abi { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(scalar_export.is_some()) + cov.map_or(0, |(_, n)| n as u64));
+    // Only one named i64 field per actor type is exposed to this host
+    // profile. Do not checkpoint private memory, panic or stack globals.
+    let checkpoints = if startup.is_some() {p.actors.len() as u64} else {0};
+    uleb(&mut exp, checkpoints + (if p.task_main { task_runtime::exports(p, checked_wakes).len() as u64 + 1 } else if scalar_abi { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(scalar_export.is_some()) + cov.map_or(0, |(_, n)| n as u64));
     if let Some((base, n)) = cov {
         for i in 0..n {
             if site_getters {
@@ -2976,6 +2981,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         uleb(&mut exp, 0);
     }
     if has_actors {
+        for ai in 0..checkpoints {
+            name(&mut exp,&format!("atto_checkpoint_v1_{ai}"));
+            exp.push(0x03);
+            uleb(&mut exp,(layout.state_base+p.actors[ai as usize].inits[0].0) as u64);
+        }
         name(&mut exp, "actor_init");
         exp.push(0x00);
         uleb(&mut exp, export_fn(actor_init_idx) as u64);

@@ -2033,12 +2033,16 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let mut bytes = match output {
         WasmOutput::Plain if startup.is_some() => {
             let plan=startup.unwrap();
-            let start=typed.funcs.iter().position(|f|f.name==plan.start());
-            if typed.actors.len()!=1 || typed.actors[0].inits.len()!=1 || typed.task_main ||
-                typed.guest_eh || !typed.tasks.is_empty() || !typed.generators.is_empty() || start.is_none() {
-                return Err(Diagnostic::new(Pos::default(),"E_INIT_PROFILE","expected one scalar actor and one field"));
+            let starts:Vec<_>=plan.schemas.iter().enumerate().filter_map(|(i,(name,_))|{
+                let a=typed.actors.get(i)?;
+                if a.name!=*name || a.inits.len()!=1 {return None;}
+                typed.funcs.iter().position(|f|f.name==plan.start(i)).map(|n|n as u32)
+            }).collect();
+            if typed.actors.len()!=plan.schemas.len() || starts.len()!=plan.schemas.len() || typed.task_main ||
+                typed.guest_eh || !typed.tasks.is_empty() || !typed.generators.is_empty() {
+                return Err(Diagnostic::new(Pos::default(),"E_INIT_PROFILE","expected one scalar field per initialized actor"));
             }
-            wasm::emit_actor_startup(&typed,plan,start.unwrap() as u32)
+            wasm::emit_actor_startup(&typed,plan,starts)
         }
         WasmOutput::Plain => wasm::emit(&typed),
         WasmOutput::Coverage => wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(

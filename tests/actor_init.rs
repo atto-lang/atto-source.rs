@@ -5,7 +5,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// Runs `main`, then delivers the mail in order. A failed receive replaces the
-/// actor, which starts again from the same startup values, at most `limit` times.
+/// actor, which restores the previous committed state after startup, at most `limit` times.
 const HOST: &str = r#"
 const limit = Number(process.argv[1]);
 const module = new WebAssembly.Module(require('node:fs').readFileSync(0));
@@ -17,7 +17,7 @@ function start(child) {
     print_i64: v => { line += v; },
     print_newline: () => { line += '\n'; },
     actor_spawn_init: (type, ...values) => {
-      if (child) throw Error('a child may not spawn');
+      if (actors.length >= 16) throw Error('actor limit');
       const own = start(true);
       own.actor_init(type, ...values);
       actors.push({type, values, own, turn: 0n, restarts: 0});
@@ -35,11 +35,14 @@ try {
   start(false).main();
   for (const [to, value] of mail) {
     const a = actors[to];
+    const key = "atto_checkpoint_v1_"+a.type;
+    const saved = a.own[key].value;
     try { a.own.actor_receive(a.type, value, a.turn++); }
     catch (e) {
       if (a.restarts++ === limit) throw e;
       a.own = start(true);
       a.own.actor_init(a.type, ...a.values);
+      a.own[key].value = saved;
       a.turn = 0n;
     }
   }
@@ -110,13 +113,13 @@ fn each_actor_keeps_the_values_from_its_own_spawn() {
 }
 
 #[test]
-fn a_replacement_starts_from_the_same_values_and_not_from_failed_state() {
-    // 42 + 4 is 46. Each overflow then replaces the actor, which has 42 again.
+fn a_replacement_restores_the_last_commit_after_startup() {
+    // 42 + 4 is 46. Each overflow restores the last committed total.
     let faults = |n: usize| change(SOURCE, "a.send(0);",
         &format!("a.send(4); {}", "a.send(9223372036854775807); a.send(2); ".repeat(n)));
-    assert_eq!(run(&faults(16), 16), format!("ok | 24446{}", "44".repeat(16)));
+    assert_eq!(run(&faults(16), 16), format!("ok | 24446{}", (1..=16).map(|i|(46+2*i).to_string()).collect::<String>()));
     assert_eq!(run(&faults(1), 0), "panic 1 | 24446");
-    assert_eq!(run(&faults(17), 16), format!("panic 1 | 24446{}", "44".repeat(16)));
+    assert_eq!(run(&faults(17), 16), format!("panic 1 | 24446{}", (1..=16).map(|i|(46+2*i).to_string()).collect::<String>()));
 }
 
 #[test]
@@ -126,7 +129,7 @@ fn a_failed_startup_never_receives_mail() {
 }
 
 #[test]
-fn up_to_32_fields_are_accepted() {
+fn up_to_256_fields_are_accepted() {
     let with = |n: usize| {
         let fields = (0..n).map(|i| format!("int f{i};")).collect::<Vec<_>>().join(" ");
         let values = (0..n).map(|i| format!("f{i} = {i};")).collect::<Vec<_>>().join(" ");
@@ -135,7 +138,8 @@ fn up_to_32_fields_are_accepted() {
         change(&s, "data.seed - data.step", &format!("data.f0 + data.f{}", n - 1))
     };
     assert_eq!(run(&with(32), 0), "ok | 31");
-    assert_eq!(atto_compiler::compile(&with(33)).unwrap_err().code, "E_INIT_LIMIT");
+    assert_eq!(run(&with(256), 0), "ok | 255");
+    assert_eq!(atto_compiler::compile(&with(257)).unwrap_err().code, "E_INIT_LIMIT");
 }
 
 #[test]
@@ -174,4 +178,23 @@ fn a_startup_value_may_use_a_checked_division() {
     // A zero divisor is an ordinary error in the caller.
     let by_zero = change(&divided, "let int step = 2;", "let int step = 0;");
     assert!(run(&by_zero, 0).starts_with("panic "), "{}", run(&by_zero, 0));
+}
+
+#[test]
+fn independent_schemas_bind_their_own_slots() {
+    let other=SOURCE.split("fnc mark").next().unwrap()
+        .replace("Worker","Other").replace("int seed; int step;","int start;")
+        .replace("data.seed - data.step","data.start");
+    let s=format!("{other}{}",change(SOURCE,"a.send(0);",
+        "val b = spawn Other() with { init { start = 7; } }; a.send(0); b.send(0);"));
+    assert_eq!(run(&s,0),"ok | 244427");
+}
+
+#[test]
+fn nested_startup_uses_typed_child_site() {
+    let child=SOURCE.split("fnc mark").next().unwrap().replace("Worker","Child");
+    let parent=change(SOURCE,"stdio.print(self.handle_state(critical-read |s| -> s.total));",
+        "val b = spawn Child() with { init { step = 2; seed = mail.value; } }; b.send(0);");
+    let s=format!("{child}{parent}");
+    assert_eq!(run(&s,0),"ok | 244-2");
 }

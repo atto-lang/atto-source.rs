@@ -4016,11 +4016,19 @@ impl Parser {
     }
 
     /// Parameters after `(` up to and including `)`.
+    // Only compiler-created startup helpers have wide scalar frames.
+    fn startup_limit(&self, before:usize)->usize {
+        match self.i.checked_sub(before).and_then(|i|self.toks.get(i)) {
+            Some(Token {tok:Tok::Ident(n),..}) if crate::actor_init::internal(n)=>crate::actor_init::LIMIT,
+            _=>MAX_PARAMS,
+        }
+    }
     fn parse_params(&mut self, allow_omittable: bool) -> R<Vec<Param>> {
+        let limit=self.startup_limit(2);
         let mut params: Vec<Param> = Vec::new();
         if *self.peek() != Tok::RParen {
             loop {
-                if params.len() >= MAX_PARAMS {
+                if params.len() >= limit {
                     return Err(Diagnostic::new(
                         self.pos(),
                         "E_SOURCE_LIMIT",
@@ -9974,6 +9982,7 @@ impl Parser {
     }
 
     fn parse_args(&mut self) -> R<Vec<Expr>> {
+        let limit=self.startup_limit(1);
         if self.struct_target { return self.struct_args(); }
         self.expect(Tok::LParen, "'('")?;
         let mut args = Vec::new();
@@ -10026,7 +10035,7 @@ impl Parser {
                     self.refuse_mut_argument()?;
                     args.push(self.parse_expr()?);
                 }
-                if args.len() > MAX_PARAMS {
+                if args.len() > limit {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many call arguments"));
                 }
                 if !self.eat(&Tok::Comma) {
