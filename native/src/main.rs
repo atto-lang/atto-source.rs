@@ -304,7 +304,9 @@ fn main() -> ExitCode {
             #[cfg(feature = "struct-values")]
             [mode, input, output] if mode == "--struct-values" => {
                 let source = bounded_read(input)?;
-                if canonical_destination(output)? == fs::canonicalize(input).map_err(|e| e.to_string())? {
+                if canonical_destination(output)?
+                    == fs::canonicalize(input).map_err(|e| e.to_string())?
+                {
                     return Err("refusing to overwrite source with compiler output".into());
                 }
                 let bytes = oreslang_source_rs::compile_struct_values(&source)?;
