@@ -31,6 +31,10 @@ fn actors_answer_typed_messages() {
         assert_eq!(compile(&source).as_ref(), Ok(&module), "the same module every time");
         std::fs::write(output.join(name).with_extension("wasm"), module).expect("write");
     }
+    // The cases of these actors are in `cases.tsv` of AttoAssembly too.
+    let begins = sources.join("../../attoassembly/tests/actors/begins.atto");
+    let module = compile(&begins.canonicalize().expect("a file")).expect("compiles");
+    std::fs::write(output.join("begins.wasm"), module).expect("write");
     let next = changed(&shop(), "s.count + n", "s.count + n + 1000");
     std::fs::write(output.join("shop_next.wasm"), compile_text("shop_next", &next)).expect("write");
     // The same fields in another order, and new ones with a literal. No block is needed for that.
@@ -65,7 +69,7 @@ fn actors_answer_typed_messages() {
         .expect("node");
     let printed = String::from_utf8_lossy(&done.stdout);
     assert!(done.status.success(), "{printed}{}", String::from_utf8_lossy(&done.stderr));
-    assert!(printed.ends_with("31 of 31 passed\n"), "{printed}");
+    assert!(printed.ends_with("33 of 33 passed\n"), "{printed}");
 }
 
 fn shop() -> String {

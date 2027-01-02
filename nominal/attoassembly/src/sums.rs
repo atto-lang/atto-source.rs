@@ -14,7 +14,8 @@
 use crate::function::{Callee, Uses, type_name, uses};
 use crate::{Mail, Module, in_tail, unsupported};
 use atto_nominal_source::{
-    Binary, CliOp, ERROR_SCHEMA, Function, Instruction, LoopScratch, RESULT_SCHEMAS, TrapLayers, Ty, Value as Source, Widths,
+    ActorStateField, Binary, CliOp, ERROR_SCHEMA, Function, Instruction, LoopScratch, RESULT_SCHEMAS, TrapLayers, Ty, Value as Source,
+    Widths,
 };
 use std::collections::BTreeMap;
 
@@ -444,12 +445,52 @@ impl Apart<'_> {
             Source::SumUnwrapOr(schema, ..) => word(*schema, 1),
             Source::Choose(_, value, _) | Source::Block(_, value) | Source::StateGuard(_, value) => return self.array_type(value),
             Source::ActorInline(_, value) | Source::ArrayView(value) => return self.array_type(value),
+            Source::Cli(CliOp::ActorStateGet(field, ..), _) => self.state_field(*field).map(|field| field.ty),
             _ => None,
         };
         match found {
             Some(ty @ Ty::Array(_)) => Ok(ty),
             _ => unsupported("an array that has no name yet"),
         }
+    }
+
+    /// A state field of an actor that replies. Each has one word.
+    fn state_field(&self, field: usize) -> Option<&ActorStateField> {
+        Some(&self.module.program.actors[self.function.actor?].fields[field])
+    }
+
+    /// The number of an array in the state of an actor that replies, as a general actor counts its own.
+    fn state_array(&self, value: &Source) -> Option<usize> {
+        let Source::Cli(CliOp::ActorStateGet(field, ..), _) = value else {
+            return None;
+        };
+        let state = &self.module.state;
+        state[*field]
+            .array
+            .then(|| state[..*field].iter().filter(|cell| cell.array).count())
+    }
+
+    /// An array that nobody changes here.
+    fn seen(&mut self, array: &Source) -> Result<Source, String> {
+        match self.state_array(array) {
+            Some(array) => Ok(Source::Cli(CliOp::MailStateArray(array, 0), vec![])),
+            None => self.value(array),
+        }
+    }
+
+    /// Gives a state field of an actor that replies a value.
+    fn set_state(&mut self, op: CliOp, field: usize, value: &Source) -> Result<Source, String> {
+        let place = Source::Cli(CliOp::ActorStateGet(field, 0, false), vec![]);
+        let op = self.state_array(&place).map_or(op, CliOp::MailStateAssign);
+        let set = Source::Cli(op, vec![self.value(value)?]);
+        // A restart keeps the fields that only `on_start` gives a first value.
+        let first = matches!(self.callee, Callee::Begin(_)) && self.state_field(field).is_some_and(|field| !field.has_initial);
+        if !first || !self.module.starts_again {
+            return Ok(set);
+        }
+        let restarted = Source::Cli(CliOp::MailRestarted, vec![]);
+        let set = Instruction::If(restarted, vec![], vec![Instruction::Eval(set)]);
+        Ok(after(vec![set], Source::Int(0)))
     }
 
     /// How many words an element of the array has.
@@ -756,14 +797,14 @@ impl Apart<'_> {
             }
             Source::ArrayGet(all, index) => {
                 let width = self.element_words(all)?;
-                let (all, index) = (self.value(all)?, self.value(index)?);
+                let (all, index) = (self.seen(all)?, self.value(index)?);
                 let at = self.fresh(Ty::Int);
                 out.push(Instruction::Let(at, array(Access::At, width, element(all, index))));
                 out.extend(to.all().enumerate().map(|(word, to)| store(first, to, loaded(at, word))));
             }
             Source::ArrayGetCopy(_, all, index) => {
                 let width = self.element_words(all)?;
-                let found = element(self.value(all)?, self.value(index)?);
+                let found = element(self.seen(all)?, self.value(index)?);
                 self.assign_found(to, array(Access::Maybe, width, found), first, out);
             }
             Source::ArrayPop(_, all) => {
@@ -1040,9 +1081,9 @@ impl Apart<'_> {
             Source::Local(index) | Source::Viewed(index) => Source::Local(self.places[*index]),
             Source::ArrayNew(values) => self.new_array(values)?,
             Source::ArrayView(array) => self.value(array)?,
-            Source::ArraySize(all) => array(Access::Count, self.element_words(all)?, self.value(all)?),
+            Source::ArraySize(all) => array(Access::Count, self.element_words(all)?, self.seen(all)?),
             Source::ArrayGet(all, index) => {
-                let found = element(self.value(all)?, self.value(index)?);
+                let found = element(self.seen(all)?, self.value(index)?);
                 let address = array(Access::At, self.element_words(all)?, found);
                 part(CONTENT_OF, 0, array(Access::Load, 0, address))
             }
@@ -1098,6 +1139,19 @@ impl Apart<'_> {
                 let mut all = vec![mail.clone()];
                 all.extend(self.sent(std::slice::from_ref(given), &self.module.reply)?);
                 Source::Cli(*op, all)
+            }
+            Source::Cli(op @ (CliOp::ActorStateSet(field, _) | CliOp::ActorScalarStateSet(field)), operands) => {
+                let [value] = operands.as_slice() else {
+                    return Err("E_NOMINAL_ATTOASSEMBLY_STATE".into());
+                };
+                self.set_state(*op, *field, value)?
+            }
+            Source::Cli(CliOp::ActorStateGet(_, _, taken), _) if self.state_array(value).is_some() => {
+                if *taken {
+                    return unsupported("an array that leaves the state");
+                }
+                let array = self.state_array(value).expect("an array");
+                Source::Cli(CliOp::MailStateArray(array, 1), vec![])
             }
             Source::Cli(op, operands) => Source::Cli(*op, self.values(operands)?),
             Source::Call(function, arguments) => {

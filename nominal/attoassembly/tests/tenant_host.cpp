@@ -127,7 +127,11 @@ int main(int argc, char** argv) {
     std::string first;
     for (int t = 0; t < tenants; ++t) {
         std::string all;
-        for (auto& turn : turns[t]) all += answer(turn.get(), kinds) + " ";
+        // Nobody gets a reply from the start of an actor.
+        for (std::size_t i = 0; i < turns[t].size(); ++i) {
+            const bool start = std::string(argv[i + 4]).rfind("start:", 0) == 0;
+            all += answer(turns[t][i].get(), start ? "" : kinds) + " ";
+        }
         if (!settled(host, vms[t])) { std::puts("the tenant does not come to rest"); return 1; }
         host.begin_shutdown(vms[t]);
         const VmTerminal end = host.wait_closed(vms[t]);

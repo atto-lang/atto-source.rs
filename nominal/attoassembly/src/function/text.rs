@@ -59,7 +59,10 @@ fn used() -> Value {
 impl Writer<'_, '_> {
     /// Whether nothing of the actor runs before or after this in a turn.
     pub(super) fn is_turn(&self) -> bool {
-        matches!(self.callee, Callee::Hook(_) | Callee::Start(_) | Callee::Receive(_))
+        matches!(
+            self.callee,
+            Callee::Hook(_) | Callee::Start(_) | Callee::Begin(_) | Callee::Receive(_)
+        )
     }
 
     /// The bytes as constants, eight at once. All new memory is zero, so the last ones may be too many.

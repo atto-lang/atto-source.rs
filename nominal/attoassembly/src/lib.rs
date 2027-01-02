@@ -302,6 +302,8 @@ pub(crate) struct Module<'a> {
     pub slots: usize,
     /// The step that starts the actor, and the words that it takes.
     pub start: Option<(Compiled, Mail)>,
+    /// Whether all of that step runs again after a restart. That of a general actor asks for itself.
+    pub starts_again: bool,
     pub functions: Vec<Compiled>,
     pub known: BTreeMap<function::Callee, usize>,
     /// Functions being written, to notice recursion.
@@ -339,9 +341,6 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
     let mut first_texts = Vec::new();
     let (state, message, reply, entry, start) = match interface.kind {
         ActorKind::Request => {
-            if signature.init.is_some() {
-                return unsupported("init or on_start of an actor that replies");
-            }
             let fields = signature
                 .fields
                 .iter()
@@ -358,6 +357,13 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                         first: *first,
                         text: false,
                         array: false,
+                    }),
+                    // Without a first value it stays empty until the start step.
+                    (Ty::Array(_), _) => Ok(Cell {
+                        ty: Type::I64,
+                        first: 0,
+                        text: false,
+                        array: true,
                     }),
                     (Ty::Text, Source::Text(first)) => {
                         if !first.is_empty() {
@@ -383,7 +389,11 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                 Ty::Class(protocol.message),
                 reply,
                 function::Callee::Receive(signature.function),
-                None,
+                signature.init.map(|init| {
+                    let function = &program.functions[init];
+                    let types = function.local_types[..function.parameters].to_vec();
+                    (function::Callee::Begin(init), types)
+                }),
             )
         }
         ActorKind::Mail(mail) => {
@@ -394,7 +404,7 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
                 None => first_state(program, mail)?,
             };
             let message = program.tasks[hooks.receive].captures[0].1;
-            let start = start.map(|types| (hooks.start, types));
+            let start = start.map(|types| (function::Callee::Start(hooks.start), types));
             (state, message, Mail::default(), function::Callee::Hook(hooks.receive), start)
         }
     };
@@ -414,6 +424,7 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
         arrays: false,
         slots: 0,
         start: None,
+        starts_again: signature.starts_again,
         functions: Vec::new(),
         known: BTreeMap::new(),
         open: Vec::new(),
@@ -421,12 +432,12 @@ fn actor(program: &Program, interface: &ActorInterface, limits: Option<Limits>, 
     if module.message.has_tail() || module.reply.has_tail() || module.has_text_state() {
         module.text()?;
     }
-    if let Some((task, types)) = start {
+    if let Some((callee, types)) = start {
         let arguments = Mail::of(widths, met, &types, "an argument of init")?;
         if arguments.has_tail() {
             module.text()?;
         }
-        module.start = Some((module.start_step(task, &arguments)?, arguments));
+        module.start = Some((module.start_step(callee, &arguments)?, arguments));
     }
     module.function(entry)?;
     // Turns overlap only where nothing is shared: the actor slots and the state are. And one has to be first.

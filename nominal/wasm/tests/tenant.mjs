@@ -325,6 +325,26 @@ const checks = {
     same(vm.ask(cart, 0, ['tea', 2]), [2, 3, 'tea']);
   },
 
+  'init of an actor that answers runs once'() {
+    const vm = new Tenant(join(folder, 'begins.wasm'));
+    const shop = vm.start('Shop', 3, [4], 'ab');
+    same(vm.ask(shop, 0, [10, 'x']), [18, 1, 4, 'first-ab-x', [1, 4, 3, 18]]);
+    same(vm.ask(shop, 0, [-1, 'y']), 'failed');
+    same(vm.ask(shop, 0, [1, 'z']), [19, 1, 5, 'first-ab-x-z', [1, 4, 3, 18, 19]]);
+    same(vm.ask(vm.start('Shop', 101, [], ''), 0, [0, '']), [1000106, 1, 3, 'first-', [0, 101, 106]]);
+    same(vm.ask(vm.start('Shop', -5, [], 'q'), 0, [0, '']), [0, 1, 3, 'first-q', [0, -5, 0]]);
+  },
+
+  'on_start of an actor that answers runs at every start, and keeps first values'() {
+    const vm = new Tenant(join(folder, 'begins.wasm'));
+    const diary = vm.start('Diary');
+    same(vm.ask(diary, 0, [5, '']), [12, 1, 3, 's', [1, 2, 5]]);
+    same(vm.ask(diary, 0, [-1, '']), 'failed');
+    same(vm.ask(diary, 0, [1, '']), [13, 2, 4, 'ss', [1, 2, 5, 1]]);
+    same(vm.ask(diary, 0, [-1, '']), 'failed');
+    same(vm.ask(diary, 0, [1, '']), [14, 3, 5, 'sss', [1, 2, 5, 1, 1]]);
+  },
+
   'a reply that does not fit changes nothing'() {
     const vm = new Tenant(join(folder, 'shop.wasm'));
     const cart = vm.start('Cart', 0), add = vm.kinds[0].messages[0];

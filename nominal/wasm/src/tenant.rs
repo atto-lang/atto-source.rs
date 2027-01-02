@@ -596,6 +596,9 @@ fn actor_functions(
             format!("call load{kind} i32.const 0 global.set rest_length i32.const 0 global.set waits call begin{kind} call save{kind}")
         }
         ActorKind::Mail(_) => format!("call load{kind} call begin{kind} call save{kind}"),
+        ActorKind::Request if start.is_some() && program.actors[interface.actor].starts_again => {
+            format!("call load{kind} call begin{kind} call save{kind}")
+        }
         ActorKind::Request => String::new(),
     };
     let begin_first = match &actor.init {
@@ -865,6 +868,18 @@ impl Lower<'_, '_> {
         Ok((prefix, writers))
     }
 
+    /// Whether this is in the `on_start` of an actor that replies and sets a field without a value of its own. The checker
+    /// tells general actors itself.
+    fn first_by_start(&self, op: &CliOp) -> bool {
+        let (CliOp::ActorStateSet(field, _) | CliOp::ActorScalarStateSet(field)) = op else {
+            return false;
+        };
+        let program = self.output.program;
+        let hook = program.functions.get(self.index).and_then(|function| function.actor);
+        hook.map(|actor| &program.actors[actor])
+            .is_some_and(|actor| actor.init == Some(self.index) && actor.starts_again && !actor.fields[*field].has_initial)
+    }
+
     pub(super) fn actor_operation(&mut self, op: &CliOp, arguments: &[Value]) -> Result<(), String> {
         let kind = self.kind;
         let guest = self.guest()?;
@@ -885,9 +900,14 @@ impl Lower<'_, '_> {
                 put!(self, "i32.const {cell} i64.load");
             }
             CliOp::MailStateSet(_) | CliOp::ActorStateSet(..) | CliOp::ActorScalarStateSet(_) | CliOp::MailStateAssign(_) => {
+                // A restart keeps the fields that only `on_start` gives a first value.
+                let first = self.first_by_start(op);
+                if first {
+                    put!(self, "global.get restarted i32.eqz if first");
+                }
                 put!(self, "i32.const {}", if self.migrates { next } else { cell });
                 self.all(arguments)?;
-                put!(self, "i64.store i64.const 0");
+                put!(self, "i64.store {} i64.const 0", if first { "end" } else { "" });
             }
             CliOp::MailRestarted => put!(self, "global.get restarted i64.extend_i32_u"),
             CliOp::ActorStageReply(schema) | CliOp::ActorStageReplyV2(schema) => {
