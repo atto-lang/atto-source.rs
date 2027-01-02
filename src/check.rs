@@ -911,6 +911,7 @@ struct FnCx<'a> {
     shared_handles: BTreeSet<u32>,
     /// Borrowed class locals keyed by their own slot.
     loans: paths::Loans,
+    windows: BTreeMap<u32, scalar_arrays::Window>,
     /// Loans held for the arguments of calls being checked.
     call_loans: u32,
     /// Parameters marked `rebind` without `mut`.
@@ -4675,6 +4676,7 @@ impl<'a> FnCx<'a> {
             nll_fuel: NLL_WORK_BUDGET,
             shared_handles: BTreeSet::new(),
             loans: Default::default(),
+            windows: BTreeMap::new(),
             call_loans: 0,
             read_only_params: BTreeSet::new(),
             const_scalars: BTreeMap::new(),
@@ -5493,6 +5495,12 @@ impl<'a> FnCx<'a> {
                     if let Some(ix) = self.ix.as_mut() { ix.gap("nominal Error ownership and allocation provenance not qualified"); }
                     return Ok(TStmt::Set(slot, operand.0));
                 }
+                if self.array_window(init) {
+                    if *kind != BindKind::Val || ty.is_some() {
+                        return Err(type_err(*pos, "bind a borrowed slice with an inferred val"));
+                    }
+                    return self.bind_window(name, init, *pos);
+                }
                 let init = match &init.kind {
                     ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs) => {
                         match self.arrow_source(rhs) {
@@ -5957,11 +5965,14 @@ impl<'a> FnCx<'a> {
                     "yield and yield* require a compiled generator continuation"));
             }
             Stmt::ForIn { name, source, body, pos } => {
+                if self.array_window(source) {
+                    return self.window_loop(name, source, body, *pos);
+                }
                 let lent = self.lent_array(source)?;
                 let named = lent.is_some();
                 let gen = match lent { Some(array) => array, None => self.consume(source)? };
                 if let Some(element) = scalar_arrays::is_array(self.g, gen.ty) {
-                    return self.array_loop(name, source, (gen, element, named), body, *pos);
+                    return self.array_loop(name, source, (gen, element, named), body, *pos, None);
                 }
                 if gen.ty != Type::GeneratorInt {
                     return Err(type_err(source.pos,
@@ -8079,15 +8090,25 @@ impl<'a> FnCx<'a> {
                 let obj = self.value(base)?;
                 self.member_on(obj, name, e.pos)
             }
+            ExprKind::MethodCall(base, name, args) if name == "is_empty" && args.is_empty()
+                && (self.named_array(base) || self.array_window(base)) => self.window_empty(base, e.pos),
             ExprKind::MethodCall(base, name, args) if name == "len" && args.is_empty() && self.named_array(base) =>
                 self.slice_read(base, None, e.pos),
+            ExprKind::Index(base, index) if self.tuple_window(base).is_some() =>
+                self.tuple_read(base, Some(index), e.pos),
+            ExprKind::MethodCall(base, name, args) if name == "len" && args.is_empty() && self.tuple_window(base).is_some() =>
+                self.tuple_read(base, None, e.pos),
             ExprKind::Index(base, index) if self.array_window(base) =>
                 self.slice_read(base, Some(index), e.pos),
             ExprKind::MethodCall(base, name, args) if self.array_window(base) =>
                 match (name.as_str(), args.as_slice()) {
                     ("len", []) => self.slice_read(base, None, e.pos),
-                    ("get", [index]) => self.slice_read(base, Some(index), e.pos),
-                    _ => Err(type_err(e.pos, "a slice supports len() and get(int)")),
+                    ("get" | "get_copy", [index]) => self.window_option(base, Some(index), false, e.pos),
+                    ("first" | "last", []) => self.window_option(base, None, name == "last", e.pos),
+                    ("to_array", []) => self.copy_window(base, e.pos),
+                    ("set" | crate::scalar_array::STORE, [index, value]) =>
+                        self.window_store(base, index, value, e.pos),
+                    _ => Err(type_err(e.pos, "unknown slice method or invalid argument count")),
                 },
             ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
                 let recv = self.value(base)?;
@@ -8532,6 +8553,8 @@ impl<'a> FnCx<'a> {
                 self.value(&literal)?
             }
             ExprKind::Var(name) => match self.lookup(name) {
+                Some(l) if self.windows.contains_key(&l.slot) =>
+                    return Err(Diagnostic::new(pos, "E_BORROW", "a slice cannot escape as an owned array")),
                 Some(l) if l.ty == Type::Error => {
                     self.reject_moved_error(name, pos)?;
                     return Err(Diagnostic::new(pos, "E_ERROR_ESCAPE",

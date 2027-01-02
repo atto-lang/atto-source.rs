@@ -6194,8 +6194,19 @@ impl Parser {
             let annotated = matches!(self.peek_at(1), Tok::Ident(_))
                 && (*self.peek_at(2) == Tok::Colon || self.word_at(2) == Some("as"));
             let at = if annotated { 3 } else { 1 };
-            use crate::bounded_sequence_guest::{VECTOR, LIST, MAP, SET};
+            use crate::bounded_sequence_guest::{FIXED, VECTOR, LIST, MAP, SET};
+            let mut fixed_length = None;
             let shape = match (self.word_at(at), self.peek_at(at + 1), self.word_at(at + 2), self.peek_at(at + 3)) {
+                (Some("FixedArray"), Tok::Lt, Some("int"), Tok::Comma) if *self.peek_at(at + 5) == Tok::Gt => {
+                    let Tok::Int(Some(n)) = self.peek_at(at + 4) else {
+                        return Err(Diagnostic::new(self.pos(), "E_ARRAY_SIZE", "expected fixed array length"));
+                    };
+                    if *n > crate::bounded_sequence_guest::MAX_ELEMENTS as u64 || self.word_at(0) == Some("let") {
+                        return Err(Diagnostic::new(self.pos(), "E_UNSUPPORTED", "fixed arrays need a bounded, fixed binding"));
+                    }
+                    fixed_length = Some(*n as usize);
+                    Some((FIXED, 6))
+                }
                 (Some("Vector"), Tok::Lt, Some("int"), Tok::Gt) => Some((VECTOR, 4)),
                 (Some("List"), Tok::Lt, Some("int"), Tok::Gt) => Some((LIST, 4)),
                 (Some("Set"), Tok::Lt, Some("int"), Tok::Gt) => Some((SET, 4)),
@@ -6245,6 +6256,11 @@ impl Parser {
                 } else {
                     self.parse_bare_root(false)?
                 };
+                if let Some(n) = fixed_length {
+                    if !matches!(&value.kind, ExprKind::Array(items) if items.len() == n) {
+                        return Err(Diagnostic::new(value.pos, "E_ARRAY_SIZE", "fixed array literal must match its declared length"));
+                    }
+                }
                 if kind == BindKind::Const && !crate::bounded_sequence_guest::constant_literal(&value) {
                     return Err(Diagnostic::new(value.pos, "E_NON_CONST_INITIALIZER",
                         "constant integer sequences require a literal with constant elements"));
